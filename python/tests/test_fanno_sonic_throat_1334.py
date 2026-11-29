@@ -26,6 +26,21 @@ AIR = list(cb.species.dry_air())
 HOTCOLD = {"Pt0": 1e6, "Tt0": 700.0, "L": 0.2, "D": 0.008, "rough": 0.0, "P": 881767.8}
 # test_fanno_rayleigh_tangents_1276's throat case.
 LONG = {"Pt0": 5e5, "Tt0": 600.0, "L": 1.0, "D": 0.02, "rough": 1e-5, "P": 1e3}
+# A throat whose forward march, on a grid clustered toward L alone, went sonic
+# 8.8e-5 below the choked flux, so G jumped by that much where it started to
+# choke (#1360 review).
+SERGHIDES = {
+    "Pt0": 338298.9004525346, "Tt0": 843.562557211881, "Tte": 292.46972630713555,
+    "L": 0.33787667177422886, "D": 0.005485353644998541, "rough": 1e-6, "model": "serghides",
+}  # fmt: skip
+# A rough micro-duct in the laminar-turbulent blend, cooled by 355 K: friction
+# grows with Re there, and the sonic-line slope N(x) goes - + -. Its throat
+# at N's rise chokes 1.5e-3 below the exit's flux (#1360 review).
+BLEND = {
+    "Pt0": 506832.83828573854, "Tt0": 965.6822074775004, "Tte": 611.11142416288,
+    "L": 0.002045535672899541, "D": 0.00010251963651864218, "rough": 3.0755890955592655e-06,
+    "model": "colebrook",
+}  # fmt: skip
 
 
 # Smooth G*(Tt_exit): the trapezoid of the analytic slope over a step is off
@@ -38,17 +53,33 @@ TRAPEZOID_BOUND = 1e-6
 JOIN_BOUND = 5e-6
 
 
-def _flow(duct: dict, Tte: float, X: list[float] = AIR, dirs: list | None = None):
+def _flow(
+    duct: dict, Tte: float, X: list[float] = AIR, dirs: list | None = None, **kw: float | bool
+):
+    a = dict(duct, **kw)
     return cb.fanno_rayleigh_channel_flow(
-        duct["Pt0"], duct["Tt0"], Tte, X, duct["P"], True, duct["L"], duct["D"],
-        duct["rough"], "haaland", 1.0, -1.0, dirs or [], True,
+        a["Pt0"], a["Tt0"], Tte, X, a["P"], a.get("exit_total", True), a["L"], a["D"],
+        a["rough"], a.get("model", "haaland"), 1.0, -1.0, dirs or [], True,
     )  # fmt: skip
 
 
 def _gc(duct: dict, Pt0: float, Tt0: float, Tte: float, X: list[float] = AIR) -> float:
     return cb.fanno_rayleigh_choked_mass_flux(
-        Pt0, Tt0, Tte, X, duct["L"], duct["D"], duct["rough"], "haaland", 1.0
+        Pt0, Tt0, Tte, X, duct["L"], duct["D"], duct["rough"], duct.get("model", "haaland"), 1.0
     )
+
+
+def _onset(duct: dict, exit_total: bool) -> tuple[float, float]:
+    """The drive where the duct starts to choke: the largest P_target found
+    unchoked and the smallest found choked, by bisection."""
+    a, b = duct["Pt0"] * (1.0 - 1e-6), 1.0
+    for _ in range(50):
+        m = 0.5 * (a + b)
+        if _flow(duct, duct["Tte"], P=m, exit_total=exit_total).choked:
+            b = m
+        else:
+            a = m
+    return a, b
 
 
 def _rfd(f, x: float, h: float) -> float:
@@ -125,8 +156,12 @@ def test_composition_tangents_at_a_throat() -> None:
 @pytest.mark.parametrize("duct", [LONG, dict(HOTCOLD, P=1e3)], ids=["long", "hotcold"])
 def test_the_throat_joins_the_exit_and_inlet_chokes(duct: dict) -> None:
     """From mild cooling (exit choke) through the throat to a sonic inlet,
-    the analytic slope integrates to every step of G*(Tt_exit): G* and its
-    slope are continuous where x* reaches L and where it reaches 0."""
+    the analytic slope integrates to every step of G*(Tt_exit): G* is
+    continuous where x* reaches L and where it reaches 0. Its slope is
+    continuous there only to the 32-step march's discretisation (2e-6
+    relative at the exit join; in the continuum dPsi/dx* vanishes where
+    N = 0, the moving grid leaves a residue), far below these steps' reach;
+    a jump of G* fails it."""
     T = np.linspace(duct["Tt0"] - 5.0, 0.45 * duct["Tt0"], 241)
     rs = [_flow(duct, t) for t in T]
     assert all(r.choked for r in rs)
@@ -135,3 +170,84 @@ def test_the_throat_joins_the_exit_and_inlet_chokes(duct: dict) -> None:
     trapezoid = 0.5 * (S[1:] + S[:-1]) * np.diff(T)
     err = np.abs(np.diff(G) - trapezoid) / np.abs(G[1:])
     assert np.max(err) < JOIN_BOUND
+
+
+@pytest.mark.parametrize("exit_total", [False, True], ids=["static", "total"])
+@pytest.mark.parametrize(
+    "duct", [SERGHIDES, dict(HOTCOLD, Tte=573.0176)], ids=["serghides", "hotcold"]
+)
+def test_no_jump_where_the_duct_starts_to_choke(duct: dict, exit_total: bool) -> None:
+    """The unchoked root reaches the choked flux as the drive rises: the
+    forward march's grid has a node at x*, so its own sonic flux lies at or
+    just above the throat's (0 to 6e-9 on 48 sampled throats). On a grid
+    clustered toward L alone it lay up to 4e-5 below, and G jumped by that
+    gap: 8.8e-5 on the serghides duct."""
+    unchoked, choked = _onset(duct, exit_total)
+    G_u = _flow(duct, duct["Tte"], P=unchoked, exit_total=exit_total).G
+    G_c = _flow(duct, duct["Tte"], P=choked, exit_total=exit_total).G
+    assert G_c / G_u - 1.0 < 1e-9
+
+
+@pytest.mark.parametrize(
+    "duct", [BLEND, SERGHIDES, dict(HOTCOLD, Tte=573.0176)], ids=["blend", "serghides", "hotcold"]
+)
+def test_the_choked_flux_is_reachable_subsonically(duct: dict) -> None:
+    """Just below G* the forward march stays subsonic all along the duct:
+    the choke is the smallest flux of every candidate sonic point (the exit,
+    N's rise), not the exit's alone. Before, the blend duct's exit-choke flux
+    was 1.5e-3 above what any subsonic trajectory carries."""
+    Gc = _gc(duct, duct["Pt0"], duct["Tt0"], duct["Tte"])
+    m = cb.fanno_rayleigh_march(
+        Gc * (1.0 - 1e-7), duct["Pt0"], duct["Tt0"], duct["Tte"], AIR, duct["L"], duct["D"],
+        duct["rough"], duct.get("model", "haaland"), 1.0,
+    )  # fmt: skip
+    assert m.zeta_min > 0.0
+
+
+# test_fanno_rayleigh_fold_1167's LAST duct, unchoked at two drives with the
+# split's sonic-proximity r = w_in / lam inside the gate's fade (1 < r < 64):
+# the split point moves as L - (L - x*) phi(r) there.
+LAST_FOLD = {"Pt0": 3.0e6, "Tt0": 1400.0, "Tte": 1000.0, "L": 0.03, "D": 0.01, "rough": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("duct", "P", "exit_total"),
+    [
+        (dict(HOTCOLD, Tte=573.0176), None, True),
+        (LAST_FOLD, 3.0e6 - 260957.0, False),
+        (LAST_FOLD, 3.0e6 - 200000.0, False),
+    ],
+    ids=["hotcold", "fade-r1.6", "fade-mid"],
+)
+def test_unchoked_tangents_on_the_split_grid(duct: dict, P: float | None, exit_total: bool) -> None:
+    """Unchoked on a throat duct, x* moves the forward grid's split node as
+    -N_p / N_x, and inside the gate's fade with phi(r) as well: the root's
+    tangents match Richardson differences of G."""
+    if P is None:
+        unchoked, _ = _onset(duct, exit_total)
+        P = unchoked + 3e-2 * (duct["Pt0"] - unchoked)
+    duct = dict(duct, exit_total=exit_total)
+    Y = np.array(cb.mole_to_mass(AIR))
+    names = [cb.species_name(k) for k in range(cb.num_species())]
+    v = np.zeros(len(Y))
+    v[names.index("O2")], v[names.index("N2")] = 1.0, -1.0
+    r = _flow(duct, duct["Tte"], dirs=[list(v)], P=P)
+    assert not r.choked
+
+    def G(**kw: float) -> float:
+        return _flow(duct, kw.pop("Tte", duct["Tte"]), P=kw.pop("P", P), **kw).G
+
+    def G_v(s: float) -> float:
+        return _flow(duct, duct["Tte"], X=list(cb.mass_to_mole(list(Y + s * v))), P=P).G
+
+    for an, f, x in (
+        (r.dG_dPt0, lambda t: G(Pt0=t), duct["Pt0"]),
+        (r.dG_dTt0, lambda t: G(Tt0=t), duct["Tt0"]),
+        (r.dG_dTt_exit, lambda t: G(Tte=t), duct["Tte"]),
+        (r.dG_dP_target, lambda t: G(P=t), P),
+    ):
+        ref, spread = _resolved(f, x)
+        assert an == pytest.approx(ref, rel=1e-7 + 2 * spread / abs(ref))
+    refs = [_rfd(G_v, 0.0, h) for h in (1e-4, 3e-5, 1e-5)]
+    spread = abs(refs[0] - refs[2])
+    assert r.dG_ddir[0] == pytest.approx(refs[1], rel=1e-7 + 2 * spread / abs(refs[1]))
