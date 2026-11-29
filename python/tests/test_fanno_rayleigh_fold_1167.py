@@ -37,7 +37,9 @@ NEAR_PEAK = (204095.106, 627.788, 327.196, 0.0475957, 0.0329094)
     ("duct", "drive", "et", "root"),
     [
         (LAST, 260294.0, False, 0.97533),  # the fold in the last bracket
-        (LAST, 260957.0, False, 0.97963),
+        # 0.97963 before #1334: the forward grid split at the sonic point moved
+        # it towards a 512-step march's 0.979646.
+        (LAST, 260957.0, False, 0.97964),
         (LAST, 261621.0, False, 0.98531),
         (INTERIOR, 100.0, False, 0.12215),  # the fold in an interior bracket
         (INTERIOR, 13.7, True, None),  # the laminar fold, total-pressure exit
