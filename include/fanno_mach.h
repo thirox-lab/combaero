@@ -306,7 +306,7 @@ struct FannoRayleighMarch {
   // zeta at the smoothed interior peak (= zeta_min without one). A diagnostic
   // of this forward march: the throat's choke relation is the sonic singular
   // point since #1334, so at the choked flux it is 0 only to the march's
-  // own accuracy (~1e-4).
+  // own sonic error (up to ~1e-3).
   double zeta_peak = 1.0;
   double P_exit = 0.0;     // exit static pressure [Pa]
   double Pt_exit = 0.0;    // exit stagnation pressure [Pa]

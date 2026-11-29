@@ -31,10 +31,11 @@ LONG = {"Pt0": 5e5, "Tt0": 600.0, "L": 1.0, "D": 0.02, "rough": 1e-5, "P": 1e3}
 # Smooth G*(Tt_exit): the trapezoid of the analytic slope over a step is off
 # by its h^3 curvature term only. Measured 6.7e-8 (relative to the step) over
 # the 0.02 K steps of the old rootless band, and 1.4e-6 / 2.0e-6 (relative to
-# G) over the 1.4-1.6 K steps of the full cooling sweeps, against a 1.5e-4
-# jump of G* where the throat met the sonic inlet before #1334.
+# G) over the 1.4-1.6 K steps of the full cooling sweeps. Before #1334 the
+# band read 9.6e-3, and the sweeps 1.7e-4 and 1.0e-5, from a jump of G* where
+# the throat met the sonic inlet.
 TRAPEZOID_BOUND = 1e-6
-JOIN_BOUND = 1e-5
+JOIN_BOUND = 5e-6
 
 
 def _flow(duct: dict, Tte: float, X: list[float] = AIR, dirs: list | None = None):
@@ -103,6 +104,9 @@ def test_the_choked_flux_is_smooth_through_the_old_rootless_band() -> None:
 
 
 def test_composition_tangents_at_a_throat() -> None:
+    """Along O2 - N2, with x* moving as -N_v / N_x. The differenced tangent
+    before #1334 was already within ~5e-9 here; this pins the exact path, and
+    dropping x*'s move along v fails it."""
     Y = np.array(cb.mole_to_mass(AIR))
     names = [cb.species_name(k) for k in range(cb.num_species())]
     v = np.zeros(len(Y))
