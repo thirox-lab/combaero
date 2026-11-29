@@ -119,11 +119,21 @@ def test_derivatives_against_differences(model: str, fm: float, P: float, et: bo
 
 def test_an_interior_throat() -> None:
     """Cooled from 600 to 400 K with Haaland friction, the choked duct is sonic
-    inside and decelerates after it: the throat sets the flux."""
+    inside and decelerates after it: the throat sets the flux.
+
+    The flux comes from the backward march off the sonic singular point
+    (#1334); the forward march, an independent integration on its own grid,
+    brackets it: subsonic 1e-4 below it, choked 1e-4 above, and at it zeta's
+    peak is within the forward march's own sonic error (8.7e-6 here)."""
+
+    def march(G: float):
+        return cb.fanno_rayleigh_march(G, PT, TT, 400.0, X, L, D, 0.0, "haaland", 1.0)
+
     Gc = cb.fanno_rayleigh_choked_mass_flux(PT, TT, 400.0, X, L, D, 0.0, "haaland", 1.0)
-    m = cb.fanno_rayleigh_march(Gc, PT, TT, 400.0, X, L, D, 0.0, "haaland", 1.0)
-    assert m.zeta_peak == pytest.approx(0.0, abs=1e-9)
-    assert m.M_exit < 0.95
+    assert march(Gc * (1 - 1e-4)).zeta_min > 0.0
+    assert march(Gc * (1 + 1e-4)).zeta_min < 0.0
+    assert march(Gc).zeta_peak == pytest.approx(0.0, abs=1e-4)
+    assert march(Gc).M_exit < 0.95
 
 
 def test_composition_derivatives() -> None:
