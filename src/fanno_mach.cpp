@@ -2246,8 +2246,7 @@ struct RayleighDuct {
 };
 
 // Forward-mode discrete tangent of the fixed 32-step RK4 march (#1276).
-// Single DualN<4> instantiation across unchoked and kExit paths (kThroat keeps
-// its smooth G* re-solve):
+// Single DualN<4> instantiation across the unchoked, kExit and kThroat paths:
 //   seed 0: G,  seed 1: Pt0,  seed 2: Tt0,  seed 3: Tt_exit.
 using Dual4 = solver::DualN<4>;
 
@@ -2939,12 +2938,224 @@ double rayleigh_relation_ddir(const RayleighDuct& d, double Pt0, bool exit_choke
   return d.G * exit_per_flux_t(Me, DualT<1>::constant(d.Tt_exit), m, exit_total).d[0];
 }
 
+// The throat of a cooled duct (#1334) is its sonic singular point. On the
+// sonic line w = 0 the march's slope is N(x) = dw/dx(0, Tt(x)): friction
+// accelerates the flow there (N < 0) and cooling decelerates it (N > 0). A
+// subsonic flow reaches M = 1 smoothly only where N(x*) = 0, so the choked
+// flux is the one whose trajectory, marched back from (x*, w = 0) on the
+// backward grid mapped onto [0, x*], meets the inlet's w:
+//   Psi(G) = w_inlet(G) - w_back(0; x*(G)) = 0.
+// x* is clipped to [0, L]: at x* = L (N(L) < 0) this is kExit's relation, at
+// x* = 0 (N(0) >= 0) kInlet's sonic inlet, so the throat joins both. Its
+// tangents are exact: dx*/dp = -N_p / N_x moves the march's start and grid.
+// It replaces the forward march's smoothed peak (zeta_peak), a relation
+// going as (G* - G)^(2/3) whose G* was differenced (ht = 1e-4: 5e-5 off in
+// dG/dTt_exit) and which had no root in narrow Tt_exit bands (Brent stopped
+// on a jump; the slope jumped by up to 8 %).
+
+// N at x on the sonic line.
+double sonic_slope(const RayleighDuct& d, double x) {
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  return rayleigh_dw_dx(0.0, d.Tt0 + dTt_dx * x, dTt_dx, d);
+}
+
+// Equal parts of [0, L] in which the throat scan looks for N's first rise
+// through zero from the inlet (the first point a subsonic flow can pass M = 1).
+constexpr int kRayleighThroatScan = 16;
+
+// x* in [0, L]: L where the exit is still accelerating at M = 1, 0 where the
+// inlet is already decelerating, else N's first zero from the inlet.
+double throat_x(const RayleighDuct& d) {
+  const double N_exit = sonic_slope(d, d.L);
+  if (N_exit < 0.0) {
+    return d.L;
+  }
+  double x_lo = 0.0;
+  double N_lo = sonic_slope(d, 0.0);
+  if (N_lo >= 0.0) {
+    return 0.0;
+  }
+  for (int j = 1; j <= kRayleighThroatScan; ++j) {
+    const double x_hi = (j == kRayleighThroatScan) ? d.L : d.L * j / kRayleighThroatScan;
+    const double N_hi = (j == kRayleighThroatScan) ? N_exit : sonic_slope(d, x_hi);
+    if (N_hi >= 0.0) {
+      return brent([&](double x) { return sonic_slope(d, x); }, x_lo, x_hi, N_lo, N_hi, 1e-15);
+    }
+    x_lo = x_hi;
+    N_lo = N_hi;
+  }
+  return d.L;
+}
+
+// w at the inlet of the trajectory marched back from (xs, w = 0), with Tt_s =
+// Tt(xs): back_w_inlet's grid on [0, xs], its friction length scaled by xs/L.
+// At xs = L, Tt_s = Tt_exit it is back_w_inlet bit for bit.
+double back_w_from(const RayleighDuct& d, double Pt0, double xs, double Tt_s) {
+  if (!(xs > 0.0)) {
+    return 0.0;
+  }
+  double w = 0.0;
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  const double lam = rayleigh_friction_length<double>(d, d.G, Tt_s, Pt0) * (xs / d.L);
+  const double alpha = std::log1p(lam);
+  auto x_at = [&](int i) { return rayleigh_node_x<double>(i, xs, alpha); };
+  auto Tt_at = [&](double x) { return d.Tt0 + dTt_dx * x; };
+  for (int i = kRayleighSteps; i > 0; --i) {
+    const double x0 = x_at(i);
+    const double x1 = x_at(i - 1);
+    const double h = x1 - x0;
+    const double k1 = rayleigh_dw_dx(w, Tt_at(x0), dTt_dx, d);
+    const double k2 = rayleigh_dw_dx(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, d);
+    const double k3 = rayleigh_dw_dx(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, d);
+    const double k4 = rayleigh_dw_dx(w + h * k3, Tt_at(x1), dTt_dx, d);
+    w += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  }
+  return w;
+}
+
+double throat_relation(const RayleighDuct& d, double Pt0) {
+  const double xs = throat_x(d);
+  const double Tt_s = (xs == d.L) ? d.Tt_exit : d.Tt0 + (d.Tt_exit - d.Tt0) / d.L * xs;
+  return inlet_w(Pt0, d.Tt0, d.G, *d.X) - back_w_from(d, Pt0, xs, Tt_s);
+}
+
+// x* with its tangent in (G, Pt0, Tt0, Tt_exit): constant at a clipped end,
+// else -N_p / N_x, N_x = dN/dTt dTt/dx at fixed dTt/dx.
+Dual4 throat_x_dual(const RayleighDuct& d, double xs) {
+  if (!(xs > 0.0 && xs < d.L)) {
+    return Dual4::constant(xs);
+  }
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  const double Tt_s = d.Tt0 + dTt_dx * xs;
+  const Dual4 G_dual = Dual4::seed(d.G, 0);
+  const Dual4 Tt0_dual = Dual4::seed(d.Tt0, 2);
+  const Dual4 Tte_dual = Dual4::seed(d.Tt_exit, 3);
+  const Dual4 dTt_dx_dual = (Tte_dual - Tt0_dual) / d.L;
+  const Dual4 N_p = rayleigh_dw_dx_dual(Dual4::constant(0.0), Tt0_dual + dTt_dx_dual * xs,
+                                        dTt_dx_dual, G_dual, d);
+  const double N_Tt = rayleigh_dw_dx_dual(Dual4::constant(0.0), Dual4::seed(Tt_s, 2),
+                                          Dual4::constant(dTt_dx), Dual4::constant(d.G), d)
+                          .d[2];
+  const double N_x = N_Tt * dTt_dx;
+  Dual4 out = Dual4::constant(xs);
+  for (int i = 0; i < 4; ++i) {
+    out.d[i] = -N_p.d[i] / N_x;
+  }
+  return out;
+}
+
+// back_w_from in Dual4, with the start xs moving as throat_x_dual.
+Dual4 back_w_from_dual(const RayleighDuct& d, double Pt0, const Dual4& xs) {
+  if (!(xs.v > 0.0)) {
+    return Dual4::constant(0.0);
+  }
+  const Dual4 G_dual = Dual4::seed(d.G, 0);
+  const Dual4 Tt0_dual = Dual4::seed(d.Tt0, 2);
+  const Dual4 Tte_dual = Dual4::seed(d.Tt_exit, 3);
+  const Dual4 dTt_dx = (Tte_dual - Tt0_dual) / d.L;
+  const Dual4 Tt_s = (xs.v == d.L) ? Tte_dual : Tt0_dual + dTt_dx * xs;
+  const Dual4 lam = rayleigh_friction_length<Dual4>(d, G_dual, Tt_s, Pt0) * (xs / d.L);
+  const Dual4 alpha = lift_dual(std::log1p(lam.v), 1.0 / (1.0 + lam.v), lam);
+  auto x_at = [&](int i) {
+    const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
+    const double s = 1.0 - t;
+    const double tp = std::pow(t, kRayleighGrading);
+    const double sp = std::pow(s, kRayleighGrading);
+    const double e = std::exp(-alpha.v * sp);
+    return xs * (1.0 - lift_dual(tp * e, -tp * sp * e, alpha));
+  };
+  auto Tt_at = [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; };
+  Dual4 w = Dual4::constant(0.0);
+  for (int i = kRayleighSteps; i > 0; --i) {
+    const Dual4 x0 = x_at(i);
+    const Dual4 x1 = x_at(i - 1);
+    const Dual4 h = x1 - x0;
+    const Dual4 k1 = rayleigh_dw_dx_dual(w, Tt_at(x0), dTt_dx, G_dual, d);
+    const Dual4 k2 =
+        rayleigh_dw_dx_dual(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, G_dual, d);
+    const Dual4 k3 =
+        rayleigh_dw_dx_dual(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, G_dual, d);
+    const Dual4 k4 = rayleigh_dw_dx_dual(w + h * k3, Tt_at(x1), dTt_dx, G_dual, d);
+    w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  }
+  return w;
+}
+
+// The throat relation along a composition direction v at fixed (G, Pt0, Tt0,
+// Tt_exit): x* moves by -N_v / N_x, and the backward march along v starts
+// there, its friction length taking mu's composition and temperature partials
+// at Tt(x*).
+double throat_relation_ddir(const RayleighDuct& d, double Pt0, double xs,
+                            const std::vector<double>& v) {
+  const MixTangent<1> m = mix_tangent<1>(*d.X, &v, 0);
+  const double w_in_v = inlet_w_comp(Pt0, d.Tt0, d.G, m).d[0];
+  if (!(xs > 0.0)) {
+    return w_in_v;
+  }
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  DualT<1> x_s = DualT<1>::constant(xs);
+  if (xs < d.L) {
+    const double Tt_s = d.Tt0 + dTt_dx * xs;
+    const double N_v =
+        rayleigh_dw_dx_t(DualT<1>::constant(0.0), DualT<1>::constant(Tt_s), dTt_dx, d.G, d, m)
+            .d[0];
+    const double N_Tt = rayleigh_dw_dx_dual(Dual4::constant(0.0), Dual4::seed(Tt_s, 2),
+                                            Dual4::constant(dTt_dx), Dual4::constant(d.G), d)
+                            .d[2];
+    x_s.d[0] = -N_v / (N_Tt * dTt_dx);
+  }
+  const DualT<1> Tt_s = (xs == d.L) ? DualT<1>::constant(d.Tt_exit) : d.Tt0 + dTt_dx * x_s;
+  DualT<1> lam = DualT<1>::constant(0.0);
+  if (*d.model == "fixed") {
+    lam = DualT<1>::constant(std::max(d.fmult, 0.0) * d.L / d.D);
+  } else if (d.fmult > 0.0) {
+    const std::vector<double>& X = *m.X;
+    const TransportDerivatives tr = transport_and_dT(Tt_s.v, Pt0, X);
+    double dmu_dv = 0.0;
+    const std::vector<double> g = viscosity_dX(Tt_s.v, Pt0, X);
+    for (std::size_t j = 0; j < g.size(); ++j) {
+      dmu_dv += g[j] * m.dX[j];
+    }
+    const DualT<1> mu = lift_tx(tr.mu, tr.dmu_dT, Tt_s, dmu_dv, m);
+    const DualT<1> Re = d.G * d.D / mu;
+    const auto [f0, df_dRe] = solver::friction_and_jacobian(*d.model, Re.v, d.rough / d.D).result;
+    lam = DualT<1>::constant(f0 * d.fmult * d.L / d.D);
+    lam.d[0] = df_dRe * d.fmult * Re.d[0] * d.L / d.D;
+  }
+  lam = lam * (x_s / d.L);
+  DualT<1> alpha = DualT<1>::constant(std::log1p(lam.v));
+  alpha.d[0] = lam.d[0] / (1.0 + lam.v);
+  auto x_at = [&](int i) {
+    const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
+    const double s = 1.0 - t;
+    const double tp = std::pow(t, kRayleighGrading);
+    const double sp = std::pow(s, kRayleighGrading);
+    const double e = std::exp(-alpha.v * sp);
+    DualT<1> frac = DualT<1>::constant(tp * e);
+    frac.d[0] = -tp * sp * e * alpha.d[0];
+    return x_s * (1.0 - frac);
+  };
+  auto Tt_at = [&](const DualT<1>& x) { return d.Tt0 + dTt_dx * x; };
+  DualT<1> w = DualT<1>::constant(0.0);
+  for (int i = kRayleighSteps; i > 0; --i) {
+    const DualT<1> x0 = x_at(i);
+    const DualT<1> x1 = x_at(i - 1);
+    const DualT<1> h = x1 - x0;
+    const DualT<1> k1 = rayleigh_dw_dx_t(w, Tt_at(x0), dTt_dx, d.G, d, m);
+    const DualT<1> k2 = rayleigh_dw_dx_t(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, d.G, d, m);
+    const DualT<1> k3 = rayleigh_dw_dx_t(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, d.G, d, m);
+    const DualT<1> k4 = rayleigh_dw_dx_t(w + h * k3, Tt_at(x1), dTt_dx, d.G, d, m);
+    w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  }
+  return w_in_v - w.d[0];
+}
+
 // Where the duct chokes, which sets the relation that defines the choked flux:
 //   kInlet   G is the inlet's own sonic flux (cooling keeps a sonic inlet
 //            subsonic downstream)
 //   kExit    Psi = w_inlet(G) - w_back(0) = 0: sonic exactly at L
-//   kThroat  zeta_min = 0 inside the duct (cooling after an interior sonic
-//            point), from the forward march
+//   kThroat  the same, marched back from the sonic singular point x* inside
+//            the duct (throat_relation)
 enum class ChokeMode : std::uint8_t { kInlet, kExit, kThroat };
 
 struct Choke {
@@ -2960,7 +3171,7 @@ double choke_relation(ChokeMode mode, double G, double Pt0, const RayleighDuct& 
     case ChokeMode::kExit:
       return inlet_w(Pt0, d.Tt0, G, X) - back_w_inlet(d, Pt0);
     case ChokeMode::kThroat:
-      return march_zeta(d, Pt0).zeta_peak;
+      return throat_relation(d, Pt0);
   }
   return 0.0;
 }
@@ -2970,7 +3181,9 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   const double G_max = fanno_sonic_mass_flux(Pt0, Tt0, X);
   const double hi0 = std::log(G_max * (1.0 - 1e-12));
   auto duct_at = [&](double logG) { return pb.duct(std::exp(logG), Tt0, Tt_ex, &X); };
-  if (march_zeta(duct_at(hi0), Pt0).zeta_min >= 0.0) {
+  // A sonic inlet holds where the flow already decelerates there at M = 1:
+  // the throat's own test at x = 0, so the throat joins it continuously.
+  if (sonic_slope(duct_at(hi0), 0.0) >= 0.0) {
     return Choke{G_max, ChokeMode::kInlet};
   }
   // Lowest log(G) at which 1 / M_in^2 ~ (G_max / G)^2 stays finite in double.
@@ -2998,13 +3211,17 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   const RayleighDuct d_hi = duct_at(hi0);
   if (rayleigh_dw_dx(0.0, Tt_ex, (Tt_ex - Tt0) / pb.L, d_hi) < 0.0) {
     const double Ge = solve(ChokeMode::kExit);
-    // At that flux the forward march must peak AT the exit; a peak inside
-    // that already reaches sonic is a throat. (Its value alone cannot tell:
-    // near sonic the forward march's own error is ~1e-5 in zeta.)
-    const MarchEnd me = march_zeta(pb.duct(Ge, Tt0, Tt_ex, &X), Pt0);
-    if (!(me.max_inside && me.zeta_min < 0.0)) {
+    // At that flux the exit must still accelerate the flow at M = 1; where it
+    // decelerates it, the sonic point lies inside: a throat. (The forward
+    // march's peak cannot tell: near sonic its own error is ~1e-5 in zeta.)
+    if (sonic_slope(pb.duct(Ge, Tt0, Tt_ex, &X), pb.L) < 0.0) {
       return Choke{Ge, ChokeMode::kExit};
     }
+  }
+  // A throat so near the inlet that its flux lies within 1e-12 of the
+  // inlet's sonic flux (above the bracket's top) is the sonic inlet.
+  if (choke_relation(ChokeMode::kThroat, std::exp(hi0), Pt0, duct_at(hi0)) >= 0.0) {
+    return Choke{G_max, ChokeMode::kInlet};
   }
   return Choke{solve(ChokeMode::kThroat), ChokeMode::kThroat};
 }
@@ -3539,9 +3756,9 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   // Richardson/central finite differences:
   //   unchoked  E(G; Pt0, Tt0, Tt_exit, Y) - P_target = 0 (one forward dual march)
   //   kInlet    G = fanno_sonic_mass_flux(Pt0, Tt0, Y) (analytic, zero marches)
-  //   kExit     Psi = back_theta_inlet - inlet_theta = 0 (one backward dual march)
-  //   kThroat   G* re-solve (interior throat relation goes as (G* - G)^(2/3)
-  //             and clamps past sonic at RK4 stages, so G* itself is differenced).
+  //   kExit     Psi = inlet_w - back_w_inlet = 0 (one backward dual march)
+  //   kThroat   Psi from the sonic singular point x* (one backward dual march
+  //             from x*, which moves as -N_p / N_x; #1334).
   if (choked && mode == ChokeMode::kInlet) {
     out.dG_dPt0 = G / pb.Pt0;
     out.dG_dTt0 = isentropic_flux_slopes(pb.Pt0, pb.Tt0, 1.0, X).dTt;
@@ -3559,35 +3776,15 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     return out;
   }
 
-  if (choked && mode == ChokeMode::kThroat) {
-    // A throat's relation goes as (G* - G)^(2/3) -- infinite slope at the
-    // choke, and clamped past it -- so it cannot be differentiated implicitly
-    // (1-36% errors). G* itself is smooth: re-solve it. Costly (two choke
-    // solves per argument), but only a cooled duct with an interior sonic
-    // point takes this branch.
-    auto Gs = [&](double Pt0x, double Tt0x, double Ttex, const std::vector<double>& Xx) {
-      return choked_flux(pb, Pt0x, Tt0x, Ttex, Xx).G;
-    };
-    const double ht = 1e-4;
-    auto cdt = [&](auto&& g, double x0) {
-      const double h = ht * std::abs(x0);
-      return (g(x0 + h) - g(x0 - h)) / (2.0 * h);
-    };
-    out.dG_dPt0 = cdt([&](double v) { return Gs(v, pb.Tt0, pb.Tt_exit, X); }, pb.Pt0);
-    out.dG_dTt0 = cdt([&](double v) { return Gs(pb.Pt0, v, pb.Tt_exit, X); }, pb.Tt0);
-    out.dG_dTt_exit = cdt([&](double v) { return Gs(pb.Pt0, pb.Tt0, v, X); }, pb.Tt_exit);
-    out.dG_dP_target = 0.0;
-    if (!pb.dirs->empty()) {
-      out.dG_ddir = d_ddir(X, *pb.dirs, [&](const std::vector<double>& Xk) {
-        return Gs(pb.Pt0, pb.Tt0, pb.Tt_exit, Xk);
-      });
-    }
-    return out;
-  }
-
   const RayleighDuct d_root = pb.duct(G, pb.Tt0, pb.Tt_exit, &X);
+  const bool throat = choked && mode == ChokeMode::kThroat;
+  const double xs = throat ? throat_x(d_root) : pb.L;
   Dual4 rel_dual;
-  if (choked) {
+  if (throat) {
+    // Psi = inlet_w(Pt0, Tt0, G) - back_w_from(x*(G, Tt0, Tt_exit)) = 0.
+    rel_dual = inlet_w_dual(pb.Pt0, pb.Tt0, G, X) -
+               back_w_from_dual(d_root, pb.Pt0, throat_x_dual(d_root, xs));
+  } else if (choked) {
     // ChokeMode::kExit: Psi = inlet_w(Pt0, Tt0, G) - back_w_inlet(G, Tt0, Tt_exit) = 0.
     rel_dual = inlet_w_dual(pb.Pt0, pb.Tt0, G, X) - back_w_inlet_dual(d_root, pb.Pt0);
   } else {
@@ -3608,7 +3805,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   out.dG_ddir.assign(pb.dirs->size(), 0.0);
   for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
     const double R_v =
-        rayleigh_relation_ddir(d_root, pb.Pt0, choked, pb.exit_total, (*pb.dirs)[i]);
+        throat ? throat_relation_ddir(d_root, pb.Pt0, xs, (*pb.dirs)[i])
+               : rayleigh_relation_ddir(d_root, pb.Pt0, choked, pb.exit_total, (*pb.dirs)[i]);
     out.dG_ddir[i] = -R_v / R_G;
   }
   return out;

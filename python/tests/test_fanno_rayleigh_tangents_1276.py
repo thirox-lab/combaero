@@ -85,7 +85,7 @@ def test_unchoked_discrete_tangents_match_march_fd(
         ("kInlet", 5e5, 1000.0, 300.0, 0.02, 0.05, "haaland", 1.0, 1e-8),
         ("kExit_heated", 5e5, 600.0, 1100.0, 0.50, 0.02, "serghides", 1.0, 1e-7),
         ("kExit_cooled", 5e5, 800.0, 650.0, 2.00, 0.02, "petukhov", 1.0, 1e-7),
-        ("kThroat", 5e5, 600.0, 320.0, 1.00, 0.02, "haaland", 1.0, 1e-4),
+        ("kThroat", 5e5, 600.0, 320.0, 1.00, 0.02, "haaland", 1.0, 1e-8),
     ],
 )
 def test_choked_tangents_match_choked_flux_fd(

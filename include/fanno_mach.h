@@ -51,8 +51,8 @@ struct FannoDuctResult {
 constexpr double kFannoMachRelTol = 1e-10;
 
 // Differenced composition derivatives (fanno_mach.cpp d_ddir; dG_ddir itself
-// is exact since #1311/#1310, but the throat-choked Rayleigh branch and the
-// sub-floor sigma slopes, #1317, still difference): the step along a
+// is exact since #1311/#1310, the throat-choked Rayleigh branch since #1334,
+// but the sub-floor sigma slopes, #1317, still difference): the step along a
 // direction v, as a mass-fraction change of its largest component.
 constexpr double kFannoDirStep = 1e-5;
 // A component of v at or below this fraction of its largest is round-off (an
@@ -303,7 +303,11 @@ struct FannoRayleighMarch {
   double M_in = 0.0;       // inlet Mach
   double M_exit = 0.0;     // exit Mach (1 where zeta <= 0)
   double zeta_min = 1.0;   // smallest (1 - M^2)^2 along the duct; <= 0: choked
-  double zeta_peak = 1.0;  // zeta at the smoothed interior peak (= zeta_min without one)
+  // zeta at the smoothed interior peak (= zeta_min without one). A diagnostic
+  // of this forward march: the throat's choke relation is the sonic singular
+  // point since #1334, so at the choked flux it is 0 only to the march's
+  // own accuracy (~1e-4).
+  double zeta_peak = 1.0;
   double P_exit = 0.0;     // exit static pressure [Pa]
   double Pt_exit = 0.0;    // exit stagnation pressure [Pa]
   double T_exit = 0.0;     // exit static temperature [K]
