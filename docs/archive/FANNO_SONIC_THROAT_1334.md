@@ -1,9 +1,9 @@
-# Fanno-Rayleigh throat from its sonic singular point (#1334)
+# Fanno-Rayleigh choke: every candidate, one backward march, one forward grid (#1334)
 
 ## Problem
 
 A cooled Fanno-Rayleigh duct can choke inside itself. Friction accelerates
-the flow towards M = 1 and cooling decelerates it, so a subsonic flow can pass
+the flow toward M = 1 and cooling decelerates it, so a subsonic flow can pass
 through sonic once and then slow down again. Before this change the choked
 flux of such a duct (`ChokeMode::kThroat` in `src/fanno_mach.cpp`) was the flux
 at which the forward march's smoothed interior peak of zeta = (1 - M^2)^2,
@@ -15,309 +15,297 @@ at which the forward march's smoothed interior peak of zeta = (1 - M^2)^2,
    differences of the re-solved choked flux with `ht = 1e-4`. On hotcold:10's
    cooled duct G* curves strongly (G'' ~ -0.08 /K), and the step's truncation
    error put 5e-5 into dG/dTt_exit. That was all of the 1.2e-6 Jacobian miss
-   that #1334 reported.
+   #1334 reported.
 2. **No root in narrow bands.** On that duct, between Tt_exit 573.16 and
    573.42 K, `zeta_peak` at Brent's returned flux ran from +1e-5 to +6e-5 and
    then from -7e-5 to -2e-6. Brent stopped on a jump, not on a root, and
    dG*/dTt_exit jumped by 3.5 to 8 %.
 
+A first fix (PR #1360) took the throat from its sonic singular point. That
+formulation held, but each review found another family of failures in how
+the choke mode was chosen and how the duct was gridded (history below). The
+owner closed it for a paper design (design v2, #1334), an acceptance harness
+written first (#1361), and this kernel change.
+
+## Definition
+
+**G\* is the largest G whose inlet trajectory reaches the exit subsonic**: w > 0
+at every x in [0, L), on the kernel's own dw/dx, w = 1/M^2 - 1 + ln M^2. Every
+choke mode is a way to compute that supremum, and its tangents are those of
+the constraint that binds there. The harness (#1361) measures the definition
+directly, by bisection on an LSODA integration at rtol 1e-11, so it does not
+depend on which candidate the kernel picks.
+
 ## Formulation
 
-On the sonic line w = 0 the march's slope is N(x) = dw/dx(w = 0, Tt(x)), taken
-from the same `rayleigh_dw_dx` the march integrates. Friction makes N
-negative, which accelerates the flow, and cooling makes it positive. A
-subsonic trajectory reaches M = 1 smoothly only where both the numerator of
-d(M^2)/dx and 1 - M^2 vanish, so at a throat x* with N(x*) = 0: the
-classical singular-point condition of generalized one-dimensional flow. Here it
-follows from the march's own equation, dw/dx = -((1 - M^2)/M^4) d(M^2)/dx, in
-which d(M^2)/dx carries 1/(1 - M^2); no source data enters. The choked
-flux is the G for which the trajectory marched back from (x*, w = 0) meets the
-isentropic inlet:
+On the sonic line w = 0 the march's slope is N(x) = dw/dx(w = 0, Tt(x)), from
+the same `rayleigh_dw_dx` the march integrates. Friction makes N negative
+(accelerating a sonic flow), cooling positive. A subsonic trajectory reaches
+M = 1 smoothly only at a rise of N through zero (a throat x\*, the classical
+singular point of generalised one-dimensional flow), at the exit where
+N(L) < 0, or at the inlet.
 
-    Psi(G) = w_inlet(G; Pt0, Tt0) - w_back(0; x*(G)) = 0.
+**A. The choke rule** (`choked_flux`).
+- Start from the inlet's sonic flux G_max (kInlet).
+- **The exit** (kExit) is a candidate where N(L) < 0 at the current bound and
+  its relation Psi = w_inlet(G) - w_back(0) is negative there. Its root is
+  unique, so it is solved once.
+- **Every rise of N** (kThroat) found at the scanned fluxes is a candidate.
+  Each is solved on its own branch x_k(G), the rise nearest x_k, with
+  Psi_k = w_inlet(G) - w_back(0; x_k(G)).
+  - A branch can end as G moves, where its rise vanishes. That end is
+    bisected, and the root is taken only if Psi_k changes sign before it.
+  - A rise leaving the duct through x = L hands over to the exit, which is
+    then tried just past the branch's end. N(L) >= 0 at G_max hid the exit on
+    strongly cooled long ducts (#1361's F1-28, F1-744, F1-1138, where N
+    reaches -0.01 lam_L / L at the exit).
+- **The rises are found** from 32 samples of N: sign changes, plus N's
+  interior maxima between negative samples, refined until N >= 0 (or not). As
+  a bump of N shrinks toward vanishing, its positive part narrows below any
+  fixed scan while the bump itself stays wide.
+- **The scanned fluxes** are G_max, every lower bound found, and the flux of a
+  rejected exit, near which its trajectory came close to sonic. N depends on
+  G through friction, so a rise can exist only below the current bound
+  (#1360 review round 2).
+- **Validity (design v2 A.5).** A candidate is not a bound if its own backward
+  march crosses the sonic line before the inlet (`BackMarch::crosses_sonic`).
+  - Marching upstream, w can fall toward zero only where N > 0. So a stretch
+    of nodes at w <= 0, with the node on either side, counts as a crossing
+    only if N >= 0 somewhere inside it. Elsewhere it is the march overshooting
+    a near-sonic dip.
+  - The two occur at similar depths. On the blend duct at 624-625.5 K the exit
+    candidate's nodes reach -6e-4 inside N's bump: accurately marched in
+    (x, 1/M^2 - 1), that trajectory ends on the sonic point at N's fall.
+    Gemini's laminar trough's valid throat has nodes down to -1.3e-4 at
+    x/L 0.114, where N = -0.21.
+  - A bump narrower than the node spacing leaves the negative nodes
+    themselves where N < 0. That is why the test reads stretches, not nodes.
+- `choked_flux` returns {G, mode, x\*}, and the tangent code uses that x\*.
 
-- **The backward march** is `back_w_inlet`'s fixed 32-step graded RK4, mapped
-  onto [0, x*], with its friction length scaled by x*/L and evaluated at
-  Tt(x*).
-  - At x* = L, with Tt(x*) = Tt_exit, it is `back_w_inlet` bit for bit, so
-    the throat meets the exit choke.
-  - At x* = 0 it is empty: w_back = 0, so Psi = 0 at the inlet's sonic flux,
-    and the throat meets the inlet choke.
-- **x\*** is clipped to [0, L]:
-  - 0 where N(0) >= 0, the inlet already decelerating at M = 1;
-  - otherwise N's first rise through zero from the inlet: a 16-part scan of
-    the whole duct, then Brent to 1e-15;
-  - L where N < 0 throughout.
-- **Choosing the choke mode.** Every candidate sonic point bounds the flux,
-  because a subsonic trajectory must pass each of them. So the duct chokes at
-  the smallest candidate's flux:
-  - the exit, where N(L) < 0 at the exit relation's flux, and where that
-    relation is still negative at the inlet's sonic flux G_max (otherwise
-    even G_max passes the exit subsonic, and there is no root: a + - sonic
-    line, a frictionless duct);
-  - the throat at N's first rise, looked for at the exit's flux Ge where
-    there is an exit candidate, and bracketed down from it. N depends on G
-    through friction: in the laminar-turbulent blend the rise can be there at
-    Ge and gone at G_max;
-  - otherwise the sonic inlet, where N(0) >= 0.
+**B. One backward march** (`back_march`, templated over double, Dual4 and
+the composition DualT<1>).
+- The exit (b = L) keeps `rayleigh_node_x`, main's march bit for bit.
+- A throat (0 < x\* < L) uses a two-ended grid of the same 32 steps:
+  s = (1 - cos(pi u)) / 2, x = x\* (1 - (1 - s)^2 exp(-alpha s^2)), fine at the
+  inlet and at x\*. Its first stage takes k1 = 0 exactly: N(x\*) = 0, and along
+  x\*(p) so is its tangent, which keeps stage 2's 1/sqrt(w) out of the tangent.
+- **The near-sonic stretch.** Where cooling nearly cancels friction at M = 1,
+  N has an interior maximum N_max just below zero, and the zero of dw/dx sits
+  at w ~ 1e-6 to 1e-5 there.
+  - dw/dx rises steeply with w: on the blend duct at 626 K, from -1.15 at
+    w = 0 to +3.9 at w = 1e-4. So the trajectories on either side of the
+    binding one part within a fraction of the duct. The reference's w_min
+    jumps from 7e-6 to 0 across 2e-11 of G on the trough, and the reference's
+    x_s there names where G\* + 0 fails, not the binding candidate.
+  - Neither 32 exit steps nor a throat's two-ended ones resolve that stretch.
+    On the trough G\* was 2.4e-6 off and dG/dTt_exit had the wrong sign (bug
+    4's sawtooth, which the two-ended grid alone did not remove). On the blend
+    duct's exit chokes the trapezoid residue reached 1e-2 of a 0.1 K step.
+  - The march is split at x_sp: the base map on [0, x_sp], and a two-ended
+    segment on [x_sp, b].
+    - x_sp lies on the level set N(x_L) = N_max - c lam_L / L just upstream
+      of the maximum. Its tangent then needs first derivatives only: by the
+      envelope theorem dN_max/dp = N_p(x_m), so
+      dx_L/dp = (dN_max/dp - c dlam_L/dp / L - N_p(x_L)) / N_x(x_L).
+      The maximum's own tangent would need N's second derivatives, and the
+      kernel has no nested duals. As c -> 0 the level-set tangent tends to
+      dx_m/dp.
+    - c = 1e-5 sits on a plateau. Against LSODA, the trough's sweep reaches a
+      worst residue of 2.6e-7, 2.8e-7 and 2.1e-7 of the step at c = 1e-4,
+      1e-5 and 1e-6, and 2.0 at c = 1e-2. The blend's exit band reaches
+      1.7-1.9e-7 at 1e-3 to 1e-5.
+    - It engages by g = -N_max L / lam_L, the share of friction's pull at
+      M = 1 that cooling leaves (about k/cv = 1.5 for friction alone): fully
+      for g <= 0.05, not at all for g >= 0.5, C1 in log g between, the split
+      point moving continuously to b. The near-sonic ducts measured have
+      g = 0.0015 to 0.14. The 9 of #1361's 1044 exit chokes with any interior
+      maximum have g >= 1.54. Heated ducts are never scanned.
 
-  In the usual - + sonic line only one candidate exists, so the three modes
-  meet where x* reaches an end. A throat whose flux lies within 1e-12 of the
-  inlet's sonic flux, above the bracket's top end, is taken as the sonic
-  inlet.
-- **The forward march** (the unchoked root and the choke detection) is split
-  at x* on a cooled duct with x* < L. It runs over [0, x*] on the forward grid
-  mapped onto that segment (friction length scaled by x*/L at Tt(x*)), then
-  over [x*, L] on the same grading, so x* is a node.
-  - Near the choked flux the trajectory's minimum of w sits at x*. A single
-    grid clustered towards L put the march's own sonic flux 4e-5 below to
-    1.5e-4 above the backward march's choked flux. Where it was below, the
-    unchoked root could not reach the choked flux, and G jumped by the gap
-    against the drive at the onset of choking (up to 8.8e-5).
-  - At x* = L it is the single grid bit for bit, and as x* -> L the second
-    segment shrinks to nothing, so the grid is continuous there.
-  - Heated and adiabatic ducts keep the single grid. Heating and friction
-    both accelerate a sonic flow, so N < 0 throughout.
-  - **The split is gated by sonic proximity.** It uses r = w_in / lam, the
-    measure `rayleigh_grid_alpha_fwd` already uses, with lam the friction
-    length at Tt_exit. The split point is L - (L - x*) phi(r), with
-    phi = 1 for r <= 1, 0 for r >= 64, and a C1 smoothstep in log r between.
-    - At a choke r is O(1): w_in ~ gamma lam at an exit choke, less at a
-      throat. It measured 3.6e-5 to 0.32 at G* on 48 throats, so near the
-      choke the node sits exactly at x*.
-    - At low flux r grows as 1/G, and there a moving split node only shifts
-      the 32-step march's own error. That error is 9 % of a 1 Pa drive at
-      M = 2e-3, on main as well, against a 512-step march. Without the gate
-      that made `test_petukhov_laminar_blend_1210`'s needed drive
-      non-monotone, and a warm start on #1167's laminar fold (r ~ 7e3) found
-      a root 7 % from the cold one. Above r = 64 the grid is the single one
-      bit for bit.
-    - The bounds were chosen in a window, then tested. 16 and 64 pass every
-      Fanno test. An upper bound of 4 moves two of #1167's near-choke pinned
-      roots (r 1.1-1.9); 256 moves its interior fold (r = 202). So the upper
-      bound is set by the test suite, not by accuracy: nothing shows 64
-      more accurate than 16.
-    - The lower bound 1 lies above r at G* on 48 throats (at most 0.32) and
-      on 80 varied ones (at most 0.51). It is not a bound in general:
-      Gemini measured r = 2.18 at G* on a strongly cooled laminar argon throat
-      (Pt0 5e4, Tt0 1800, Tt_exit 300, L 0.2, D 0.001, haaland), where the
-      split node then sits off x*. There zeta_min at G* stayed positive and
-      the onset did not jump. And with r < 1, the forward and backward grids'
-      stretching still differ: on one dry-air throat (r = 0.995) the march
-      sonics 8.7e-5 in zeta below G*, an onset jump of 8e-8.
-- **Tangents.** x* moves as dx*/dp = -N_p / N_x, with N_x = (dN/dTt) dTt/dx at
-  fixed dTt/dx. The marches are differentiated in Dual4, seeded in
-  (G, Pt0, Tt0, Tt_exit), with x*, the grid and Tt(x*) moving together. This
-  covers both the backward march from x* and the split forward grid. That
-  makes them exact tangents of the discrete method, the same construction as
-  `kExit` (#1276).
-  - Composition directions add dx*/dv = -N_v / N_x, and mu's composition and
-    temperature partials at Tt(x*) in the friction length (one helper,
-    `throat_start_comp`, for both marches).
-  - No differences are left in this kernel's throat branch.
+**C. One forward grid** (`build_fwd_grid`, shared by the primal march, the
+Dual4 march and the composition march).
+- Heated or adiabatic ducts, ducts without friction, and
+  r = w_in / (gamma lam_L) >= 64 keep the single graded grid without scanning
+  (bit-identical to main).
+- Otherwise phi(r) (1 for r <= 2, 0 for r >= 64, C1 in log r between) sets:
+  - segment B, [x_sp, L], with x_sp = L - (L - x\*) phi and x\* N's first rise
+    inside (0, L), on lam_L (1 - x_sp / L);
+  - on [0, x_sp], the backward march's resolution, faded in by phi. Segment A
+    blends the single map toward the two-ended one by phi. Segment M, two-ended,
+    runs from the near-sonic split (itself pulled toward x_sp by phi) to x_sp.
+- No split at x\* = 0. A cooled duct near choke with neither a throat nor a
+  near-sonic stretch keeps the single grid.
+- At phi -> 0 every added segment shrinks to nothing and A tends to the single
+  map, so the grid is continuous where the gate opens.
+- The gamma scaling is the owner's call (design v2 C). An argon throat
+  (r = 1.3 at G\*, 2.18 unscaled) and strongly cooled laminar air throats sit
+  at phi = 1. 64 is the suite's own bound: 16 to 64 pass, 4 and 256 move
+  #1167's pins.
+
+**Tangents.** Every grid point moves with the inputs:
+- x\* as -N_p / N_x;
+- the near-sonic split as above;
+- each grading through its friction length;
+- the gates through dphi.
+
+The marches are differentiated in Dual4, seeded in (G, Pt0, Tt0, Tt_exit),
+and in DualT<1> along each composition direction. So the tangents are those of
+the discrete method, as exact as `kExit`'s since #1276. No difference is left
+in the kernel.
 
 ## Alternatives considered
 
-- **Keep `zeta_peak`, smaller step (`ht = 1e-6`).** This takes the hotcold row
-  to about 2e-10. But it keeps a hidden difference, against CLAUDE.md's
-  (f, J) rule, and it leaves the bands with no root. Rejected by the owner
-  (2026-11-29, option A).
-- **Differentiate `zeta_peak` implicitly.** Its (G* - G)^(2/3) shape gives an
-  infinite slope at the root (1 to 36 % errors, the reason for the
-  difference in the first place).
-- **One relation for all three modes.** The throat relation with x* clipped
-  covers the exit and inlet chokes too. `kExit` and `kInlet` keep their own
-  relations so that they stay bit-identical. The clipped relation equals them
-  at the joins by construction.
-- **Ship the onset jump and document it.** The independent review found it,
-  and the owner chose to split the forward march in this PR instead
-  (2026-11-29).
-- **Second segment clustered at x\*** (a mirror of the first). The onset is
-  identical either way, because the minimum of w sits on the node at x*. On
-  unchoked low-Mach roots, against the 512-step march, the mirror made 63 of
-  147 moved roots worse, up to 2.3e-4 (main: 3.4e-5). Clustering towards L,
-  as the single grid does, made 36 of 148 worse.
-- **An ungated split** (round 1's first fix). It ran the full suite to two
-  failures at very low flux, the needed-drive monotonicity and a warm/cold
-  root pair on a laminar fold, described above.
-- **Candidates tested at G_max** (round 1's min rule). Both round-2 reads
-  broke it. The exit solve ran without a root below G_max and threw
-  "brent: no sign change" on + - sonic lines and frictionless ducts, where
-  main returned G_max. And the throat was looked for at G_max, so a band of
-  the blend duct (Tt_exit 620.3-626 K) and Gemini's lobe-at-Ge duct took an
-  exit flux 7e-5 and 3.8e-4 above what a subsonic flow carries, with G*
-  jumping by 7e-5 at the band's edge.
-- **Exit test from N(L) alone.** The first version took the exit choke
-  wherever N(L) < 0, without scanning. The review found a rough micro-duct in
-  the laminar-turbulent blend whose N goes - + -: its exit-choke flux, 646.62,
-  is 1.5e-3 above what any subsonic flow carries. An LSODA integration of the
-  same dw/dx at rtol 1e-11 puts the threshold between 645.640 and 645.645;
-  this branch now gives 645.6434, and main 645.6422.
+- **Keep `zeta_peak` with a smaller step (`ht = 1e-6`).** That keeps a hidden
+  difference and the rootless bands. The owner rejected it (2026-11-29).
+- **#1360's mode choice:** candidates looked for at G_max, then at the exit's
+  flux, first rise only. Four reads broke it:
+  - an onset jump;
+  - a wrong mode on a - + - line;
+  - throws on + - and frictionless ducts;
+  - + - + returning G_max;
+  - the backward march overshooting w < 0 on its coarse inlet steps.
+
+  The owner closed #1360 for design v2 (2026-11-30).
+- **Validity from the node sign alone.** It rejected the trough's valid
+  throat, whose nodes dip to -1.3e-4 where N < 0, and returned G_max there,
+  2.4e-4 high. Counting only nodes where N >= 0 then missed the blend duct's
+  invalid exit from 625.6 K, whose bump narrowed below the node spacing.
+- **Including the throat's start in the stretch.** The start has N = 0 and
+  read as a crossing, which rejected valid throats at 624.6-625.3 K.
+- **Grid refinement for the near-sonic stretch.** Uniform 64, 128 and 256
+  steps left trapezoid residues of 3.9e-3, 1.9e-3 and 3.8e-4 on the blend's
+  late band. More steps help, but they do not reach the bound near the
+  stretch.
+- **A node pinned at the near-throat** (a crude split at N's rise, 12 + 20
+  steps). Residues stayed around 5e-3.
+- **A desingularised march** in (x, d = 1/M^2 - 1) against a pseudo-time, with
+  dx/dtau = -d/(d + delta). It is smooth through sonic and the right
+  reference for the capture question. As a fixed-step march it needs the
+  tau-length solved per call and lingers near nodes and saddles, and it was
+  not pursued.
+- **Splitting at the maximum x_m itself** (32-step prototype: trough 3.8e-7,
+  blend exit 5.6e-5). Its tangent needs N's second derivatives. The level set
+  next to it does as well or better, with first derivatives only.
+- **Adaptive refinement** (subdividing where w is small). Every change in the
+  refinement pattern is a jump in G\* and in the tangent.
 
 ## Evidence
 
-Measured on this branch against main b3f63ecc (#1346 included). #1349, merged
-since, touches only the equilibrium kernel.
+Measured with #1361's harness (LSODA reference at rtol 1e-11; bounds: G\* 2e-6,
+tangents 1e-6 + 2 x spread with the spread <= 1e-4, onset jump 1e-6, sweep
+residue 1e-6 of the step).
 
-- **Ground truth: a 512-step reference.** Both formulations were rebuilt
-  with 512 RK4 steps (RK4's error falls by about 6.5e4) and run on 1500
-  random ducts (seed 1). Of these, 51 are throats by the 512-step new
-  formulation.
-  - The two formulations at 512 steps agree on G* to a median of 4.7e-10, at
-    most 3.6e-8, so both converge to the same continuum flux.
-  - At the shipped 32 steps, against that reference:
+- **Slow tier** (`test_fanno_throat_harness_1334.py`): 54 of 55 pass. Main
+  passed 28 and failed 23. The one left is the open case below.
+- **F1, 1500 random ducts (seed 1), against main 8e722d82:**
 
-    | | G*: median / max | dG*/dTt_exit: median / max |
-    |---|---|---|
-    | before | 1.9e-6 / 1.5e-4 | 2.8e-3 / 100 % |
-    | after | 3.5e-9 / 4.5e-8 | 3.3e-7 / 1.3e-6 |
+  | mode | ducts | G\*: identical to main | G\* error, median / max (main) |
+  |---|---|---|---|
+  | exit | 1047 | 1044 | 1.3e-8 / 1.0e-6 (same) |
+  | inlet | 347 | 347 | exact |
+  | throat | 106 | 0 | 1.1e-8 / 9.3e-8 (8.2e-7 / 1.5e-4) |
 
-    The 100 % comes from 4 ducts the old forward-march test called
-    sonic-inlet chokes, with a slope of 0. There the march's node minimum
-    stayed positive while its interpolated peak had already crossed zero.
-    The split forward grid leaves these throat fluxes unchanged (4 of 52 move
-    at rounding level only, at most 2e-14 in a tangent).
-- **Tangents** against Richardson differences of the choked flux. Across the
-  old rootless band they match to about 1e-9, within the references' own
-  spread (bound 1e-8 plus twice the spread). The old throat case of
-  `test_fanno_rayleigh_tangents_1276` goes from a 1e-4 bound to 1e-8. The
-  independent review found the same on 40 random throats (4 friction models)
-  to 1.5e-8 or better, and on composition directions to 1.2e-8 or better.
-  - The unchoked root on the split grid matches Richardson differences of the
-    solved G in Pt0, Tt0, Tt_exit and composition on 12 throat ducts at three
-    drives above the onset, and on #1167's LAST duct at three drives inside
-    the gate's fade (to 1e-7 within the differences' spread). dG/dP_target agrees to the differences' noise
-    (about 2e-5, from the root's own tolerance).
-- **Onset of choking** (48 sampled throats, P_target bisected to the onset):
+  - No F1 duct fails any metric. Main failed 49 of the 106 throats.
+  - Three exit chokes move by at most 7e-9: F1-28, F1-744, F1-1138, now
+    reached through the exit tried at a throat branch's end. Main reached
+    them through another relation, 5e-9 away, so its bits cannot be kept.
+  - 92 of 845 unchoked roots move, by a median of 7e-11 and at most 7.9e-6.
+    64 get closer to the reference, from 1.1e-5 to 2.8e-6 at best; 28 get
+    worse, the worst from 9.8e-7 to 2.5e-6, all on throat-choking ducts.
+- **Sweeps in Tt_exit:**
+  - worst trapezoid residue of a 0.1 K step on the blend duct (bound 1e-6):
+    throat band (618-625.1 K) 3.3e-7; the exit along the near-sonic stretch
+    (625.8-629 K) 2.2e-7 (main: 1e-2); exit band (629-631.5 K) 2.6e-7;
+  - hotcold's old rootless band: passes;
+  - trough: 1.7e-7, G\* within 3.9e-9 (main 7.4e-2 and 3.8e-5).
+- **Onsets:** + - + now 0 (9.2e-6 before the forward grid took the backward
+  resolution), F6-16 2.6e-9 (1.3e-6).
+- **Network Jacobian** (`_jacobian_sweep.py --families hotcold --seeds 0:12`,
+  analytic against FD): main has one mismatch, 2.4e-4 in `hch`'s mass-flow row,
+  column hch.m_dot, at hotcold:5/v0/s0; the new kernel has none. Entries
+  left as unresolved round-off: 359 on main, 356 now.
+- **Cost** (#1361's `--compare`, with derivatives, against main):
+  - choked: throat 0.64x, exit 1.08x, sonic inlet 1.17x;
+  - unchoked: 1.06x (exit-type ducts) to 1.26x (throat ducts).
 
-  | | march's sonic flux vs G* | onset jumps above 1e-8 |
-  |---|---|---|
-  | single forward grid | -4.3e-5 .. +1.5e-4 | 20 (max 4.3e-5) |
-  | split at x* | +4.6e-13 .. +5.6e-9 | 0 |
+  Design v2 budgeted 1x choked and 1.25x unchoked. The extra comes from the
+  candidate scan, which sets the rises at each bound, and from the near-sonic
+  scan in cooled backward marches.
+- **Falsified** (each mutation rebuilt and run against the harness): see the
+  table below.
 
-  At G* the forward march now stays just subsonic, with zeta from 9e-10 to
-  2.2e-5.
-- **Continuity in Tt_exit.** Integrating the analytic slope reproduces each
-  step of G*(Tt_exit):
-  - over 0.02 K steps through the old rootless band, to 6.7e-8 (main: 9.6e-3);
-  - over 1.4-1.6 K steps from exit choke through throat to sonic inlet, to
-    2e-6 (main: 1.7e-4 from a jump where its throat met its inlet test).
-  - G* is continuous at both joins (to 1e-13 at exit/throat). Its slope is
-    continuous only to the 32-step discretisation: dG/dTt_exit jumps by 2e-6
-    relative at the hotcold exit/throat join, dG/dTt0 by 6e-6 on the long
-    duct. In the continuum dPsi/dx* vanishes where N = 0, but the grid moving
-    with x* leaves a residue. At the inlet join the 1e-12 fallback cuts
-    dG/dTt_exit from -1.2e-5 to 0. (The first version of this record claimed
-    the slope continuous; the review disproved it.)
-- **Bit identity with main** (1500 random ducts, seed 1):
-  - all 280 sonic-inlet and 313 exit chokes are identical;
-  - 691 of 855 unchoked roots are identical. The other 164 are cooled ducts
-    near enough to sonic for the gated split. They move by a median of
-    7e-12 and at most 8.6e-6 in this sample (review round 2's seed-11 sample
-    had one move of 1.4e-5, towards the reference). Against the 512-step
-    march the median error of the moved roots falls from 1.0e-7 to 4.5e-8,
-    and the maximum (2.0e-4, a root near an inlet-sonic fold) is the same as
-    main's. 31 get worse, by a median of 1e-13 and at most 1.2e-6.
-  - Without the gate 194 moved, up to 8.7e-5, and 36 of 148 got worse, up to
-    9.2e-5; with the second segment clustered at x* instead, 63 of 147.
-  - One pin of `test_fanno_rayleigh_fold_1167` moves: 0.97963 to 0.97964 of
-    G*, towards the 512-step march's 0.979646.
-- **Single throat.** Over 4000 random ducts (seed 7), all 2910 evaluations
-  of the throat relation found exactly one sign change of N along the duct
-  (257 samples each). The review's targeted search of rough micro-ducts in
-  the laminar-turbulent blend found 5 with two or more sign changes in 74
-  tries, so they exist outside random sampling. The min rule covers - + -
-  and + -; later rises of N (- + - +) are not candidates.
-- **Network level.** Jacobian sweep, hotcold family, seeds 0-11, against
-  main: main prints one mismatch, `hotcold:5/v0/s0` column `hch.m_dot`, at
-  2.4e-4 against the sweep's own difference estimate of 1.4e-9. The single-
-  grid version of this branch removed it and left every other line
-  identical.
-  - #1334's own `hotcold:10/v1/s0` is no longer a mismatch on main: since
-    #1346 the sweep files it as `unresolved` (1.0e-5, against its difference
-    estimate of 2.9e-5), so the sweep cannot see this change there.
-- **Falsified.** Each mutation was checked against the Fanno-Rayleigh tests:
-  - Dropping dx*/dp fails all six tangent cases, the band and the
-    composition test (R_G carries dx*/dG).
-  - Dropping dx*/dv alone fails the composition test by 1.4e-6.
-  - Restoring the forward-march inlet test fails the long duct's join at
-    1.7e-4.
-  - No split grid fails the onset test on the serghides duct (both exit
-    kinds) and the subsonic-reachability test on the serghides and blend
-    ducts. The hotcold duct happens not to jump on a single grid.
-  - Holding x* fixed in the split forward grid's Dual4 march, or in its
-    composition march, fails the split-grid tangent test.
-  - Dropping the gate's dphi/dr fails the split-grid tangent test's two
-    cases inside the fade.
-  - Removing the gate fails `test_petukhov_laminar_blend_1210`'s monotone
-    drive and a warm/cold case of `test_fanno_rayleigh_fold_1167`; its bounds
-    are tested from both sides as listed above.
-  - Restoring the exit shortcut in `throat_x` (L wherever N(L) < 0) fails the
-    blend duct's reachability. Dropping the min rule (the exit choke
-    whenever valid) fails it too.
-  - Restoring the forward-march exit test changed nothing on random ducts,
-    including 402 points within 0.05 K of each duct's exit/throat boundary.
-    It does on the blend duct, so the earlier claim that it "changes
-    nothing" holds only for a sonic line that rises once.
-  - On main the new file fails 9 of the first 10 cases. The composition test
-    passes there, because main's differenced tangent was within 5e-9 on that
-    duct.
+| mutation | harness result |
+|---|---|
+| near-sonic split off | red: F3 trough sweep, F5 near-sonic exit sweep |
+| near-sonic level c = 1e-2 | red: F3 trough sweep |
+| validity stretch reaching the throat's start | red: F5 throat sweep (valid throats rejected) |
+| rejected exit's flux not scanned | red: F5 throat sweep; F2 blend-620.5, blend-623, lobe-at-Ge |
+| forward two-ended blend off | red: F4 + - + (onset 9.2e-6) |
+| forward near-sonic split off | not caught at the bounds: onset jumps on the trough and the blend's near-sonic exits grow from about 1e-8 to 2.2-3.6e-7 (bound 1e-6) |
+| validity (A.5) off | not caught: G* identical on the blend's 624.5-625.3 K. With the near-sonic split the exit march no longer yields a shadow root below the throat's flux. Kept as the definition's guard. |
+| no rescan below a lowered bound | not caught: no family needs a second pass |
+| rise detector without the maxima refinement | not caught: only the open case's band changes |
+| branch followed as the first rise, not the nearest | not caught |
+| a throat's first stage from rhs, not k1 = 0 | not caught (as Gemini measured: no tangent spike) |
+| forward gate on w_in / lam_L, without gamma | not caught: the argon throats' onset holds with the two-ended blend |
 
-- **The choke-mode reproducers of both round-2 reads**, against LSODA at
-  rtol 1e-11 on the kernel's dw/dx:
-  - the 2.2 mm - + - duct (main throws) gives 31.540471 (LSODA 31.540471);
-  - the lobe-at-Ge duct gives 157.697194 (LSODA 157.697198; main 157.757);
-  - the blend duct at 620.5 K gives 644.005447 (LSODA 644.005453).
-  - The + - and frictionless ducts give G_max, as main does.
-  - G* is continuous across the blend's 620.2937 K edge.
-- **Cost** (mean of 10 calls with derivatives, loaded machine):
-
-  | duct | main | this change |
-  |---|---|---|
-  | hotcold throat choke | 102-105 ms | 88-89 ms |
-  | long throat choke | 81 ms | 51-52 ms |
-  | hotcold exit choke | 20 ms | 20-21 ms |
-  | hotcold unchoked near onset | 43-45 ms | 68-69 ms |
-  | hotcold unchoked, mid drive | 30 ms | 48-49 ms |
-
-  The unchoked cost is the split: twice the steps, and a scan for x* (16
-  slopes and Brent to 1e-15) in every march. The scan is skipped where the
-  gate is off.
+Six of the twelve are not caught by the harness at its bounds. They are kept
+for the reasons given; none of them changes a sampled result by more than its
+row states.
 
 ## Open
 
-- **The split point jumps where N's interior bump crosses zero as G
-  changes** (review round 2). x* then jumps between inside and L, and with
-  the gate at phi = 1 the split point jumps too. On the blend duct at
-  Tt_exit 631.23028 K, P_target 311319.10 Pa (static exit), E(G) jumps by
-  0.26 Pa at the root. G stays continuous to 1.3e-7, but dG/dTt_exit reads
-  -0.4645 against differences of -1.2788 within a ~1e-4 K window. Main has a
-  smooth root there. Seen only on - + - micro-ducts in the laminar-turbulent
-  blend; the owner decides after Gemini's design follow-up.
+- **N's interior bump vanishing** (design v2's open case). On the blend duct
+  the rise binds until its bump vanishes near 625.5 K, then the exit binds.
+  - In about 0.7 K around it (625.1-625.8 K), G\* is continuous to 2e-8
+    (the throat's discretisation against the exit's).
+  - But its slope is not resolved to the bound. On the throat side the
+    residue reaches 4-7e-6 of the step at 625.1-625.4 K, and 5.7e-4 at the
+    switch: at the vanishing point N_x -> 0 at the rise, and dx\*/dp grows
+    without bound. On the exit side, where N's maximum has only just gone
+    below zero, it is 1e-6 to 6e-6 of a 0.05 K step up to 625.7 K, 5e-7 at
+    625.75 K, then 4e-8.
+  - `test_blend_where_the_bump_vanishes` pins it as a strict xfail.
+- **The forward split point jumps where N's interior bump crosses zero as G
+  changes** ((c) of design v2, documented by the owner's call). It was seen
+  only on - + - micro-ducts in the laminar-turbulent blend, in a 0.26 Pa band
+  of drive, with G continuous to 1.3e-7. A follow-up issue holds it, with the
+  bump-height fade psi(h) as the clean fix.
 
 ## Invariants
 
-- The throat relation reduces to `kExit` at x* = L and to `kInlet` at x* = 0.
-- The forward grid reduces to the single graded grid at x* = L and for
-  r >= 64.
-- The tangents are those of the discrete method, so they are as exact as
-  `kExit`'s: no step and no tolerance.
+- At x\* = L the throat march is the exit's, and the exit's is main's bit for
+  bit wherever the near-sonic split does not engage.
+- The forward grid is the single graded grid for heated and adiabatic ducts,
+  for r >= 64, and for cooled ducts near choke with neither a throat nor a
+  near-sonic stretch.
+- The tangents are those of the discrete method: no step and no tolerance.
 
 ## Not changed
 
-- **`fanno_rayleigh_march`'s `zeta_peak`** stays as a diagnostic of the
-  forward march (now on the split grid).
+- **`fanno_rayleigh_march`'s `zeta_peak`** stays as a diagnostic of the forward
+  march.
 - **`d_ddir`** still serves the sub-floor sigma slopes (#1317).
-- **N_x = 0** at a double root of N (an exact tangency of the sonic line)
-  would divide by zero in dx*/dp. It needs an exact tangency, and none was
-  seen.
+- **N_x = 0** at a double root of N divides by zero in dx\*/dp. This is the
+  open case's limit and was not seen at a sampled point.
 
 ## Tests
 
-- `python/tests/test_fanno_sonic_throat_1334.py`: exact throat tangents,
-  the old rootless band, composition, the joins, no jump at the onset,
-  subsonic reachability of the choked flux, and the unchoked tangents on the
-  split grid.
-- `test_fanno_rayleigh.py::test_an_interior_throat`: the forward march now
-  brackets the flux, instead of pinning `zeta_peak` = 0.
-- `test_fanno_rayleigh_tangents_1276.py`: the throat case goes to 1e-8.
+- `python/tests/test_fanno_throat_harness_1334.py` (slow), the acceptance
+  harness of #1361. The families are:
+  - F1 sample;
+  - F2 multiple crossings;
+  - F3 trough;
+  - F4 ends of the sonic line;
+  - F5 sweeps;
+  - F6 laminar and argon throats;
+  - F7 #1167, #1210 and #1334's own ducts.
+- `python/tests/test_fanno_sonic_throat_1334.py`, #1360's tests:
+  - exact throat tangents;
+  - the old rootless band;
+  - composition;
+  - the joins;
+  - no jump at the onset;
+  - subsonic reachability;
+  - the unchoked tangents on the split grid.
+- `test_fanno_rayleigh.py::test_an_interior_throat` and
+  `test_fanno_rayleigh_tangents_1276.py`'s throat case (bound 1e-8).

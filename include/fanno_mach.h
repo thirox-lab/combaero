@@ -305,8 +305,7 @@ struct FannoRayleighMarch {
   double zeta_min = 1.0;   // smallest (1 - M^2)^2 along the duct; <= 0: choked
   // zeta at the smoothed interior peak (= zeta_min without one). A diagnostic
   // of this forward march: the throat's choke relation is the sonic singular
-  // point since #1334. At the choked flux the march, on its grid split at that
-  // point, stays just subsonic (zeta 9e-10 to 2e-5 on 48 sampled throats).
+  // point since #1334.
   double zeta_peak = 1.0;
   double P_exit = 0.0;     // exit static pressure [Pa]
   double Pt_exit = 0.0;    // exit stagnation pressure [Pa]
