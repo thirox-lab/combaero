@@ -2801,7 +2801,34 @@ struct ManifoldSplit {
   bool present = false;
   double x_m = 0.0;
   double x_L = 0.0;
+  // The next largest maximum (-1: none), for the fade where the two tie.
+  double x_m2 = -1.0;
 };
+
+// The split's position fades, all in level depths D = c lam_L / L, so it
+// reaches zero wherever the split would otherwise appear or vanish (#1362
+// review): e_0 = (N_max - N(0)) / D over [1, 2] (x_L reaches the inlet at
+// e_0 = 1), e_b = (N_max - N(b)) / D over [0, 1] (the maximum reaches b),
+// each while N is monotone between that end and the maximum, and the margin
+// over the next maximum over [0, 1] (the largest changes).
+constexpr double kRayleighManifoldFadeInlet = 1.0;
+
+// C1 smoothstep: 0 at u <= 0, 1 at u >= 1, with its slope.
+std::pair<double, double> smoothstep_value(double u) {
+  if (!(u > 0.0)) {
+    return {0.0, 0.0};
+  }
+  if (!(u < 1.0)) {
+    return {1.0, 0.0};
+  }
+  return {u * u * (3.0 - 2.0 * u), 6.0 * u * (1.0 - u)};
+}
+
+template <typename S>
+S smoothstep(const S& u) {
+  const auto [v, slope] = smoothstep_value(val_of(u));
+  return lift_any(v, slope, u);
+}
 
 // phi(g) in [0, 1] and dphi/dg: 1 at g <= Lo (and for a bump, g <= 0), 0 at
 // g >= Hi.
@@ -2849,6 +2876,15 @@ std::pair<double, double> golden_max(const Fn& f, double a, double b, double tol
   return (fc >= fe) ? std::pair<double, double>{c, fc} : std::pair<double, double>{e, fe};
 }
 
+// dN/dx at x (N = dw/dx at w = 0 depends on x through Tt(x)).
+double sonic_slope_dx(const RayleighDuct& d, double x) {
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  return rayleigh_dw_dx_impl<Dual4>(Dual4::constant(0.0), Dual4::seed(d.Tt0 + dTt_dx * x, 2),
+                                    Dual4::constant(dTt_dx), Dual4::constant(d.G), d)
+             .d[2] *
+         dTt_dx;
+}
+
 // The near-sonic stretch of a backward march over [0, b], if it engages: N's
 // largest interior maximum and the level point x_L upstream of it.
 ManifoldSplit find_manifold(const RayleighDuct& d, double Pt0, double b) {
@@ -2864,19 +2900,47 @@ ManifoldSplit find_manifold(const RayleighDuct& d, double Pt0, double b) {
   for (int j = 0; j <= kRayleighManifoldScan; ++j) {
     Ng[j] = N(b * j / kRayleighManifoldScan);
   }
-  int jm = -1;
-  for (int j = 1; j < kRayleighManifoldScan; ++j) {
-    if (Ng[j] >= Ng[j - 1] && Ng[j] >= Ng[j + 1] && (jm < 0 || Ng[j] > Ng[jm])) {
-      jm = j;
+  // Every local maximum of the samples, the ends included, refined on its
+  // bracket. An end counts only where N's slope there points into the duct,
+  // so the maximum moves continuously from a sample to its neighbour and
+  // out through either end; a monotone N costs one slope.
+  const double h = b / kRayleighManifoldScan;
+  double x_m = -1.0;
+  double N_max = -std::numeric_limits<double>::infinity();
+  double x_m2 = -1.0;
+  double N_max2 = -std::numeric_limits<double>::infinity();
+  for (int j = 0; j <= kRayleighManifoldScan; ++j) {
+    const bool up = (j == 0) || Ng[j] >= Ng[j - 1];
+    const bool down = (j == kRayleighManifoldScan) || Ng[j] >= Ng[j + 1];
+    if (!up || !down) {
+      continue;
+    }
+    if (j == 0 && !(sonic_slope_dx(d, 0.0) > 0.0)) {
+      continue;
+    }
+    if (j == kRayleighManifoldScan && !(sonic_slope_dx(d, b) < 0.0)) {
+      continue;
+    }
+    const auto [xj, Nj] =
+        golden_max(N, h * std::max(j - 1, 0), std::min(h * (j + 1), b), 1e-13 * b);
+    if (Nj > N_max) {
+      x_m2 = x_m;
+      N_max2 = N_max;
+      x_m = xj;
+      N_max = Nj;
+    } else if (Nj > N_max2) {
+      x_m2 = xj;
+      N_max2 = Nj;
     }
   }
-  if (jm < 0) {
+  if (x_m < 0.0) {
     return {};
   }
-  const double h = b / kRayleighManifoldScan;
-  const auto [x_m, N_max] = golden_max(N, h * (jm - 1), h * (jm + 1), 1e-13 * b);
   if (!(-N_max * d.L / lam_L < kRayleighManifoldGateHi)) {
     return {};
+  }
+  if (x_m2 >= 0.0 && !(N_max - N_max2 < kRayleighManifoldLevel * lam_L / d.L)) {
+    x_m2 = -1.0;
   }
   const double target = N_max - kRayleighManifoldLevel * lam_L / d.L;
   double lo = x_m;
@@ -2893,16 +2957,7 @@ ManifoldSplit find_manifold(const RayleighDuct& d, double Pt0, double b) {
   if (!(x_L > 0.0)) {
     return {};
   }
-  return ManifoldSplit{true, x_m, x_L};
-}
-
-// dN/dx at x (N = dw/dx at w = 0 depends on x through Tt(x)).
-double sonic_slope_dx(const RayleighDuct& d, double x) {
-  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
-  return rayleigh_dw_dx_impl<Dual4>(Dual4::constant(0.0), Dual4::seed(d.Tt0 + dTt_dx * x, 2),
-                                    Dual4::constant(dTt_dx), Dual4::constant(d.G), d)
-             .d[2] *
-         dTt_dx;
+  return ManifoldSplit{true, x_m, x_L, x_m2};
 }
 
 // The split point of a march over [0, b] at its near-sonic stretch, in the
@@ -2921,7 +2976,23 @@ S manifold_split_point(const RayleighDuct& d, double Pt0, const S& b, const S& l
   const S Nm = N_fixed(ms.x_m);
   const S res = Nm - kRayleighManifoldLevel * lam_L / L - N_fixed(ms.x_L);
   const S x_L = const_of<S>(ms.x_L) + (res - const_of<S>(val_of(res))) / sonic_slope_dx(d, ms.x_L);
-  const S phi = manifold_gate(-Nm * L / lam_L);
+  const S D = kRayleighManifoldLevel * lam_L / L;
+  S phi = manifold_gate(-Nm * L / lam_L);
+  // N at the moving end b: its partials there plus N_x db/dp.
+  const double bv = val_of(b);
+  const S N_b = N_fixed(bv) + sonic_slope_dx(d, bv) * (b - const_of<S>(bv));
+  // An end fades only while N runs monotonically from it to the maximum (N's
+  // slope there pointing at x_m): only then can the maximum or x_L leave
+  // through it. Otherwise a minimum lies between, and the level set holds.
+  if (sonic_slope_dx(d, 0.0) > 0.0) {
+    phi = phi * smoothstep((Nm - N_fixed(0.0)) / D - kRayleighManifoldFadeInlet);
+  }
+  if (sonic_slope_dx(d, bv) < 0.0) {
+    phi = phi * smoothstep((Nm - N_b) / D);
+  }
+  if (ms.x_m2 >= 0.0) {
+    phi = phi * smoothstep((Nm - N_fixed(ms.x_m2)) / D);
+  }
   return (val_of(phi) > 0.0) ? b - (b - x_L) * phi : b;
 }
 

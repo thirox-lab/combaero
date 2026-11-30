@@ -116,10 +116,30 @@ the composition DualT<1>).
       1.7-1.9e-7 at 1e-3 to 1e-5.
     - It engages by g = -N_max L / lam_L, the share of friction's pull at
       M = 1 that cooling leaves (about k/cv = 1.5 for friction alone): fully
-      for g <= 0.05, not at all for g >= 0.5, C1 in log g between, the split
-      point moving continuously to b. The near-sonic ducts measured have
-      g = 0.0015 to 0.14. The 9 of #1361's 1044 exit chokes with any interior
-      maximum have g >= 1.54. Heated ducts are never scanned.
+      for g <= 0.05, not at all for g >= 0.5, C1 in log g between. The
+      near-sonic ducts measured have g = 0.0015 to 0.14. The 9 of #1361's
+      1044 exit chokes with any interior maximum have g >= 1.54. Heated ducts
+      are never scanned.
+    - The split also fades where it would otherwise appear or vanish, each
+      factor C1 and measured in level depths D = c lam_L / L: as N(0) rises
+      to the level (x_L reaching the inlet; (N_max - N(0)) / D over [1, 2]),
+      as the maximum reaches b ((N_max - N(b)) / D over [0, 1]), and as a
+      second maximum ties the largest (their margin over [0, 1]). An end
+      fades only while N is monotone from it to the maximum: otherwise a
+      minimum lies between, nothing can leave through that end, and a throat
+      march's own end (N(x\*) = 0 above N_max) would kill the split on the
+      trough. Each factor needs first derivatives only. The maximum is found from every local maximum
+      of the 32 samples, the scan's two ends included where N's slope there
+      points into the duct, so it moves continuously between samples and out
+      through either end.
+    - The first version found the maximum among interior samples only, and
+      the split switched off while phi(g) was still open. #1362's review
+      round 1 measured G jumping by 4.8e-7 across 2e-13 K on the blend duct
+      at 706.5 K (maximum at x/L 0.984, g 0.32), the unchoked root by 1.1e-7
+      across 3e-11 Pa, and on the trough at Tt0 958.3985 K (maximum at half a
+      sample spacing from the inlet) G\* held on the relation's jump for
+      5e-6 K with dG/dTt0 of the wrong sign. `TestNearSonicSplitEdges` pins
+      the three.
 
 **C. One forward grid** (`build_fwd_grid`, shared by the primal march, the
 Dual4 march and the composition march).
@@ -139,7 +159,7 @@ Dual4 march and the composition march).
 - The gamma scaling is the owner's call (design v2 C). An argon throat
   (r = 1.3 at G\*, 2.18 unscaled) and strongly cooled laminar air throats sit
   at phi = 1. 64 is the suite's own bound: 16 to 64 pass, 4 and 256 move
-  #1167's pins.
+  #1167's pins. It is the top of the passing range, not a plateau.
 
 **Tangents.** Every grid point moves with the inputs:
 - x\* as -N_p / N_x;
@@ -150,7 +170,8 @@ Dual4 march and the composition march).
 The marches are differentiated in Dual4, seeded in (G, Pt0, Tt0, Tt_exit),
 and in DualT<1> along each composition direction. So the tangents are those of
 the discrete method, as exact as `kExit`'s since #1276. No difference is left
-in the kernel.
+in the choked flux or its tangents. (The sub-floor sigma slopes below a 1 Pa
+drive are differenced as before, #1317.)
 
 ## Alternatives considered
 
@@ -247,8 +268,15 @@ residue 1e-6 of the step).
 | branch followed as the first rise, not the nearest | not caught |
 | a throat's first stage from rhs, not k1 = 0 | not caught (as Gemini measured: no tangent spike) |
 | forward gate on w_in / lam_L, without gamma | not caught: the argon throats' onset holds with the two-ended blend |
+| the split's maximum from interior samples only (b0b712d0) | red: the three scan-edge tests |
+| scan ends refined whatever N's slope there | red: F3 trough, F5 throat band, hotcold |
+| no end candidates | red: the three scan-edge tests |
+| no fade as the maximum reaches b | red: the exit-edge test (blend, 709.18 K) |
+| no monotone guard on the b fade | red: F3 trough (a throat march's own end kills the split) |
+| no fade as x_L reaches the inlet | not caught: on the trough at that edge G moves by < 4e-12 either way. Kept so the split point stays continuous |
+| no fade where two maxima tie | not caught: no family has two maxima within a level depth |
 
-Six of the twelve are not caught by the harness at its bounds. They are kept
+Eight of the nineteen are not caught by the harness at its bounds. They are kept
 for the reasons given; none of them changes a sampled result by more than its
 row states.
 
@@ -279,6 +307,8 @@ row states.
   for r >= 64, and for cooled ducts near choke with neither a throat nor a
   near-sonic stretch.
 - The tangents are those of the discrete method: no step and no tolerance.
+- Every switch of the grid (a gate, the split's appearance or vanishing)
+  happens where its fade is zero, so G is continuous across it.
 
 ## Not changed
 
@@ -298,7 +328,8 @@ row states.
   - F4 ends of the sonic line;
   - F5 sweeps;
   - F6 laminar and argon throats;
-  - F7 #1167, #1210 and #1334's own ducts.
+  - F7 #1167, #1210 and #1334's own ducts;
+  - the near-sonic split's edges (#1362 review round 1).
 - `python/tests/test_fanno_sonic_throat_1334.py`, #1360's tests:
   - exact throat tangents;
   - the old rootless band;

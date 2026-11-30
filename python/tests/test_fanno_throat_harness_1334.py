@@ -193,6 +193,64 @@ class TestF5Sweeps:
         _check_sweep(*h.HOTCOLD_SWEEP)
 
 
+class TestNearSonicSplitEdges:
+    """Where N's near-sonic maximum leaves the 32-sample scan's interior or
+    x_L reaches the inlet, the split must fade out, not switch off (#1362
+    review round 1). With a switch, G jumped by 4.8e-7 across 2e-13 K and
+    1.1e-7 across 3e-11 Pa, and on the trough G* sat on the relation's jump
+    for 5e-6 K of Tt0 with dG/dTt0 of the wrong sign. The steps here are a few
+    ulps, so a smooth G moves by its slope times the step to round-off."""
+
+    BLEND_HOT = replace(h.BLEND, Tte=706.51, label="blend-706.51")
+
+    def test_choked_flux_across_the_scan_end(self) -> None:
+        T0, T1 = 706.5108662873957, 706.5108662873959
+        r0 = h.kernel_flow(self.BLEND_HOT, 1e-3 * h.BLEND.Pt0, False, Tte=T0)
+        r1 = h.kernel_flow(self.BLEND_HOT, 1e-3 * h.BLEND.Pt0, False, Tte=T1)
+        assert r0.choked and r1.choked
+        assert abs(r1.G - r0.G - r0.dG_dTt_exit * (T1 - T0)) < 1e-10
+
+    def test_unchoked_root_across_the_scan_end(self) -> None:
+        P0, P1 = 217243.3273291796, 217243.32732917962
+        r0 = h.kernel_flow(self.BLEND_HOT, P0, False)
+        r1 = h.kernel_flow(self.BLEND_HOT, P1, False)
+        assert not r0.choked and not r1.choked
+        assert abs(r1.G - r0.G - r0.dG_dP_target * (P1 - P0)) < 1e-10
+
+    @pytest.mark.parametrize(
+        ("duct", "P", "name", "center"),
+        [
+            # N's maximum leaves through the exit (N_x(L) = 0), g about 0.34.
+            (replace(h.BLEND, label="blend"), 1e-3 * h.BLEND.Pt0, "Tte", 709.1827886297524),
+            # The maximum leaves through the inlet (N_x(0) = 0): x_L reaches it.
+            (replace(h.TROUGH, label="trough"), 120.0, "Tt0", 953.7002436867106),
+        ],
+        ids=["maximum-leaves-through-the-exit", "level-point-reaches-the-inlet"],
+    )
+    def test_choked_flux_where_the_split_fades_out(
+        self, duct: Duct, P: float, name: str, center: float
+    ) -> None:
+        slope = "dG_dTt_exit" if name == "Tte" else "dG_dTt0"
+        for w in (1e-6, 1e-5, 1e-4, 1e-3):
+            r0 = h.kernel_flow(duct, P, False, **{name: center - w})
+            r1 = h.kernel_flow(duct, P, False, **{name: center + w})
+            trapezoid = 0.5 * (getattr(r0, slope) + getattr(r1, slope)) * 2 * w
+            assert abs(r1.G - r0.G - trapezoid) < 1e-10, w
+
+    def test_trough_tangents_where_the_split_left_the_scan(self) -> None:
+        duct = replace(h.TROUGH, Tt0=958.398453, label="trough-958.4")
+        r = h.kernel_flow(duct, 120.0, False)
+        assert r.choked
+
+        def G(**kw: float) -> float:
+            return h.kernel_flow(duct, 120.0, False, derivs=False, **kw).G
+
+        fd_Tt0 = (G(Tt0=duct.Tt0 + 3e-7) - G(Tt0=duct.Tt0 - 3e-7)) / 6e-7
+        fd_Pt0 = (G(Pt0=duct.Pt0 + 1e-4) - G(Pt0=duct.Pt0 - 1e-4)) / 2e-4
+        assert r.dG_dTt0 == pytest.approx(fd_Tt0, rel=1e-3)
+        assert r.dG_dPt0 == pytest.approx(fd_Pt0, rel=1e-3)
+
+
 # --- F6: strongly cooled laminar throats, air and argon -----------------------
 
 
