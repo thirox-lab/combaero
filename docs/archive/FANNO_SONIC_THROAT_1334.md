@@ -51,8 +51,14 @@ isentropic inlet:
 - **Choosing the choke mode.** Every candidate sonic point bounds the flux,
   because a subsonic trajectory must pass each of them. So the duct chokes at
   the smallest candidate's flux:
-  - the exit, where N(L) < 0 at the exit relation's flux;
-  - the throat at N's first rise, where there is one;
+  - the exit, where N(L) < 0 at the exit relation's flux, and where that
+    relation is still negative at the inlet's sonic flux G_max (otherwise
+    even G_max passes the exit subsonic, and there is no root: a + - sonic
+    line, a frictionless duct);
+  - the throat at N's first rise, looked for at the exit's flux Ge where
+    there is an exit candidate, and bracketed down from it. N depends on G
+    through friction: in the laminar-turbulent blend the rise can be there at
+    Ge and gone at G_max;
   - otherwise the sonic inlet, where N(0) >= 0.
 
   In the usual - + sonic line only one candidate exists, so the three modes
@@ -88,8 +94,17 @@ isentropic inlet:
       bit for bit.
     - The bounds were chosen in a window, then tested. 16 and 64 pass every
       Fanno test. An upper bound of 4 moves two of #1167's near-choke pinned
-      roots (r 1.1-1.9); 256 moves its interior fold (r = 202). The lower
-      bound 1 lies above every measured throat r at G*.
+      roots (r 1.1-1.9); 256 moves its interior fold (r = 202). So the upper
+      bound is set by the test suite, not by accuracy: nothing shows 64
+      more accurate than 16.
+    - The lower bound 1 lies above r at G* on 48 throats (at most 0.32) and
+      on 80 varied ones (at most 0.51). It is not a bound in general:
+      Gemini measured r = 2.18 at G* on a strongly cooled laminar argon throat
+      (Pt0 5e4, Tt0 1800, Tt_exit 300, L 0.2, D 0.001, haaland), where the
+      split node then sits off x*. There zeta_min at G* stayed positive and
+      the onset did not jump. And with r < 1, the forward and backward grids'
+      stretching still differ: on one dry-air throat (r = 0.995) the march
+      sonics 8.7e-5 in zeta below G*, an onset jump of 8e-8.
 - **Tangents.** x* moves as dx*/dp = -N_p / N_x, with N_x = (dN/dTt) dTt/dx at
   fixed dTt/dx. The marches are differentiated in Dual4, seeded in
   (G, Pt0, Tt0, Tt_exit), with x*, the grid and Tt(x*) moving together. This
@@ -125,6 +140,13 @@ isentropic inlet:
 - **An ungated split** (round 1's first fix). It ran the full suite to two
   failures at very low flux, the needed-drive monotonicity and a warm/cold
   root pair on a laminar fold, described above.
+- **Candidates tested at G_max** (round 1's min rule). Both round-2 reads
+  broke it. The exit solve ran without a root below G_max and threw
+  "brent: no sign change" on + - sonic lines and frictionless ducts, where
+  main returned G_max. And the throat was looked for at G_max, so a band of
+  the blend duct (Tt_exit 620.3-626 K) and Gemini's lobe-at-Ge duct took an
+  exit flux 7e-5 and 3.8e-4 above what a subsonic flow carries, with G*
+  jumping by 7e-5 at the band's edge.
 - **Exit test from N(L) alone.** The first version took the exit choke
   wherever N(L) < 0, without scanning. The review found a rough micro-duct in
   the laminar-turbulent blend whose N goes - + -: its exit-choke flux, 646.62,
@@ -189,12 +211,13 @@ since, touches only the equilibrium kernel.
     the slope continuous; the review disproved it.)
 - **Bit identity with main** (1500 random ducts, seed 1):
   - all 280 sonic-inlet and 313 exit chokes are identical;
-  - 677 of 855 unchoked roots are identical. The other 178 are cooled ducts
+  - 691 of 855 unchoked roots are identical. The other 164 are cooled ducts
     near enough to sonic for the gated split. They move by a median of
-    1e-12 and at most 8.6e-6. Against the 512-step march the median error of
-    the moved roots falls from 1.0e-7 to 4.6e-8, and the maximum (2.0e-4, a
-    root near an inlet-sonic fold) is the same as main's. 36 get worse, by a
-    median of 1e-13 and at most 1.2e-6 (9.8e-7 to 2.2e-6).
+    7e-12 and at most 8.6e-6 in this sample (review round 2's seed-11 sample
+    had one move of 1.4e-5, towards the reference). Against the 512-step
+    march the median error of the moved roots falls from 1.0e-7 to 4.5e-8,
+    and the maximum (2.0e-4, a root near an inlet-sonic fold) is the same as
+    main's. 31 get worse, by a median of 1e-13 and at most 1.2e-6.
   - Without the gate 194 moved, up to 8.7e-5, and 36 of 148 got worse, up to
     9.2e-5; with the second segment clustered at x* instead, 63 of 147.
   - One pin of `test_fanno_rayleigh_fold_1167` moves: 0.97963 to 0.97964 of
@@ -239,6 +262,38 @@ since, touches only the equilibrium kernel.
   - On main the new file fails 9 of the first 10 cases. The composition test
     passes there, because main's differenced tangent was within 5e-9 on that
     duct.
+
+- **The choke-mode reproducers of both round-2 reads**, against LSODA at
+  rtol 1e-11 on the kernel's dw/dx:
+  - the 2.2 mm - + - duct (main throws) gives 31.540471 (LSODA 31.540471);
+  - the lobe-at-Ge duct gives 157.697194 (LSODA 157.697198; main 157.757);
+  - the blend duct at 620.5 K gives 644.005447 (LSODA 644.005453).
+  - The + - and frictionless ducts give G_max, as main does.
+  - G* is continuous across the blend's 620.2937 K edge.
+- **Cost** (mean of 10 calls with derivatives, loaded machine):
+
+  | duct | main | this change |
+  |---|---|---|
+  | hotcold throat choke | 102-105 ms | 88-89 ms |
+  | long throat choke | 81 ms | 51-52 ms |
+  | hotcold exit choke | 20 ms | 20-21 ms |
+  | hotcold unchoked near onset | 43-45 ms | 68-69 ms |
+  | hotcold unchoked, mid drive | 30 ms | 48-49 ms |
+
+  The unchoked cost is the split: twice the steps, and a scan for x* (16
+  slopes and Brent to 1e-15) in every march. The scan is skipped where the
+  gate is off.
+
+## Open
+
+- **The split point jumps where N's interior bump crosses zero as G
+  changes** (review round 2). x* then jumps between inside and L, and with
+  the gate at phi = 1 the split point jumps too. On the blend duct at
+  Tt_exit 631.23028 K, P_target 311319.10 Pa (static exit), E(G) jumps by
+  0.26 Pa at the root. G stays continuous to 1.3e-7, but dG/dTt_exit reads
+  -0.4645 against differences of -1.2788 within a ~1e-4 K window. Main has a
+  smooth root there. Seen only on - + - micro-ducts in the laminar-turbulent
+  blend; the owner decides after Gemini's design follow-up.
 
 ## Invariants
 

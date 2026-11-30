@@ -65,8 +65,9 @@ def _flow(
 
 def _gc(duct: dict, Pt0: float, Tt0: float, Tte: float, X: list[float] = AIR) -> float:
     return cb.fanno_rayleigh_choked_mass_flux(
-        Pt0, Tt0, Tte, X, duct["L"], duct["D"], duct["rough"], duct.get("model", "haaland"), 1.0
-    )
+        Pt0, Tt0, Tte, X, duct["L"], duct["D"], duct["rough"], duct.get("model", "haaland"),
+        duct.get("fm", 1.0),
+    )  # fmt: skip
 
 
 def _onset(duct: dict, exit_total: bool) -> tuple[float, float]:
@@ -185,23 +186,88 @@ def test_no_jump_where_the_duct_starts_to_choke(duct: dict, exit_total: bool) ->
     unchoked, choked = _onset(duct, exit_total)
     G_u = _flow(duct, duct["Tte"], P=unchoked, exit_total=exit_total).G
     G_c = _flow(duct, duct["Tte"], P=choked, exit_total=exit_total).G
-    assert G_c / G_u - 1.0 < 1e-9
+    assert abs(G_c / G_u - 1.0) < 1e-9
+
+
+# Ducts from #1360's second read (Gemini) and review round 2, with the choked
+# flux of an independent LSODA integration (rtol 1e-11) of the kernel's dw/dx.
+# - + -: N rises and falls inside, on a 2.2 mm duct; main threw here.
+MPM_22MM = {
+    "Pt0": 25422.194686034632, "Tt0": 1021.9382587905437, "Tte": 557.2283688125776,
+    "L": 0.0548761537663769, "D": 0.002195046150655076, "rough": 8.135588286785838e-5,
+    "model": "colebrook", "fm": 0.9440521015938446,
+}  # fmt: skip
+# N < 0 throughout at G_max, but - + - at the exit's flux.
+LOBE_AT_GE = {
+    "Pt0": 156951.3363505514, "Tt0": 1353.8396375215762, "Tte": 528.9540323374532,
+    "L": 0.014295748487532072, "D": 0.00042781848134823086, "rough": 1.8424744588602806e-5,
+    "model": "colebrook", "fm": 1.2922233752522634,
+}  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    "duct", [BLEND, SERGHIDES, dict(HOTCOLD, Tte=573.0176)], ids=["blend", "serghides", "hotcold"]
-)
+    "duct",
+    [
+        BLEND, dict(BLEND, Tte=620.5), dict(BLEND, Tte=623.0), dict(BLEND, Tte=601.5),
+        MPM_22MM, LOBE_AT_GE, SERGHIDES, dict(HOTCOLD, Tte=573.0176),
+    ],
+    ids=[
+        "blend", "blend-620.5", "blend-623", "blend-601.5",
+        "mpm-2.2mm", "lobe-at-Ge", "serghides", "hotcold",
+    ],
+)  # fmt: skip
 def test_the_choked_flux_is_reachable_subsonically(duct: dict) -> None:
     """Just below G* the forward march stays subsonic all along the duct:
     the choke is the smallest flux of every candidate sonic point (the exit,
-    N's rise), not the exit's alone. Before, the blend duct's exit-choke flux
-    was 1.5e-3 above what any subsonic trajectory carries."""
+    N's rise), not the exit's alone, and N's rise is looked for at the exit's
+    own flux. Before, the blend duct's exit-choke flux was 1.5e-3 above what
+    any subsonic trajectory carries at 611 K and 7e-5 above it at 620.5 K,
+    the lobe-at-Ge duct's 3.8e-4, and the 2.2 mm and 601.5 K ducts threw."""
     Gc = _gc(duct, duct["Pt0"], duct["Tt0"], duct["Tte"])
     m = cb.fanno_rayleigh_march(
         Gc * (1.0 - 1e-7), duct["Pt0"], duct["Tt0"], duct["Tte"], AIR, duct["L"], duct["D"],
-        duct["rough"], duct.get("model", "haaland"), 1.0,
+        duct["rough"], duct.get("model", "haaland"), duct.get("fm", 1.0),
     )  # fmt: skip
     assert m.zeta_min > 0.0
+
+
+@pytest.mark.parametrize(
+    ("duct", "G_ref"),
+    [(MPM_22MM, 31.54047111), (LOBE_AT_GE, 157.69719774), (dict(BLEND, Tte=620.5), 644.00545341)],
+    ids=["mpm-2.2mm", "lobe-at-Ge", "blend-620.5"],
+)
+def test_the_choked_flux_meets_an_independent_integration(duct: dict, G_ref: float) -> None:
+    """The throat flux of - + - sonic lines against LSODA (rtol 1e-11) on the
+    kernel's own dw/dx, as the second read and review round 2 measured it."""
+    assert _gc(duct, duct["Pt0"], duct["Tt0"], duct["Tte"]) == pytest.approx(G_ref, rel=1e-7)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (123006.59925701549, 1000.0, 650.0, 0.007468794808272429, 0.0005, 2e-5, "colebrook", 1.0),
+        (5e5, 600.0, 600.0, 0.1, 0.02, 0.0, "fixed", 1e-13),
+        (5e5, 600.0, 600.0 + 1e-11, 0.1, 0.02, 0.0, "haaland", 0.0),
+    ],
+    ids=["plus-minus", "near-frictionless", "frictionless-near-adiabatic"],
+)  # fmt: skip
+def test_a_sonic_inlet_where_the_exit_cannot_choke(args: tuple) -> None:
+    """Where the exit relation is still positive at the inlet's sonic flux
+    (a + - sonic line, no friction), even that flux passes the exit subsonic:
+    the duct chokes at the inlet. The exit's relation has no root to bracket
+    there; it threw "brent: no sign change" before #1360's second read."""
+    Pt0, Tt0, Tte, L, D, rough, model, fm = args
+    Gc = cb.fanno_rayleigh_choked_mass_flux(Pt0, Tt0, Tte, AIR, L, D, rough, model, fm)
+    assert Gc == cb.fanno_sonic_mass_flux(Pt0, Tt0, AIR)
+
+
+def test_the_choked_flux_is_continuous_where_the_rise_leaves_g_max() -> None:
+    """On the blend duct N's interior rise vanishes at G_max near Tt_exit
+    620.2937 K while it persists at G*: G* jumped there by 7.1e-5 when the
+    rise was looked for at G_max. Its slope there is ~ -0.2 /K."""
+    lo = _gc(BLEND, BLEND["Pt0"], BLEND["Tt0"], 620.2936)
+    hi = _gc(BLEND, BLEND["Pt0"], BLEND["Tt0"], 620.2938)
+    assert abs(hi / lo - 1.0) < 1e-7
 
 
 # test_fanno_rayleigh_fold_1167's LAST duct, unchoked at two drives with the
