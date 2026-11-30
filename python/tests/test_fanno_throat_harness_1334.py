@@ -69,6 +69,13 @@ def test_the_reference_brackets_the_round_1_duct() -> None:
     assert 645.640 < h.g_star_ref(h.BLEND)[0] < 645.645
 
 
+def test_the_reference_places_the_blend_ducts_choke() -> None:
+    """F5's regimes: inside the duct at 626 K (main takes its exit there), at
+    the exit from about 628.5 K."""
+    assert h.g_star_ref(replace(h.BLEND, Tte=626.0))[1] < 0.7
+    assert h.g_star_ref(replace(h.BLEND, Tte=630.0))[1] > 0.999
+
+
 def test_the_reference_is_converged_in_its_tolerance() -> None:
     """Tightening LSODA's rtol by 100 moves no G* beyond the bisection's width."""
     a = h.g_star_ref(h.LOBE_AT_GE)[0]
@@ -168,7 +175,17 @@ class TestF5Sweeps:
     def test_blend_where_the_throat_binds(self) -> None:
         _check_sweep(*h.F5_THROAT_SWEEP)
 
-    @_main_fails("exit choke's G* ripples: slope up to 28 % off the reference's")
+    @_main_fails(
+        "takes an exit candidate whose own march crosses w = 0: slope up to 28 % off, "
+        "trapezoid residue up to 0.15 of the step"
+    )
+    def test_blend_late_throat_band(self) -> None:
+        _check_sweep(*h.F5_LATE_THROAT_SWEEP)
+
+    @_main_fails("trapezoid residue up to 5.7e-3 of the step where the bump vanishes")
+    def test_blend_where_the_bump_vanishes(self) -> None:
+        _check_sweep(*h.F5_HANDOVER_SWEEP)
+
     def test_blend_where_the_exit_binds(self) -> None:
         _check_sweep(*h.F5_EXIT_SWEEP)
 

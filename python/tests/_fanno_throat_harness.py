@@ -719,15 +719,27 @@ def f4_ends() -> list[Duct]:
 
 
 #: F5: where the binding candidate changes along Tt_exit, on the blend duct.
-#: Below ~624.3 K N's interior rise binds (it leaves G_max near 620.29 K);
-#: above it the exit binds, and on main the exit choke's G* ripples there:
-#: its exact slope departs from the reference's by up to -28 % at single
-#: points (625.30 K), at G* within 1.3e-6. Two sweeps, so the throat band
-#: and the exit band are judged apart. #1360's build, where its throat binds,
-#: leaves trapezoid residues of at most 1.5e-7 of the step at 0.1 K here and
-#: 6.7e-8 at hotcold's 0.02 K: the steps resolve a smooth G* within the bound.
+#: The reference chokes it at N's interior rise from 618 K (x*/L 0.49) to
+#: about 627 K (0.71), where the rise and the fall of N's bump merge; from
+#: about 628.5 K it chokes at the exit. Main leaves G_max for the rise near
+#: 620.29 K and takes the exit candidate from about 624 K, although that
+#: candidate's own 32-step backward march crosses w = 0 (nodes down to
+#: -6e-4 at x/L 0.58-0.68): it is not a bound (design v2, A.5), and its G*
+#: is within 5e-7 of the throat's only because the clamped stages track the
+#: sonic line. Four sweeps, so each regime is judged apart:
+#:   - THROAT: the rise binds, looked for at G_max on main;
+#:   - LATE_THROAT: the rise binds, main takes the invalid exit candidate;
+#:   - HANDOVER: the bump vanishes and the exit starts to bind. Valid exit
+#:     chokes there clamp 1-4 RK4 stages near the vanishing bump (none of
+#:     F1's 1044 exit chokes clamps any): design v2's open case;
+#:   - EXIT: exit chokes, bit-identical to main, which passes.
+#: #1360's build, where its throat binds, leaves trapezoid residues of at
+#: most 1.5e-7 of the step at 0.1 K and 6.7e-8 at hotcold's 0.02 K: the
+#: steps resolve a smooth G* within the bound.
 F5_THROAT_SWEEP = (BLEND, [float(T) for T in np.arange(618.0, 624.0 + 1e-9, 0.1)])
-F5_EXIT_SWEEP = (BLEND, [float(T) for T in np.arange(624.5, 627.0 + 1e-9, 0.1)])
+F5_LATE_THROAT_SWEEP = (BLEND, [float(T) for T in np.arange(624.5, 627.0 + 1e-9, 0.1)])
+F5_HANDOVER_SWEEP = (BLEND, [float(T) for T in np.arange(627.0, 629.0 + 1e-9, 0.1)])
+F5_EXIT_SWEEP = (BLEND, [float(T) for T in np.arange(629.0, 631.5 + 1e-9, 0.1)])
 #: hotcold's old rootless band (Tt_exit 573.02-573.42 K) and its throat/inlet join.
 HOTCOLD_SWEEP = (HOTCOLD, [float(T) for T in np.arange(572.9, 573.6 + 1e-9, 0.02)])
 #: Bug 4's duct in Tt_exit (dG/dTt_exit up to 15x off on #1360's branch).
@@ -763,7 +775,13 @@ def family(name: str, n: int | None = None) -> tuple[list[Case], list[tuple[Duct
         kink = (NEAR_FRICTIONLESS, FRICTIONLESS_NEAR_ADIABATIC)
         return [Case(d, tangents=d not in kink) for d in f4_ends()], []
     if name == "F5":
-        return [], [F5_THROAT_SWEEP, F5_EXIT_SWEEP, HOTCOLD_SWEEP]
+        return [], [
+            F5_THROAT_SWEEP,
+            F5_LATE_THROAT_SWEEP,
+            F5_HANDOVER_SWEEP,
+            F5_EXIT_SWEEP,
+            HOTCOLD_SWEEP,
+        ]
     if name == "F6":
         return [Case(d) for d in f6_laminar(n or 8)], []
     if name == "F7":
