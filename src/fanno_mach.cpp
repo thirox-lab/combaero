@@ -3923,9 +3923,9 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   const double G_est =
       choked_flux_scale(Pt0, Tt0, Tt_ex, X, pb.L, pb.D, pb.rough, *pb.model, pb.fmult, G_max);
   // 1. The forward edge. Seeded where it usually is, within the bracket of
-  // G_max (a sonic inlet) or of the exit's root: two marches confirm it
-  // there, against about 20 from G_est (exit chokes cost 1.66x main without
-  // the seeds, F1).
+  // G_max (a sonic inlet) or of the exit's root: two to four marches
+  // confirm it there, against about 13-21 from G_est (exit chokes cost 1.66x
+  // main without the seeds, F1).
   double lg_fwd = hi0;
   double lg_exit = std::nan("");  // the exit's root, where solved as a seed
   double edge_lo = hi0;  // the edge lies in [edge_lo, edge_hi]
@@ -3964,7 +3964,7 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
     if (z > 0.0) {
       a = hi0 - h;
       za = z;
-    } else if (std::isfinite(lg_exit) && lg_exit + h < hi0) {
+    } else if (std::isfinite(lg_exit) && lg_exit + 2.0 * h < hi0) {
       b = hi0 - h;
       zb = z;
       // Each end that misses still narrows the search.
@@ -4006,7 +4006,7 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
     // Illinois regula falsi, bisecting after any step that did not halve the
     // bracket: zeta_min falls almost as a step through the edge, where the
     // secant point keeps landing beside the subsonic end (61 marches on the
-    // trough without the safeguard, against about 25).
+    // trough without the safeguard, against 23).
     int side = 0;
     double width = b - a;
     for (int it = 0; it < 100 && b - a > kRayleighForwardEdgeTol; ++it) {
@@ -4186,10 +4186,13 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
     lg_fwd = 0.5 * (a + b);
   }
   // 5. No root near the edge: G_fwd, with the tangents of the candidate whose
-  // relation is nearest zero there.
+  // relation is nearest zero there. The exit counts only where N(L) < 0, as
+  // in 2a; with no candidate at all it keeps the exit's tangents, as main.
+  const RayleighDuct d_fwd = duct_at(lg_fwd);
   Choke best{std::exp(lg_fwd), ChokeMode::kExit, pb.L};
-  double nearest = std::abs(psi_exit(lg_fwd));
-  for (const double x : rising_zeros(duct_at(lg_fwd))) {
+  double nearest = sonic_slope(d_fwd, pb.L) < 0.0 ? std::abs(psi_exit(lg_fwd))
+                                                  : std::numeric_limits<double>::infinity();
+  for (const double x : rising_zeros(d_fwd)) {
     const double p = std::abs(psi_throat(lg_fwd, x));
     if (p < nearest) {
       nearest = p;

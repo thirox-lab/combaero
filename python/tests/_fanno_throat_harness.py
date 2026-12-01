@@ -459,6 +459,12 @@ def failures(row: dict) -> list[str]:
         if isinstance(u["G_kernel"], str):
             out.append(f"unchoked: {u['G_kernel']}")
             continue
+        # The drive lies above the reference's onset: a kernel that chokes
+        # there returns G* with dG/dP = 0, which a difference of the same
+        # constant G* would confirm.
+        if u.get("choked"):
+            out.append(f"choked at P {u['P']:.6g}, the reference is not")
+            continue
         t = u.get("t")
         if isinstance(t, str):
             out.append(f"unchoked tangents: {t}")

@@ -264,10 +264,12 @@ def test_a_sonic_inlet_where_the_exit_cannot_choke(args: tuple) -> None:
 def test_the_choked_flux_is_continuous_where_the_rise_leaves_g_max() -> None:
     """On the blend duct N's interior rise vanishes at G_max near Tt_exit
     620.2937 K while it persists at G*: G* jumped there by 7.1e-5 when the
-    rise was looked for at G_max. Its slope there is ~ -0.2 /K."""
-    lo = _gc(BLEND, BLEND["Pt0"], BLEND["Tt0"], 620.2936)
-    hi = _gc(BLEND, BLEND["Pt0"], BLEND["Tt0"], 620.2938)
-    assert abs(hi / lo - 1.0) < 1e-7
+    rise was looked for at G_max. Its slope there is -2.9e-4 /K (relative),
+    so a bound on the move between two points hides a jump of its size: the
+    second difference over 1e-4 K is -6e-14 of G here, and at 619.5, 620 and
+    621 K alike, so a jump above 1e-10 anywhere in the span shows."""
+    g = [_gc(BLEND, BLEND["Pt0"], BLEND["Tt0"], 620.2937 + k * 1e-4) for k in (-1, 0, 1)]
+    assert abs((g[0] + g[2] - 2.0 * g[1]) / g[1]) < 1e-10
 
 
 # test_fanno_rayleigh_fold_1167's LAST duct, unchoked at two drives with the

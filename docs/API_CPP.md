@@ -902,8 +902,10 @@ near-sonic stretch of the trajectory gets its own segment. The derivatives
 are exact in every mode (#1334; record in
 docs/archive/FANNO_SONIC_THROAT_1334.md). Checked against the
 Fanno kernel at zero heat (<= 1e-7 in G) and Rayleigh algebra at zero
-friction (<= 1e-8 in exit Mach). About 8 ms per warm call with derivatives,
-~3-5x the adiabatic kernel.
+friction (<= 1e-8 in exit Mach). A call with derivatives takes a median
+20-40 ms on exit and sonic-inlet ducts and 60-115 ms on interior-throat ducts
+(the harness's F1 draw, on a loaded machine; ratios against main are in the
+record).
 
 **Root choice: the start-up convention (#1307).** Cooling raises the duct's
 Pt, so its needed drive can rise from zero flow to a peak and fall back. Below

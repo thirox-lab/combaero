@@ -49,14 +49,16 @@ N(L) < 0, or at the inlet.
 1. **The forward edge.** G_fwd is the largest flux the forward march (C)
    carries subsonically, zeta_min above `kRayleighZetaFloor`: main's choke.
    It is found by Illinois regula falsi, bisecting after any step that did
-   not halve the bracket, to an eighth of the bracket below. zeta_min falls
-   almost as a step through the edge (+1e-3 to -0.25 within 1e-4 in log G on
-   the trough), where plain Illinois took 61 marches on the trough, against
-   23 with the safeguard.
-2. **Candidates inside [G_fwd e^-h, G_fwd e^h] only**, h = 1e-5 in log G. Each
+   not halve the bracket, until the edge lies in an interval
+   [edge_lo, edge_hi] no wider than 2h (`kRayleighForwardEdgeTol`). zeta_min
+   falls almost as a step through the edge (+1e-3 to -0.25 within 1e-4 in
+   log G on the trough), where plain Illinois took 61 marches on the trough,
+   against 23 with the safeguard (73a3f498; the whole choke makes 19 forward
+   marches there at 7bf54c61, round 4's count).
+2. **Candidates inside [edge_lo - h, edge_hi + h] only**, h = 1e-5 in log G. Each
    is solved by Brent where its relation Psi = w_inlet(G) - w_back(0) changes
    sign inside the bracket:
-   - the inlet, at G_max, where G_fwd is within h of it (a sonic inlet's
+   - the inlet, at G_max, where edge_lo is within 2h of it (a sonic inlet's
      zeta_min is below the floor within ~1e-10 of G_max), and never in a
      widened bracket, where the forward march fails at G_max;
    - the exit, where N(L) < 0 at its root;
@@ -75,8 +77,9 @@ N(L) < 0, or at the inlet.
    sweeps below; kept because nothing else catches a missed dip, and it
    costs nothing where it does not trigger.
 5. **No root in any bracket** (h = 1e-5, then 1e-4, 1e-3): G_fwd, with the
-   tangents of the candidate whose relation is nearest zero there. Never
-   reached on the harness.
+   tangents of the candidate whose relation is nearest zero there; the exit
+   counts only where N(L) < 0, as in 2. Never reached on the harness, F1 or
+   1500 random micro-ducts (round 4).
 
 Why a bracket. #1362 first implemented A as global candidate tracking: every
 rise of N followed as a branch x_k(G) from G_max down, walked in steps of at
@@ -107,6 +110,13 @@ review found G_max marched twice per call, validity (`crosses_sonic`)
 computed inside every root solve's evaluation and discarded, and a bump of N
 inside the first or last scan cell (its end sample the larger) missed by
 `rising_zeros`; all three are fixed.
+
+Review round 4 (7bf54c61) found no wrong G\*. Two branches it reasoned out
+but could not reach on F1 or on 1500 random micro-ducts are guarded: step
+5's contest admitted the exit where N(L) >= 0, which 2 never would; and an
+exit seed within 2h of G_max made the seeded edge bracket [lg_exit + h,
+hi0 - h] empty, now searched from G_est instead. Its cost finding (the exit
+seed solved on throat ducts) is under Evidence and #1364.
 
 Two mistakes of the first bracket build, both caught by
 `TestF3Trough::test_hand_over`'s tangent check at Tt_exit 298.7 K (G\* there
@@ -303,8 +313,8 @@ residue 1e-6 of the step).
   resolution), F6-16 2.6e-9 (1.3e-6).
 - **Network Jacobian** (`_jacobian_sweep.py --families hotcold --seeds 0:12`,
   analytic against FD): main has one mismatch, 2.4e-4 in `hch`'s mass-flow row,
-  column hch.m_dot, at hotcold:5/v0/s0; the new kernel has none. Entries
-  left as unresolved round-off: 359 on main, 356 now.
+  column hch.m_dot, at hotcold:5/v0/s0; the new kernel has none (rerun at
+  7bf54c61). Entries left as unresolved: 359 on main, 355 now.
 - **Cost** (#1361's `--compare`, with derivatives, against main; one core,
   shared with other work, so about +-0.05x):
 
@@ -320,8 +330,13 @@ residue 1e-6 of the step).
   - The choke rule alone (`fanno_rayleigh_choked_mass_flux`, F1 medians):
     exit 6.0 -> 8.9 ms, sonic inlet 0.6 -> 1.9 ms, throat 11.9 -> 24.2 ms
     against main. A throat has no cheap seed, so its edge is searched from
-    G_est (about 20 forward marches), and every cold unchoked solve computes
-    the choke first, which is the throat ducts' 1.83x.
+    G_est (F1 throats: median 13 forward marches, max 21), and every cold
+    unchoked solve computes the choke first, which is the throat ducts' 1.83x.
+  - The exit seed is solved on throat ducts too, whose exit never binds
+    (median 8 backward marches). Round 4 measured the choke without it on the
+    47 of 106 F1 throats whose exit root lies more than 4e-5 in log G from
+    G\*: a median 0.81x the time (down to 0.48x), G\* within 9e-15. Exit
+    chokes need the seed, so the fix is a gate on it, not its removal: #1364.
   - Without the seeds, exit chokes cost 1.66x main.
   - Design v2 budgeted 1x choked and 1.25x unchoked: exit and inlet chokes
     and throat ducts' unchoked solves are over it.
