@@ -50,21 +50,39 @@ N(L) < 0, or at the inlet.
 - **The exit** (kExit) is a candidate where N(L) < 0 at the current bound and
   its relation Psi = w_inlet(G) - w_back(0) is negative there. Its root is
   unique, so it is solved once.
-- **Every rise of N** (kThroat) found at the scanned fluxes is a candidate.
-  Each is solved on its own branch x_k(G), the rise nearest x_k, with
-  Psi_k = w_inlet(G) - w_back(0; x_k(G)).
-  - A branch can end as G moves, where its rise vanishes. That end is
-    bisected, and the root is taken only if Psi_k changes sign before it.
+- **Every rise of N** (kThroat) found at the scanned fluxes is a candidate,
+  with Psi_k = w_inlet(G) - w_back(0; x_k(G)) on its own branch x_k(G).
+  - The branch is followed from the nearest flux at which it is known: a
+    step that moves the rise by more than a scan spacing is halved until it
+    does not. A continuous branch passes; a jump to another rise does not
+    shrink, and reads as the branch's end.
+  - It is walked down from the bound in steps of at most 0.1 in log G, halved
+    while the rise moves fast, and the first sign change of Psi_k is solved.
+    That is the branch's largest root, the one that bounds G\*. A single
+    long Brent bracket found a lower root on F6-17-argon's branch (15 %
+    low), and its ends could straddle a stretch with no rise at all.
+  - A branch can end as G moves, where its rise vanishes or leaves the duct.
+    That end is bisected, and the root is taken only if Psi_k changes sign
+    before it. Another rise can begin where one ends (F6-17-argon's moves
+    upstream from x/L 0.88 to 0.72), so the end's flux is scanned.
   - A rise leaving the duct through x = L hands over to the exit, which is
-    then tried just past the branch's end. N(L) >= 0 at G_max hid the exit on
-    strongly cooled long ducts (#1361's F1-28, F1-744, F1-1138, where N
-    reaches -0.01 lam_L / L at the exit).
+    then tried just past the branch's end, without the N(L) < 0 check there:
+    at that end N(L) is zero within rounding, and the rise flickers in and
+    out of the scan. N(L) >= 0 at G_max hid the exit on strongly cooled long
+    ducts (#1361's F1-28, F1-744, F1-1138, where N reaches -0.01 lam_L / L
+    at the exit).
+  - #1362's review round 2 found the trough choking at G_max (+2.4e-2) or
+    on another rise's branch (-0.11, -0.26) where a rise leaves through
+    x = L (Tt_exit 424.9-425.3 K, L 0.0283 m), and at G_max (+2.1e-4) where
+    a + - pair near the inlet exists only below G_max (Tt_exit 298.7 K).
+    `TestF3Trough::test_hand_over` pins them.
 - **The rises are found** from 32 samples of N: sign changes, plus N's
   interior maxima between negative samples, refined until N >= 0 (or not). As
   a bump of N shrinks toward vanishing, its positive part narrows below any
   fixed scan while the bump itself stays wide.
-- **The scanned fluxes** are G_max, every lower bound found, and the flux of a
-  rejected exit, near which its trajectory came close to sonic. N depends on
+- **The scanned fluxes** are G_max, every lower bound found, the flux of a
+  rejected exit or throat, near which its trajectory came close to sonic,
+  and the end of every branch. N depends on
   G through friction, so a rise can exist only below the current bound
   (#1360 review round 2).
 - **Validity (design v2 A.5).** A candidate is not a bound if its own backward
@@ -89,6 +107,12 @@ the composition DualT<1>).
   s = (1 - cos(pi u)) / 2, x = x\* (1 - (1 - s)^2 exp(-alpha s^2)), fine at the
   inlet and at x\*. Its first stage takes k1 = 0 exactly: N(x\*) = 0, and along
   x\*(p) so is its tangent, which keeps stage 2's 1/sqrt(w) out of the tangent.
+- Across the last scan cell before the exit, (L - x\*) < L / 32, a throat's
+  nodes fade C1 into the exit's one-ended map, which they equal at x\* = L
+  (and k1 = N(x\*) = 0 is then the exit's first stage). A rise leaving the
+  duct through x = L hands over to the exit, and without the fade G\* stepped
+  by 1e-7 there (the trough at L 0.028227 m, 1.2e-8 at Tt_exit 424.91 K;
+  #1362 review round 2).
 - **The near-sonic stretch.** Where cooling nearly cancels friction at M = 1,
   N has an interior maximum N_max just below zero, and the zero of dw/dx sits
   at w ~ 1e-6 to 1e-5 there.
@@ -150,7 +174,10 @@ Dual4 march and the composition march).
   - segment B, [x_sp, L], with x_sp = L - (L - x\*) phi and x\* N's first rise
     inside (0, L), on lam_L (1 - x_sp / L);
   - on [0, x_sp], the backward march's resolution, faded in by phi. Segment A
-    blends the single map toward the two-ended one by phi. Segment M, two-ended,
+    blends the single map toward the two-ended one by phi times the throat's
+    weight above: the two-ended inlet clustering belongs to a throat, as in
+    the backward march, so none without one (the exit march's base map is
+    one-ended), and it fades out as x\* -> L. Segment M, two-ended,
     runs from the near-sonic split (itself pulled toward x_sp by phi) to x_sp.
 - No split at x\* = 0. A cooled duct near choke with neither a throat nor a
   near-sonic stretch keeps the single grid.
@@ -223,14 +250,14 @@ residue 1e-6 of the step).
   |---|---|---|---|
   | exit | 1047 | 1044 | 1.3e-8 / 1.0e-6 (same) |
   | inlet | 347 | 347 | exact |
-  | throat | 106 | 0 | 1.1e-8 / 9.3e-8 (8.2e-7 / 1.5e-4) |
+  | throat | 106 | 0 | 1.0e-8 / 7.6e-8 (8.2e-7 / 1.5e-4) |
 
   - No F1 duct fails any metric. Main failed 49 of the 106 throats.
   - Three exit chokes move by at most 7e-9: F1-28, F1-744, F1-1138, now
     reached through the exit tried at a throat branch's end. Main reached
     them through another relation, 5e-9 away, so its bits cannot be kept.
-  - 92 of 845 unchoked roots move, by a median of 7e-11 and at most 7.9e-6.
-    64 get closer to the reference, from 1.1e-5 to 2.8e-6 at best; 28 get
+  - 93 of 845 unchoked roots move, by a median of 4.5e-12 and at most 7.9e-6.
+    65 get closer to the reference, from 1.1e-5 to 2.8e-6 at best; 28 get
     worse, the worst from 9.8e-7 to 2.5e-6, all on throat-choking ducts.
 - **Sweeps in Tt_exit:**
   - worst trapezoid residue of a 0.1 K step on the blend duct (bound 1e-6):
@@ -245,10 +272,12 @@ residue 1e-6 of the step).
   column hch.m_dot, at hotcold:5/v0/s0; the new kernel has none. Entries
   left as unresolved round-off: 359 on main, 356 now.
 - **Cost** (#1361's `--compare`, with derivatives, against main):
-  - choked: throat 0.64x, exit 1.08x, sonic inlet 1.17x;
-  - unchoked: 1.06x (exit-type ducts) to 1.26x (throat ducts).
+  - choked: throat 0.63x, exit 1.04x, sonic inlet 1.16x;
+  - unchoked: 1.03x (exit-type ducts) to 1.20x (throat ducts).
 
-  Design v2 budgeted 1x choked and 1.25x unchoked. The extra comes from the
+  Measured on one idle core; runs under load spread by about 0.05x.
+  Design v2 budgeted 1x choked and 1.25x unchoked: the choked exit and sonic
+  inlet are over it. The extra comes from the
   candidate scan, which sets the rises at each bound, and from the near-sonic
   scan in cooled backward marches.
 - **Falsified** (each mutation rebuilt and run against the harness): see the
@@ -275,8 +304,15 @@ residue 1e-6 of the step).
 | no monotone guard on the b fade | red: F3 trough (a throat march's own end kills the split) |
 | no fade as x_L reaches the inlet | not caught: on the trough at that edge G moves by < 4e-12 either way. Kept so the split point stays continuous |
 | no fade where two maxima tie | not caught: no family has two maxima within a level depth |
+| no rescan at a rejected throat's flux | red: trough at Tt_exit 298.7 K |
+| throat branches solved in one long bracket (step 10) | red: trough hand-over at 424.95 and 425.0 K, and the step test |
+| no rescan at a branch's end | red: F6-17-argon |
+| the exit at a branch's end keeps the N(L) < 0 check | red: trough hand-over at 424.95, 425.0 K and L 0.02835 m, and the step test |
+| no backward fade of a throat's grid into the exit's | red: trough at 424.95 K, the step test |
+| forward segment A weighted by phi alone | red: trough at 424.95 K |
+| the branch follower accepts any nearest rise | not caught: the bounded walk keeps every case on its branch. Kept against a jump within one step |
 
-Eight of the nineteen are not caught by the harness at its bounds. They are kept
+Nine of the twenty-six are not caught by the harness at its bounds. They are kept
 for the reasons given; none of them changes a sampled result by more than its
 row states.
 
@@ -329,7 +365,8 @@ row states.
   - F5 sweeps;
   - F6 laminar and argon throats;
   - F7 #1167, #1210 and #1334's own ducts;
-  - the near-sonic split's edges (#1362 review round 1).
+  - the near-sonic split's edges (#1362 review round 1);
+  - the trough's hand-overs (#1362 review round 2).
 - `python/tests/test_fanno_sonic_throat_1334.py`, #1360's tests:
   - exact throat tangents;
   - the old rootless band;

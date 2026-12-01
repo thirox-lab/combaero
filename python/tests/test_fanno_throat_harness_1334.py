@@ -144,6 +144,40 @@ class TestF3Trough:
     def test_sweep_in_tt_exit(self) -> None:
         _check_sweep(*h.TROUGH_SWEEP)
 
+    @pytest.mark.parametrize(
+        "case",
+        [
+            # A + - pair near the inlet exists below G_max only; the rise at
+            # x/L 0.68 is invalid there, and its flux must be rescanned.
+            _param(Case(replace(h.TROUGH, Tte=298.7, label="trough-Tte298.7"))),
+            # A rise leaving the duct through x = L as G falls, the exit then
+            # binding; another rise further down must not continue its branch.
+            _param(Case(replace(h.TROUGH, Tte=424.95, label="trough-Tte424.95"))),
+            _param(Case(replace(h.TROUGH, Tte=425.0, label="trough-Tte425.0"))),
+            _param(Case(replace(h.TROUGH, L=0.0283, label="trough-L0.0283"))),
+            _param(Case(replace(h.TROUGH, L=0.02835, label="trough-L0.02835"))),
+        ],
+    )  # fmt: skip
+    def test_hand_over(self, case: Case) -> None:
+        """#1362 review round 2: the kernel returned G_max (+2.1e-4 and
+        +2.35e-2) or a root on another rise's branch (-0.11, -0.26) here; main
+        was within 2e-8."""
+        _check(case)
+
+    def test_no_step_where_the_exit_takes_over(self) -> None:
+        """At Tt_exit 424.9125 K the throat's rise leaves through x = L and
+        the exit binds. Without the throat grid's fade into the exit's, G*
+        stepped by 1.7e-6 there (#1362 review round 2); a smooth G* leaves
+        about 1e-10 per 1e-3 K step."""
+        T = [424.905 + 1e-3 * k for k in range(16)]
+        rows = [h.kernel_flow(h.TROUGH, 120.0, False, Tte=t) for t in T]
+        miss = [
+            abs(b.G - a.G - 0.5 * (a.dG_dTt_exit + b.dG_dTt_exit) * (t1 - t0))
+            for a, b, t0, t1 in zip(rows, rows[1:], T, T[1:], strict=False)
+        ]
+        assert all(r.choked for r in rows)
+        assert max(miss) < 1e-8
+
 
 # --- F4: the ends of the sonic line --------------------------------------------
 
