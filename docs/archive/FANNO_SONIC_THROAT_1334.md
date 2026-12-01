@@ -60,11 +60,11 @@ N(L) < 0, or at the inlet.
      zeta_min is below the floor within ~1e-10 of G_max), and never in a
      widened bracket, where the forward march fails at G_max;
    - the exit, where N(L) < 0 at its root;
-   - every rise of N at either end of the bracket: those at the lower end,
-     then those at the upper end with no rise within a scan spacing L / 32 at
-     the lower. A rise is solved only where it exists at both ends and moves
-     less than L / 32 between them; one that vanishes inside the bracket
-     hands `track_zero` to another rise.
+   - every rise of N at either end of the bracket, on the part of the bracket
+     where it exists. A rise at both ends is paired when it moves less than a
+     scan spacing L / 32 between them. A rise at one end only ends or begins
+     inside the bracket, where N's bump crosses zero: that end is bisected
+     (to 1e-13 in log G) and the rise solved up to it.
 3. **The smallest valid root binds**, and its relation gives the exact
    tangents (B).
 4. **A forward edge too high.** A valid candidate whose relation is already
@@ -93,6 +93,20 @@ Main never tracks a candidate and was right on all of those inputs within
 only inside a narrow bracket, where no rise moves far: each test is at one
 flux, and nothing is followed. Prototyped first in Python on the kernel's
 own marches (#1334, comments 7303023106 and 7306242444).
+
+A fresh review of the bracket build (loose brief: bugs, discontinuities,
+inefficiencies) found the rule skipping a rise that exists at one end of the
+bracket only. Where the binding throat's bump died inside the bracket, G\*
+fell to G_fwd: 2.6e-7 off and sawing by up to 9e-7 per mK on the trough at
+Tt_exit 298.863-298.873 K, 5.4e-7 at 298.762-298.770 K (Pt0 120012 Pa), and
+5.5e-7 on the blend duct at 625.552-625.557 K, against about 4e-9 elsewhere.
+The record's "continuous to 2e-8" there rested on 0.05 K steps. Solved up
+to the rise's end, those points are within 4.4e-9 (trough) and 6.2e-8
+(blend), and their third differences fall from 9e-7 to 7e-10 of G. The same
+review found G_max marched twice per call, validity (`crosses_sonic`)
+computed inside every root solve's evaluation and discarded, and a bump of N
+inside the first or last scan cell (its end sample the larger) missed by
+`rising_zeros`; all three are fixed.
 
 Two mistakes of the first bracket build, both caught by
 `TestF3Trough::test_hand_over`'s tangent check at Tt_exit 298.7 K (G\* there
@@ -261,20 +275,21 @@ Measured with #1361's harness (LSODA reference at rtol 1e-11; bounds: G\* 2e-6,
 tangents 1e-6 + 2 x spread with the spread <= 1e-4, onset jump 1e-6, sweep
 residue 1e-6 of the step).
 
-- **Slow tier** (`test_fanno_throat_harness_1334.py`): 54 of 55 pass. Main
-  passed 28 and failed 23. The one left is the open case below.
+- **Slow tier** (`test_fanno_throat_harness_1334.py`): all pass but the open
+  case below (a strict xfail). Main passed 28 of its first 55 and failed 23.
 - **F1, 1500 random ducts (seed 1), against main 8e722d82:**
 
   | mode | ducts | G\*: identical to main | G\* error, median / max (main) |
   |---|---|---|---|
   | exit | 1047 | 1044 | 1.3e-8 / 1.0e-6 (same) |
   | inlet | 347 | 347 | exact |
-  | throat | 106 | 0 | 1.0e-8 / 7.6e-8 (8.2e-7 / 1.5e-4) |
+  | throat | 106 | 0 | 1.0e-8 / 7.5e-8 (8.2e-7 / 1.5e-4) |
 
   - No F1 duct fails any metric. Main failed 49 of the 106 throats.
-  - Three exit chokes move by at most 7e-9: F1-28, F1-744, F1-1138, now
-    reached through the exit tried at a throat branch's end. Main reached
-    them through another relation, 5e-9 away, so its bits cannot be kept.
+  - Three exit chokes move by at most 7e-9: F1-28, F1-744, F1-1138, where
+    N(L) >= 0 at G_max hides the exit from main, which reaches them through
+    another relation, 5e-9 away. Every other exit root is main's own solve
+    (the forward edge's seed), so its bits are main's.
   - 93 of 845 unchoked roots move, by a median of 4.5e-12 and at most 7.9e-6.
     65 get closer to the reference, from 1.1e-5 to 2.8e-6 at best; 28 get
     worse, the worst from 9.8e-7 to 2.5e-6, all on throat-choking ducts.
@@ -290,15 +305,26 @@ residue 1e-6 of the step).
   analytic against FD): main has one mismatch, 2.4e-4 in `hch`'s mass-flow row,
   column hch.m_dot, at hotcold:5/v0/s0; the new kernel has none. Entries
   left as unresolved round-off: 359 on main, 356 now.
-- **Cost** (#1361's `--compare`, with derivatives, against main):
-  - choked: throat 0.63x, exit 1.04x, sonic inlet 1.16x;
-  - unchoked: 1.03x (exit-type ducts) to 1.20x (throat ducts).
+- **Cost** (#1361's `--compare`, with derivatives, against main; one core,
+  shared with other work, so about +-0.05x):
 
-  Measured on one idle core; runs under load spread by about 0.05x.
-  Design v2 budgeted 1x choked and 1.25x unchoked: the choked exit and sonic
-  inlet are over it. The extra comes from the
-  candidate scan, which sets the rises at each bound, and from the near-sonic
-  scan in cooled backward marches.
+  | ducts | choked | unchoked |
+  |---|---|---|
+  | exit | 1.25x | 1.21x |
+  | sonic inlet | 1.32x | 1.29x |
+  | throat | 0.82x | 1.83x |
+
+  - Most of the inlet ducts' extra is grid C's march (#1364): e48a7ba5, with
+    the same grids, took 1.28x main on the same sonic inlets, timed
+    alternately with main. (The 1.16x first recorded here was optimistic.)
+  - The choke rule alone (`fanno_rayleigh_choked_mass_flux`, F1 medians):
+    exit 6.0 -> 8.9 ms, sonic inlet 0.6 -> 1.9 ms, throat 11.9 -> 24.2 ms
+    against main. A throat has no cheap seed, so its edge is searched from
+    G_est (about 20 forward marches), and every cold unchoked solve computes
+    the choke first, which is the throat ducts' 1.83x.
+  - Without the seeds, exit chokes cost 1.66x main.
+  - Design v2 budgeted 1x choked and 1.25x unchoked: exit and inlet chokes
+    and throat ducts' unchoked solves are over it.
 - **Falsified** (each mutation rebuilt and run against the harness): see the
   table below.
 
@@ -307,13 +333,10 @@ residue 1e-6 of the step).
 | near-sonic split off | red: F3 trough sweep, F5 near-sonic exit sweep |
 | near-sonic level c = 1e-2 | red: F3 trough sweep |
 | validity stretch reaching the throat's start | red: F5 throat sweep (valid throats rejected) |
-| rejected exit's flux not scanned | red: F5 throat sweep; F2 blend-620.5, blend-623, lobe-at-Ge |
 | forward two-ended blend off | red: F4 + - + (onset 9.2e-6) |
 | forward near-sonic split off | not caught at the bounds: onset jumps on the trough and the blend's near-sonic exits grow from about 1e-8 to 2.2-3.6e-7 (bound 1e-6) |
 | validity (A.5) off | not caught: G* identical on the blend's 624.5-625.3 K. With the near-sonic split the exit march no longer yields a shadow root below the throat's flux. Kept as the definition's guard. |
-| no rescan below a lowered bound | not caught: no family needs a second pass |
 | rise detector without the maxima refinement | not caught: only the open case's band changes |
-| branch followed as the first rise, not the nearest | not caught |
 | a throat's first stage from rhs, not k1 = 0 | not caught (as Gemini measured: no tangent spike) |
 | forward gate on w_in / lam_L, without gamma | not caught: the argon throats' onset holds with the two-ended blend |
 | the split's maximum from interior samples only (b0b712d0) | red: the three scan-edge tests |
@@ -323,15 +346,16 @@ residue 1e-6 of the step).
 | no monotone guard on the b fade | red: F3 trough (a throat march's own end kills the split) |
 | no fade as x_L reaches the inlet | not caught: on the trough at that edge G moves by < 4e-12 either way. Kept so the split point stays continuous |
 | no fade where two maxima tie | not caught: no family has two maxima within a level depth |
-| no rescan at a rejected throat's flux | red: trough at Tt_exit 298.7 K |
-| throat branches solved in one long bracket (step 10) | red: trough hand-over at 424.95 and 425.0 K, and the step test |
-| no rescan at a branch's end | red: F6-17-argon |
-| the exit at a branch's end keeps the N(L) < 0 check | red: trough hand-over at 424.95, 425.0 K and L 0.02835 m, and the step test |
 | no backward fade of a throat's grid into the exit's | red: trough at 424.95 K, the step test |
 | forward segment A weighted by phi alone | red: trough at 424.95 K |
-| the branch follower accepts any nearest rise | not caught: the bounded walk keeps every case on its branch. Kept against a jump within one step |
+| bracket half-width h = 1e-4 | red: the exit-hand-over step test, trough at 298.7 K |
+| bracket half-width h = 1e-6 | not caught by the slow tier (F1's worst exit edge sits 1.0e-6 from its root; not run on F1) |
+| rises paired within 1e-3 L, not a scan spacing | red: trough at 298.7 K (a rise just born moves 1.2e-3 L across the bracket) |
+| a rise at one end of the bracket skipped | red: `test_a_rise_dying_inside_the_bracket` (all three) |
+| the inlet a candidate in widened brackets too | not caught once rises are paired: the first bracket always finds the root |
+| no step 4 (a forward edge too high) | not caught: never triggered on the harness, F1 or the sweeps |
 
-Nine of the twenty-six are not caught by the harness at its bounds. They are kept
+Ten of the twenty-four are not caught by the harness at its bounds. They are kept
 for the reasons given; none of them changes a sampled result by more than its
 row states.
 
@@ -339,8 +363,12 @@ row states.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.
-  - In about 0.7 K around it (625.1-625.8 K), G\* is continuous to 2e-8
-    (the throat's discretisation against the exit's).
+  - In about 0.7 K around it (625.1-625.8 K), G\* is within 6.2e-8 of the
+    reference and continuous (third differences at 1 mK steps 5e-8 of G, the
+    hand-over's kink). The same holds on the trough where its rise near
+    x/L 0.1 dies (298.86-298.87 K at Pt0 1.2e5, 298.76-298.77 K at
+    120012 Pa): within 4.4e-9, and a trapezoid residue up to 1.5e-2 of a
+    1 mK step at the vanishing point.
   - But its slope is not resolved to the bound. On the throat side the
     residue reaches 4-7e-6 of the step at 625.1-625.4 K, and 5.7e-4 at the
     switch: at the vanishing point N_x -> 0 at the rise, and dx\*/dp grows
@@ -358,7 +386,7 @@ row states.
   instead (the bracket proposal's step 5) only moves the jump to where the
   binding candidate switches (the trough near 298.85 K, the blend duct near
   625.6 K). It needs a fade across the switch.
-- **A throat march's RK stages straddle w = 0.** dw/dx goes as
+- **A throat march's RK stages straddle w = 0** (#1365). dw/dx goes as
   N + c sqrt(w) above the sonic line (1/M^2 - 1 ~ sqrt(2 w)) and is clamped at
   M = 1 for w <= 0. Marching back from x\*, the first stages alternate in sign
   around w = 0 with growing amplitude (+4.5e-15, -5.5e-14, ..., -5.2e-10,
@@ -369,6 +397,15 @@ row states.
   1.6e-4 of a 0.5 mK step at 298.6985 K, stage 57 crossing). It has been in B
   since b0b712d0, and the reference is smooth there. A fix would start the
   march on the separatrix's local expansion instead of at w = 0.
+
+- **Suspicions from the fresh review, not reproduced:**
+  - `find_manifold`'s level walk steps by a sample spacing and can step
+    over a narrow dip between two maxima that tie within a level depth
+    (1e-5 lam_L / L);
+  - the inlet and b-end fades of the near-sonic split apply only while N's
+    slope at that end points at the maximum, so a sign flip of that slope
+    while N(end) is within a level depth of N_max switches the factor to 1.
+  Both need a near-tie of about 1e-5 lam_L / L.
 
 ## Invariants
 

@@ -2611,6 +2611,8 @@ constexpr int kRayleighCandidateScan = 32;
 // narrows below any fixed scan while the bump itself stays wide. On the blend
 // duct at 626.5-627 K the reference still chokes inside while the 32 samples
 // at G* are all negative.
+double sonic_slope_dx(const RayleighDuct& d, double x);
+
 std::vector<double> rising_zeros(const RayleighDuct& d) {
   std::array<double, kRayleighCandidateScan + 1> xg{};
   std::array<double, kRayleighCandidateScan + 1> Ng{};
@@ -2625,15 +2627,28 @@ std::vector<double> rising_zeros(const RayleighDuct& d) {
       out.push_back(brent(N, xg[j], xg[j + 1], Ng[j], Ng[j + 1], 1e-15));
     }
   }
-  for (int j = 1; j < kRayleighCandidateScan; ++j) {
-    if (Ng[j] < 0.0 && Ng[j] >= Ng[j - 1] && Ng[j] >= Ng[j + 1]) {
-      const double x_pos = brent_min_to_zero([&](double x) { return -N(x); }, xg[j - 1], xg[j + 1],
-                                             xg[j], 1e-15 * d.L);
-      // N at x_pos is re-read: a maximum within rounding of zero is no rise.
-      const double N_pos = std::isfinite(x_pos) ? N(x_pos) : -1.0;
-      if (N_pos >= 0.0) {
-        out.push_back(brent(N, xg[j - 1], x_pos, Ng[j - 1], N_pos, 1e-15));
-      }
+  // A sample maximum between negative samples, the ends included where N's
+  // slope there points into the duct (as in find_manifold): a bump whose
+  // positive part lies inside the first or last cell, its end sample the
+  // larger, has no interior sample maximum.
+  for (int j = 0; j <= kRayleighCandidateScan; ++j) {
+    const int a = std::max(j - 1, 0);
+    const int b = std::min(j + 1, kRayleighCandidateScan);
+    if (!(Ng[j] < 0.0 && Ng[j] >= Ng[a] && Ng[j] >= Ng[b])) {
+      continue;
+    }
+    if ((j == 0 && !(sonic_slope_dx(d, 0.0) > 0.0)) ||
+        (j == kRayleighCandidateScan && !(sonic_slope_dx(d, d.L) < 0.0))) {
+      continue;
+    }
+    const double x_pos =
+        brent_min_to_zero([&](double x) { return -N(x); }, xg[a], xg[b], xg[j], 1e-15 * d.L);
+    // N at x_pos is re-read: a maximum within rounding of zero is no rise.
+    const double N_pos = std::isfinite(x_pos) ? N(x_pos) : -1.0;
+    if (N_pos >= 0.0) {
+      // The rise: from the lower neighbour, or from the inlet sample itself.
+      const int r = (j == 0) ? 0 : j - 1;
+      out.push_back(brent(N, xg[r], x_pos, Ng[r], N_pos, 1e-15));
     }
   }
   std::sort(out.begin(), out.end());
@@ -3283,7 +3298,7 @@ struct BackMarch {
 template <typename S, typename Rhs, typename TtAt, typename LamT, typename NFixed>
 BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool throat, const S& lam_b,
                         const S& lam_L, const Rhs& rhs, const TtAt& Tt_at, const LamT& lam_T,
-                        const NFixed& N_fixed) {
+                        const NFixed& N_fixed, bool validity = true) {
   const double L = d.L;
   const S alpha_b = throat ? lift_any(std::log1p(val_of(lam_b) * val_of(b) / L),
                                       1.0 / (1.0 + val_of(lam_b) * val_of(b) / L), lam_b * b / L)
@@ -3337,6 +3352,9 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
   }
   bool crosses = false;
   if constexpr (std::is_same_v<S, double>) {
+    if (!validity) {
+      return {w, crosses};
+    }
     auto N = [&](double x) { return rhs(0.0, Tt_at(x)); };
     for (int i = n - 1; i >= 0 && !crosses; --i) {
       if (!(wv[i] <= 0.0)) {
@@ -3354,8 +3372,9 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
   return {w, crosses};
 }
 
-// The exit choke's backward march (b = L).
-BackMarch<double> back_exit(const RayleighDuct& d, double Pt0) {
+// The exit choke's backward march (b = L). validity: compute crosses_sonic
+// (a root solve's evaluations do not read it).
+BackMarch<double> back_exit(const RayleighDuct& d, double Pt0, bool validity = true) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   const double lam_L = rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0);
   return back_march<double>(
@@ -3363,10 +3382,10 @@ BackMarch<double> back_exit(const RayleighDuct& d, double Pt0) {
       [&](double w, double Tt) { return rayleigh_dw_dx(w, Tt, dTt_dx, d); },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
-      [&](double x) { return sonic_slope(d, x); });
+      [&](double x) { return sonic_slope(d, x); }, validity);
 }
 
-double back_w_inlet(const RayleighDuct& d, double Pt0) { return back_exit(d, Pt0).w_in; }
+double back_w_inlet(const RayleighDuct& d, double Pt0) { return back_exit(d, Pt0, false).w_in; }
 
 double inlet_w(double Pt0, double Tt0, double G, const std::vector<double>& X) {
   const double M = fanno_inlet_mach(Pt0, Tt0, G, X);
@@ -3726,9 +3745,9 @@ double rayleigh_relation_ddir(const RayleighDuct& d, double Pt0, bool exit_choke
 // The trajectory marched back from (xs, w = 0) to the inlet: at 0 < xs < L
 // on the two-ended grid over [0, xs], its friction length taken at Tt(xs) and
 // scaled by xs / L; at xs = L the exit's march, back_w_inlet bit for bit.
-BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs) {
+BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs, bool validity = true) {
   if (!(xs < d.L)) {
-    return back_exit(d, Pt0);
+    return back_exit(d, Pt0, validity);
   }
   if (!(xs > 0.0)) {
     return {0.0, false};
@@ -3741,7 +3760,7 @@ BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs) {
       [&](double w, double Tt) { return rayleigh_dw_dx(w, Tt, dTt_dx, d); },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
-      [&](double x) { return sonic_slope(d, x); });
+      [&](double x) { return sonic_slope(d, x); }, validity);
 }
 
 // back_w_from in Dual4, with the start xs moving as throat_x_dual.
@@ -3824,11 +3843,15 @@ struct Choke {
 // worst. Inside it a rise of N moves by about 1e-5 dx*/dlogG, so each
 // candidate is solved locally: no branch to follow.
 constexpr double kRayleighChokeBracket = 1e-5;
-// The forward edge is needed only to a fraction of the bracket: an eighth
-// leaves 7/8 of it for the edge's own error (1.0e-6 at worst on F1). zeta_min
-// falls almost as a step through the edge (+1e-3 to -0.25 within 1e-4 in log
-// G on the trough), so each further halving costs a march.
-constexpr double kRayleighForwardEdgeTol = kRayleighChokeBracket / 8.0;
+// The forward edge is located to an interval [a, b] no wider than two
+// brackets, and the candidates are solved on [a - h, b + h], which holds
+// [edge - h, edge + h] wherever the edge is inside it (at most 4h wide). A
+// seed (G_max, the exit's root) confirms such an interval with two marches;
+// zeta_min falls almost as a step through the edge (+1e-3 to -0.25 within
+// 1e-4 in log G on the trough), so each further halving would cost a march.
+constexpr double kRayleighForwardEdgeTol = 2.0 * kRayleighChokeBracket * (1.0 + 1e-9);
+// Width in log G to which the end of a rise inside a bracket is bisected.
+constexpr double kRayleighRiseEndTol = 1e-13;
 // Bracket half-widths tried in turn when no candidate's root lies inside the
 // last: never needed on the harness (#1334 comment 7306242444).
 constexpr std::array<double, 3> kRayleighChokeBrackets{kRayleighChokeBracket, 1e-4, 1e-3};
@@ -3875,7 +3898,7 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   auto psi_throat = [&](double lg, double x0) {
     const RayleighDuct dt = duct_at(lg);
     const double x = track_zero(dt, x0);
-    return std::isnan(x) ? x : inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x).w_in;
+    return std::isnan(x) ? x : inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x, false).w_in;
   };
   // A valid candidate at lg whose relation is negative: the inlet trajectory
   // passes below a sonic start's, so it goes sonic before reaching it.
@@ -3897,15 +3920,78 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
     return false;
   };
 
-  // 1. The forward edge.
+  const double G_est =
+      choked_flux_scale(Pt0, Tt0, Tt_ex, X, pb.L, pb.D, pb.rough, *pb.model, pb.fmult, G_max);
+  // 1. The forward edge. Seeded where it usually is, within the bracket of
+  // G_max (a sonic inlet) or of the exit's root: two marches confirm it
+  // there, against about 20 from G_est (exit chokes cost 1.66x main without
+  // the seeds, F1).
   double lg_fwd = hi0;
-  if (!(zeta(hi0) > 0.0)) {
+  double lg_exit = std::nan("");  // the exit's root, where solved as a seed
+  double edge_lo = hi0;  // the edge lies in [edge_lo, edge_hi]
+  double edge_hi = hi0;
+  double zb = zeta(hi0);
+  if (!(zb > 0.0)) {
     double b = hi0;
-    double zb = zeta(b);
-    const double G_est =
-        choked_flux_scale(Pt0, Tt0, Tt_ex, X, pb.L, pb.D, pb.rough, *pb.model, pb.fmult, G_max);
-    double a = std::clamp(std::log(G_est), log_G_min, b - kRayleighChokeBracket);
-    double za = zeta(a);
+    double a = std::nan("");
+    double za = 0.0;
+    const double h = kRayleighChokeBracket;
+    const double z = zeta(hi0 - h);
+    // The exit relation's root below hi0, as main solves it (bit for bit): a
+    // seed for the forward edge, and the exit's root where it binds. Not where
+    // the inlet seed holds: a sonic inlet's relation is negative at G_max
+    // whatever binds.
+    if (!(z > 0.0)) {
+      const double f_top = psi_exit(hi0);
+      if (f_top < 0.0) {
+        double hi = hi0;
+        double f_hi = f_top;
+        double lo = std::clamp(std::log(G_est) - 1.0, log_G_min, hi - 1.0);
+        double f_lo = psi_exit(lo);
+        double step = 2.0;
+        while (f_lo <= 0.0 && lo > log_G_min) {
+          hi = lo;
+          f_hi = f_lo;
+          lo = std::max(lo - step, log_G_min);
+          f_lo = psi_exit(lo);
+          step *= 2.0;
+        }
+        if (f_lo > 0.0) {
+          lg_exit = brent(psi_exit, lo, hi, f_lo, f_hi, 1e-14);
+        }
+      }
+    }
+    if (z > 0.0) {
+      a = hi0 - h;
+      za = z;
+    } else if (std::isfinite(lg_exit) && lg_exit + h < hi0) {
+      b = hi0 - h;
+      zb = z;
+      // Each end that misses still narrows the search.
+      const double z_up = zeta(lg_exit + h);
+      if (z_up > 0.0) {
+        a = lg_exit + h;
+        za = z_up;
+      } else {
+        b = lg_exit + h;
+        zb = z_up;
+        const double z_dn = zeta(lg_exit - h);
+        if (z_dn > 0.0) {
+          a = lg_exit - h;
+          za = z_dn;
+        } else {
+          b = lg_exit - h;
+          zb = z_dn;
+        }
+      }
+    } else {
+      b = hi0 - h;
+      zb = z;
+    }
+    if (std::isnan(a)) {
+      a = std::clamp(std::log(G_est), log_G_min, b - kRayleighChokeBracket);
+      za = zeta(a);
+    }
     double step = 1.0;
     while (!(za > 0.0) && a > log_G_min) {
       b = a;
@@ -3946,20 +4032,22 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
         side = 1;
       }
     }
+    edge_lo = a;
+    edge_hi = b;
     lg_fwd = 0.5 * (a + b);
   }
 
   for (int pass = 0; pass < kRayleighEdgePasses; ++pass) {
     bool too_high = false;  // step 4
-    double lo = lg_fwd;
+    double lo = edge_lo;
     for (const double h : kRayleighChokeBrackets) {
-      lo = lg_fwd - h;
-      const double hi = std::min(lg_fwd + h, hi0);
+      lo = edge_lo - h;
+      const double hi = std::min(edge_hi + h, hi0);
       Choke best{G_max, ChokeMode::kInlet, 0.0};
       // The inlet, where the forward edge is G_max itself (a sonic inlet's
       // zeta_min is below kRayleighZetaFloor within ~1e-10 of G_max). Not
       // in a widened bracket: the forward march fails at G_max there.
-      bool found = hi0 - lg_fwd <= kRayleighChokeBracket;
+      bool found = hi0 - edge_lo <= kRayleighForwardEdgeTol;
       auto take = [&](double lg, ChokeMode mode, double xs) {
         if (!found || lg < std::log(best.G)) {
           best = Choke{std::exp(lg), mode, xs};
@@ -3970,10 +4058,13 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
       const RayleighDuct d_lo = duct_at(lo);
       const bool exit_lo = sonic_slope(d_lo, pb.L) < 0.0;
       const bool exit_any = exit_lo || sonic_slope(duct_at(hi), pb.L) < 0.0;
-      const double fe_lo = exit_any ? psi_exit(lo) : 1.0;
-      const double fe_hi = exit_any ? psi_exit(hi) : 1.0;
+      // The exit relation has one root: where main's root (the seed) lies in
+      // the bracket, the signs at its ends are known without marching there.
+      const bool seeded = lg_exit > lo && lg_exit < hi;
+      const double fe_lo = seeded ? 1.0 : exit_any ? psi_exit(lo) : 1.0;
+      const double fe_hi = seeded ? -1.0 : exit_any ? psi_exit(hi) : 1.0;
       if (fe_lo > 0.0 && fe_hi < 0.0) {
-        const double lg = brent(psi_exit, lo, hi, fe_lo, fe_hi, 1e-15);
+        const double lg = seeded ? lg_exit : brent(psi_exit, lo, hi, fe_lo, fe_hi, 1e-15);
         const RayleighDuct de = duct_at(lg);
         if (sonic_slope(de, pb.L) < 0.0 && !back_exit(de, Pt0).crosses_sonic) {
           take(lg, ChokeMode::kExit, pb.L);
@@ -3982,49 +4073,81 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
         too_high = true;
         break;
       }
-      // 2b. Every rise at either end: those at the lower end, then those at
-      // the upper end with no rise within a scan spacing at the lower. A rise
-      // is solved only where it exists at both ends and moves less than a
-      // scan spacing between them (a rise that vanishes inside the bracket
-      // hands track_zero to another). A rise just born moves fast: 1.2e-3 L
-      // over 2e-5 in log G on the trough at Tt_exit 298.7 K.
+      // 2b. Every rise at either end of the bracket, solved on the part of it
+      // where the rise exists. A rise at both ends is paired when it moves
+      // less than a scan spacing between them (a rise just born moves fast:
+      // 1.2e-3 L over 2e-5 in log G on the trough at Tt_exit 298.7 K). A rise
+      // at one end only ends or begins inside the bracket, where N's bump
+      // crosses zero (the open case): its end is bisected, and it is solved
+      // up to there. Skipping it dropped the binding throat, and G* fell to
+      // G_fwd, 2.6e-7 off and sawing (the trough at Tt_exit 298.863-298.873
+      // K; the blend duct at 625.552-625.557 K; #1362's fresh review).
       const double dx_max = pb.L / kRayleighCandidateScan;
       const std::vector<double> rises_lo = rising_zeros(d_lo);
-      std::vector<double> rises = rises_lo;
-      for (const double x : rising_zeros(duct_at(hi))) {
-        bool paired = false;
-        for (const double y : rises_lo) {
-          paired = paired || std::abs(x - y) <= dx_max;
+      const std::vector<double> rises_hi = rising_zeros(duct_at(hi));
+      auto nearest = [&](const std::vector<double>& v, double x) {
+        double best_x = std::nan("");
+        for (const double y : v) {
+          if (std::abs(y - x) <= dx_max && !(std::abs(y - x) >= std::abs(best_x - x))) {
+            best_x = y;
+          }
         }
-        if (!paired) {
-          rises.push_back(x);
+        return best_x;
+      };
+      // Where a rise known at (a, x_a) and absent at b stops existing: the
+      // last flux at which it does, to kRayleighRiseEndTol, and the rise there.
+      auto rise_end = [&](double a, double x_a, double b) {
+        while (std::abs(b - a) > kRayleighRiseEndTol) {
+          const double c = 0.5 * (a + b);
+          const double x_c = track_zero(duct_at(c), x_a);
+          if (std::abs(x_c - x_a) <= dx_max) {
+            a = c;
+            x_a = x_c;
+          } else {
+            b = c;
+          }
+        }
+        return std::pair<double, double>{a, x_a};
+      };
+      std::vector<std::pair<double, double>> pairs;  // (x at the lower end, x at the upper)
+      for (const double x : rises_lo) {
+        pairs.emplace_back(x, nearest(rises_hi, x));
+      }
+      for (const double x : rises_hi) {
+        if (std::isnan(nearest(rises_lo, x))) {
+          pairs.emplace_back(std::nan(""), x);
         }
       }
-      for (const double x0 : rises) {
-        const double x_lo = track_zero(d_lo, x0);
-        if (!(std::abs(x_lo - x0) <= dx_max)) {
-          continue;
+      for (const auto& [x_lo, x_hi] : pairs) {
+        double a = lo;
+        double b = hi;
+        double x_a = x_lo;
+        double x_b = x_hi;
+        if (std::isnan(x_b)) {
+          std::tie(b, x_b) = rise_end(lo, x_a, hi);
+        } else if (std::isnan(x_a)) {
+          std::tie(a, x_a) = rise_end(hi, x_b, lo);
         }
-        const double ft_lo = psi_throat(lo, x0);
-        if (!(ft_lo > 0.0)) {
-          if (!back_from(d_lo, Pt0, x_lo).crosses_sonic) {
+        const RayleighDuct d_a = duct_at(a);
+        const BackMarch<double> bm_a = back_from(d_a, Pt0, x_a, a == lo);
+        const double f_a = inlet_w(Pt0, Tt0, d_a.G, X) - bm_a.w_in;
+        if (!(f_a > 0.0)) {
+          if (a == lo && !bm_a.crosses_sonic) {
             too_high = true;
             break;
           }
           continue;
         }
-        const double x_hi = track_zero(duct_at(hi), x0);
-        if (!(std::abs(x_hi - x_lo) <= dx_max)) {
+        // The rise followed across [a, b] from its two ends.
+        auto x_ref = [&](double lg) { return x_a + (x_b - x_a) * (lg - a) / (b - a); };
+        auto f = [&](double lg) { return psi_throat(lg, x_ref(lg)); };
+        const double f_b = f(b);
+        if (!(f_b < 0.0)) {
           continue;
         }
-        auto f = [&](double lg) { return psi_throat(lg, x0); };
-        const double ft_hi = f(hi);
-        if (!(ft_hi < 0.0)) {
-          continue;
-        }
-        const double lg = brent(f, lo, hi, ft_lo, ft_hi, 1e-15);
+        const double lg = brent(f, a, b, f_a, f_b, 1e-15);
         const RayleighDuct dt = duct_at(lg);
-        const double xs = track_zero(dt, x0);
+        const double xs = track_zero(dt, x_ref(lg));
         if (!std::isnan(xs) && !back_from(dt, Pt0, xs).crosses_sonic) {
           take(lg, ChokeMode::kThroat, xs);
         }
@@ -4058,6 +4181,8 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
         b = c;
       }
     }
+    edge_lo = a;
+    edge_hi = b;
     lg_fwd = 0.5 * (a + b);
   }
   // 5. No root near the edge: G_fwd, with the tangents of the candidate whose

@@ -177,6 +177,24 @@ class TestF3Trough:
         at Pt0 120012 Pa."""
         _check(case)
 
+    @pytest.mark.parametrize(
+        ("duct", "Tte"),
+        [
+            (h.TROUGH, 298.866),
+            (replace(h.TROUGH, Pt0=120012.0), 298.766),
+            (h.BLEND, 625.556),
+        ],
+        ids=["trough-298.866", "trough-Pt0+1e-4-298.766", "blend-625.556"],
+    )  # fmt: skip
+    def test_a_rise_dying_inside_the_bracket(self, duct: Duct, Tte: float) -> None:
+        """The binding rise's bump dies between G* and the bracket's upper end.
+        Skipped, G* fell to the forward edge: 2.6e-7, 5.4e-7 and 5.5e-7 off,
+        within the harness's 2e-6 bound (#1362's fresh review). Elsewhere these
+        ducts sit at 4e-9 (trough) and 6e-8 (blend)."""
+        d = replace(duct, Tte=Tte)
+        ref, _ = h.g_star_ref(d)
+        assert abs(h.kernel_g_star(d) - ref) / ref < 1e-7
+
     def test_no_step_where_the_exit_takes_over(self) -> None:
         """At Tt_exit 424.9125 K the throat's rise leaves through x = L and
         the exit binds. Without the throat grid's fade into the exit's, G*
@@ -225,7 +243,7 @@ class TestF5Sweeps:
         _check_sweep(*h.F5_THROAT_SWEEP)
 
     @_open(
-        "trapezoid residue up to 5.7e-4 of the step where N's bump vanishes; G* continuous to 2e-8"
+        "trapezoid residue up to 5.7e-4 of the step where N's bump vanishes; G* continuous, within 6.2e-8"
     )
     def test_blend_where_the_bump_vanishes(self) -> None:
         _check_sweep(*h.F5_HANDOVER_SWEEP)
