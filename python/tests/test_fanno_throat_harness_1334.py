@@ -148,8 +148,20 @@ class TestF3Trough:
         "case",
         [
             # A + - pair near the inlet exists below G_max only; the rise at
-            # x/L 0.68 is invalid there, and its flux must be rescanned.
+            # x/L 0.68 is invalid there.
             _param(Case(replace(h.TROUGH, Tte=298.7, label="trough-Tte298.7"))),
+            # The same, 1e-4 up in Pt0: the binding rise (x/L 0.11) is just
+            # born at G* and moves 1.2e-3 L across the bracket, and a widened
+            # bracket reaches G_max, where the forward march fails. G* only:
+            # at 298.6985 K an RK stage of the throat's backward march crosses
+            # w = 0, where dw/dx has its sqrt(w) corner, and the slope bends
+            # within 1 mK; Richardson's steps cross it.
+            _param(
+                Case(
+                    replace(h.TROUGH, Tte=298.7, Pt0=120012.0, label="trough-Tte298.7-Pt0+1e-4"),
+                    tangents=False,
+                )
+            ),
             # A rise leaving the duct through x = L as G falls, the exit then
             # binding; another rise further down must not continue its branch.
             _param(Case(replace(h.TROUGH, Tte=424.95, label="trough-Tte424.95"))),
@@ -161,7 +173,8 @@ class TestF3Trough:
     def test_hand_over(self, case: Case) -> None:
         """#1362 review round 2: the kernel returned G_max (+2.1e-4 and
         +2.35e-2) or a root on another rise's branch (-0.11, -0.26) here; main
-        was within 2e-8."""
+        was within 2e-8. The bracket's first build returned G_max (+2.1e-4)
+        at Pt0 120012 Pa."""
         _check(case)
 
     def test_no_step_where_the_exit_takes_over(self) -> None:

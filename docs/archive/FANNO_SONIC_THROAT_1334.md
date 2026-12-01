@@ -1,4 +1,4 @@
-# Fanno-Rayleigh choke: every candidate, one backward march, one forward grid (#1334)
+# Fanno-Rayleigh choke: bracket then refine, one backward march, one forward grid (#1334)
 
 ## Problem
 
@@ -45,46 +45,65 @@ M = 1 smoothly only at a rise of N through zero (a throat x\*, the classical
 singular point of generalised one-dimensional flow), at the exit where
 N(L) < 0, or at the inlet.
 
-**A. The choke rule** (`choked_flux`).
-- Start from the inlet's sonic flux G_max (kInlet).
-- **The exit** (kExit) is a candidate where N(L) < 0 at the current bound and
-  its relation Psi = w_inlet(G) - w_back(0) is negative there. Its root is
-  unique, so it is solved once.
-- **Every rise of N** (kThroat) found at the scanned fluxes is a candidate,
-  with Psi_k = w_inlet(G) - w_back(0; x_k(G)) on its own branch x_k(G).
-  - The branch is followed from the nearest flux at which it is known: a
-    step that moves the rise by more than a scan spacing is halved until it
-    does not. A continuous branch passes; a jump to another rise does not
-    shrink, and reads as the branch's end.
-  - It is walked down from the bound in steps of at most 0.1 in log G, halved
-    while the rise moves fast, and the first sign change of Psi_k is solved.
-    That is the branch's largest root, the one that bounds G\*. A single
-    long Brent bracket found a lower root on F6-17-argon's branch (15 %
-    low), and its ends could straddle a stretch with no rise at all.
-  - A branch can end as G moves, where its rise vanishes or leaves the duct.
-    That end is bisected, and the root is taken only if Psi_k changes sign
-    before it. Another rise can begin where one ends (F6-17-argon's moves
-    upstream from x/L 0.88 to 0.72), so the end's flux is scanned.
-  - A rise leaving the duct through x = L hands over to the exit, which is
-    then tried just past the branch's end, without the N(L) < 0 check there:
-    at that end N(L) is zero within rounding, and the rise flickers in and
-    out of the scan. N(L) >= 0 at G_max hid the exit on strongly cooled long
-    ducts (#1361's F1-28, F1-744, F1-1138, where N reaches -0.01 lam_L / L
-    at the exit).
-  - #1362's review round 2 found the trough choking at G_max (+2.4e-2) or
-    on another rise's branch (-0.11, -0.26) where a rise leaves through
-    x = L (Tt_exit 424.9-425.3 K, L 0.0283 m), and at G_max (+2.1e-4) where
-    a + - pair near the inlet exists only below G_max (Tt_exit 298.7 K).
-    `TestF3Trough::test_hand_over` pins them.
+**A. The choke rule** (`choked_flux`): bracket, then refine.
+1. **The forward edge.** G_fwd is the largest flux the forward march (C)
+   carries subsonically, zeta_min above `kRayleighZetaFloor`: main's choke.
+   It is found by Illinois regula falsi, bisecting after any step that did
+   not halve the bracket, to an eighth of the bracket below. zeta_min falls
+   almost as a step through the edge (+1e-3 to -0.25 within 1e-4 in log G on
+   the trough), where plain Illinois took 61 marches on the trough, against
+   23 with the safeguard.
+2. **Candidates inside [G_fwd e^-h, G_fwd e^h] only**, h = 1e-5 in log G. Each
+   is solved by Brent where its relation Psi = w_inlet(G) - w_back(0) changes
+   sign inside the bracket:
+   - the inlet, at G_max, where G_fwd is within h of it (a sonic inlet's
+     zeta_min is below the floor within ~1e-10 of G_max), and never in a
+     widened bracket, where the forward march fails at G_max;
+   - the exit, where N(L) < 0 at its root;
+   - every rise of N at either end of the bracket: those at the lower end,
+     then those at the upper end with no rise within a scan spacing L / 32 at
+     the lower. A rise is solved only where it exists at both ends and moves
+     less than L / 32 between them; one that vanishes inside the bracket
+     hands `track_zero` to another rise.
+3. **The smallest valid root binds**, and its relation gives the exact
+   tangents (B).
+4. **A forward edge too high.** A valid candidate whose relation is already
+   negative at the bracket's lower end shows the inlet trajectory going sonic
+   there, below a sonic start's: the forward march has missed a near-sonic dip
+   narrower than its grid. The edge is then searched below on both tests
+   together and bracketed again. Never triggered on the harness, F1 or the
+   sweeps below; kept because nothing else catches a missed dip, and it
+   costs nothing where it does not trigger.
+5. **No root in any bracket** (h = 1e-5, then 1e-4, 1e-3): G_fwd, with the
+   tangents of the candidate whose relation is nearest zero there. Never
+   reached on the harness.
+
+Why a bracket. #1362 first implemented A as global candidate tracking: every
+rise of N followed as a branch x_k(G) from G_max down, walked in steps of at
+most 0.1 in log G, with rescans where a branch ended or a throat was rejected.
+Three independent review rounds found 1, 2 and 2 confirmed bugs, and round 3
+reopened round 2's fix. Every one sat where a sign change of N appears or
+vanishes as a parameter moves: a rise leaving through x = L (the trough at
+Tt_exit 424.9-425.3 K, L 0.0283 m), a + - pair existing only below G_max
+(298.7 K), and F6-17-argon returning G_max (+57 %) over L 0.05899-0.06073 m
+and roughness 2.47-2.55e-5. The walk also cost up to 30x main on F6 ducts.
+Main never tracks a candidate and was right on all of those inputs within
+6e-5. On grid C the forward edge is within 1.0e-6 of the reference on F1
+(1.4e-7 on every input that broke tracking), so the candidates are needed
+only inside a narrow bracket, where no rise moves far: each test is at one
+flux, and nothing is followed. Prototyped first in Python on the kernel's
+own marches (#1334, comments 7303023106 and 7306242444).
+
+Two mistakes of the first bracket build, both caught by
+`TestF3Trough::test_hand_over`'s tangent check at Tt_exit 298.7 K (G\* there
+was right, its difference in Pt0 at +1e-4 was not): the inlet counted as a
+root once a widened bracket reached G_max (G_max returned, +2.1e-4), and a
+rise just born at that flux moved 1.2e-3 L across the bracket, past a 1e-3 L
+"same rise" test, and was skipped.
 - **The rises are found** from 32 samples of N: sign changes, plus N's
   interior maxima between negative samples, refined until N >= 0 (or not). As
   a bump of N shrinks toward vanishing, its positive part narrows below any
   fixed scan while the bump itself stays wide.
-- **The scanned fluxes** are G_max, every lower bound found, the flux of a
-  rejected exit or throat, near which its trajectory came close to sonic,
-  and the end of every branch. N depends on
-  G through friction, so a rise can exist only below the current bound
-  (#1360 review round 2).
 - **Validity (design v2 A.5).** A candidate is not a bound if its own backward
   march crosses the sonic line before the inlet (`BackMarch::crosses_sonic`).
   - Marching upstream, w can fall toward zero only where N > 0. So a stretch
@@ -329,11 +348,27 @@ row states.
     below zero, it is 1e-6 to 6e-6 of a 0.05 K step up to 625.7 K, 5e-7 at
     625.75 K, then 4e-8.
   - `test_blend_where_the_bump_vanishes` pins it as a strict xfail.
-- **The forward split point jumps where N's interior bump crosses zero as G
-  changes** ((c) of design v2, documented by the owner's call). It was seen
-  only on - + - micro-ducts in the laminar-turbulent blend, in a 0.26 Pa band
-  of drive, with G continuous to 1.3e-7. A follow-up issue holds it, with the
-  bump-height fade psi(h) as the clean fix.
+- **The forward split point jumps where N's first rise vanishes** ((c) of
+  design v2, #1363). The unchoked root moves by the difference between the two
+  grids' discretisations. The record first called it a 0.26 Pa band on - + -
+  micro-ducts; #1362's review round 3 found it on the trough, 8 kPa above the
+  choking onset: at P 80 kPa and Tt_exit 300.1454 K, G steps by 3.2e-4
+  (2.1e-6 relative), and dG/dTt_exit from -3.14e-2 to -3.35e-2. Main is smooth
+  there, so this comes with the forward grid C. Splitting at the binding x\*
+  instead (the bracket proposal's step 5) only moves the jump to where the
+  binding candidate switches (the trough near 298.85 K, the blend duct near
+  625.6 K). It needs a fade across the switch.
+- **A throat march's RK stages straddle w = 0.** dw/dx goes as
+  N + c sqrt(w) above the sonic line (1/M^2 - 1 ~ sqrt(2 w)) and is clamped at
+  M = 1 for w <= 0. Marching back from x\*, the first stages alternate in sign
+  around w = 0 with growing amplitude (+4.5e-15, -5.5e-14, ..., -5.2e-10,
+  +3.0e-10 on the trough at Pt0 120012 Pa, Tt_exit 298.7 K). Where one of
+  them crosses zero as a parameter moves, the relation takes the sqrt corner:
+  G\* stays continuous (a ripple of about 2e-12 relative), but its slope
+  bends within a fraction of a mK, by up to 6e-4 relative (trapezoid residue
+  1.6e-4 of a 0.5 mK step at 298.6985 K, stage 57 crossing). It has been in B
+  since b0b712d0, and the reference is smooth there. A fix would start the
+  march on the separatrix's local expansion instead of at w = 0.
 
 ## Invariants
 

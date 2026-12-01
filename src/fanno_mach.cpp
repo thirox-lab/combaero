@@ -17,7 +17,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -3817,29 +3816,49 @@ struct Choke {
   double xs = 0.0;  // its sonic point: 0 (inlet), L (exit) or the throat x*
 };
 
-// Passes of the candidate rule: each that lowers the flux rescans there.
-// One or two suffice on every family of the harness (#1361).
-constexpr int kRayleighCandidatePasses = 6;
-// Width in log G to which a throat branch's end (where its rise of N
-// vanishes as G moves) is bisected.
-constexpr double kRayleighBranchEndTol = 1e-13;
-// Largest step in log G when walking a throat branch down from its bound.
-constexpr double kRayleighBranchStep = 0.1;
+// Half-width in log G of the bracket around the forward march's edge in which
+// the candidates are solved (#1334 comment 7302987631). The forward march's
+// edge sits within 1.0e-6 of the reference G* on #1361's F1 (exit chokes;
+// throats 5.7e-8) and within 1.4e-7 on every input that broke global
+// candidate tracking (#1362 reviews); 1e-5 keeps a margin of ten over the
+// worst. Inside it a rise of N moves by about 1e-5 dx*/dlogG, so each
+// candidate is solved locally: no branch to follow.
+constexpr double kRayleighChokeBracket = 1e-5;
+// The forward edge is needed only to a fraction of the bracket: an eighth
+// leaves 7/8 of it for the edge's own error (1.0e-6 at worst on F1). zeta_min
+// falls almost as a step through the edge (+1e-3 to -0.25 within 1e-4 in log
+// G on the trough), so each further halving costs a march.
+constexpr double kRayleighForwardEdgeTol = kRayleighChokeBracket / 8.0;
+// Bracket half-widths tried in turn when no candidate's root lies inside the
+// last: never needed on the harness (#1334 comment 7306242444).
+constexpr std::array<double, 3> kRayleighChokeBrackets{kRayleighChokeBracket, 1e-4, 1e-3};
 
-// The choked flux (design v2, A): G* is the largest G whose inlet trajectory
-// reaches the exit subsonic. Each sonic point a trajectory can reach bounds
-// it from above, and G* is the smallest bound among the valid candidates:
-//   - the inlet's own sonic flux G_max (kInlet), the bound to start from;
-//   - the exit (kExit), where friction and heat still accelerate a sonic
-//     flow (N(L) < 0) and its relation is negative at the current bound;
-//   - every rising zero x_k of N (kThroat) whose relation is negative there,
-//     each solved on its own branch x_k(G).
-// A candidate is valid only if its own backward march does not cross the
-// sonic line on the way to the inlet (BackMarch::crosses_sonic). Each pass that lowers
-// the bound rescans N there: a rise can exist at a lower flux only (N depends
-// on G through friction; #1360 review round 2), and the fluxes of rejected
-// exit candidates are scanned too, as their trajectory came near sonic.
-// Every Brent call has a verified sign change.
+// Passes of the bracket: each one a candidate shows the forward edge too high
+// lowers the edge. One suffices on the harness (#1334).
+constexpr int kRayleighEdgePasses = 8;
+
+// The choked flux (design v2 A, bracket then refine): G* is the largest G
+// whose inlet trajectory reaches the exit subsonic.
+//   1. Bracket: G_fwd, the largest flux the forward march carries
+//      subsonically (zeta_min above kRayleighZetaFloor), by Illinois regula
+//      falsi. Main's choke; it never tracks a candidate.
+//   2. Candidates inside [G_fwd e^-h, G_fwd e^h] only: the inlet (G_max, when
+//      inside), the exit (N(L) < 0 at its root) and every rising zero of N
+//      at either end of the bracket, each solved by Brent where its relation
+//      Psi = w_inlet(G) - w_back(0) changes sign there.
+//   3. The smallest valid root binds (A.5: its backward march does not cross
+//      the sonic line), and its relation gives the exact tangents.
+//   4. A valid candidate whose relation is already negative at the bracket's
+//      lower end shows the inlet trajectory going sonic there: the forward
+//      march missed a near-sonic dip narrower than its grid (the trough at
+//      Tt_exit 298.7 K, Pt0 +1e-4: G_fwd = G_max, 2.1e-4 above G*). The edge
+//      is then searched below on both tests together, and bracketed again.
+//   5. No root inside any bracket: G_fwd, with the tangents of the candidate
+//      whose relation is nearest zero there.
+// Global candidate tracking (follow each rise over G from G_max down) was
+// wrong where a rise appears or vanishes as a parameter moves, and up to 30x
+// main's cost on F6 ducts (#1362 review rounds 1-3); the bracket needs
+// neither, since every test is at one flux.
 Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_ex,
                   const std::vector<double>& X) {
   const double G_max = fanno_sonic_mass_flux(Pt0, Tt0, X);
@@ -3847,256 +3866,210 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   auto duct_at = [&](double logG) { return pb.duct(std::exp(logG), Tt0, Tt_ex, &X); };
   // Lowest log(G) at which 1 / M_in^2 ~ (G_max / G)^2 stays finite in double.
   const double log_G_min = std::log(G_max) + 0.5 * std::log(std::numeric_limits<double>::min());
-  const double G_est =
-      choked_flux_scale(Pt0, Tt0, Tt_ex, X, pb.L, pb.D, pb.rough, *pb.model, pb.fmult, G_max);
-  // The exit relation's root below log G = top, where fn(top) = f_top < 0, or
-  // NaN: walked down in doubling steps to a sign change, then Brent.
-  auto solve_below = [&](const auto& fn, double top, double f_top) {
-    double hi = top;
-    double f_hi = f_top;
-    double lo = std::clamp(std::log(G_est) - 1.0, log_G_min, hi - 1.0);
-    double f_lo = fn(lo);
-    double step = 2.0;
-    while (f_lo <= 0.0 && lo > log_G_min) {
-      hi = lo;
-      f_hi = f_lo;
-      lo = std::max(lo - step, log_G_min);
-      f_lo = fn(lo);
-      step *= 2.0;
-    }
-    if (!(f_lo > 0.0)) {
-      return std::nan("");
-    }
-    return brent(fn, lo, hi, f_lo, f_hi, 1e-14);
-  };
-  double branch_end = std::nan("");  // where the last throat branch walked ended
-  // The last point below top at which a branch existing at lg_s (< top)
-  // still exists, and its relation there.
-  auto branch_end_above = [&](const auto& fn, double lg_s, double top) {
-    double a = lg_s;
-    double b = top;
-    double fa = fn(a);
-    while (b - a > kRayleighBranchEndTol) {
-      const double c = 0.5 * (a + b);
-      const double fc = fn(c);
-      if (std::isnan(fc)) {
-        b = c;
-      } else {
-        a = c;
-        fa = fc;
-      }
-    }
-    return std::pair<double, double>{a, fa};
-  };
-
-  Choke best{G_max, ChokeMode::kInlet, 0.0};
-  double top = hi0;
-  bool exit_tried = false;
-  std::vector<double> scan_at{hi0};
-  std::vector<double> tried;  // throat branches already solved, by their x at solve
-  std::vector<double> rescan;   // fluxes of throats rejected this pass
-  std::vector<double> scanned{hi0};
-  // The exit, bounded by lg_top. Its relation has one root, so it is solved
-  // once, where a sonic exit still accelerates (N(L) < 0) and the relation is
-  // negative; a rejected exit's flux is scanned for the rise its trajectory
-  // came near. Tried at each pass's bound, and where a throat branch ends:
-  // a rise leaving the duct through x = L hands over to the exit, which N(L)
-  // >= 0 at the bound above hid (strongly cooled long ducts whose N reaches
-  // -0.01 lam_L / L at the exit, #1361's F1-28, F1-744, F1-1138).
-  auto fe = [&](double lg) {
+  auto zeta = [&](double lg) { return march_zeta(duct_at(lg), Pt0).zeta_min - kRayleighZetaFloor; };
+  auto psi_exit = [&](double lg) {
     const RayleighDuct de = duct_at(lg);
     return inlet_w(Pt0, Tt0, de.G, X) - back_w_inlet(de, Pt0);
   };
-  // At a branch's end, where the rise has just left through x = L, N(L) is
-  // zero within rounding (the rise flickers in and out of the scan there), so
-  // the exit is tried without that check; its root, below, still needs
-  // N(L) < 0 (#1362 review round 2).
-  auto try_exit = [&](double lg_top, bool at_branch_end) {
-    if (exit_tried || !(lg_top <= top) ||
-        (!at_branch_end && !(sonic_slope(duct_at(lg_top), pb.L) < 0.0))) {
-      return false;
+  // A throat candidate's relation: the rise nearest x0 at this flux.
+  auto psi_throat = [&](double lg, double x0) {
+    const RayleighDuct dt = duct_at(lg);
+    const double x = track_zero(dt, x0);
+    return std::isnan(x) ? x : inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x).w_in;
+  };
+  // A valid candidate at lg whose relation is negative: the inlet trajectory
+  // passes below a sonic start's, so it goes sonic before reaching it.
+  auto sonic_shown = [&](double lg) {
+    const RayleighDuct d = duct_at(lg);
+    const double wi = inlet_w(Pt0, Tt0, d.G, X);
+    if (sonic_slope(d, pb.L) < 0.0) {
+      const BackMarch<double> be = back_exit(d, Pt0);
+      if (wi - be.w_in < 0.0 && !be.crosses_sonic) {
+        return true;
+      }
     }
-    const double f_top = fe(lg_top);
-    if (!(f_top < 0.0)) {
-      return false;
-    }
-    exit_tried = true;
-    const double lge = solve_below(fe, lg_top, fe(lg_top));
-    if (!std::isfinite(lge)) {
-      return false;
-    }
-    scan_at.push_back(lge);
-    const RayleighDuct d_e = duct_at(lge);
-    if (sonic_slope(d_e, pb.L) < 0.0 && !back_exit(d_e, Pt0).crosses_sonic && lge < top) {
-      best = Choke{std::exp(lge), ChokeMode::kExit, pb.L};
-      top = lge;
-      return true;
+    for (const double x : rising_zeros(d)) {
+      const BackMarch<double> bt = back_from(d, Pt0, x);
+      if (wi - bt.w_in < 0.0 && !bt.crosses_sonic) {
+        return true;
+      }
     }
     return false;
   };
-  for (int pass = 0; pass < kRayleighCandidatePasses; ++pass) {
-    bool lowered = try_exit(top, false);
-    // Every rising zero at the scanned fluxes, each on its own branch.
-    const std::vector<double> fluxes = scan_at;
-    for (const double lg_s : fluxes) {
-      for (const double x_k : rising_zeros(duct_at(lg_s))) {
-        // The branch through (lg_s, x_k), followed from the nearest flux at
-        // which it is known: a step that moves the rise by more than a scan
-        // spacing is halved until it does not. A continuous branch passes;
-        // a jump to another rise (this one having left the duct, #1362
-        // review round 2) does not shrink, and reads as the branch's end.
-        std::vector<std::pair<double, double>> known{{lg_s, x_k}};
-        const double dx_max = pb.L / kRayleighCandidateScan;
-        std::function<double(double, double, double)> follow = [&](double lg_a, double x_a,
-                                                                    double lg) {
-          const double x = track_zero(duct_at(lg), x_a);
-          if (std::isnan(x) || std::abs(x - x_a) <= dx_max) {
-            return x;
-          }
-          if (std::abs(lg - lg_a) <= kRayleighBranchEndTol) {
-            return std::nan("");
-          }
-          const double lg_mid = 0.5 * (lg_a + lg);
-          const double x_mid = follow(lg_a, x_a, lg_mid);
-          return std::isnan(x_mid) ? x_mid : follow(lg_mid, x_mid, lg);
-        };
-        auto branch_x = [&](double lg) {
-          const auto* near = &known.front();
-          for (const auto& k : known) {
-            if (std::abs(k.first - lg) < std::abs(near->first - lg)) {
-              near = &k;
-            }
-          }
-          const double x = (near->first == lg) ? near->second : follow(near->first, near->second, lg);
-          if (!std::isnan(x)) {
-            known.emplace_back(lg, x);
-          }
-          return x;
-        };
-        auto ft = [&](double lg) {
-          const double x = branch_x(lg);
-          if (std::isnan(x)) {
-            return std::nan("");
-          }
-          const RayleighDuct dt = duct_at(lg);
-          return inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x).w_in;
-        };
-        double f_top = ft(top);
-        double from = top;
-        if (std::isnan(f_top)) {
-          if (!(lg_s < top)) {
-            continue;
-          }
-          const auto [end, f_end] = branch_end_above(ft, lg_s, top);
-          from = end;
-          f_top = f_end;
+
+  // 1. The forward edge.
+  double lg_fwd = hi0;
+  if (!(zeta(hi0) > 0.0)) {
+    double b = hi0;
+    double zb = zeta(b);
+    const double G_est =
+        choked_flux_scale(Pt0, Tt0, Tt_ex, X, pb.L, pb.D, pb.rough, *pb.model, pb.fmult, G_max);
+    double a = std::clamp(std::log(G_est), log_G_min, b - kRayleighChokeBracket);
+    double za = zeta(a);
+    double step = 1.0;
+    while (!(za > 0.0) && a > log_G_min) {
+      b = a;
+      zb = za;
+      a = std::max(a - step, log_G_min);
+      za = zeta(a);
+      step *= 2.0;
+    }
+    if (!(za > 0.0)) {
+      return Choke{std::exp(a), ChokeMode::kExit, pb.L};
+    }
+    // Illinois regula falsi, bisecting after any step that did not halve the
+    // bracket: zeta_min falls almost as a step through the edge, where the
+    // secant point keeps landing beside the subsonic end (61 marches on the
+    // trough without the safeguard, against about 25).
+    int side = 0;
+    double width = b - a;
+    for (int it = 0; it < 100 && b - a > kRayleighForwardEdgeTol; ++it) {
+      double c = b - zb * (b - a) / (zb - za);
+      if (!(c > a && c < b) || b - a > 0.5 * width) {
+        c = 0.5 * (a + b);
+      }
+      width = b - a;
+      const double zc = zeta(c);
+      if (zc > 0.0) {
+        a = c;
+        za = zc;
+        if (side == -1) {
+          zb *= 0.5;
         }
-        if (!(f_top < 0.0)) {
-          continue;
+        side = -1;
+      } else {
+        b = c;
+        zb = zc;
+        if (side == 1) {
+          za *= 0.5;
         }
-        // Down the branch from its bound in steps of at most kRayleighBranchStep
-        // in log G, halved while the rise moves more than a scan spacing per
-        // step: the first sign change is the branch's largest root, the one
-        // that bounds G*. A long bracket's Brent found a lower root on
-        // F6-17-argon's branch, and its ends could straddle a stretch with
-        // no rise at all (#1362 review round 2).
-        branch_end = std::nan("");
-        auto walk = [&]() {
-          double hi = from;
-          double f_hi = f_top;
-          double x_hi = branch_x(hi);
-          double step = kRayleighBranchStep / 8.0;
-          while (hi > log_G_min) {
-            const double lo = std::max(hi - step, log_G_min);
-            const double f_lo = ft(lo);
-            if (std::isnan(f_lo)) {
-              double a = lo;  // no branch
-              double b = hi;
-              double f_b = f_hi;
-              while (b - a > kRayleighBranchEndTol) {
-                const double c = 0.5 * (a + b);
-                const double fc = ft(c);
-                if (std::isnan(fc)) {
-                  a = c;
-                } else if (fc > 0.0) {
-                  return brent(ft, c, b, fc, f_b, 1e-14);
-                } else {
-                  b = c;
-                  f_b = fc;
-                }
-              }
-              branch_end = a;
-              return std::nan("");
-            }
-            if (f_lo > 0.0) {
-              return brent(ft, lo, hi, f_lo, f_hi, 1e-14);
-            }
-            const double x_lo = branch_x(lo);
-            const double moved = std::abs(x_lo - x_hi);
-            if (moved > dx_max) {
-              step *= 0.5;
-            } else if (moved < 0.25 * dx_max) {
-              step = std::min(2.0 * step, kRayleighBranchStep);
-            }
-            hi = lo;
-            f_hi = f_lo;
-            x_hi = x_lo;
-          }
-          return std::nan("");
-        };
-        const double lgt = walk();
-        if (!std::isfinite(lgt) || !(lgt < top)) {
-          if (std::isfinite(branch_end)) {
-            // Where a branch ends another rise can begin (F6-17-argon's moves
-            // upstream from x/L 0.88 to 0.72): scan there. A rise that left
-            // through x = L hands over to the exit, N(L) ~ 0 at its end.
-            rescan.push_back(branch_end);
-            const double x_end = known.back().second;
-            lowered = try_exit(branch_end, x_end > pb.L * (1.0 - 1.0 / kRayleighCandidateScan)) ||
-                      lowered;
-          }
-          continue;
-        }
-        const RayleighDuct d_t = duct_at(lgt);
-        const double x_t = branch_x(lgt);
-        bool seen = false;
-        for (const double x : tried) {
-          seen = seen || std::abs(x - x_t) <= 1e-9 * pb.L;
-        }
-        if (seen || std::isnan(x_t)) {
-          continue;
-        }
-        if (back_from(d_t, Pt0, x_t).crosses_sonic) {
-          // Its trajectory went sonic on the way back, at a rise this flux
-          // has and the bound's did not (#1362 review round 2): scan here.
-          rescan.push_back(lgt);
-          continue;
-        }
-        tried.push_back(x_t);
-        best = Choke{std::exp(lgt), ChokeMode::kThroat, x_t};
-        top = lgt;
-        lowered = true;
+        side = 1;
       }
     }
-    std::vector<double> next;
-    for (const double lg : rescan) {
-      bool done = false;
-      for (const double s : scanned) {
-        done = done || s == lg;
+    lg_fwd = 0.5 * (a + b);
+  }
+
+  for (int pass = 0; pass < kRayleighEdgePasses; ++pass) {
+    bool too_high = false;  // step 4
+    double lo = lg_fwd;
+    for (const double h : kRayleighChokeBrackets) {
+      lo = lg_fwd - h;
+      const double hi = std::min(lg_fwd + h, hi0);
+      Choke best{G_max, ChokeMode::kInlet, 0.0};
+      // The inlet, where the forward edge is G_max itself (a sonic inlet's
+      // zeta_min is below kRayleighZetaFloor within ~1e-10 of G_max). Not
+      // in a widened bracket: the forward march fails at G_max there.
+      bool found = hi0 - lg_fwd <= kRayleighChokeBracket;
+      auto take = [&](double lg, ChokeMode mode, double xs) {
+        if (!found || lg < std::log(best.G)) {
+          best = Choke{std::exp(lg), mode, xs};
+          found = true;
+        }
+      };
+      // 2a. The exit, where a sonic exit accelerates (N(L) < 0) at either end.
+      const RayleighDuct d_lo = duct_at(lo);
+      const bool exit_lo = sonic_slope(d_lo, pb.L) < 0.0;
+      const bool exit_any = exit_lo || sonic_slope(duct_at(hi), pb.L) < 0.0;
+      const double fe_lo = exit_any ? psi_exit(lo) : 1.0;
+      const double fe_hi = exit_any ? psi_exit(hi) : 1.0;
+      if (fe_lo > 0.0 && fe_hi < 0.0) {
+        const double lg = brent(psi_exit, lo, hi, fe_lo, fe_hi, 1e-15);
+        const RayleighDuct de = duct_at(lg);
+        if (sonic_slope(de, pb.L) < 0.0 && !back_exit(de, Pt0).crosses_sonic) {
+          take(lg, ChokeMode::kExit, pb.L);
+        }
+      } else if (!(fe_lo > 0.0) && exit_lo && !back_exit(d_lo, Pt0).crosses_sonic) {
+        too_high = true;
+        break;
       }
-      if (!done && lg < top) {
-        next.push_back(lg);
+      // 2b. Every rise at either end: those at the lower end, then those at
+      // the upper end with no rise within a scan spacing at the lower. A rise
+      // is solved only where it exists at both ends and moves less than a
+      // scan spacing between them (a rise that vanishes inside the bracket
+      // hands track_zero to another). A rise just born moves fast: 1.2e-3 L
+      // over 2e-5 in log G on the trough at Tt_exit 298.7 K.
+      const double dx_max = pb.L / kRayleighCandidateScan;
+      const std::vector<double> rises_lo = rising_zeros(d_lo);
+      std::vector<double> rises = rises_lo;
+      for (const double x : rising_zeros(duct_at(hi))) {
+        bool paired = false;
+        for (const double y : rises_lo) {
+          paired = paired || std::abs(x - y) <= dx_max;
+        }
+        if (!paired) {
+          rises.push_back(x);
+        }
+      }
+      for (const double x0 : rises) {
+        const double x_lo = track_zero(d_lo, x0);
+        if (!(std::abs(x_lo - x0) <= dx_max)) {
+          continue;
+        }
+        const double ft_lo = psi_throat(lo, x0);
+        if (!(ft_lo > 0.0)) {
+          if (!back_from(d_lo, Pt0, x_lo).crosses_sonic) {
+            too_high = true;
+            break;
+          }
+          continue;
+        }
+        const double x_hi = track_zero(duct_at(hi), x0);
+        if (!(std::abs(x_hi - x_lo) <= dx_max)) {
+          continue;
+        }
+        auto f = [&](double lg) { return psi_throat(lg, x0); };
+        const double ft_hi = f(hi);
+        if (!(ft_hi < 0.0)) {
+          continue;
+        }
+        const double lg = brent(f, lo, hi, ft_lo, ft_hi, 1e-15);
+        const RayleighDuct dt = duct_at(lg);
+        const double xs = track_zero(dt, x0);
+        if (!std::isnan(xs) && !back_from(dt, Pt0, xs).crosses_sonic) {
+          take(lg, ChokeMode::kThroat, xs);
+        }
+      }
+      if (too_high) {
+        break;
+      }
+      if (found) {
+        return best;
       }
     }
-    rescan.clear();
-    if (!lowered && next.empty()) {
+    if (!too_high) {
       break;
     }
-    if (lowered) {
-      next.insert(next.begin(), top);
+    // 4. Below lo, on both tests: walked down in doubling steps to a flux
+    // they pass, then bisected.
+    auto passes = [&](double lg) { return zeta(lg) > 0.0 && !sonic_shown(lg); };
+    double b = lo;
+    double a = lo - kRayleighChokeBracket;
+    double step = kRayleighChokeBracket;
+    while (!passes(a) && a > log_G_min) {
+      b = a;
+      step *= 2.0;
+      a = std::max(a - step, log_G_min);
     }
-    scanned.insert(scanned.end(), next.begin(), next.end());
-    scan_at = next;
+    while (b - a > kRayleighForwardEdgeTol) {
+      const double c = 0.5 * (a + b);
+      if (passes(c)) {
+        a = c;
+      } else {
+        b = c;
+      }
+    }
+    lg_fwd = 0.5 * (a + b);
+  }
+  // 5. No root near the edge: G_fwd, with the tangents of the candidate whose
+  // relation is nearest zero there.
+  Choke best{std::exp(lg_fwd), ChokeMode::kExit, pb.L};
+  double nearest = std::abs(psi_exit(lg_fwd));
+  for (const double x : rising_zeros(duct_at(lg_fwd))) {
+    const double p = std::abs(psi_throat(lg_fwd, x));
+    if (p < nearest) {
+      nearest = p;
+      best = Choke{std::exp(lg_fwd), ChokeMode::kThroat, x};
+    }
   }
   return best;
 }
