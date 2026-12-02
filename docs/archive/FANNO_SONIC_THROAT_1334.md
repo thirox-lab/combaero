@@ -214,8 +214,11 @@ Dual4 march and the composition march).
   r = w_in / (gamma lam_L) >= 64 keep the single graded grid without scanning
   (bit-identical to main).
 - Otherwise phi(r) (1 for r <= 2, 0 for r >= 64, C1 in log r between) sets:
-  - segment B, [x_sp, L], with x_sp = L - (L - x\*) phi and x\* N's first rise
-    inside (0, L), on lam_L (1 - x_sp / L);
+  - segment B, [x_sp, L], with x_sp = L - (L - x\*) phi, on lam_L (1 - x_sp / L).
+    x\* blends N's rises inside (0, L) from the exit inward, X = x_k w_k +
+    X (1 - w_k) from X = L, each weighted by its bump's height H_k:
+    w_k = smoothstep(H_k / (1e-2 lam_L / L)) (#1363, below). A full bump ahead
+    of the others gives its own x exactly;
   - on [0, x_sp], the backward march's resolution, faded in by phi. Segment A
     blends the single map toward the two-ended one by phi times the throat's
     weight above: the two-ended inlet clustering belongs to a throat, as in
@@ -232,7 +235,9 @@ Dual4 march and the composition march).
   #1167's pins. It is the top of the passing range, not a plateau.
 
 **Tangents.** Every grid point moves with the inputs:
-- x\* as -N_p / N_x;
+- x\* as -N_p / N_x, and each rise's weight in the forward split through
+  its bump's height, whose tangent is N_p at the fixed peak (envelope
+  theorem);
 - the near-sonic split as above;
 - each grading through its friction length;
 - the gates through dphi.
@@ -391,16 +396,38 @@ row states.
     below zero, it is 1e-6 to 6e-6 of a 0.05 K step up to 625.7 K, 5e-7 at
     625.75 K, then 4e-8.
   - `test_blend_where_the_bump_vanishes` pins it as a strict xfail.
-- **The forward split point jumps where N's first rise vanishes** ((c) of
-  design v2, #1363). The unchoked root moves by the difference between the two
-  grids' discretisations. The record first called it a 0.26 Pa band on - + -
-  micro-ducts; #1362's review round 3 found it on the trough, 8 kPa above the
-  choking onset: at P 80 kPa and Tt_exit 300.1454 K, G steps by 3.2e-4
-  (2.1e-6 relative), and dG/dTt_exit from -3.14e-2 to -3.35e-2. Main is smooth
-  there, so this comes with the forward grid C. Splitting at the binding x\*
-  instead (the bracket proposal's step 5) only moves the jump to where the
-  binding candidate switches (the trough near 298.85 K, the blend duct near
-  625.6 K). It needs a fade across the switch.
+- **Fixed by #1363: the forward split point jumped where N's first rise
+  vanished** ((c) of design v2). The unchoked root moved by the difference
+  between the two grids' discretisations: on the trough, 8 kPa above the
+  choking onset, at P 80 kPa and Tt_exit 300.1454 K, G stepped by 2.1e-6 of
+  itself (4.5e-7 at P 76 kPa, 298.8821 K). Before the step the rise sped up as
+  1 / sqrt(H) while its bump closed, and the slope's trapezoid residue
+  reached 0.45 and 0.64 of a 0.02 K step. Splitting at the binding x\*
+  instead (the bracket proposal's step 5) would only move the jump to where
+  the binding candidate switches.
+  - Now each rise weighs into the split by its bump's height (C above). The
+    weight's width was scanned from 1e-5 to 1e-1 lam_L / L on both sweeps:
+    the residue falls from 0.5 (1e-5, as before) through 6e-2 (1e-4) and
+    2e-3 (1e-3) to the march's own floor, 1.5e-7 and 3.3e-6 of the step,
+    from 3e-3 up and flat to 1e-1. 1e-2 sits inside that plateau.
+  - At 1e-2, F1 keeps every G\* bit for bit and moves 2 of 55 unchoked throat
+    roots, by less than 1e-9 of their error; 1e-1 moves 6 G\* in their last
+    digits and 12 roots within +-1e-7. Families F2-F7 are unchanged between
+    1e-3 and 1e-2.
+  - On the trough the faded split is also the more accurate: the split at the
+    first bump (H <= 0.15, against N(L) ~ 180) left the unchoked root 2.2e-6 to
+    3.5e-6 below the LSODA reference; the faded one is within 5e-8.
+  - Onsets where the binding bump is low (the trough at 296-298.87 K, the
+    blend duct at 620-625.5 K) stay at or below 3.8e-9 (bound 1e-6). The
+    forward split at x\* (0 to 6e-9 at 48 throats, against 4e-5 to 1.5e-4
+    without it) matters where the throat is tall; a low bump's trajectory
+    hardly dips there.
+  - A bump's peak is found by walking up from its rise a scan cell at a time,
+    stopping at full weight. Samples spread over [rise, next rise] stepped
+    over the trough's narrow first bump and settled on the next rise, whose
+    zero weight jumped the split (first build, caught by the sweep).
+  - Tests: `test_fanno_split_fade_1363.py`, both points, red on the old split
+    (second differences 2.1e-6 and 4.6e-7, residues 0.45 and 0.67).
 - **A throat march's RK stages straddle w = 0** (#1365). dw/dx goes as
   N + c sqrt(w) above the sonic line (1/M^2 - 1 ~ sqrt(2 w)) and is clamped at
   M = 1 for w <= 0. Marching back from x\*, the first stages alternate in sign
@@ -410,8 +437,12 @@ row states.
   G\* stays continuous (a ripple of about 2e-12 relative), but its slope
   bends within a fraction of a mK, by up to 6e-4 relative (trapezoid residue
   1.6e-4 of a 0.5 mK step at 298.6985 K, stage 57 crossing). It has been in B
-  since b0b712d0, and the reference is smooth there. A fix would start the
-  march on the separatrix's local expansion instead of at w = 0.
+  since b0b712d0, and the reference is smooth there. Measured since (#1365):
+  the march is stiff there (RK4's h lambda down to -390 near x\*), and on the
+  trough the corners run to the inlet, so a start on the separatrix alone
+  would not remove them. F1's throats show no bend (22 of 106 touch w <= 0
+  once, near the start). Parked by the owner; a fix needs an L-stable
+  integrator.
 
 - **Suspicions from the fresh review, not reproduced:**
   - `find_manifold`'s level walk steps by a sample spacing and can step

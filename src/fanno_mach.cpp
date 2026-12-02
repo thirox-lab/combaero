@@ -2667,13 +2667,6 @@ double track_zero(const RayleighDuct& d, double x_ref) {
   return best;
 }
 
-// The forward grid's split point: N's first rising zero inside (0, L), else L.
-// A sonic inlet's + lobe at x = 0 is not split at (design v2 C).
-double throat_x(const RayleighDuct& d) {
-  const std::vector<double> z = rising_zeros(d);
-  return z.empty() ? d.L : z.front();
-}
-
 struct MarchEnd {
   double M_in = 0.0;
   double w_exit = 0.0;
@@ -2717,6 +2710,22 @@ constexpr int kRayleighMaxNodes = 3 * kRayleighSteps + 1;
 // pins). Owner's call on the gamma scaling, design v2 C.
 constexpr double kRayleighSplitGateLo = 2.0;
 constexpr double kRayleighSplitGateHi = 64.0;
+
+// The bump height, in lam_L / L, over which a rise's weight in the forward
+// split rises from 0 to 1 (split_throat, #1363). Scanned 1e-5 to 1e-1 on the
+// trough's two #1363 sweeps (unchoked, Tt_exit +-1 K in 0.02 K steps): the
+// worst trapezoid residue falls from 0.5 (1e-5, as main) through 6e-2 (1e-4)
+// and 2e-3 (1e-3) to the march's own floor, 1.5e-7 and 3.3e-6 of the step,
+// from 3e-3 up, flat to 1e-1. 1e-2 sits inside that plateau. There F1 keeps
+// every G* bit for bit and moves 2 of 55 unchoked throat roots by < 1e-9 of
+// their error; 1e-1 moves 6 G* in their last digits and 12 roots within
+// +-1e-7. On the trough itself the faded split is the more accurate: main's
+// split at the first bump (H <= 0.15 against N(L) ~ 180) leaves the unchoked
+// root 2.2e-6 to 3.5e-6 below the reference, the faded one 5e-8. Onsets on
+// the trough and the blend duct where the binding bump is low stay <= 3.8e-9.
+constexpr double kRayleighSplitFade = 1e-2;
+// The golden search's tolerance for a bump's peak, in L.
+constexpr double kRayleighPeakTol = 1e-10;
 
 // gamma = cp / (cp - R) of the gas at T (molar cp), with its T and
 // composition partials.
@@ -3023,6 +3032,81 @@ S throat_weight(const S& xs, double L) {
   return 1.0 - smoothstep((xs - (L - cell)) / cell);
 }
 
+// A rise of N and where its bump peaks: walked up from the rise a scan cell
+// at a time until N stops growing (or the next rise, or L), then a golden
+// search on the last two cells. A walk that reaches H_full (full weight in
+// split_throat) stops there: that bump's peak is not needed. Both ends of [rise, next rise] are zeros of
+// N, so samples spread over it can step over a narrow bump and settle on the
+// next rise instead (H = -8e-9 there, the trough at Tt_exit 299.245 K).
+struct RisePeak {
+  double x;
+  double x_m;
+};
+
+std::vector<RisePeak> rise_peaks(const RayleighDuct& d, double H_full) {
+  const std::vector<double> z = rising_zeros(d);
+  auto N = [&](double x) { return sonic_slope(d, x); };
+  std::vector<RisePeak> out;
+  for (std::size_t k = 0; k < z.size(); ++k) {
+    const double a = z[k];
+    const double b = (k + 1 < z.size()) ? z[k + 1] : d.L;
+    const double cell = d.L / kRayleighCandidateScan;
+    double x0 = a;
+    double n0 = N(a);
+    double x1 = std::min(a + cell, b);
+    bool full = false;
+    for (;;) {
+      const double n1 = N(x1);
+      if (n1 >= H_full) {
+        // Its weight is 1 with zero slope whatever the peak: no search.
+        out.push_back({a, x1});
+        full = true;
+        break;
+      }
+      if (n1 < n0 || !(x1 < b)) {
+        break;
+      }
+      x0 = x1;
+      n0 = n1;
+      x1 = std::min(x1 + cell, b);
+    }
+    if (!full) {
+      out.push_back({a, golden_max(N, std::max(a, x0 - cell), x1, kRayleighPeakTol * d.L).first});
+    }
+  }
+  return out;
+}
+
+// The forward grid's split throat (#1363): N's rises blended from the exit
+// inward, X = x_k w_k + X (1 - w_k) starting from X = L, each weighted by its
+// bump's height H_k, w_k = smoothstep(H_k / (kRayleighSplitFade lam_L / L)).
+// A full bump ahead of the others gives its own x exactly, as before. Where
+// the first bump shrinks to nothing as an input moves (the trough at Tt_exit
+// 300.1454 K), its weight falls to zero with it, so the split slides to the
+// next rise instead of jumping there: the jump put 2.1e-6 into the unchoked
+// root, and the rise's own speed (~ 1 / sqrt(H) as the bump closes) bent its
+// slope by up to 0.48 of a 0.02 K step before. H_k's tangent is N's partials
+// at the fixed peak (envelope theorem): N_fixed(x_m). x_at(x) maps a rise to
+// the caller's scalar with its tangent.
+template <typename S, typename XAt, typename NFixed>
+S split_throat(const RayleighDuct& d, const S& lam_L, const XAt& x_at, const NFixed& N_fixed) {
+  const S scale = kRayleighSplitFade * lam_L / d.L;
+  const std::vector<RisePeak> r = rise_peaks(d, val_of(scale));
+  S X = const_of<S>(d.L);
+  for (auto it = r.rbegin(); it != r.rend(); ++it) {
+    if (!(it->x > 0.0 && it->x < d.L)) {
+      continue;
+    }
+    const S wk = smoothstep(N_fixed(it->x_m) / scale);
+    if (val_of(wk) == 1.0) {
+      X = x_at(it->x);
+    } else if (val_of(wk) > 0.0) {
+      X = X + (x_at(it->x) - X) * wk;
+    }
+  }
+  return X;
+}
+
 // The forward march's grid (design v2 C), one helper for the primal march
 // and both tangents so they cannot drift apart. In order:
 //   1. a heated or adiabatic duct (N < 0 throughout), or no friction: the
@@ -3042,9 +3126,9 @@ S throat_weight(const S& xs, double L) {
 // steps left the march's sonic flux 9.2e-6 below the choke) and a near-sonic
 // stretch (F6-16: 1.3e-6). The caller's scalar supplies x_star(), Tt_at(x),
 // lam_T(Tt) (the friction length at Tt) and N_fixed(x). Returns the steps.
-template <typename S, typename XStar, typename TtAt, typename LamT, typename NFixed>
+template <typename S, typename XAt, typename TtAt, typename LamT, typename NFixed>
 int build_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, const RayleighDuct& d, double Pt0,
-                   const S& w_in, const S& lam_L, const S& gamma, const XStar& x_star,
+                   const S& w_in, const S& lam_L, const S& gamma, const XAt& x_at,
                    const TtAt& Tt_at, const LamT& lam_T, const NFixed& N_fixed) {
   const double L = d.L;
   auto alpha_of = [&](const S& lam) -> S {
@@ -3072,7 +3156,7 @@ int build_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, const RayleighDuct& d, 
     return kRayleighSteps;
   }
   S x_sp = const_of<S>(L);
-  const S xs = x_star();
+  const S xs = split_throat<S>(d, lam_L, x_at, N_fixed);
   if (val_of(xs) > 0.0 && val_of(xs) < L) {
     x_sp = split_point(xs, phi, L);
   }
@@ -3133,7 +3217,7 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0) {
   const double cp_e = cp(d.Tt_exit, *d.X);
   const int n = build_fwd_grid<double>(
       xn, d, Pt0, w, rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0),
-      cp_e / (cp_e - thermo::R_GAS), [&] { return throat_x(d); },
+      cp_e / (cp_e - thermo::R_GAS), [](double x) { return x; },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
       [&](double x) { return sonic_slope(d, x); });
@@ -3458,10 +3542,7 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
   const int n = build_fwd_grid<Dual4>(
       xn, d, Pt0, w, rayleigh_friction_length<Dual4>(d, G_dual, Tte_dual, Pt0),
       gamma_t<4>(Tte_dual, mix_tangent<4>(*d.X, nullptr, 0)),
-      [&] {
-        const double xs_v = throat_x(d);
-        return (xs_v < d.L) ? throat_x_dual(d, xs_v) : Dual4::constant(d.L);
-      },
+      [&](double x) { return throat_x_dual(d, x); },
       [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; },
       [&](const Dual4& Tt) { return rayleigh_friction_length<Dual4>(d, G_dual, Tt, Pt0); },
       [&](double x) {
@@ -3695,10 +3776,7 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
   std::array<DualT<1>, kRayleighMaxNodes> xn{};
   const int n = build_fwd_grid<DualT<1>>(
       xn, d, Pt0, w, lam_L, gamma_t<1>(DualT<1>::constant(d.Tt_exit), m),
-      [&] {
-        const double xs_v = throat_x(d);
-        return (xs_v < d.L) ? throat_x_comp(d, m, xs_v) : DualT<1>::constant(d.L);
-      },
+      [&](double x) { return throat_x_comp(d, m, x); },
       Tt_at, [&](const DualT<1>& Tt) { return friction_length_at_comp(d, Pt0, m, Tt); },
       [&](double x) {
         return rhs(DualT<1>::constant(0.0), DualT<1>::constant(d.Tt0 + dTt_dx * x));
