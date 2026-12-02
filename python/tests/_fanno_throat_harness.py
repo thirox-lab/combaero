@@ -459,6 +459,12 @@ def failures(row: dict) -> list[str]:
         if isinstance(u["G_kernel"], str):
             out.append(f"unchoked: {u['G_kernel']}")
             continue
+        # The drive lies above the reference's onset: a kernel that chokes
+        # there returns G* with dG/dP = 0, which a difference of the same
+        # constant G* would confirm.
+        if u.get("choked"):
+            out.append(f"choked at P {u['P']:.6g}, the reference is not")
+            continue
         t = u.get("t")
         if isinstance(t, str):
             out.append(f"unchoked tangents: {t}")
@@ -719,26 +725,26 @@ def f4_ends() -> list[Duct]:
 
 
 #: F5: where the binding candidate changes along Tt_exit, on the blend duct.
-#: The reference chokes it at N's interior rise from 618 K (x*/L 0.49) to
-#: about 627 K (0.71), where the rise and the fall of N's bump merge; from
-#: about 628.5 K it chokes at the exit. Main leaves G_max for the rise near
-#: 620.29 K and takes the exit candidate from about 624 K, although that
-#: candidate's own 32-step backward march crosses w = 0 (nodes down to
-#: -6e-4 at x/L 0.58-0.68): it is not a bound (design v2, A.5), and its G*
-#: is within 5e-7 of the throat's only because the clamped stages track the
-#: sonic line. Four sweeps, so each regime is judged apart:
-#:   - THROAT: the rise binds, looked for at G_max on main;
-#:   - LATE_THROAT: the rise binds, main takes the invalid exit candidate;
-#:   - HANDOVER: the bump vanishes and the exit starts to bind. Valid exit
-#:     chokes there clamp 1-4 RK4 stages near the vanishing bump (none of
-#:     F1's 1044 exit chokes clamps any): design v2's open case;
-#:   - EXIT: exit chokes, bit-identical to main, which passes.
+#: N's interior rise binds from 618 K (x*/L 0.49) until N's bump vanishes,
+#: near 625.5 K; above, the exit binds, its trajectory first running along a
+#: near-sonic stretch (N's interior maximum just below zero; the zero of dw/dx
+#: at w ~ 1e-6 there). Main took the exit candidate from about 624 K although
+#: its own march crosses the sonic line inside N's bump. The reference's x_s
+#: (where G* + 0 fails) stays inside until about 628.5 K: on the near-sonic
+#: stretch a trajectory just above G* goes sonic there, while the exit binds.
+#: Four sweeps, so each regime is judged apart:
+#:   - THROAT: the rise binds;
+#:   - HANDOVER: the bump vanishes (design v2's open case), with the exit
+#:     just above it, where the residue decays to 5e-7 of a 0.05 K step only
+#:     by 625.75 K;
+#:   - NEAR_SONIC: the exit binds along the near-sonic stretch;
+#:   - EXIT: the exit binds, the stretch gone.
 #: #1360's build, where its throat binds, leaves trapezoid residues of at
 #: most 1.5e-7 of the step at 0.1 K and 6.7e-8 at hotcold's 0.02 K: the
 #: steps resolve a smooth G* within the bound.
-F5_THROAT_SWEEP = (BLEND, [float(T) for T in np.arange(618.0, 624.0 + 1e-9, 0.1)])
-F5_LATE_THROAT_SWEEP = (BLEND, [float(T) for T in np.arange(624.5, 627.0 + 1e-9, 0.1)])
-F5_HANDOVER_SWEEP = (BLEND, [float(T) for T in np.arange(627.0, 629.0 + 1e-9, 0.1)])
+F5_THROAT_SWEEP = (BLEND, [float(T) for T in np.arange(618.0, 625.1 + 1e-9, 0.1)])
+F5_HANDOVER_SWEEP = (BLEND, [float(T) for T in np.arange(625.1, 625.8 + 1e-9, 0.1)])
+F5_NEAR_SONIC_SWEEP = (BLEND, [float(T) for T in np.arange(625.8, 629.0 + 1e-9, 0.1)])
 F5_EXIT_SWEEP = (BLEND, [float(T) for T in np.arange(629.0, 631.5 + 1e-9, 0.1)])
 #: hotcold's old rootless band (Tt_exit 573.02-573.42 K) and its throat/inlet join.
 HOTCOLD_SWEEP = (HOTCOLD, [float(T) for T in np.arange(572.9, 573.6 + 1e-9, 0.02)])
@@ -777,8 +783,8 @@ def family(name: str, n: int | None = None) -> tuple[list[Case], list[tuple[Duct
     if name == "F5":
         return [], [
             F5_THROAT_SWEEP,
-            F5_LATE_THROAT_SWEEP,
             F5_HANDOVER_SWEEP,
+            F5_NEAR_SONIC_SWEEP,
             F5_EXIT_SWEEP,
             HOTCOLD_SWEEP,
         ]

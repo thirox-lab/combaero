@@ -13,8 +13,8 @@ d_ddir, the limit of plain central differences along v from feasible traces.
 
 Since #1311 fanno_channel_flow takes these tangents exactly (forward mode
 along v, no step), so the cases below are value checks of the exact
-tangent, and so for the Fanno-Rayleigh kernel since #1310. d_ddir still
-serves the throat-choked Rayleigh branch and the sub-floor sigma slopes.
+tangent, and so for the Fanno-Rayleigh kernel since #1310 (its throat-choked
+branch since #1334). d_ddir still serves the sub-floor sigma slopes (#1317).
 """
 
 import subprocess
