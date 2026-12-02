@@ -31,6 +31,8 @@ The repo's skills live in `.claude/skills/<name>/SKILL.md`. Read the one that ap
 
 Claude reviews your PRs before the owner queues them.
 - **GitHub is the record.** Reviews, replies and findings go on the PR or issue as comments. In a review reply, give each finding one line: fixed (commit plus evidence), disputed (reason) or deferred (issue number).
+- **On every resume or ping, read GitHub first:** the PR's or issue's latest comments and its head SHA. Your conversation can be stale (an interactive session and a headless resume of the same conversation fork it); where it disagrees with GitHub, GitHub wins.
+- **A review reply lists every change no finding asked for,** under its own heading. Do not change a test harness's tolerance or coverage inside a fix round: propose it on the PR instead, since a weakened harness hides the bug it was built to catch.
 - **A ping only wakes the other side.** When something is ready for Claude (a PR opened, a review addressed, a question), append one JSON line to `tmp/agent-inbox/claude.jsonl` in the main checkout (`/Users/thiemo/Projects/combaero/tmp/agent-inbox/claude.jsonl`) with a single shell command:
 
   ```bash
