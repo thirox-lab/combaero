@@ -2098,6 +2098,18 @@ constexpr int kRayleighEndGridLast = 16;
 // A cooled duct's warm bracket widens (by 8x, from 1e-3) only while it spans
 // less than this fraction of the guess: so at most to 6.4%.
 constexpr double kRayleighWarmTurnSpan = 0.05;
+// Half-width in log G of the first polish bracket around main's root
+// (rayleigh_raw_flow): main's root is within 1e-5 of tau's on #1361's
+// harness, so the bracket's ends settle it at once.
+constexpr double kRayleighPolishBracket = 1e-4;
+// Main's choke counts as clear of the onset where its excess at the top of
+// its subsonic range is above this fraction of Pt0: the polish then only
+// re-solves G* on tau. On #1361's harness main's and tau's excesses there
+// differ by up to 0.088 Pt0 (both positive, a steep excess near the edge),
+// and their signs differ only below 1.6e-4 Pt0 (107 onset calls, F2-F7); the
+// result is the same for any margin above that (F1-F7 identical at 1e-2),
+// and 0.2 still skips tau's edge bisection on 95 % of F1's chokes.
+constexpr double kRayleighChokedMargin = 0.2;
 // The march's exit pressure rounds. Over 21 fluxes 1e-9 apart in log G (1e-4
 // of the distance to the choke nearer it), its scatter about a quartic, the
 // same at a tenth of that spacing (so not truncation), is at most 7e-14 Pt0
@@ -2716,9 +2728,17 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // exits): onset within 1e-7 (throats) and 2.6e-7 / 4.4e-7 (exits) at 64
 // steps; 32 steps failed 572 of them (to 7.9e-5); a kappa from the cooling
 // ratio alone failed 209 exits (friction feeds the sqrt(w) term too).
-const int kRayleighTauSteps = std::getenv("CB_TAU_N") ? std::atoi(std::getenv("CB_TAU_N")) : 128;  // TEMP study
+// At 64 steps the march's own error on the saddle (~N^-4: 2.95e-7, 2.6e-8,
+// 1.6e-9 at 64, 128, 256 steps against LSODA on the lobe-at-Ge edge) broke
+// the onset (1e-9) and reachability pins; 128 passes them, and no step count
+// below it has a delta plateau. delta: the floor of s at the sonic line; on
+// #1361's edge ducts 1e-4 swallows the steps on long near-sonic stretches
+// (#1367's inlet, #1305's static_T throw) and 1e-3 .. 3e-2 pass with the F1
+// onsets flat (throats 3.7e-8 / 5.4e-8 / 2.7e-8 at 1e-3 / 3e-3 / 1e-2); 1e-2
+// is the plateau's centre.
+constexpr int kRayleighTauSteps = 128;
 constexpr double kRayleighTauKappa = 0.1;
-const double kRayleighTauDelta = std::getenv("CB_TAU_DELTA") ? std::atof(std::getenv("CB_TAU_DELTA")) : 3e-3;  // TEMP study
+constexpr double kRayleighTauDelta = 1e-2;
 // The march is tau's where the split gate is open and the duct is cooled
 // enough to have a throat or near-sonic stretch; elsewhere main's single
 // 32-step grid, bit for bit; between, w_exit and min w blend by the weight
@@ -2726,7 +2746,12 @@ const double kRayleighTauDelta = std::getenv("CB_TAU_DELTA") ? std::atof(std::ge
 // (gamma lam_L). Every F1 throat choke has eta >= 0.24 and r <= 0.27 (phi = 1
 // there); 69 of 501 exit chokes blend.
 constexpr double kRayleighCoolGate = 0.02;
-const double kRayleighTauEndTol = std::getenv("CB_TAU_TOL") ? std::atof(std::getenv("CB_TAU_TOL")) : 1e-6;  // TEMP study
+// |u_N - 1| to which T is solved before the finish step. A looser end leaves
+// the finish step to cover the rest, and near a sonic exit (dw/dtau ~
+// w^(-1/2)) that step runs through w = 0: at 1e-4 an F1 exit read w_exit
+// -1.77 for 1.2e-3; at 1e-6 w_exit and min w are within 1.5e-7 of a solve to
+// 1e-12 on F1's cooled probes.
+constexpr double kRayleighTauEndTol = 1e-6;
 constexpr int kRayleighTauMaxIter = 60;
 constexpr double kRayleighTauOvershoot = 1.2;
 
@@ -2796,8 +2821,7 @@ solver::DualN<N> log_s(const solver::DualN<N>& x) {
 template <typename S>
 S tau_weight(const RayleighDuct& d, const S& w_in, const S& lam_L, const S& gamma,
              const S& ln_cool) {
-  static const bool kTauOff = std::getenv("CB_TAU_OFF") != nullptr;  // TEMP study
-  if (kTauOff || !(d.Tt_exit < d.Tt0) || !(val_of(lam_L) > 0.0)) {
+  if (!(d.Tt_exit < d.Tt0) || !(val_of(lam_L) > 0.0)) {
     return const_of<S>(0.0);
   }
   const S r = w_in / (gamma * lam_L);
@@ -2827,22 +2851,13 @@ inline double tau_overshoot(const RayleighDuct& d) {
   return std::min(kRayleighTauOvershoot, 1.0 + 0.5 * d.Tt_exit / (d.Tt0 - d.Tt_exit));
 }
 
-// TEMP study counters.
-struct TauCount {
-  long solves = 0, hits = 0, marches = 0, steps = 0, partials = 0, single = 0;
-  ~TauCount() {
-    if (std::getenv("CB_TAU_COUNT")) {
-      std::fprintf(stderr, "TAUCOUNT solves %ld hits %ld marches %ld steps %ld partials %ld single %ld\n",
-                   solves, hits, marches, steps, partials, single);
-    }
-  }
-};
-inline TauCount tau_count;
-
 template <typename S>
 struct TauEnd {
-  S u, w, w_min;
+  // w_min_inner: min w over the nodes before the last, which lies past the
+  // end when u_N > 1; the finish step then replaces it.
+  S u, w, w_min, w_min_inner;
   int i_min = 0;
+  int i_min_inner = 0;
   // T too long: a stage passed u = tau_overshoot(d), or a node before
   // the last passed u = 1. tau_cross is then where u crossed 1 on this march,
   // the next T to try.
@@ -2857,9 +2872,8 @@ TauEnd<S> tau_march(const S& w_in, const S& kappa, const S& T, const RayleighDuc
                      const DwDx& dw_dx) {
   const double L = d.L;
   const double u_max = tau_overshoot(d);
-  ++tau_count.marches;
   const double d4 = std::pow(kRayleighTauDelta, 4);
-  TauEnd<S> e{const_of<S>(0.0), w_in, w_in};
+  TauEnd<S> e{const_of<S>(0.0), w_in, w_in, w_in};
   auto rhs = [&](const S& u, const S& w, S& du, S& dw) {
     const S s = sqrt_s(sqrt_s(w * w + d4));
     const S g = s / (s + kappa);
@@ -2878,7 +2892,6 @@ TauEnd<S> tau_march(const S& w_in, const S& kappa, const S& T, const RayleighDuc
     return e;
   };
   for (int i = 0; i < kRayleighTauSteps; ++i) {
-    ++tau_count.steps;
     S u1, w1, u2, w2, u3, w3, u4, w4;
     rhs(u, w, u1, w1);
     const S ub = u + 0.5 * h * u1;
@@ -2899,6 +2912,10 @@ TauEnd<S> tau_march(const S& w_in, const S& kappa, const S& T, const RayleighDuc
     const double u_prev = val_of(u);
     u = u + (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
     w = w + (h / 6.0) * (w1 + 2.0 * w2 + 2.0 * w3 + w4);
+    if (i + 1 == kRayleighTauSteps) {
+      e.w_min_inner = e.w_min;
+      e.i_min_inner = e.i_min;
+    }
     if (val_of(w) < val_of(e.w_min)) {
       e.w_min = w;
       e.i_min = i + 1;
@@ -2938,6 +2955,7 @@ void tau_finish(TauEnd<S>& e, const S& kappa, double L, const DwDx& dw_dx) {
     du = (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
     dw = (h / 6.0) * (w1 + 2.0 * w2 + 2.0 * w3 + w4);
   };
+  const double u_start = val_of(e.u);
   S g0, dw0;
   rhs(e.u, e.w, g0, dw0);
   S h = (1.0 - e.u) / g0;
@@ -2949,6 +2967,14 @@ void tau_finish(TauEnd<S>& e, const S& kappa, double L, const DwDx& dw_dx) {
   step(h, du, dw);
   e.u = e.u + du;
   e.w = e.w + dw;
+  // A finish step back from u_N > 1 replaces the last node, which lies past
+  // the exit: min w over the nodes before it and the end (counting the last
+  // node left min w up to 2.8e-5 off on F1's cooled probes). Both agree at
+  // u_N = 1, so min w stays continuous.
+  if (u_start > 1.0) {
+    e.w_min = e.w_min_inner;
+    e.i_min = e.i_min_inner;
+  }
   if (val_of(e.w) < val_of(e.w_min)) {
     e.w_min = e.w;
     e.i_min = kRayleighTauSteps;
@@ -3020,24 +3046,23 @@ struct TauCache {
 };
 thread_local TauCache tau_cache;
 
-// T from u_N(T) = 1 on double marches: a secant, its first step from the
-// continuum slope du/dT = g(w(T)) (the march is autonomous in tau), bracketed
-// from below by T = 1 (u(1) <= 1, g <= 1) and from above by any T that
-// overshoots. Returns T with the finished march's end.
+// T from u_N(T) = 1 on double marches: a secant from T_start (tau_predict),
+// its first step from the continuum slope du/dT = g(w(T)) (the march is
+// autonomous in tau), bracketed from below by T = 1 (u(1) <= 1, g <= 1) and
+// from above by any T that overshoots. Returns T with the finished march's end.
 template <typename DwDx>
-TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx& dw_dx) {
-  ++tau_count.solves;
+TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx& dw_dx,
+                   double T_start = 1.0) {
   if (const TauCacheEntry* c = tau_cache.find(d, w_in, kappa)) {
-    ++tau_count.hits;
     return c->ts;
   }
   const double L = d.L;
-  double T = 1.0;
+  double T = (std::isfinite(T_start) && T_start > 1.0) ? T_start : 1.0;
   double T_lo = 1.0;
   double T_hi = std::numeric_limits<double>::infinity();
   double T_prev = -1.0;
   double u_prev = 0.0;
-  TauEnd<double> best{0.0, w_in, w_in};
+  TauEnd<double> best{0.0, w_in, w_in, w_in};
   double T_best = T;
   double r_best = std::numeric_limits<double>::infinity();
   for (int it = 0; it < kRayleighTauMaxIter; ++it) {
@@ -3102,7 +3127,6 @@ std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, dou
   if (same && c->has_partials) {
     return {c->F_T, c->u_T};
   }
-  ++tau_count.partials;
   TauEnd<DualT<1>> e = tau_march<DualT<1>>(DualT<1>::constant(w_in), DualT<1>::constant(kappa),
                                            DualT<1>::seed(T, 0), d, dw_dx1);
   const double u_T = e.u.d[0];
@@ -3398,12 +3422,51 @@ TauInputs tau_inputs(const RayleighDuct& d, double Pt0) {
   return ti;
 }
 
+// The secant's first T: T = int_0^1 du / g(w(u)) = int_0^1 (1 + kappa / s(w)) du
+// along main's single 32-step grid, w linear between its nodes, 4-point Gauss
+// per interval. A pure function of the inputs, like T = 1 it replaces, so the
+// solve stays history-free; on F1's subsonic probes 95 % land within one tau
+// step of the solved T, and the solve takes 27-46 % fewer RK4 steps on
+// #1361's named ducts. Where the single grid goes sonic (w clamped at 0 here)
+// it only predicts worse, and the secant's brackets still hold.
+double tau_predict(const RayleighDuct& d, const TauInputs& ti) {
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  std::array<double, kRayleighMaxNodes> xq{};
+  single_fwd_grid<double>(xq, d.L, ti.w_in, ti.lam_L);
+  double wq = ti.w_in, Tp = 0.0;
+  const double d4 = std::pow(kRayleighTauDelta, 4);
+  static const double gx[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563,
+                               0.8611363115940526};
+  static const double gw[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461,
+                               0.3478548451374538};
+  auto Tt_q = [&](double x) { return d.Tt0 + dTt_dx * x; };
+  for (int i = 0; i < kRayleighSteps; ++i) {
+    const double x0 = xq[i], x1 = xq[i + 1], hh = x1 - x0;
+    const double k1 = rayleigh_dw_dx(wq, Tt_q(x0), dTt_dx, d);
+    const double k2 = rayleigh_dw_dx(wq + 0.5 * hh * k1, Tt_q(x0 + 0.5 * hh), dTt_dx, d);
+    const double k3 = rayleigh_dw_dx(wq + 0.5 * hh * k2, Tt_q(x0 + 0.5 * hh), dTt_dx, d);
+    const double k4 = rayleigh_dw_dx(wq + hh * k3, Tt_q(x1), dTt_dx, d);
+    const double w1 = wq + hh / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    for (int q = 0; q < 4; ++q) {
+      const double t = 0.5 * (1.0 + gx[q]);
+      const double wt = std::max(0.0, wq + t * (w1 - wq));
+      const double ss = std::sqrt(std::sqrt(wt * wt + d4));
+      Tp += 0.5 * gw[q] * (hh / d.L) * (1.0 + ti.kappa / ss);
+    }
+    wq = w1;
+  }
+  return Tp;
+}
+
 // tau_solve on the primal's inputs, with the kernel's dw/dx in double.
 TauSolve tau_solve_primal(const RayleighDuct& d, const TauInputs& ti) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
-  return tau_solve(d, ti.w_in, ti.kappa, [&](double w, double x) {
-    return rayleigh_dw_dx(w, d.Tt0 + dTt_dx * x, dTt_dx, d);
-  });
+  const double T_start =
+      tau_cache.find(d, ti.w_in, ti.kappa) != nullptr ? 1.0 : tau_predict(d, ti);
+  return tau_solve(
+      d, ti.w_in, ti.kappa,
+      [&](double w, double x) { return rayleigh_dw_dx(w, d.Tt0 + dTt_dx * x, dTt_dx, d); },
+      T_start);
 }
 
 // (F_T, u_T) of tau_T_partials at the primal's inputs and T.
@@ -3418,14 +3481,16 @@ std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const Tau
 
 // The forward march (#1363): main's single grid where tau's weight is 0, the
 // tau march where it is 1, and w_exit and min w blended by it between.
-MarchEnd march_zeta(const RayleighDuct& d, double Pt0) {
+// single_only: main's single grid wherever, the search's probes
+// (rayleigh_raw_flow's polish).
+MarchEnd march_zeta(const RayleighDuct& d, double Pt0, bool single_only = false) {
   MarchEnd out;
   const TauInputs ti = tau_inputs(d, Pt0);
   out.M_in = ti.M_in;
   const double w_in = ti.w_in;
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   const double lam_L = ti.lam_L;
-  const double phi = ti.phi;
+  const double phi = single_only ? 0.0 : ti.phi;
   TauSolve ts;
   if (phi > 0.0) {
     ts = tau_solve_primal(d, ti);
@@ -3445,7 +3510,6 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0) {
   std::array<double, kRayleighMaxNodes> xn{};
   ws[0] = w;
   single_fwd_grid<double>(xn, d.L, w_in, lam_L);
-  ++tau_count.single;
   const int n = kRayleighSteps;
   auto Tt_at = [&](double x) { return d.Tt0 + dTt_dx * x; };
   for (int i = 0; i < n; ++i) {
@@ -4232,14 +4296,20 @@ constexpr int kRayleighEdgePasses = 8;
 // wrong where a rise appears or vanishes as a parameter moves, and up to 30x
 // main's cost on F6 ducts (#1362 review rounds 1-3); the bracket needs
 // neither, since every test is at one flux.
+// lg_seed: log G of a choke found on main's single grid (rayleigh_raw_flow's
+// polish), which seeds the edge in place of the exit's root; single_only:
+// the edge on main's single grid.
 Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_ex,
-                  const std::vector<double>& X) {
+                  const std::vector<double>& X, double lg_seed = std::nan(""),
+                  bool single_only = false) {
   const double G_max = fanno_sonic_mass_flux(Pt0, Tt0, X);
   const double hi0 = std::log(G_max * (1.0 - 1e-12));
   auto duct_at = [&](double logG) { return pb.duct(std::exp(logG), Tt0, Tt_ex, &X); };
   // Lowest log(G) at which 1 / M_in^2 ~ (G_max / G)^2 stays finite in double.
   const double log_G_min = std::log(G_max) + 0.5 * std::log(std::numeric_limits<double>::min());
-  auto zeta = [&](double lg) { return march_zeta(duct_at(lg), Pt0).zeta_min - kRayleighZetaFloor; };
+  auto zeta = [&](double lg) {
+    return march_zeta(duct_at(lg), Pt0, single_only).zeta_min - kRayleighZetaFloor;
+  };
   auto psi_exit = [&](double lg) {
     const RayleighDuct de = duct_at(lg);
     return inlet_w(Pt0, Tt0, de.G, X) - back_w_inlet(de, Pt0);
@@ -4314,23 +4384,24 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
     if (z > 0.0) {
       a = hi0 - h;
       za = z;
-    } else if (std::isfinite(lg_exit) && lg_exit + 2.0 * h < hi0) {
+    } else if (const double lg_s = std::isfinite(lg_seed) ? lg_seed : lg_exit;
+               std::isfinite(lg_s) && lg_s + 2.0 * h < hi0) {
       b = hi0 - h;
       zb = z;
       // Each end that misses still narrows the search.
-      const double z_up = zeta(lg_exit + h);
+      const double z_up = zeta(lg_s + h);
       if (z_up > 0.0) {
-        a = lg_exit + h;
+        a = lg_s + h;
         za = z_up;
       } else {
-        b = lg_exit + h;
+        b = lg_s + h;
         zb = z_up;
-        const double z_dn = zeta(lg_exit - h);
+        const double z_dn = zeta(lg_s - h);
         if (z_dn > 0.0) {
-          a = lg_exit - h;
+          a = lg_s - h;
           za = z_dn;
         } else {
-          b = lg_exit - h;
+          b = lg_s - h;
           zb = z_dn;
         }
       }
@@ -4560,6 +4631,9 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   // the unchoked root or the choke itself.
   // The last few marches, by flux: the subsonic checks and the final state
   // re-read fluxes F has just marched (a pure cache: same G, same march).
+  // Main's single grid alone (march_zeta's single_only) while the search runs;
+  // the tau march for the polish after it.
+  bool single_only = false;
   std::array<std::pair<double, MarchEnd>, 4> memo{};
   std::size_t memo_n = 0;
   auto march_at = [&](double G) {
@@ -4568,7 +4642,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         return memo[i].second;
       }
     }
-    const MarchEnd m = march_zeta(pb.duct(G, pb.Tt0, pb.Tt_exit, &X), pb.Pt0);
+    const MarchEnd m = march_zeta(pb.duct(G, pb.Tt0, pb.Tt_exit, &X), pb.Pt0, single_only);
     memo[memo_n % memo.size()] = {G, m};
     ++memo_n;
     return m;
@@ -4992,83 +5066,159 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     return std::exp(std::isfinite(ff.root) ? ff.root
                                            : brent(F, ff.lo, ff.hi, ff.f_lo, ff.f_hi, 0.0));
   };
-  // A warm start: a tight bracket around the previous flux, widened. A
-  // Newton iterate's flux is usually within 0.1% of the last one. On a
-  // cooled duct, whose excess can turn, the bracket stops widening at 6.4% of
-  // the guess (kRayleighWarmTurnSpan): a wider one could hold a fall, a rise
-  // and a later fall, and Brent could take the later one (#1167); the cold
-  // scan, which looks for the first, decides those.
-  if (pb.G_guess > 0.0 && pb.G_guess < G_max && pb.P > 0.0) {
-    const double w_max = may_turn ? kRayleighWarmTurnSpan : 1.0;
-    double w = 1e-3;
-    double lo = std::log(pb.G_guess * (1.0 - w));
-    double hi = std::log(std::min(G_max * (1.0 - 1e-12), pb.G_guess * (1.0 + w)));
-    double f_lo = F(lo), f_hi = F(hi);
-    while ((f_lo <= 0.0 || f_hi > 0.0) && w < w_max) {
-      w *= 8.0;
-      if (f_lo <= 0.0) {
-        hi = lo;
-        f_hi = f_lo;
-        lo = std::log(pb.G_guess * std::max(1.0 - w, 1e-6));
-        f_lo = F(lo);
-      } else {
-        lo = hi;
-        f_lo = f_hi;
-        hi = std::log(std::min(G_max * (1.0 - 1e-12), pb.G_guess * (1.0 + w)));
-        f_hi = F(hi);
+  // The excess at the top of the search's subsonic range where it reads
+  // choked: how clearly the duct chokes (kRayleighChokedMargin).
+  double f_top = std::nan("");
+  // The search: warm bracket, else the choke and the first fall below it.
+  auto search = [&]() {
+    choked = false;
+    mode = ChokeMode::kExit;
+    xs_choke = pb.L;
+    G = 0.0;
+    done = false;
+    f_top = std::nan("");
+    // A warm start: a tight bracket around the previous flux, widened. A
+    // Newton iterate's flux is usually within 0.1% of the last one. On a
+    // cooled duct, whose excess can turn, the bracket stops widening at 6.4% of
+    // the guess (kRayleighWarmTurnSpan): a wider one could hold a fall, a rise
+    // and a later fall, and Brent could take the later one (#1167); the cold
+    // scan, which looks for the first, decides those.
+    if (pb.G_guess > 0.0 && pb.G_guess < G_max && pb.P > 0.0) {
+      const double w_max = may_turn ? kRayleighWarmTurnSpan : 1.0;
+      double w = 1e-3;
+      double lo = std::log(pb.G_guess * (1.0 - w));
+      double hi = std::log(std::min(G_max * (1.0 - 1e-12), pb.G_guess * (1.0 + w)));
+      double f_lo = F(lo), f_hi = F(hi);
+      while ((f_lo <= 0.0 || f_hi > 0.0) && w < w_max) {
+        w *= 8.0;
+        if (f_lo <= 0.0) {
+          hi = lo;
+          f_hi = f_lo;
+          lo = std::log(pb.G_guess * std::max(1.0 - w, 1e-6));
+          f_lo = F(lo);
+        } else {
+          lo = hi;
+          f_lo = f_hi;
+          hi = std::log(std::min(G_max * (1.0 - 1e-12), pb.G_guess * (1.0 + w)));
+          f_hi = F(hi);
+        }
       }
-    }
-    // Only a bracket whose upper end is itself unchoked holds a plain root;
-    // one that straddles the choke goes the cold way below. On a cooled duct
-    // an end whose excess is within the march's noise of zero (both crossings
-    // of a fold's dip are roots there) has no sign, and Brent converged on a
-    // noise crossing next to it: a warm bracket ending on the dip's rising
-    // crossing returned that crossing (#1221). Such a bracket goes the cold
-    // way too.
-    const double noise = kRayleighExcessNoise * pb.Pt0;
-    const bool ends_clear = !may_turn || (f_lo > noise && f_hi < -noise);
-    if (f_lo > 0.0 && f_hi <= 0.0 && ends_clear &&
-        march_at(std::exp(hi)).zeta_min > kRayleighZetaFloor) {
-      // A cooled duct's excess can fall, rise and fall again, and a guess
-      // just above a later fall brackets that one (#1191): the warm root then
-      // depended on the solver's history. Its root is checked against the
-      // cold one by the cold scan itself, run up to the bracket's lower end:
-      // a fall below it is the first fall, and the root. Its brackets are
-      // placed from lo, not from the choke; both scans walk their brackets
-      // in parts (#1190, #1206), so a fold that hides between one scan's
-      // bracket ends is not left to the other's, and the check matches the
-      // cold root to the root's rounding, which within ~1e-5 of a fold's
-      // peak drive is up to 1e-3 (and the derivatives' noise below ~1 Pa).
-      // Without a fall below it the warm bracket holds the first fall.
-      if (may_turn) {
-        const FirstFall ff = first_fall(lo);
-        if (ff.found) {
-          G = solve_fall(ff);
+      // Only a bracket whose upper end is itself unchoked holds a plain root;
+      // one that straddles the choke goes the cold way below. On a cooled duct
+      // an end whose excess is within the march's noise of zero (both crossings
+      // of a fold's dip are roots there) has no sign, and Brent converged on a
+      // noise crossing next to it: a warm bracket ending on the dip's rising
+      // crossing returned that crossing (#1221). Such a bracket goes the cold
+      // way too.
+      const double noise = kRayleighExcessNoise * pb.Pt0;
+      const bool ends_clear = !may_turn || (f_lo > noise && f_hi < -noise);
+      if (f_lo > 0.0 && f_hi <= 0.0 && ends_clear &&
+          march_at(std::exp(hi)).zeta_min > kRayleighZetaFloor) {
+        // A cooled duct's excess can fall, rise and fall again, and a guess
+        // just above a later fall brackets that one (#1191): the warm root then
+        // depended on the solver's history. Its root is checked against the
+        // cold one by the cold scan itself, run up to the bracket's lower end:
+        // a fall below it is the first fall, and the root. Its brackets are
+        // placed from lo, not from the choke; both scans walk their brackets
+        // in parts (#1190, #1206), so a fold that hides between one scan's
+        // bracket ends is not left to the other's, and the check matches the
+        // cold root to the root's rounding, which within ~1e-5 of a fold's
+        // peak drive is up to 1e-3 (and the derivatives' noise below ~1 Pa).
+        // Without a fall below it the warm bracket holds the first fall.
+        if (may_turn) {
+          const FirstFall ff = first_fall(lo);
+          if (ff.found) {
+            G = solve_fall(ff);
+            done = true;
+          }
+        }
+        if (!done) {
+          G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13));
           done = true;
         }
       }
-      if (!done) {
-        G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13));
-        done = true;
+    }
+    if (!done) {
+      const Choke ck = choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, std::nan(""), single_only);
+      mode = ck.mode;
+      xs_choke = ck.xs;
+      const double Gc = ck.G;
+      const MarchEnd mc = march_at(Gc);
+      const double Fc =
+          (pb.P > 0.0)
+              ? rayleigh_exit_pressure(pb.duct(Gc, pb.Tt0, pb.Tt_exit, &X), mc, pb.exit_total) - pb.P
+              : 1.0;
+      const FirstFall ff = first_fall(std::log(Gc));
+      if (ff.found) {
+        G = solve_fall(ff);
+      } else {
+        choked = Fc >= 0.0 || pb.P <= 0.0 || ff.past_subsonic;
+        G = Gc;
+        f_top = ff.past_subsonic ? ff.f_hi : Fc;
       }
     }
-  }
-  if (!done) {
-    const Choke ck = choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X);
-    mode = ck.mode;
-    xs_choke = ck.xs;
-    const double Gc = ck.G;
-    const MarchEnd mc = march_at(Gc);
-    const double Fc =
-        (pb.P > 0.0)
-            ? rayleigh_exit_pressure(pb.duct(Gc, pb.Tt0, pb.Tt_exit, &X), mc, pb.exit_total) - pb.P
-            : 1.0;
-    const FirstFall ff = first_fall(std::log(Gc));
-    if (ff.found) {
-      G = solve_fall(ff);
-    } else {
-      choked = Fc >= 0.0 || pb.P <= 0.0 || ff.past_subsonic;
-      G = Gc;
+  };
+  // The polish: tau's root in [lg0 - h, lg0 + h] around main's (h from
+  // kRayleighPolishBracket, widened 8x up to kRayleighWarmTurnSpan, as the warm
+  // bracket: a wider one could hold a later fall of a cooled duct), the top
+  // cut back to tau's subsonic end where tau's march chokes there, as
+  // first_fall cuts. No fall below a cut top: choked, at tau's G*. Main's
+  // choke with a clear excess (f_top_main above kRayleighChokedMargin Pt0)
+  // skips the bracket. Returns false where no bracket settles it (never on
+  // #1361's harness): the caller then searches again on tau.
+  auto polish = [&](double f_top_main) {
+    const double cap = std::log(G_max * (1.0 - 1e-12));
+    const double lg0 = std::log(G);
+    auto tau_choke = [&]() {
+      const Choke ck = choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0);
+      G = ck.G;
+      mode = ck.mode;
+      xs_choke = ck.xs;
+      choked = true;
+      return true;
+    };
+    if (choked && (pb.P <= 0.0 || f_top_main > kRayleighChokedMargin * pb.Pt0)) {
+      return tau_choke();
+    }
+    for (double h = kRayleighPolishBracket;; h *= 8.0) {
+      const double lo = lg0 - h;
+      double hi = std::min(lg0 + h, cap);
+      const double f_lo = F(lo);
+      if (f_lo > 0.0) {
+        const bool cut = !(march_at(std::exp(hi)).zeta_min > kRayleighZetaFloor);
+        if (cut) {
+          hi = subsonic_end(lo, hi);
+        }
+        const double f_hi = F(hi);
+        if (f_hi <= 0.0) {
+          G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13));
+          choked = false;
+          return true;
+        }
+        if (cut) {
+          return tau_choke();
+        }
+      }
+      if (h >= kRayleighWarmTurnSpan) {
+        return false;
+      }
+    }
+  };
+  // The search runs on main's single grid, and only its answer is re-solved
+  // on the tau march (the polish): tau costs ~4x main per flux (128 steps
+  // against 32, ~2 marches for T), and 85-100 of a cold cooled solve's ~100
+  // fluxes are scan, fold and edge probes that only bracket. With the polish
+  // the root is tau's, found in a bracket around main's root (main and tau
+  // roots differ by <= 1e-5 on #1361's harness); where tau's march chokes
+  // inside that bracket the duct chokes, at tau's own G*. On #1361's named
+  // ducts G is full tau's to 1e-13 and its tangents to 5e-11.
+  single_only = pb.Tt_exit < pb.Tt0;
+  search();
+  if (single_only) {
+    single_only = false;
+    memo_n = 0;
+    if (tau_inputs(pb.duct(G, pb.Tt0, pb.Tt_exit, &X), pb.Pt0).phi > 0.0 && !polish(f_top)) {
+      search();
     }
   }
   const MarchEnd m = march_at(G);
