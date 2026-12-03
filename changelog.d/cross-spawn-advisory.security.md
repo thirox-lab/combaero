@@ -1,0 +1,1 @@
+- **GUI frontend dev tooling: cross-spawn 7.0.6 → 7.1.2 under eslint** (GHSA-ghv9-86vm-4v8m, critical: command injection on Windows when spawning batch files). Within eslint's own `^7.0.6` range, so only the lockfile moves. Dev-only; `pnpm audit` and `pnpm audit --prod` are now clean.
