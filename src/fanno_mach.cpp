@@ -2055,7 +2055,7 @@ namespace {
 // Fixed RK4 march on a smooth mesh graded toward the exit (#1337):
 //   x_i = L (1 - t_i^p * exp(-alpha * (1 - t_i)^p)),  t_i = 1 - i / N,
 //   alpha_back = ln(1 + lam),  lam = f_ref L / D,
-//   alpha_fwd  = ln(1 + lam_eff),  lam_eff = lam / (1 + w_in / lam).
+//   alpha_fwd  = ln(1 + lam_eff),  lam_eff = lam^2 / (lam + w_in).
 // A FIXED step count and C-infinity map, so the march is smooth in all
 // arguments and Dual4 differentiates the grid and ODE stages exactly.
 //   - Backward sonic march (back_w_inlet): exit is sonic (w_exit = 0), so
@@ -2412,7 +2412,7 @@ Scalar rayleigh_grid_alpha_back(const RayleighDuct& d, const Scalar& G_val, cons
 }
 
 // Forward-march stretching exponent gated by sonic proximity:
-//   lam_eff = lam / (1 + w_in / lam),  alpha = ln(1 + lam_eff).
+//   lam_eff = lam^2 / (lam + w_in),  alpha = ln(1 + lam_eff).
 // Matches alpha_back at w_in = 0, stays O(ln(lam)) near choke where w_in ~
 // gamma * lam, and vanishes smoothly as lam^2 / w_in at low Mach.
 template <typename Scalar>
@@ -2424,13 +2424,13 @@ Scalar rayleigh_grid_alpha_fwd(const RayleighDuct& d, const Scalar& G_val, const
     if (!(lam.v > 0.0)) {
       return Dual4::constant(0.0);
     }
-    const Dual4 lam_eff = lam / (1.0 + w_in / lam);
+    const Dual4 lam_eff = lam * (lam / (lam + w_in));
     return lift_dual(std::log1p(lam_eff.v), 1.0 / (1.0 + lam_eff.v), lam_eff);
   } else {
     if (!(lam > 0.0)) {
       return 0.0;
     }
-    const double lam_eff = lam / (1.0 + w_in / lam);
+    const double lam_eff = lam * (lam / (lam + w_in));
     return std::log1p(lam_eff);
   }
 }
@@ -3051,7 +3051,10 @@ int build_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, const RayleighDuct& d, 
     if (!(val_of(lam) > 0.0)) {
       return const_of<S>(0.0);
     }
-    const S lam_eff = lam / (1.0 + w_in / lam);
+    // lam^2 / (lam + w_in), not lam / (1 + w_in / lam): at a near-sonic
+    // inlet segment lam ~ 1e-220, w_in / lam is finite (~1e219) but its tangent
+    // overflows, and 0 * inf = NaN reached every flux tangent (#1367).
+    const S lam_eff = lam * (lam / (lam + w_in));
     return lift_any(std::log1p(val_of(lam_eff)), 1.0 / (1.0 + val_of(lam_eff)), lam_eff);
   };
   auto log1p_s = [&](const S& lam) -> S {
