@@ -40,7 +40,9 @@ NEAR_PEAK = (204095.106, 627.788, 327.196, 0.0475957, 0.0329094)
         # 0.97963 before #1334: the forward grid split at the sonic point moved
         # it towards a 512-step march's 0.979646.
         (LAST, 260957.0, False, 0.97964),
-        (LAST, 261621.0, False, 0.98531),
+        # 0.98531 before #1363: the tau-march's 0.985343 is an LSODA
+        # integration's (rtol 1e-11) 0.9853434.
+        (LAST, 261621.0, False, 0.98534),
         (INTERIOR, 100.0, False, 0.12215),  # the fold in an interior bracket
         (INTERIOR, 13.7, True, None),  # the laminar fold, total-pressure exit
         (NEAR_PEAK, 353.9, False, 0.47434),  # 0.3 Pa below a fold's peak

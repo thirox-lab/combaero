@@ -2667,13 +2667,6 @@ double track_zero(const RayleighDuct& d, double x_ref) {
   return best;
 }
 
-// The forward grid's split point: N's first rising zero inside (0, L), else L.
-// A sonic inlet's + lobe at x = 0 is not split at (design v2 C).
-double throat_x(const RayleighDuct& d) {
-  const std::vector<double> z = rising_zeros(d);
-  return z.empty() ? d.L : z.front();
-}
-
 struct MarchEnd {
   double M_in = 0.0;
   double w_exit = 0.0;
@@ -2685,38 +2678,57 @@ struct MarchEnd {
   double zeta_peak = 1.0;
 };
 
-// The forward march's grid (#1334). A cooled duct whose sonic line has a
-// throat x* in [0, L) is marched in two graded segments that meet at x*,
-// each the forward grid mapped onto it and clustered toward its end: [0, x*]
-// (its friction length scaled by x*/L, at Tt(x*)), then [x*, L] with the
-// same stretching. Near the choked flux a trajectory's minimum of w sits at
-// x*, and a single grid clustered toward L left the march's own sonic flux
-// 4e-5 below to 1.5e-4 above the throat's choked flux from the backward
-// march; below it, G jumped by the gap against the drive where the duct
-// started to choke.
-// With a node at x* the sonic flux lies 0 to 6e-9 above the choked flux (48
-// sampled throats). The second segment does not move that; clustering it at
-// x* instead was worse on low-Mach unchoked roots against a 512-step march.
-// At x* = L this is the single graded segment bit for bit, and x* -> L
-// shrinks the second segment to nothing, so the grid is continuous there.
-constexpr int kRayleighMaxNodes = 3 * kRayleighSteps + 1;
+// Node storage for one march: the backward march's two segments at most (the
+// near-sonic split below); the forward march uses one.
+constexpr int kRayleighMaxNodes = 2 * kRayleighSteps + 1;
 
-
-// The split is needed only where the trajectory can come near sonic at x*.
+// How near sonic the forward march can come, for tau's weight below.
 // r = w_in / (gamma lam), with lam the friction length at Tt_exit (the sonic
-// proximity rayleigh_grid_alpha_fwd uses) and gamma the gas's at Tt_exit,
-// measures that: at an exit choke w_in ~ gamma lam (the Fanno limit), so r is
-// O(1) there and smaller at a throat. It grows as 1/G at low flux, where
-// moving a split node only shifts the 32-step march's own error (9 % of a
-// 1 Pa drive at M = 2e-3), and that made the needed drive non-monotone in G.
-// So the split point runs from x* (r <= Lo) to L (r >= Hi), C1 in log r, and
-// the grid is the single one bit for bit above Hi. Lo = 2 keeps an argon
-// throat (r = 1.3 at G*, 2.18 unscaled) and strongly cooled laminar air
-// throats at x* itself; Hi = 64 stays below #1167's interior fold (r = 202
-// unscaled) and is the suite's own bound (16-64 pass, 4 and 256 move #1167's
-// pins). Owner's call on the gamma scaling, design v2 C.
+// proximity rayleigh_grid_alpha_fwd uses) and gamma the gas's at Tt_exit: at
+// an exit choke w_in ~ gamma lam (the Fanno limit), so r is O(1) there and
+// smaller at a throat. It grows as 1/G at low flux, where a change of grid
+// only shifts the 32-step march's own error (9 % of a 1 Pa drive at
+// M = 2e-3), and that made the needed drive non-monotone in G. So the weight
+// is 1 for r <= Lo, 0 for r >= Hi (main's single grid bit for bit), C1 in
+// log r between. Kept from the split grid tau replaces (#1362, design v2 C):
+// Lo = 2 keeps an argon throat (r = 1.3 at G*, 2.18 unscaled) and strongly
+// cooled laminar air throats fully on; Hi = 64 stays below #1167's interior
+// fold (r = 202 unscaled) and is the suite's own bound there (16-64 pass, 4
+// and 256 moved #1167's pins).
 constexpr double kRayleighSplitGateLo = 2.0;
 constexpr double kRayleighSplitGateHi = 64.0;
+
+// Near the choke the forward march runs in a pseudo-time tau (#1363):
+//   du/dtau = g(w),  dw/dtau = g(w) L dw/dx(w, L u),  g = s / (s + kappa),
+//   s = (w^2 + delta^4)^(1/4),
+// on kRayleighTauSteps fixed RK4 steps over [0, T], T solved from u(T) = 1.
+// Uniform tau steps cluster in x wherever w nears 0 (a throat, a near-sonic
+// stretch, a sonic end) without locating any of them, so the nodes move
+// smoothly with the inputs and so do G and its tangents. The split grid this
+// replaces put a node at N's first rise or the choke's binding throat, and
+// each topology event of N (a bump closing, a rise leaving through the inlet,
+// the binding throat switching) stepped G (#1363, #1366, #1367). Near sonic
+// g ~ sqrt(w) / kappa also cancels the march's 1/sqrt(w) stiffness.
+// kappa is the sqrt(w) coefficient of L dw/dx near sonic, in closed form from
+// the duct's ends (friction gamma (gamma - 1) / sqrt(2) |(lam_0, lam_L)|,
+// cooling sqrt(2) (gamma + 1) / gamma (Tt0 - Tt_exit) / Tt_exit), times
+// kRayleighTauKappa. Prototype on F1's 607 cooled chokes (106 throats, 501
+// exits): onset within 1e-7 (throats) and 2.6e-7 / 4.4e-7 (exits) at 64
+// steps; 32 steps failed 572 of them (to 7.9e-5); a kappa from the cooling
+// ratio alone failed 209 exits (friction feeds the sqrt(w) term too).
+const int kRayleighTauSteps = std::getenv("CB_TAU_N") ? std::atoi(std::getenv("CB_TAU_N")) : 128;  // TEMP study
+constexpr double kRayleighTauKappa = 0.1;
+const double kRayleighTauDelta = std::getenv("CB_TAU_DELTA") ? std::atof(std::getenv("CB_TAU_DELTA")) : 3e-3;  // TEMP study
+// The march is tau's where the split gate is open and the duct is cooled
+// enough to have a throat or near-sonic stretch; elsewhere main's single
+// 32-step grid, bit for bit; between, w_exit and min w blend by the weight
+// phi(r) smootherstep(eta / kRayleighCoolGate), eta = ln(Tt0 / Tt_exit) /
+// (gamma lam_L). Every F1 throat choke has eta >= 0.24 and r <= 0.27 (phi = 1
+// there); 69 of 501 exit chokes blend.
+constexpr double kRayleighCoolGate = 0.02;
+const double kRayleighTauEndTol = std::getenv("CB_TAU_TOL") ? std::atof(std::getenv("CB_TAU_TOL")) : 1e-6;  // TEMP study
+constexpr int kRayleighTauMaxIter = 60;
+constexpr double kRayleighTauOvershoot = 1.2;
 
 // gamma = cp / (cp - R) of the gas at T (molar cp), with its T and
 // composition partials.
@@ -2751,37 +2763,373 @@ solver::DualN<N> split_gate(const solver::DualN<N>& r) {
   return out;
 }
 
-// The split point between x* (phi = 1, exactly x*) and L (phi = 0).
-double split_point(double xs, double phi, double L) {
-  return (phi == 1.0) ? xs : L - (L - xs) * phi;
-}
-
-template <int N>
-solver::DualN<N> split_point(const solver::DualN<N>& xs, const solver::DualN<N>& phi, double L) {
-  return (phi.v == 1.0) ? xs : L - (L - xs) * phi;
-}
-
-// t^g exp(-alpha s^g) at node i of a graded segment, t = 1 - i / n.
-double graded_frac(int i, double alpha) {
-  const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
-  const double s = 1.0 - t;
-  return std::pow(t, kRayleighGrading) * std::exp(-alpha * std::pow(s, kRayleighGrading));
-}
-
-template <int N>
-solver::DualN<N> graded_frac(int i, const solver::DualN<N>& alpha) {
-  const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
-  const double s = 1.0 - t;
-  const double tp = std::pow(t, kRayleighGrading);
-  const double sp = std::pow(s, kRayleighGrading);
-  const double e = std::exp(-alpha.v * sp);
-  solver::DualN<N> r = solver::DualN<N>::constant(tp * e);
-  for (int k = 0; k < N; ++k) {
-    r.d[k] = -tp * sp * e * alpha.d[k];
+// C2 smootherstep on [0, 1], clamped, with its slope.
+std::pair<double, double> smootherstep_value(double u) {
+  if (!(u > 0.0)) {
+    return {0.0, 0.0};
   }
-  return r;
+  if (!(u < 1.0)) {
+    return {1.0, 0.0};
+  }
+  return {u * u * u * (10.0 - u * (15.0 - 6.0 * u)), 30.0 * u * u * (1.0 - u) * (1.0 - u)};
 }
 
+template <typename S>
+S smootherstep(const S& u) {
+  const auto [v, slope] = smootherstep_value(val_of(u));
+  return lift_any(v, slope, u);
+}
+
+inline double sqrt_s(double x) { return std::sqrt(x); }
+template <int N>
+solver::DualN<N> sqrt_s(const solver::DualN<N>& x) {
+  return solver::dsqrt(x);
+}
+template <int N>
+solver::DualN<N> log_s(const solver::DualN<N>& x) {
+  return solver::dlog(x);
+}
+
+// tau's weight in the forward march: phi(r) smootherstep(eta / kRayleighCoolGate),
+// eta = ln(Tt0 / Tt_exit) / (gamma lam_L); 0 on a heated or adiabatic duct, so
+// the march is main's single grid there bit for bit.
+template <typename S>
+S tau_weight(const RayleighDuct& d, const S& w_in, const S& lam_L, const S& gamma,
+             const S& ln_cool) {
+  static const bool kTauOff = std::getenv("CB_TAU_OFF") != nullptr;  // TEMP study
+  if (kTauOff || !(d.Tt_exit < d.Tt0) || !(val_of(lam_L) > 0.0)) {
+    return const_of<S>(0.0);
+  }
+  const S r = w_in / (gamma * lam_L);
+  if (!(val_of(r) < kRayleighSplitGateHi)) {
+    return const_of<S>(0.0);
+  }
+  return split_gate(r) * smootherstep(ln_cool / (gamma * lam_L) / kRayleighCoolGate);
+}
+
+// kappa: kRayleighTauKappa times L's sqrt(w) coefficient of dw/dx near sonic.
+template <typename S>
+S tau_kappa(const S& gamma, const S& lam_0, const S& lam_L, const S& Tt0, const S& Tt_exit) {
+  constexpr double kSqrt2 = 1.4142135623730951;
+  const S fric = gamma * (gamma - 1.0) / kSqrt2 * sqrt_s(lam_0 * lam_0 + lam_L * lam_L);
+  const S cool = kSqrt2 * (gamma + 1.0) / gamma * (Tt0 - Tt_exit) / Tt_exit;
+  return kRayleighTauKappa * (fric + cool);
+}
+
+// How far past the exit a stage may probe before T counts as too long:
+// kRayleighTauOvershoot, less where Tt(x) extrapolated linearly would fall
+// below half of Tt_exit (#1305's duct, cooled from 450 K to 9.7 K, reached
+// Tt < 0 at u = 1.2 and threw in static_T).
+inline double tau_overshoot(const RayleighDuct& d) {
+  if (!(d.Tt_exit < d.Tt0)) {
+    return kRayleighTauOvershoot;
+  }
+  return std::min(kRayleighTauOvershoot, 1.0 + 0.5 * d.Tt_exit / (d.Tt0 - d.Tt_exit));
+}
+
+// TEMP study counters.
+struct TauCount {
+  long solves = 0, hits = 0, marches = 0, steps = 0, partials = 0, single = 0;
+  ~TauCount() {
+    if (std::getenv("CB_TAU_COUNT")) {
+      std::fprintf(stderr, "TAUCOUNT solves %ld hits %ld marches %ld steps %ld partials %ld single %ld\n",
+                   solves, hits, marches, steps, partials, single);
+    }
+  }
+};
+inline TauCount tau_count;
+
+template <typename S>
+struct TauEnd {
+  S u, w, w_min;
+  int i_min = 0;
+  // T too long: a stage passed u = tau_overshoot(d), or a node before
+  // the last passed u = 1. tau_cross is then where u crossed 1 on this march,
+  // the next T to try.
+  bool overshoot = false;
+  double tau_cross = -1.0;
+};
+
+// The tau march over [0, T] from (u, w) = (0, w_in); dw_dx(w, x) is the
+// kernel's dw/dx at x = L u in the caller's scalar.
+template <typename S, typename DwDx>
+TauEnd<S> tau_march(const S& w_in, const S& kappa, const S& T, const RayleighDuct& d,
+                     const DwDx& dw_dx) {
+  const double L = d.L;
+  const double u_max = tau_overshoot(d);
+  ++tau_count.marches;
+  const double d4 = std::pow(kRayleighTauDelta, 4);
+  TauEnd<S> e{const_of<S>(0.0), w_in, w_in};
+  auto rhs = [&](const S& u, const S& w, S& du, S& dw) {
+    const S s = sqrt_s(sqrt_s(w * w + d4));
+    const S g = s / (s + kappa);
+    du = g;
+    dw = g * L * dw_dx(w, u * L);
+  };
+  const S h = T / static_cast<double>(kRayleighTauSteps);
+  S u = e.u;
+  S w = w_in;
+  const double hv = val_of(h);
+  // A stage overshot in step i: u crosses 1 at about tau_i + (1 - u_i) / g_i.
+  auto cross = [&](int i, const S& ui, const S& gi) {
+    e.overshoot = true;
+    const double gap = 1.0 - val_of(ui);
+    e.tau_cross = i * hv + ((gap > 0.0 && val_of(gi) > 0.0) ? std::min(gap / val_of(gi), hv) : 0.0);
+    return e;
+  };
+  for (int i = 0; i < kRayleighTauSteps; ++i) {
+    ++tau_count.steps;
+    S u1, w1, u2, w2, u3, w3, u4, w4;
+    rhs(u, w, u1, w1);
+    const S ub = u + 0.5 * h * u1;
+    if (!(val_of(ub) < u_max)) {
+      return cross(i, u, u1);
+    }
+    rhs(ub, w + 0.5 * h * w1, u2, w2);
+    const S uc = u + 0.5 * h * u2;
+    if (!(val_of(uc) < u_max)) {
+      return cross(i, u, u1);
+    }
+    rhs(uc, w + 0.5 * h * w2, u3, w3);
+    const S ud = u + h * u3;
+    if (!(val_of(ud) < u_max)) {
+      return cross(i, u, u1);
+    }
+    rhs(ud, w + h * w3, u4, w4);
+    const double u_prev = val_of(u);
+    u = u + (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
+    w = w + (h / 6.0) * (w1 + 2.0 * w2 + 2.0 * w3 + w4);
+    if (val_of(w) < val_of(e.w_min)) {
+      e.w_min = w;
+      e.i_min = i + 1;
+    }
+    if (i + 1 < kRayleighTauSteps && !(val_of(u) < 1.0)) {
+      e.overshoot = true;
+      e.tau_cross = (i + (1.0 - u_prev) / (val_of(u) - u_prev)) * hv;
+      return e;
+    }
+  }
+  e.u = u;
+  e.w = w;
+  return e;
+}
+
+// The step that ends the march on u = 1 exactly: one RK4 step in tau from
+// (u_N, w_N) whose length h solves u_N + du(h) = 1, by a fixed three Newton
+// steps on the continuum slope g(w_N) (a smooth map of the inputs, no
+// stopping test). With the end enforced here, T only has to put u_N within
+// kRayleighTauEndTol of 1: w_exit then depends on T through the truncation
+// error alone, so T's own solve can stop loosely without stepping G.
+template <typename S, typename DwDx>
+void tau_finish(TauEnd<S>& e, const S& kappa, double L, const DwDx& dw_dx) {
+  const double d4 = std::pow(kRayleighTauDelta, 4);
+  auto rhs = [&](const S& u, const S& w, S& du, S& dw) {
+    const S s = sqrt_s(sqrt_s(w * w + d4));
+    const S g = s / (s + kappa);
+    du = g;
+    dw = g * L * dw_dx(w, u * L);
+  };
+  auto step = [&](const S& h, S& du, S& dw) {
+    S u1, w1, u2, w2, u3, w3, u4, w4;
+    rhs(e.u, e.w, u1, w1);
+    rhs(e.u + 0.5 * h * u1, e.w + 0.5 * h * w1, u2, w2);
+    rhs(e.u + 0.5 * h * u2, e.w + 0.5 * h * w2, u3, w3);
+    rhs(e.u + h * u3, e.w + h * w3, u4, w4);
+    du = (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
+    dw = (h / 6.0) * (w1 + 2.0 * w2 + 2.0 * w3 + w4);
+  };
+  S g0, dw0;
+  rhs(e.u, e.w, g0, dw0);
+  S h = (1.0 - e.u) / g0;
+  S du, dw;
+  for (int k = 0; k < 3; ++k) {
+    step(h, du, dw);
+    h = h - (e.u + du - 1.0) / g0;
+  }
+  step(h, du, dw);
+  e.u = e.u + du;
+  e.w = e.w + dw;
+  if (val_of(e.w) < val_of(e.w_min)) {
+    e.w_min = e.w;
+    e.i_min = kRayleighTauSteps;
+  }
+}
+
+struct TauSolve {
+  double T = 1.0;
+  double w_exit = 0.0;
+  double w_min = 0.0;
+  int i_min = 0;
+};
+
+// The last solve, reused where the same inputs come again (the tangent
+// passes at the root, each composition direction): a pure cache, keyed on
+// every input of the march. A hint (the last T as the next start) made the
+// result depend on the call before: u_N(T) = 1 has more than one root once a
+// probe goes supersonic, and a start from such a probe found another one
+// (the blend duct at P = 1e-3 Pt0 reported unchoked 4e-8 below G*).
+struct TauCacheEntry {
+  bool valid = false;
+  double w_in = 0.0, kappa = 0.0, G = 0.0, Tt0 = 0.0, Tt_exit = 0.0, L = 0.0, D = 0.0,
+         rough = 0.0, fmult = 0.0;
+  std::string model;
+  std::vector<double> X;
+  TauSolve ts;
+  bool has_partials = false;
+  double F_T = 0.0, u_T = 0.0;
+
+  bool matches(const RayleighDuct& d, double w, double k) const {
+    return valid && w == w_in && k == kappa && d.G == G && d.Tt0 == Tt0 &&
+           d.Tt_exit == Tt_exit && d.L == L && d.D == D && d.rough == rough &&
+           d.fmult == fmult && *d.model == model && *d.X == X;
+  }
+  void store(const RayleighDuct& d, double w, double k, const TauSolve& s) {
+    valid = true;
+    w_in = w;
+    kappa = k;
+    G = d.G;
+    Tt0 = d.Tt0;
+    Tt_exit = d.Tt_exit;
+    L = d.L;
+    D = d.D;
+    rough = d.rough;
+    fmult = d.fmult;
+    model = *d.model;
+    X = *d.X;
+    ts = s;
+    has_partials = false;
+  }
+};
+// A few recent solves: the channel solve's own march memo can serve the root's
+// march, so the solve last stored need not be the root's.
+struct TauCache {
+  std::array<TauCacheEntry, 8> e{};
+  std::size_t next = 0;
+  TauCacheEntry* find(const RayleighDuct& d, double w, double k) {
+    for (auto& x : e) {
+      if (x.matches(d, w, k)) {
+        return &x;
+      }
+    }
+    return nullptr;
+  }
+  void store(const RayleighDuct& d, double w, double k, const TauSolve& s) {
+    e[next % e.size()].store(d, w, k, s);
+    ++next;
+  }
+};
+thread_local TauCache tau_cache;
+
+// T from u_N(T) = 1 on double marches: a secant, its first step from the
+// continuum slope du/dT = g(w(T)) (the march is autonomous in tau), bracketed
+// from below by T = 1 (u(1) <= 1, g <= 1) and from above by any T that
+// overshoots. Returns T with the finished march's end.
+template <typename DwDx>
+TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx& dw_dx) {
+  ++tau_count.solves;
+  if (const TauCacheEntry* c = tau_cache.find(d, w_in, kappa)) {
+    ++tau_count.hits;
+    return c->ts;
+  }
+  const double L = d.L;
+  double T = 1.0;
+  double T_lo = 1.0;
+  double T_hi = std::numeric_limits<double>::infinity();
+  double T_prev = -1.0;
+  double u_prev = 0.0;
+  TauEnd<double> best{0.0, w_in, w_in};
+  double T_best = T;
+  double r_best = std::numeric_limits<double>::infinity();
+  for (int it = 0; it < kRayleighTauMaxIter; ++it) {
+    const TauEnd<double> e = tau_march<double>(w_in, kappa, T, d, dw_dx);
+    if (e.overshoot) {
+      T_hi = T;
+      T = (e.tau_cross > T_lo && e.tau_cross < T_hi) ? e.tau_cross : 0.5 * (T_lo + T_hi);
+      T_prev = -1.0;
+      continue;
+    }
+    const double r = e.u - 1.0;
+    if (std::abs(r) < r_best) {
+      best = e;
+      T_best = T;
+      r_best = std::abs(r);
+    }
+    if (std::abs(r) <= kRayleighTauEndTol) {
+      break;
+    }
+    if (r < 0.0) {
+      T_lo = T;
+    } else {
+      T_hi = T;
+    }
+    double slope;
+    if (T_prev > 0.0 && e.u != u_prev) {
+      slope = (e.u - u_prev) / (T - T_prev);
+    } else {
+      const double sw = std::sqrt(std::sqrt(e.w * e.w + std::pow(kRayleighTauDelta, 4)));
+      slope = sw / (sw + kappa);
+    }
+    double T_next = T - r / slope;
+    if (!(T_next > T_lo && T_next < T_hi)) {
+      T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : 2.0 * T_lo;
+    }
+    T_prev = T;
+    u_prev = e.u;
+    T = T_next;
+  }
+  tau_finish(best, kappa, L, dw_dx);
+  TauSolve out;
+  out.T = T_best;
+  out.w_exit = best.w;
+  out.w_min = best.w_min;
+  out.i_min = best.i_min;
+  tau_cache.store(d, w_in, kappa, out);
+  return out;
+}
+
+// The total tangent of the finished end w_exit = F(p, T*(p)), T* the root of
+// the unfinished end u_N(T) = 1: F_p (the caller's pass at fixed T, finished)
+// plus F_T T*_p, T*_p = -u_p / u_T, F_T and u_T from one DualT<1> pass seeded
+// on T. The finish step pins the end, but the spacing of the N steps still
+// moves with T, and T with the inputs (dropping this term left dG/dTt_exit
+// 1.2e-3 off on the trough at 76 kPa). Returns (F_T, u_T), cached with the
+// solve they belong to.
+template <typename DwDx1>
+std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, double kappa,
+                                         double T, const DwDx1& dw_dx1) {
+  TauCacheEntry* c = tau_cache.find(d, w_in, kappa);
+  const bool same = c != nullptr && c->ts.T == T;
+  if (same && c->has_partials) {
+    return {c->F_T, c->u_T};
+  }
+  ++tau_count.partials;
+  TauEnd<DualT<1>> e = tau_march<DualT<1>>(DualT<1>::constant(w_in), DualT<1>::constant(kappa),
+                                           DualT<1>::seed(T, 0), d, dw_dx1);
+  const double u_T = e.u.d[0];
+  tau_finish(e, DualT<1>::constant(kappa), d.L, dw_dx1);
+  if (same) {
+    c->has_partials = true;
+    c->F_T = e.w.d[0];
+    c->u_T = u_T;
+  }
+  return {e.w.d[0], u_T};
+}
+
+// main's single forward grid: kRayleighSteps steps on rayleigh_node_x,
+// stretched by alpha = ln(1 + lam^2 / (lam + w_in)), in #1369's
+// overflow-free form, so this grid is main's bit for bit.
+template <typename S>
+void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& w_in,
+                     const S& lam_L) {
+  S alpha = const_of<S>(0.0);
+  if (val_of(lam_L) > 0.0) {
+    const S lam_eff = lam_L * (lam_L / (lam_L + w_in));
+    alpha = lift_any(std::log1p(val_of(lam_eff)), 1.0 / (1.0 + val_of(lam_eff)), lam_eff);
+  }
+  for (int k = 0; k <= kRayleighSteps; ++k) {
+    xn[k] = rayleigh_node_x<S>(k, L, alpha);
+  }
+}
 
 // The near-sonic stretch (#1334). Where cooling nearly cancels friction at
 // M = 1, N has an interior maximum N_max just below zero, and the zero of
@@ -3023,123 +3371,82 @@ S throat_weight(const S& xs, double L) {
   return 1.0 - smoothstep((xs - (L - cell)) / cell);
 }
 
-// The forward march's grid (design v2 C), one helper for the primal march
-// and both tangents so they cannot drift apart. In order:
-//   1. a heated or adiabatic duct (N < 0 throughout), or no friction: the
-//      single graded grid, without scanning for x*;
-//   2. r = w_in / (gamma lam_L) >= kRayleighSplitGateHi: the same;
-//   3. otherwise, with phi = phi(r): segment B, [x_sp, L], x_sp = L - (L - x*)
-//      phi with x* the first rising zero of N inside (0, L) (none: x_sp = L),
-//      on lam_L (1 - x_sp / L); and on [0, x_sp] the backward march's grid,
-//      faded in by phi: segment A, [0, x_a], its nodes blended from the single
-//      grid's map toward the two-ended one by phi, and segment M, [x_a, x_sp],
-//      two-ended, where the near-sonic split x_a (manifold_split_point over
-//      [0, x_sp]) is pulled toward x_sp by phi as well.
-// At phi -> 0 every added segment shrinks to nothing and A tends to the single
-// grid, so the grid is continuous where the gate opens. Near the choke
-// (phi = 1) the forward march resolves what the binding backward march does:
-// a near-sonic inlet (the + - + duct, w_in = 1.5e-4, whose single-map inlet
-// steps left the march's sonic flux 9.2e-6 below the choke) and a near-sonic
-// stretch (F6-16: 1.3e-6). The caller's scalar supplies x_star(), Tt_at(x),
-// lam_T(Tt) (the friction length at Tt) and N_fixed(x). Returns the steps.
-template <typename S, typename XStar, typename TtAt, typename LamT, typename NFixed>
-int build_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, const RayleighDuct& d, double Pt0,
-                   const S& w_in, const S& lam_L, const S& gamma, const XStar& x_star,
-                   const TtAt& Tt_at, const LamT& lam_T, const NFixed& N_fixed) {
-  const double L = d.L;
-  auto alpha_of = [&](const S& lam) -> S {
-    if (!(val_of(lam) > 0.0)) {
-      return const_of<S>(0.0);
-    }
-    // lam^2 / (lam + w_in), not lam / (1 + w_in / lam): at a near-sonic
-    // inlet segment lam ~ 1e-220, w_in / lam is finite (~1e219) but its tangent
-    // overflows, and 0 * inf = NaN reached every flux tangent (#1367).
-    const S lam_eff = lam * (lam / (lam + w_in));
-    return lift_any(std::log1p(val_of(lam_eff)), 1.0 / (1.0 + val_of(lam_eff)), lam_eff);
-  };
-  auto log1p_s = [&](const S& lam) -> S {
-    return lift_any(std::log1p(val_of(lam)), 1.0 / (1.0 + val_of(lam)), lam);
-  };
-  S phi = const_of<S>(0.0);
-  if (d.Tt_exit < d.Tt0 && val_of(lam_L) > 0.0) {
-    const S r = w_in / (gamma * lam_L);
-    if (val_of(r) < kRayleighSplitGateHi) {
-      phi = split_gate(r);
-    }
+template <int N>
+DualT<N> rayleigh_dw_dx_t(const DualT<N>& w, const DualT<N>& Tt, double dTt_dx, double G,
+                          const RayleighDuct& d, const MixTangent<N>& m);
+
+// The primal march's inputs in double: w_in, the gas's gamma and the
+// friction length at Tt_exit, tau's weight and kappa (kappa only where the
+// weight is open). The tangent passes take T from tau_solve on exactly these
+// values, so they hit the primal's cache entry whatever was called between.
+struct TauInputs {
+  double M_in = 0.0, w_in = 0.0, gamma = 0.0, lam_L = 0.0, phi = 0.0, kappa = 0.0;
+};
+
+TauInputs tau_inputs(const RayleighDuct& d, double Pt0) {
+  TauInputs ti;
+  ti.M_in = fanno_inlet_mach(Pt0, d.Tt0, d.G, *d.X);
+  ti.w_in = w_of_mach2(ti.M_in * ti.M_in);
+  const double cp_e = cp(d.Tt_exit, *d.X);
+  ti.gamma = cp_e / (cp_e - thermo::R_GAS);
+  ti.lam_L = rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0);
+  ti.phi = tau_weight<double>(d, ti.w_in, ti.lam_L, ti.gamma, std::log(d.Tt0 / d.Tt_exit));
+  if (ti.phi > 0.0) {
+    const double lam_0 = rayleigh_friction_length<double>(d, d.G, d.Tt0, Pt0);
+    ti.kappa = tau_kappa<double>(ti.gamma, lam_0, ti.lam_L, d.Tt0, d.Tt_exit);
   }
-  if (!(val_of(phi) > 0.0)) {
-    const S alpha = alpha_of(lam_L);
-    for (int k = 0; k <= kRayleighSteps; ++k) {
-      xn[k] = rayleigh_node_x<S>(k, L, alpha);
-    }
-    return kRayleighSteps;
-  }
-  S x_sp = const_of<S>(L);
-  const S xs = x_star();
-  if (val_of(xs) > 0.0 && val_of(xs) < L) {
-    x_sp = split_point(xs, phi, L);
-  }
-  const S x_a_full = manifold_split_point(d, Pt0, x_sp, lam_L, N_fixed);
-  const S x_a = x_sp - (x_sp - x_a_full) * phi;
-  const bool seg_m = val_of(x_a) < val_of(x_sp);
-  const bool seg_b = val_of(x_sp) < L;
-  if (!seg_m && !seg_b) {
-    const S alpha = alpha_of(lam_L);
-    for (int k = 0; k <= kRayleighSteps; ++k) {
-      xn[k] = rayleigh_node_x<S>(k, L, alpha);
-    }
-    return kRayleighSteps;
-  }
-  int n = 0;
-  // A: [0, x_a], the single map blended toward the two-ended one.
-  const S lam_a = lam_T(Tt_at(x_a)) * x_a / L;
-  const S alpha_one = alpha_of(lam_a);
-  const S alpha_two = log1p_s(lam_a);
-  // The two-ended inlet clustering belongs to a throat, as in the backward
-  // march: none without one (the exit march's base map is one-ended).
-  const S w_two = (val_of(xs) > 0.0 && val_of(xs) < L) ? phi * throat_weight(xs, L)
-                                                       : const_of<S>(0.0);
-  for (int k = 0; k <= kRayleighSteps; ++k) {
-    const S one = x_a * (1.0 - graded_frac(k, alpha_one));
-    const S two = two_ended_node<S>(k, const_of<S>(0.0), x_a, alpha_two);
-    xn[k] = one + (two - one) * w_two;
-  }
-  n = kRayleighSteps;
-  if (seg_m) {
-    const S alpha_m = log1p_s(lam_T(Tt_at(x_sp)) * (x_sp - x_a) / L);
-    for (int k = 1; k <= kRayleighSteps; ++k) {
-      xn[n + k] = two_ended_node<S>(k, x_a, x_sp, alpha_m);
-    }
-    n += kRayleighSteps;
-  }
-  if (seg_b) {
-    const S alpha_b = alpha_of(lam_L * (1.0 - x_sp / L));
-    for (int k = 1; k <= kRayleighSteps; ++k) {
-      xn[n + k] = x_sp + (L - x_sp) * (1.0 - graded_frac(k, alpha_b));
-    }
-    n += kRayleighSteps;
-  }
-  return n;
+  return ti;
 }
 
+// tau_solve on the primal's inputs, with the kernel's dw/dx in double.
+TauSolve tau_solve_primal(const RayleighDuct& d, const TauInputs& ti) {
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  return tau_solve(d, ti.w_in, ti.kappa, [&](double w, double x) {
+    return rayleigh_dw_dx(w, d.Tt0 + dTt_dx * x, dTt_dx, d);
+  });
+}
+
+// (F_T, u_T) of tau_T_partials at the primal's inputs and T.
+std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const TauInputs& ti,
+                                                double T) {
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  const MixTangent<1> m0 = mix_tangent<1>(*d.X, nullptr, 0);
+  return tau_T_partials(d, ti.w_in, ti.kappa, T, [&](const DualT<1>& w, const DualT<1>& x) {
+    return rayleigh_dw_dx_t<1>(w, d.Tt0 + dTt_dx * x, dTt_dx, d.G, d, m0);
+  });
+}
+
+// The forward march (#1363): main's single grid where tau's weight is 0, the
+// tau march where it is 1, and w_exit and min w blended by it between.
 MarchEnd march_zeta(const RayleighDuct& d, double Pt0) {
   MarchEnd out;
-  out.M_in = fanno_inlet_mach(Pt0, d.Tt0, d.G, *d.X);
-  double w = w_of_mach2(out.M_in * out.M_in);
+  const TauInputs ti = tau_inputs(d, Pt0);
+  out.M_in = ti.M_in;
+  const double w_in = ti.w_in;
+  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
+  const double lam_L = ti.lam_L;
+  const double phi = ti.phi;
+  TauSolve ts;
+  if (phi > 0.0) {
+    ts = tau_solve_primal(d, ti);
+    if (phi >= 1.0) {
+      out.w_exit = ts.w_exit;
+      out.zeta_min = zeta_of_w(ts.w_min);
+      out.max_inside = ts.i_min < kRayleighTauSteps;
+      out.zeta_peak = out.zeta_min;
+      return out;
+    }
+  }
+  double w = w_in;
   double wmin = w;
   int imin = 0;
   std::array<double, kRayleighMaxNodes> ws{};
   std::array<double, kRayleighMaxNodes> dws{};
   std::array<double, kRayleighMaxNodes> xn{};
   ws[0] = w;
-  const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
-  const double cp_e = cp(d.Tt_exit, *d.X);
-  const int n = build_fwd_grid<double>(
-      xn, d, Pt0, w, rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0),
-      cp_e / (cp_e - thermo::R_GAS), [&] { return throat_x(d); },
-      [&](double x) { return d.Tt0 + dTt_dx * x; },
-      [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
-      [&](double x) { return sonic_slope(d, x); });
+  single_fwd_grid<double>(xn, d.L, w_in, lam_L);
+  ++tau_count.single;
+  const int n = kRayleighSteps;
   auto Tt_at = [&](double x) { return d.Tt0 + dTt_dx * x; };
   for (int i = 0; i < n; ++i) {
     const double x0 = xn[i];
@@ -3156,6 +3463,13 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0) {
       wmin = w;
       imin = i + 1;
     }
+  }
+  if (phi > 0.0) {
+    out.w_exit = phi * ts.w_exit + (1.0 - phi) * w;
+    out.zeta_min = zeta_of_w(phi * ts.w_min + (1.0 - phi) * wmin);
+    out.max_inside = ts.i_min < kRayleighTauSteps || imin < n;
+    out.zeta_peak = out.zeta_min;
+    return out;
   }
   out.w_exit = w;
   out.zeta_min = zeta_of_w(wmin);
@@ -3447,42 +3761,58 @@ Dual4 throat_x_dual(const RayleighDuct& d, double xs) {
   return out;
 }
 
-// Forward RK4 march in Dual4 returning exit w with exact partials in
+// Forward march in Dual4 returning exit w with exact partials in
 // (G, Pt0, Tt0, Tt_exit) for the unchoked discrete tangent (#1276), on
-// march_zeta's grid: split at x* where that is, x* moving as throat_x_dual.
+// march_zeta's march. The tau march runs at march_zeta's T, held fixed, and
+// is finished onto u = 1; T itself moves with the inputs through its end
+// condition u_N(T) = 1, which adds F_T T*_p (tau_T_partials, #1363).
 Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
   const Dual4 G_dual = Dual4::seed(d.G, 0);
   const Dual4 Tt0_dual = Dual4::seed(d.Tt0, 2);
   const Dual4 Tte_dual = Dual4::seed(d.Tt_exit, 3);
   const Dual4 dTt_dx = (Tte_dual - Tt0_dual) / d.L;
-
-  Dual4 w = inlet_w_dual(Pt0, d.Tt0, d.G, *d.X);
-  std::array<Dual4, kRayleighMaxNodes> xn{};
-  const int n = build_fwd_grid<Dual4>(
-      xn, d, Pt0, w, rayleigh_friction_length<Dual4>(d, G_dual, Tte_dual, Pt0),
-      gamma_t<4>(Tte_dual, mix_tangent<4>(*d.X, nullptr, 0)),
-      [&] {
-        const double xs_v = throat_x(d);
-        return (xs_v < d.L) ? throat_x_dual(d, xs_v) : Dual4::constant(d.L);
-      },
-      [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; },
-      [&](const Dual4& Tt) { return rayleigh_friction_length<Dual4>(d, G_dual, Tt, Pt0); },
-      [&](double x) {
-        return rayleigh_dw_dx_dual(Dual4::constant(0.0), Tt0_dual + dTt_dx * x, dTt_dx, G_dual, d);
-      });
   auto Tt_at = [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; };
+  auto rhs = [&](const Dual4& w, const Dual4& x) {
+    return rayleigh_dw_dx_dual(w, Tt_at(x), dTt_dx, G_dual, d);
+  };
 
-  for (int i = 0; i < n; ++i) {
+  const Dual4 w_in = inlet_w_dual(Pt0, d.Tt0, d.G, *d.X);
+  const Dual4 lam_L = rayleigh_friction_length<Dual4>(d, G_dual, Tte_dual, Pt0);
+  const Dual4 gamma = gamma_t<4>(Tte_dual, mix_tangent<4>(*d.X, nullptr, 0));
+  const Dual4 phi = tau_weight<Dual4>(d, w_in, lam_L, gamma, log_s(Tt0_dual / Tte_dual));
+  Dual4 w_tau = w_in;
+  if (phi.v > 0.0) {
+    const Dual4 lam_0 = rayleigh_friction_length<Dual4>(d, G_dual, Tt0_dual, Pt0);
+    const Dual4 kappa = tau_kappa<Dual4>(gamma, lam_0, lam_L, Tt0_dual, Tte_dual);
+    const TauInputs ti = tau_inputs(d, Pt0);
+    const TauSolve ts = tau_solve_primal(d, ti);
+    TauEnd<Dual4> e = tau_march<Dual4>(w_in, kappa, Dual4::constant(ts.T), d, rhs);
+    const Dual4 u_N = e.u;
+    tau_finish(e, kappa, d.L, rhs);
+    w_tau = e.w;
+    const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T);
+    for (int i = 0; i < 4; ++i) {
+      w_tau.d[i] -= F_T * u_N.d[i] / u_T;
+    }
+    if (phi.v >= 1.0) {
+      return w_tau;
+    }
+  }
+  Dual4 w = w_in;
+  std::array<Dual4, kRayleighMaxNodes> xn{};
+  single_fwd_grid<Dual4>(xn, d.L, w_in, lam_L);
+  for (int i = 0; i < kRayleighSteps; ++i) {
     const Dual4& x0 = xn[i];
     const Dual4& x1 = xn[i + 1];
     const Dual4 h = x1 - x0;
-    const Dual4 k1 = rayleigh_dw_dx_dual(w, Tt_at(x0), dTt_dx, G_dual, d);
-    const Dual4 k2 =
-        rayleigh_dw_dx_dual(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, G_dual, d);
-    const Dual4 k3 =
-        rayleigh_dw_dx_dual(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, G_dual, d);
-    const Dual4 k4 = rayleigh_dw_dx_dual(w + h * k3, Tt_at(x1), dTt_dx, G_dual, d);
+    const Dual4 k1 = rhs(w, x0);
+    const Dual4 k2 = rhs(w + 0.5 * h * k1, x0 + 0.5 * h);
+    const Dual4 k3 = rhs(w + 0.5 * h * k2, x0 + 0.5 * h);
+    const Dual4 k4 = rhs(w + h * k3, x1);
     w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  }
+  if (phi.v > 0.0) {
+    return phi * w_tau + (1.0 - phi) * w;
   }
   return w;
 }
@@ -3694,25 +4024,42 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
                })
         .w_in;
   }
-  DualT<1> w = inlet_w_comp(Pt0, d.Tt0, d.G, m);
+  const DualT<1> w_in = inlet_w_comp(Pt0, d.Tt0, d.G, m);
+  const DualT<1> gamma = gamma_t<1>(DualT<1>::constant(d.Tt_exit), m);
+  const DualT<1> phi = tau_weight<DualT<1>>(d, w_in, lam_L, gamma,
+                                            DualT<1>::constant(std::log(d.Tt0 / d.Tt_exit)));
+  DualT<1> w_tau = w_in;
+  if (phi.v > 0.0) {
+    const DualT<1> lam_0 = friction_length_at_comp(d, Pt0, m, DualT<1>::constant(d.Tt0));
+    const DualT<1> kappa = tau_kappa<DualT<1>>(gamma, lam_0, lam_L, DualT<1>::constant(d.Tt0),
+                                               DualT<1>::constant(d.Tt_exit));
+    const TauInputs ti = tau_inputs(d, Pt0);
+    const TauSolve ts = tau_solve_primal(d, ti);
+    auto rhs_x = [&](const DualT<1>& w, const DualT<1>& x) { return rhs(w, Tt_at(x)); };
+    TauEnd<DualT<1>> e = tau_march<DualT<1>>(w_in, kappa, DualT<1>::constant(ts.T), d, rhs_x);
+    const double u_v = e.u.d[0];
+    tau_finish(e, kappa, d.L, rhs_x);
+    w_tau = e.w;
+    // T's own pass carries T in the dual slot, so no composition direction.
+    const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T);
+    w_tau.d[0] -= F_T * u_v / u_T;
+    if (phi.v >= 1.0) {
+      return w_tau;
+    }
+  }
+  DualT<1> w = w_in;
   std::array<DualT<1>, kRayleighMaxNodes> xn{};
-  const int n = build_fwd_grid<DualT<1>>(
-      xn, d, Pt0, w, lam_L, gamma_t<1>(DualT<1>::constant(d.Tt_exit), m),
-      [&] {
-        const double xs_v = throat_x(d);
-        return (xs_v < d.L) ? throat_x_comp(d, m, xs_v) : DualT<1>::constant(d.L);
-      },
-      Tt_at, [&](const DualT<1>& Tt) { return friction_length_at_comp(d, Pt0, m, Tt); },
-      [&](double x) {
-        return rhs(DualT<1>::constant(0.0), DualT<1>::constant(d.Tt0 + dTt_dx * x));
-      });
-  for (int i = 0; i < n; ++i) {
+  single_fwd_grid<DualT<1>>(xn, d.L, w_in, lam_L);
+  for (int i = 0; i < kRayleighSteps; ++i) {
     const DualT<1> h = xn[i + 1] - xn[i];
     const DualT<1> k1 = rhs(w, Tt_at(xn[i]));
     const DualT<1> k2 = rhs(w + 0.5 * h * k1, Tt_at(xn[i] + 0.5 * h));
     const DualT<1> k3 = rhs(w + 0.5 * h * k2, Tt_at(xn[i] + 0.5 * h));
     const DualT<1> k4 = rhs(w + h * k3, Tt_at(xn[i + 1]));
     w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  }
+  if (phi.v > 0.0) {
+    return phi * w_tau + (1.0 - phi) * w;
   }
   return w;
 }
