@@ -4094,8 +4094,9 @@ DualT<1> friction_length_at_comp(const RayleighDuct& d, double Pt0, const MixTan
 
 
 
-// The RK4 march along v, forward from the inlet (march_zeta's grid, split at
-// x* where that is) or backward from a sonic exit (back_w_inlet's grid).
+// The RK4 march along v, forward from the inlet (tau's march blended with
+// main's single grid, as march_zeta) or backward from a sonic exit
+// (back_w_inlet's grid).
 DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m, bool backward) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   auto rhs = [&](const DualT<1>& wv, const DualT<1>& Tt) {

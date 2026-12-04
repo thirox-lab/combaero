@@ -29,11 +29,18 @@ AIR = list(cb.species.dry_air())
 TROUGH = {"Pt0": 1.2e5, "Tt0": 1000.0, "L": 0.01624, "D": 5e-4, "rough": 2e-5}
 
 
-def _flow(Tte: float, P: float, derivs: bool = True, **kw: float) -> cb.FannoChannelFlow:
+def _flow(
+    Tte: float,
+    P: float,
+    derivs: bool = True,
+    X: list[float] = AIR,
+    dirs: list[list[float]] | None = None,
+    **kw: float,
+) -> cb.FannoChannelFlow:
     d = TROUGH | kw
     return cb.fanno_rayleigh_channel_flow(
-        d["Pt0"], d["Tt0"], Tte, AIR, P, False, d["L"], d["D"], d["rough"], "haaland", 1.0,
-        -1.0, [], derivs,
+        d["Pt0"], d["Tt0"], Tte, X, P, False, d["L"], d["D"], d["rough"], "haaland", 1.0,
+        -1.0, dirs or [], derivs,
     )  # fmt: skip
 
 
@@ -96,7 +103,10 @@ def test_the_tangents_carry_the_march_length() -> None:
     """The tau march's length T is solved from u(T) = 1, so it moves with the
     inputs, and so does the spacing of its steps: dE/dp = E_p + E_T T*_p.
     Trough at P 76 kPa, Tt_exit 298.88 K, unchoked: dG/dTt_exit is 1.0e-7 off
-    Richardson with the T*_p term, 6.6e-5 without (dG/dPt0 5.5e-11, 1.6e-6)."""
+    Richardson with the T*_p term, 6.6e-5 without (dG/dPt0 5.5e-11, 1.6e-6).
+    The composition tangent takes the same term in its own march
+    (march_w_comp): along O2 -> N2 in mass fraction at 76 kPa, 3.0e-8 off with
+    it, 1.2e-4 without."""
     P, T = 76000.0, 298.88
     r = _flow(T, P)
     assert not r.choked
@@ -104,6 +114,24 @@ def test_the_tangents_carry_the_march_length() -> None:
     ref_P = _richardson(lambda x: _flow(T, P, derivs=False, Pt0=x).G, TROUGH["Pt0"], 0.5)
     assert r.dG_dTt_exit == pytest.approx(ref_T, rel=1e-6)
     assert r.dG_dPt0 == pytest.approx(ref_P, rel=1e-7)
+
+
+def test_the_composition_tangent_carries_the_march_length() -> None:
+    """See above: the composition direction's T*_p term, at P 76 kPa on the
+    trough (Tt_exit 300 K), against Richardson in mass fraction."""
+    P, T = 76000.0, 300.0
+    names = [cb.species_name(k) for k in range(cb.num_species())]
+    Y = list(cb.mole_to_mass(AIR))
+    v = [0.0] * len(Y)
+    v[names.index("O2")], v[names.index("N2")] = 1.0, -1.0
+    r = _flow(T, P, dirs=[v])
+    assert not r.choked
+
+    def G(s: float) -> float:
+        X = list(cb.mass_to_mole([y + s * dv for y, dv in zip(Y, v, strict=True)]))
+        return _flow(T, P, derivs=False, X=X).G
+
+    assert r.dG_ddir[0] == pytest.approx(_richardson(G, 0.0, 3e-5), rel=1e-6)
 
 
 ARGON = [0.0, 0.0, 1.0] + [0.0] * 12  # F6-17 of #1361's harness: argon, laminar blend
