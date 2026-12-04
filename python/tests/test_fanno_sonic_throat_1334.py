@@ -179,10 +179,11 @@ def test_the_throat_joins_the_exit_and_inlet_chokes(duct: dict) -> None:
 )
 def test_no_jump_where_the_duct_starts_to_choke(duct: dict, exit_total: bool) -> None:
     """The unchoked root reaches the choked flux as the drive rises: the
-    forward march's grid has a node at x*, so its own sonic flux lies at or
-    just above the throat's (0 to 6e-9 on 48 sampled throats). On a grid
-    clustered toward L alone it lay up to 4e-5 below, and G jumped by that
-    gap: 8.8e-5 on the serghides duct."""
+    forward march's own sonic flux lies at or just above the throat's. On a
+    grid clustered toward L alone it lay up to 4e-5 below, and G jumped by
+    that gap: 8.8e-5 on the serghides duct. The tau march (#1363) crowds its
+    steps wherever w is small; with kappa (kRayleighTauKappa) at 0.1 the jump
+    is 2.9e-10 here, at 0.01 1.4e-9 (this test's lower edge for kappa)."""
     unchoked, choked = _onset(duct, exit_total)
     G_u = _flow(duct, duct["Tte"], P=unchoked, exit_total=exit_total).G
     G_c = _flow(duct, duct["Tte"], P=choked, exit_total=exit_total).G

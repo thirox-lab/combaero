@@ -448,12 +448,33 @@ the tau march.
   result from 2e-4 to 0.5 Pt0, and below it the onset jumps grow (F6-17 2.0e-7
   at 1e-4, F6-20 1.06e-6 at 0); the polish bracket changes no result from
   1e-7 to 5e-2 and is cheapest over 1e-6 .. 1e-5, but is held at 1e-4 (Open).
+  The march's own constants (review round 1), on F2-F7, F1 and the fanno,
+  rayleigh and channel tests:
+  - kappa 1e-3 .. 10: the harness's bounds hold throughout and no choked G
+    moves (G\* is the backward march's); the onset jumps set the edges
+    (serghides 1.4e-9 at 0.01 against 1e-9; F6-17 1.35e-7 at 1 against
+    1e-7). 0.1 is the least of F6-17's jump (3.3e-8 against 7.4e-8 at 0.03
+    and 4.9e-8 at 0.3) and of F2-F7's median unchoked error. At 0.03 and 0.3
+    a near-onset dG/dP of the trough (-4.9e-8 at P 73480.7 Pa) fails its
+    Richardson reference by 1.2x and 1.7x the allowance, but G there scatters
+    by 5e-14 about a smooth cubic and a 10 Pa fit agrees with the analytic
+    tangent to 5e-6 at every kappa: reference noise, as in #1371.
+  - delta 1e-4 and 1e-1: the serghides onset pin fails (1.7e-9, 1.2e-8), and
+    1e-4 throws in static_T on #1337's laminar duct.
+  - cool gate 1e-3 .. 0.1: every test passes, F2-F7 bit-identical, F1 within
+    2.7e-8; 0.5 takes tau off throat ducts (13 tests fail, F6-17's onset
+    7.6e-6).
+  - T-solve cap: at most 39 secant marches are used (F1 18); a cap of 8
+    leaves 6949 solves short and moves no harness result by more than
+    1.3e-9. Overshoot 1.05 .. 2: no result moves.
 - **Falsified:**
 
   | mutation | result |
   |---|---|
   | no polish (main's grid's root) | red: F1-372's unchoked root 2.0e-4 off (bound 2e-6) |
   | no T\*_p term in the tangents | red: dG/dTt_exit 6.6e-5 off on the trough at 76 kPa (1.0e-7 with it) |
+  | no T\*_p term in the composition march | red: dG along O2 -> N2 1.2e-4 off on the trough at 76 kPa (3.0e-8 with it); every other dG_ddir test passed without it |
+  | kappa 0.01 / 1 | red: the serghides onset jump 1.4e-9 (bound 1e-9) / F6-17's 1.35e-7 (bound 1e-7) |
   | choke margin 1e-4 / 1e-5 | red: F6-17's onset jump 2.0e-7 (bound 1e-7); and long's 3.2e-8 (1e-8) |
   | w_min over all N + 1 nodes (the old count) | not caught: F1 bit-identical, F2-F7 two near-onset tangents by 1e-9. Kept: the old value was wrong, by up to 1.1e-5 near sonic |
   | polish bracket 1e-7 .. 5e-2 | not caught, by design: no result moves, only the cost |
@@ -573,8 +594,10 @@ the tau march.
   - the unchoked tangents on the split grid.
 - `python/tests/test_fanno_tau_march_1363.py` (slow): the forward march's
   continuity where main's split jumped (#1363, #1367's inlet), the T\*_p
-  tangents on F6-17, and the choke gate's margin (the onset jumps of F6-17 and
-  long, which leave their plateau below a margin of 2e-4).
+  term in the Dual4 and composition tangents (trough at 76 kPa), the tangents
+  on F6-17, the polish (F1-372), and the choke gate's margin (the onset jumps
+  of F6-17 and long, which leave their plateau below a margin of 2e-4; F6-17's
+  also bounds kappa from above and the cool gate).
 - `python/tests/test_fanno_inlet_grading_nan_1367.py`: finite tangents where
   the sonic rise leaves through the inlet.
 - `test_fanno_rayleigh.py::test_an_interior_throat` and

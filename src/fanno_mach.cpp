@@ -2753,7 +2753,19 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // #1361's edge ducts 1e-4 swallows the steps on long near-sonic stretches
 // (#1367's inlet, #1305's static_T throw) and 1e-3 .. 3e-2 pass with the F1
 // onsets flat (throats 3.7e-8 / 5.4e-8 / 2.7e-8 at 1e-3 / 3e-3 / 1e-2); 1e-2
-// is the plateau's centre.
+// is the plateau's centre; the onset pins (test_fanno_sonic_throat_1334's
+// serghides duct, 1.7e-9 at 1e-4 and 1.2e-8 at 1e-1 against 1e-9) fail
+// outside it, and 1e-4 throws in static_T on #1337's laminar duct.
+// kappa, scanned over 1e-3 .. 10 on #1361's F2-F7 and F1 and the fanno,
+// rayleigh and channel tests: the harness's bounds hold throughout (choked G
+// does not move: G* is the backward throat march's), but the onset jumps do
+// not: serghides 1.4e-9, 2.1e-10, 2.9e-10, 2.7e-10, 4.0e-10 and F6-17 7.1e-8,
+// 7.4e-8, 3.3e-8, 4.9e-8, 1.35e-7 at 0.01, 0.03, 0.1, 0.3, 1, so
+// test_fanno_sonic_throat_1334's onset (1e-9) fails at 0.01 and below and
+// test_fanno_tau_march_1363's gate (F6-17, 1e-7) at 1 and above. 0.1 is the
+// least of F6-17's jump and of F2-F7's median unchoked error (9.6e-11
+// against 1.6e-10 .. 2.9e-10 at 0.03 and 0.3). Smaller kappa is cheaper
+// (tau marches on F2-F7 271k, 321k, 358k at 0.03, 0.1, 0.3).
 constexpr int kRayleighTauSteps = 128;
 constexpr double kRayleighTauKappa = 0.1;
 constexpr double kRayleighTauDelta = 1e-2;
@@ -2762,7 +2774,14 @@ constexpr double kRayleighTauDelta = 1e-2;
 // 32-step grid, bit for bit; between, w_exit and min w blend by the weight
 // phi(r) smootherstep(eta / kRayleighCoolGate), eta = ln(Tt0 / Tt_exit) /
 // (gamma lam_L). Every F1 throat choke has eta >= 0.24 and r <= 0.27 (phi = 1
-// there); 69 of 501 exit chokes blend.
+// there); 69 of 501 exit chokes blend. Scanned over 1e-3 .. 0.5: from 1e-3
+// to 0.1 the fanno, rayleigh and channel tests all pass, F2-F7 is bit for bit
+// the same and F1's roots move by at most 2.7e-8, and near the onset of the
+// long and trough ducts dG/dTt_exit through the band does not move (tau and
+// main's grid agree where cooling is that weak). At 0.5 the gate starts to
+// take tau off throat ducts (F1's throats have eta >= 0.24): 13 tests fail,
+// F6-17's onset jump 7.6e-6, which test_fanno_tau_march_1363's gate test
+// pins. No result pins the lower side, so 0.02 is only inside the plateau.
 constexpr double kRayleighCoolGate = 0.02;
 // |u_N - 1| to which T is solved before the finish step. A looser end leaves
 // the finish step to cover the rest, and near a sonic exit (dw/dtau ~
@@ -2775,7 +2794,14 @@ constexpr double kRayleighCoolGate = 0.02;
 // F2-F7 321k, 366k, 733k (secants stall near the floor) at 1e-6, 1e-8, 1e-10.
 // The tangents are those of fixed T and do not see these steps.
 constexpr double kRayleighTauEndTol = 1e-6;
+// Cap on the T solve's marches. On #1361's F2-F7 the secant needs at most 39
+// (F1 18); at a cap of 30 one solve stops short and at 8 6949 do, and still
+// no harness result moves by more than 1.3e-9 (the best T so far and the
+// finish step carry it), so no result pins it; 60 leaves the margin.
 constexpr int kRayleighTauMaxIter = 60;
+// Scanned 1.05 .. 2 on F2-F7: results the same (one near-onset tangent by
+// 1.5e-9 below 1.2), marches +0.5 % at 1.05; no result pins it. The cap on
+// Tt below it is what #1305's test pins.
 constexpr double kRayleighTauOvershoot = 1.2;
 
 // gamma = cp / (cp - R) of the gas at T (molar cp), with its T and
