@@ -1,4 +1,4 @@
-# Fanno-Rayleigh choke: bracket then refine, one backward march, one forward grid (#1334)
+# Fanno-Rayleigh choke: bracket then refine, one backward march, a forward march in tau (#1334, #1363)
 
 ## Problem
 
@@ -208,33 +208,73 @@ the composition DualT<1>).
       5e-6 K with dG/dTt0 of the wrong sign. `TestNearSonicSplitEdges` pins
       the three.
 
-**C. One forward grid** (`build_fwd_grid`, shared by the primal march, the
-Dual4 march and the composition march).
-- Heated or adiabatic ducts, ducts without friction, and
-  r = w_in / (gamma lam_L) >= 64 keep the single graded grid without scanning
-  (bit-identical to main).
-- Otherwise phi(r) (1 for r <= 2, 0 for r >= 64, C1 in log r between) sets:
-  - segment B, [x_sp, L], with x_sp = L - (L - x\*) phi and x\* N's first rise
-    inside (0, L), on lam_L (1 - x_sp / L);
-  - on [0, x_sp], the backward march's resolution, faded in by phi. Segment A
-    blends the single map toward the two-ended one by phi times the throat's
-    weight above: the two-ended inlet clustering belongs to a throat, as in
-    the backward march, so none without one (the exit march's base map is
-    one-ended), and it fades out as x\* -> L. Segment M, two-ended,
-    runs from the near-sonic split (itself pulled toward x_sp by phi) to x_sp.
-- No split at x\* = 0. A cooled duct near choke with neither a throat nor a
-  near-sonic stretch keeps the single grid.
-- At phi -> 0 every added segment shrinks to nothing and A tends to the single
-  map, so the grid is continuous where the gate opens.
-- The gamma scaling is the owner's call (design v2 C). An argon throat
-  (r = 1.3 at G\*, 2.18 unscaled) and strongly cooled laminar air throats sit
-  at phi = 1. 64 is the suite's own bound: 16 to 64 pass, 4 and 256 move
-  #1167's pins. It is the top of the passing range, not a plateau.
+**C. The forward march near the choke: a march in Sundman time** (#1363,
+#1367; `tau_march`, shared by the primal, Dual4 and composition marches). It
+replaced a split forward grid, which the next paragraph records.
+- Only a cooled duct needs it. Heated or adiabatic ducts, ducts without
+  friction, and r = w_in / (gamma lam_L) >= 64 keep main's single 32-step
+  graded grid, bit for bit. Cooling is what makes N rise and fall inside the
+  duct, so it is what puts a throat or a near-sonic stretch anywhere other
+  than the exit, and what any fixed grid has to find. Every bug in this
+  record sits on a cooled duct.
+- The march runs in tau, du/dtau = g(w) = s / (s + kappa), with u = x / L and
+  s = (w^2 + delta^4)^(1/4), over a fixed 128 RK4 steps. Its length T solves
+  u(T) = 1 by a secant to |u_N - 1| <= 1e-6, and a last step lands on u = 1.
+  So the steps crowd wherever w is small, wherever that is, and no node sits
+  at a feature of N: nothing appears or vanishes as an input moves. Near
+  sonic, g ~ sqrt(w) / kappa also cancels the march's 1/sqrt(w) stiffness.
+  - kappa is the sqrt(w) coefficient of L dw/dx near sonic in closed form from
+    the duct's ends (friction and cooling both feed it), times 0.1.
+  - The scans (128 steps, delta 1e-2, the end tolerance) are in the
+    constants' comments in `src/fanno_mach.cpp`. Below 128 steps no delta
+    has a plateau; at 64 the march's own error on the saddle (2.95e-7 against
+    LSODA) broke the onset and reachability pins.
+  - The secant starts from a predicted T, the integral of 1 + kappa / s(w)
+    along main's grid: a pure function of the inputs, so the solve stays
+    history-free, with 27-46 % fewer RK4 steps.
+  - Its tangents include T's own: dE/dp = E_p + E_T T\*_p, through the same
+    Dual4 and DualT<1> seeds.
+- The weight phi(r) smootherstep(eta / 0.02), eta = ln(Tt0 / Tt_exit) /
+  (gamma lam_L), blends w_exit and min w between main's grid (0) and tau's
+  (1); phi(r) is 1 for r <= 2, 0 for r >= 64, C1 in log r between. Every F1
+  throat choke has phi = 1; 69 of 501 cooled exit chokes blend.
+- The minimum of w over the march is over the nodes before the last and the
+  finished end. When u_N > 1 the finish steps back, and node N lies past the
+  exit: counting it put w_min off by up to 2.8e-5 (1.1e-5 at |w| < 0.05).
+- **The search runs on main's grid, and tau only re-solves its answer (the
+  polish).** A tau probe costs at least 4x a main one (128 steps against 32,
+  and about two marches for T), and 85-100 of a cold cooled solve's ~100
+  probes only bracket. So the whole search (warm bracket, choke, first fall)
+  runs on main's grid, and the root is re-solved on tau in a bracket of
+  +-1e-4 in log G around it, widened 8x up to the warm bracket's 0.05. Main's
+  and tau's roots differ by at most 1e-5 on #1361's harness.
+  - Where tau's march chokes inside the bracket, its top is cut back to tau's
+    subsonic end, as the cold scan cuts it. No fall below a cut top: the duct
+    chokes, at tau's own G\*, whose edge search is seeded with main's.
+  - A choke of main's with a clear excess at the top of its subsonic range
+    (above 0.2 Pt0, `kRayleighChokedMargin`) skips the bracket and only
+    re-solves G\* on tau. Main's and tau's excesses there differ in sign only
+    below 1.6e-4 Pt0; the scan over the margin is in the evidence below.
+  - Where no bracket settles it (never on the harness) the search runs again
+    on tau. A duct whose tau weight is 0 at the root is not polished.
+  - On #1361's named ducts G is the full tau march's to 1e-13 and its
+    tangents to 5e-11.
+
+**The split forward grid it replaced** (`build_fwd_grid`, #1362). It put the
+backward march's resolution into the forward march near the choke: a segment
+from N's first rise x\* (or later the choke's binding throat) to the exit, a
+two-ended segment at the near-sonic split, both faded in by phi. Each
+topology event of N stepped G: a bump closing (the trough at P 80 kPa,
+Tt_exit 300.1454 K: 2.1e-6 of G), a rise leaving through the inlet (#1367,
+NaN tangents), the binding throat switching (P 76 kPa, 298.8725 K). Fading
+each event (draft #1366) moved the jump to the next one. The march in tau has
+no such events.
 
 **Tangents.** Every grid point moves with the inputs:
-- x\* as -N_p / N_x;
+- x\* as -N_p / N_x (the backward throat march);
 - the near-sonic split as above;
 - each grading through its friction length;
+- the tau march's length T through T\*_p;
 - the gates through dphi.
 
 The marches are differentiated in Dual4, seeded in (G, Pt0, Tt0, Tt_exit),
@@ -272,7 +312,20 @@ drive are differenced as before, #1317.)
   dx/dtau = -d/(d + delta). It is smooth through sonic and the right
   reference for the capture question. As a fixed-step march it needs the
   tau-length solved per call and lingers near nodes and saddles, and it was
-  not pursued.
+  not pursued for the backward march. The forward march took it up after the
+  split grid's jumps (#1363, section C), with g = s / (s + kappa) on w and
+  the length solved per call; the cost of that solve is why the search runs
+  on main's grid and tau only polishes.
+- **Fading each of the split grid's events** (draft #1366): a fade by the gap
+  between two candidates' roots left a jump of 3.6 of the step where the
+  binding throat switched (P 76 kPa, 298.8725 K), and each fixed event moved
+  the jump to the next.
+- **For the tau march's cost:** fewer steps (no delta plateau below 128); a
+  looser end tolerance (near-sonic exits blow up: w_exit -1.77 at 1e-4, and
+  even at w_exit >= 1 a 2.5e-7 error at 1e-3); gating tau by the single
+  grid's min w (the grids differ by 2e-5 relative even at w_min > 1, which
+  would rebuild #1366's band). The polish, which cuts the number of tau
+  probes, is what worked.
 - **Splitting at the maximum x_m itself** (32-step prototype: trough 3.8e-7,
   blend exit 5.6e-5). Its tangent needs N's second derivatives. The level set
   next to it does as well or better, with first derivatives only.
@@ -373,6 +426,52 @@ residue 1e-6 of the step).
 Ten of the twenty-four are not caught by the harness at its bounds. They are kept
 for the reasons given; none of them changes a sampled result by more than its
 row states.
+The rows on the forward grid (the two-ended blend, the forward near-sonic
+split, the gamma gate, segment A) are history: #1363 replaced that grid with
+the tau march.
+
+**The tau march and the polish (#1363).** Same harness and bounds.
+- **F1** (1500 ducts): no failures (main 8e722d82: 37). Chokes as above: exit
+  1044 of 1047 and sonic inlets bit-identical to that main, throats 1.0e-8 /
+  7.5e-8 (median / max). Of 845 unchoked roots 429 move: 399 get closer to the
+  reference (median error of those that move 6.5e-9 -> 9.9e-11, the worst,
+  F1-372, 2.0e-4 -> 3.0e-9), 30 get worse by at most 1.7e-9. Against the split
+  grid (#1362) 10 get worse by more than 1e-8, all at drives below 5 % of Pt0
+  (the harness's low-flux notes), the worst F1-1051 from 2.8e-6 to 9.5e-6
+  (main 1.1e-5); the full tau march without the polish gives the same.
+- **F2-F7:** the split grid's pass/fail, the open case (the blend at 625 K)
+  the only failure.
+- **The polish against the full tau march** on #1361's named ducts (trough at
+  295 and 300 K, hotcold, long, blend; cold and warm): G to 1.3e-13, tangents
+  to 1.8e-11.
+- **Scans** (in the constants' comments): the choke margin is flat in every
+  result from 2e-4 to 0.5 Pt0, and below it the onset jumps grow (F6-17 2.0e-7
+  at 1e-4, F6-20 1.06e-6 at 0); the polish bracket changes no result from
+  1e-7 to 5e-2 and is cheapest over 1e-6 .. 1e-5, but is held at 1e-4 (Open).
+- **Falsified:**
+
+  | mutation | result |
+  |---|---|
+  | no polish (main's grid's root) | red: F1-372's unchoked root 2.0e-4 off (bound 2e-6) |
+  | no T\*_p term in the tangents | red: dG/dTt_exit 6.6e-5 off on the trough at 76 kPa (1.0e-7 with it) |
+  | choke margin 1e-4 / 1e-5 | red: F6-17's onset jump 2.0e-7 (bound 1e-7); and long's 3.2e-8 (1e-8) |
+  | w_min over all N + 1 nodes (the old count) | not caught: F1 bit-identical, F2-F7 two near-onset tangents by 1e-9. Kept: the old value was wrong, by up to 1.1e-5 near sonic |
+  | polish bracket 1e-7 .. 5e-2 | not caught, by design: no result moves, only the cost |
+
+- **Cost** (#1361's `--compare` with derivatives, two harness runs sharing two
+  cores, about +-0.05x):
+
+  | ducts | choked vs #1362 | unchoked vs #1362 | choked vs 8e722d82 | unchoked vs 8e722d82 |
+  |---|---|---|---|---|
+  | exit | 1.08x | 1.06x | 1.25x | 1.20x |
+  | sonic inlet | 0.88x | 1.04x | 1.07x | 1.19x |
+  | throat | 0.70x | 0.78x | 0.54x | 1.35x |
+
+  The full tau march, searching on tau throughout (pre-polish F1 run with the
+  T predictor), cost 1.21x / 1.15x on exit ducts, 4.6x / 3.4x on sonic-inlet
+  ducts and 3.3x / 3.4x on throat ducts (choked / unchoked, against #1362): a
+  tau probe costs at least 4x a single-grid one, and 85-100 of a cold cooled
+  solve's ~100 probes only bracket.
 
 ## Open
 
@@ -391,16 +490,21 @@ row states.
     below zero, it is 1e-6 to 6e-6 of a 0.05 K step up to 625.7 K, 5e-7 at
     625.75 K, then 4e-8.
   - `test_blend_where_the_bump_vanishes` pins it as a strict xfail.
-- **The forward split point jumps where N's first rise vanishes** ((c) of
-  design v2, #1363). The unchoked root moves by the difference between the two
-  grids' discretisations. The record first called it a 0.26 Pa band on - + -
-  micro-ducts; #1362's review round 3 found it on the trough, 8 kPa above the
-  choking onset: at P 80 kPa and Tt_exit 300.1454 K, G steps by 3.2e-4
-  (2.1e-6 relative), and dG/dTt_exit from -3.14e-2 to -3.35e-2. Main is smooth
-  there, so this comes with the forward grid C. Splitting at the binding x\*
-  instead (the bracket proposal's step 5) only moves the jump to where the
-  binding candidate switches (the trough near 298.85 K, the blend duct near
-  625.6 K). It needs a fade across the switch.
+- **The tau march's end tolerance steps E** (#1363). The finished end moves
+  with T through the steps' spacing, so each change in the secant's iteration
+  count steps the exit pressure: by 3.1e-9 of E on the trough at 80 kPa at the
+  shipped 1e-6, down to the rounding floor (9.3e-13) at 1e-10. Tighter costs
+  tau marches (F2-F7: +14 % at 1e-8, +128 % at 1e-10, where secants stall near
+  the floor). No harness bound sees it; a Newton solve to a pressure
+  tolerance below 3e-9 of P could.
+- **The polish bracket sits above its cost plateau** (1e-4; 1e-6 .. 1e-5 is
+  6-24 % cheaper in tau marches, same results). Moving the roots' last digits
+  flips two tangent tests whose difference references are noisier than their
+  bounds: test_fanno_rayleigh_tangents_1276's cooled case (its reference
+  spreads 1.7e-8 over roots 5e-14 apart, on main too, bound 1e-8) and
+  test_fanno_sonic_throat_1334's fade case (the middle of three steps off by
+  1.4e-7, bound 1.2e-7; the analytic tangent agrees with the other two to
+  1e-9). Those references need fixing before the bracket can move.
 - **A throat march's RK stages straddle w = 0** (#1365). dw/dx goes as
   N + c sqrt(w) above the sonic line (1/M^2 - 1 ~ sqrt(2 w)) and is clamped at
   M = 1 for w <= 0. Marching back from x\*, the first stages alternate in sign
@@ -426,12 +530,17 @@ row states.
 
 - At x\* = L the throat march is the exit's, and the exit's is main's bit for
   bit wherever the near-sonic split does not engage.
-- The forward grid is the single graded grid for heated and adiabatic ducts,
-  for r >= 64, and for cooled ducts near choke with neither a throat nor a
-  near-sonic stretch.
+- The forward march is main's single graded grid, bit for bit, for heated and
+  adiabatic ducts, for r >= 64, and wherever tau's weight is 0; the search's
+  probes always run on it, and only the root is re-solved on tau.
+- The tau march has no node at a feature of N, so no input moves one into or
+  out of existence.
 - The tangents are those of the discrete method: no step and no tolerance.
-- Every switch of the grid (a gate, the split's appearance or vanishing)
-  happens where its fade is zero, so G is continuous across it.
+  The tau march's length is the one exception: T is solved to |u_N - 1| <=
+  1e-6, and the tangents are those at that T (Open).
+- Every switch of the grid (a gate, the backward split's appearance or
+  vanishing, the polish skipped where tau's weight is 0) happens where its
+  fade is zero, so G is continuous across it.
 
 ## Not changed
 
@@ -462,5 +571,11 @@ row states.
   - no jump at the onset;
   - subsonic reachability;
   - the unchoked tangents on the split grid.
+- `python/tests/test_fanno_tau_march_1363.py` (slow): the forward march's
+  continuity where main's split jumped (#1363, #1367's inlet), the T\*_p
+  tangents on F6-17, and the choke gate's margin (the onset jumps of F6-17 and
+  long, which leave their plateau below a margin of 2e-4).
+- `python/tests/test_fanno_inlet_grading_nan_1367.py`: finite tangents where
+  the sonic rise leaves through the inlet.
 - `test_fanno_rayleigh.py::test_an_interior_throat` and
   `test_fanno_rayleigh_tangents_1276.py`'s throat case (bound 1e-8).

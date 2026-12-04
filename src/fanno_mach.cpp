@@ -2099,16 +2099,33 @@ constexpr int kRayleighEndGridLast = 16;
 // less than this fraction of the guess: so at most to 6.4%.
 constexpr double kRayleighWarmTurnSpan = 0.05;
 // Half-width in log G of the first polish bracket around main's root
-// (rayleigh_raw_flow): main's root is within 1e-5 of tau's on #1361's
-// harness, so the bracket's ends settle it at once.
+// (rayleigh_raw_flow), widened 8x while it does not hold tau's; main's root is
+// within 1e-5 of tau's on #1361's harness. Scan (margin 0.2): G, tangents and
+// onset jumps are the same from 1e-7 to 5e-2 (G to 2.5e-12, near-onset dG/dP
+// to 1.5e-8), so only the cost moves: tau marches on F2-F7 268k, 253k, 244k,
+// 261k, 321k, 376k at 1e-7, 1e-6, 3e-6, 1e-5, 1e-4, 1e-3, and on F1 46.2k,
+// 46.9k, 45.1k, 49.1k, 53.1k at 1e-6 .. 1e-3. Flat over 1e-6 .. 1e-5: a
+// narrower first bracket misses more often and widens, a wider one costs
+// Brent and the edge bisection more. No result pins it, so no test does.
+// 1e-4 is held above that plateau because 3e-6 moves the roots' last digits
+// and flips two tangent tests whose difference references are noisier than
+// their bounds (1.7e-8 against 1e-8 in test_fanno_rayleigh_tangents_1276's
+// cooled case, on main too; 1.4e-7 against 1.2e-7 in
+// test_fanno_sonic_throat_1334's fade case), not because a tangent is off.
 constexpr double kRayleighPolishBracket = 1e-4;
 // Main's choke counts as clear of the onset where its excess at the top of
 // its subsonic range is above this fraction of Pt0: the polish then only
-// re-solves G* on tau. On #1361's harness main's and tau's excesses there
-// differ by up to 0.088 Pt0 (both positive, a steep excess near the edge),
-// and their signs differ only below 1.6e-4 Pt0 (107 onset calls, F2-F7); the
-// result is the same for any margin above that (F1-F7 identical at 1e-2),
-// and 0.2 still skips tau's edge bisection on 95 % of F1's chokes.
+// re-solves G* on tau. Main's and tau's signs there differ only below
+// 1.6e-4 Pt0 (107 onset calls on #1361's F2-F7). Scan on F2-F7 (margins 0,
+// 1e-5, 1e-4, 2e-4, 1e-3, 1e-2, 5e-2, 0.1, 0.2, 0.5 against no gate): G,
+// tangents and onset jumps are the ungated polish's from 2e-4 up; at 1e-4
+// F6-17's onset jump is 2.0e-7 (3.3e-8 on the plateau), at 0 F6-20's 1.06e-6.
+// Above 2e-4 only the cost moves (tau marches 311k at 2e-4, 321k at 0.2,
+// 357k at 0.5, 478k ungated). 0.2 is above the largest gap between main's and
+// tau's excesses at the same flux (0.088 Pt0, both positive): a duct off the
+// harness would have to differ from main by more than any harness duct does
+// before the gate could take a choke tau does not have. Pinned by
+// test_fanno_tau_march_1363 (the onset jumps of F6-17 and long).
 constexpr double kRayleighChokedMargin = 0.2;
 // The march's exit pressure rounds. Over 21 fluxes 1e-9 apart in log G (1e-4
 // of the distance to the choke nearer it), its scatter about a quartic, the
@@ -2750,7 +2767,12 @@ constexpr double kRayleighCoolGate = 0.02;
 // the finish step to cover the rest, and near a sonic exit (dw/dtau ~
 // w^(-1/2)) that step runs through w = 0: at 1e-4 an F1 exit read w_exit
 // -1.77 for 1.2e-3; at 1e-6 w_exit and min w are within 1.5e-7 of a solve to
-// 1e-12 on F1's cooled probes.
+// 1e-12 on F1's cooled probes. The finished end still moves with T through
+// the steps' spacing (F_T), so each change in the secant's iteration count
+// steps E: on the trough at 80 kPa by 3.1e-9 of E at 1e-6, 3.0e-11 at 1e-8,
+// 9.3e-13 (the rounding floor) at 1e-10 and 1e-12; tau marches on #1361's
+// F2-F7 321k, 366k, 733k (secants stall near the floor) at 1e-6, 1e-8, 1e-10.
+// The tangents are those of fixed T and do not see these steps.
 constexpr double kRayleighTauEndTol = 1e-6;
 constexpr int kRayleighTauMaxIter = 60;
 constexpr double kRayleighTauOvershoot = 1.2;
@@ -3117,7 +3139,8 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
 // plus F_T T*_p, T*_p = -u_p / u_T, F_T and u_T from one DualT<1> pass seeded
 // on T. The finish step pins the end, but the spacing of the N steps still
 // moves with T, and T with the inputs (dropping this term left dG/dTt_exit
-// 1.2e-3 off on the trough at 76 kPa). Returns (F_T, u_T), cached with the
+// 6.6e-5 off on the trough at 76 kPa, 298.88 K, against 1e-7 with it).
+// Returns (F_T, u_T), cached with the
 // solve they belong to.
 template <typename DwDx1>
 std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, double kappa,
