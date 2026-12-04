@@ -2111,7 +2111,8 @@ constexpr double kRayleighWarmTurnSpan = 0.05;
 // and flips two tangent tests whose difference references are noisier than
 // their bounds (1.7e-8 against 1e-8 in test_fanno_rayleigh_tangents_1276's
 // cooled case, on main too; 1.4e-7 against 1.2e-7 in
-// test_fanno_sonic_throat_1334's fade case), not because a tangent is off.
+// test_fanno_sonic_throat_1334's fade case; #1371), not because a tangent is
+// off.
 constexpr double kRayleighPolishBracket = 1e-4;
 // Main's choke counts as clear of the onset where its excess at the top of
 // its subsonic range is above this fraction of Pt0: the polish then only

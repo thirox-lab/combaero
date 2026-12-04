@@ -504,7 +504,7 @@ the tau march.
   spreads 1.7e-8 over roots 5e-14 apart, on main too, bound 1e-8) and
   test_fanno_sonic_throat_1334's fade case (the middle of three steps off by
   1.4e-7, bound 1.2e-7; the analytic tangent agrees with the other two to
-  1e-9). Those references need fixing before the bracket can move.
+  1e-9). Those references need fixing before the bracket can move (#1371).
 - **A throat march's RK stages straddle w = 0** (#1365). dw/dx goes as
   N + c sqrt(w) above the sonic line (1/M^2 - 1 ~ sqrt(2 w)) and is clamped at
   M = 1 for w <= 0. Marching back from x\*, the first stages alternate in sign
