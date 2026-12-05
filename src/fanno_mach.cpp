@@ -2085,16 +2085,17 @@ constexpr double kRayleighSubsonicEndTol = 1e-12;
 // total-pressure exit at most 1e-5 Pa. G there is within 3e-7 of Gc either way.
 constexpr double kRayleighZetaFloor = 1e-10;
 // zeta_min below which a polished root is checked against G* (settle in
-// rayleigh_raw_flow). The forward march stays subsonic a few 1e-9 above the
-// backward march's G* (#1374), so the polish can find an unchoked root above
-// G*; one with a positive excess at G* is the choke at G*. The threshold
-// only saves the backward march elsewhere: the check is exact at any value.
-// Scanned in sigma on F2-F7 and the C++ tests: 1e-6, 1e-4 and 1e-2 give the
-// same results (the check runs on 171, 737 and 1666 of 3610 polished roots);
-// at 1e-8 and 0 it misses #1161's cooled static duct, whose choking drive
-// then sits 42-45 Pa above the sonic drive (test_fanno_rayleigh_cold_scan_1161,
-// bound 0.1 Pa). 1e-4 is two decades from either end of that plateau.
-constexpr double kRayleighOnsetCheckZeta = 1e-4;
+// rayleigh_raw_flow): tau's march can stay subsonic a little above the
+// backward march's G* (#1374), and a root there is the choke at G*. The
+// check costs tau's own G* search, so it runs only near the onset. Over
+// #1361's F1-F7 and review round 2's ducts, 425 polished roots fall above
+// G* (up to 6.7e-8 in log G); their zeta_min is at most 3.0e-4
+// (plus-minus-plus; zeta ~ sqrt(dG) near the onset). A threshold of 1e-4
+// missed it (onset jump 2.4e-7; 2.5e-15 checked); 1e-2 is 33x above the
+// largest, about 1000x in dG. Scanned 0, 1e-8, 1e-6, 1e-4, 1e-2 on F2-F7 and
+// the C++ tests (#1372): at 1e-8 and 0 #1161's static choking drive is
+// 42-45 Pa off (bound 0.1 Pa).
+constexpr double kRayleighSettleZeta = 1e-2;
 // A cooled duct's excess can fall through zero and rise again inside one
 // ln-2 bracket of the cold scan (#1167; see rayleigh_raw_flow). Its slope at
 // a bracket end is a backward difference over this step in log G (0.1% of
@@ -2824,8 +2825,8 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // a clamp: on #1337's cooled choke edge E scattered 3.3e-7 about a smooth fit
 // and dE/dG was 2.2e-3 off its analytic value, against 4.4e-12 and 9e-8 in
 // sigma). du/dtau is odd in sigma, so a trajectory that reaches the sonic
-// line turns back in u there, as x(sigma) does, and the march's choked end
-// (tau_finish) is as smooth as its unchoked one.
+// line turns back in u there, as x(sigma) does, and the march can end on
+// the sonic line (tau_finish).
 // kappa is the sqrt(w) coefficient of L dw/dx near sonic, in closed form from
 // the duct's ends (friction gamma (gamma - 1) / sqrt(2) |(lam_0, lam_L)|,
 // cooling sqrt(2) (gamma + 1) / gamma (Tt0 - Tt_exit) / Tt_exit), times
@@ -2852,18 +2853,22 @@ constexpr double kRayleighSplitGateHi = 64.0;
 //   on sqrt(w) instead of w, which is nearly linear in x there): 4 roots end
 //   worse than main by more than 1e-9, at most 8.8e-8 (F1-923, harness bound
 //   2e-6), against 2 (3.0e-8) at 0.2, 1 (1.0e-8) at 0.3 and 1 (1.7e-9, as
-//   the march in w) at 0.5. 0.2 also flips the fade-mid composition tangent
-//   of test_fanno_sonic_throat_1334 (3.5e-7 off its Richardson reference,
-//   which a quartic fit of G over +-1e-3 does not share). 0.1 passes every
-//   test, 2x above the failing 0.05; a forward G* (#1374) would take the
-//   onset side away and let kappa rise toward F1's optimum.
+//   the march in w) at 0.5. The same crowding resolves a near-sonic exit
+//   in the weak-cooling blend (review round 2: 5e5 Pa, 600 K -> 592 K, 1 m,
+//   20 mm): its onset jump is 2.2e-6 at 0.1 (bound 1e-6) and 5.0e-8 at 0.3,
+//   and its dG/dP near the onset meets the difference reference only from
+//   0.3 (with kRayleighTauEndTol 1e-8). 0.3 is the largest value below the
+//   serghides edge; with the choked T refinement and end tolerance 1e-8,
+//   0.2 and 0.4 pass the C++ tests and F2-F7 as 0.3 does. A forward G*
+//   (#1374) would take the onset side away and let kappa rise toward F1's
+//   optimum.
 // - delta 1e-5 .. 1e-1: every test passes; results stay within 9e-9 of each
 //   other up to 3e-3, 3.7e-7 at 3e-2 (a near-onset tangent, inside its
 //   difference reference's spread), and at 1e-1 lobe-at-Ge's near-sonic root
 //   moves from 1.8e-12 to 1.0e-10 off LSODA. No test pins it; 1e-2 is the
 //   cheapest (tau marches 894k against 0.93M .. 1.03M elsewhere).
 constexpr int kRayleighTauSteps = 128;
-constexpr double kRayleighTauKappa = 0.1;
+constexpr double kRayleighTauKappa = 0.3;
 constexpr double kRayleighTauDelta = 1e-2;
 // The march is tau's where the split gate is open and the duct is cooled
 // enough to have a throat or near-sonic stretch; elsewhere main's single
@@ -2880,17 +2885,19 @@ constexpr double kRayleighTauDelta = 1e-2;
 // test_fanno_throat_harness_1334 (slow tier) runs. No result pins the lower
 // side, so 0.02 is only inside the plateau.
 constexpr double kRayleighCoolGate = 0.02;
-// |u_N - 1| to which T is solved before the finish step. A looser end leaves
-// the finish step to cover the rest, and near a sonic exit (dw/dtau ~
-// w^(-1/2)) that step runs through w = 0: at 1e-4 an F1 exit read w_exit
-// -1.77 for 1.2e-3; at 1e-6 w_exit and min w are within 1.5e-7 of a solve to
-// 1e-12 on F1's cooled probes. The finished end still moves with T through
-// the steps' spacing (F_T), so each change in the secant's iteration count
-// steps E: on the trough at 80 kPa by 3.1e-9 of E at 1e-6, 3.0e-11 at 1e-8,
-// 9.3e-13 (the rounding floor) at 1e-10 and 1e-12; tau marches on #1361's
-// F2-F7 321k, 366k, 733k (secants stall near the floor) at 1e-6, 1e-8, 1e-10.
-// The tangents are those of fixed T and do not see these steps.
-constexpr double kRayleighTauEndTol = 1e-6;
+// |u_N - 1| (|sigma_N| on a choked march) to which T is solved before the
+// finish step. The finished end still moves with T through the steps'
+// spacing (F_T), and its tangent takes T*_p from the root, so T must sit at
+// the root to the resolution the tangents need. Near a sonic exit u_N(T) is
+// flat (du/dtau = sigma q -> 0), so |u_N - 1| <= tol leaves T loose by
+// tol / (sigma q): at 1e-6 the blend duct of review round 2 (see kappa) had
+// G(P) rough near the onset and dG/dP up to 3.8e-4 off; at 1e-8 it meets the
+// difference reference (1e-9 at 1e-2 of the drive above the onset), 1e-10
+// improves nothing. In the march in w each change in the secant's iteration
+// count stepped E on the trough at 80 kPa by 3.1e-9 of E at 1e-6, 3.0e-11
+// at 1e-8. In sigma, F2-F7 and the C++ tests do not move between 1e-6, 1e-8
+// and 1e-10 (within 3.2e-9); tau marches 1.12M, 1.28M, 1.70M.
+constexpr double kRayleighTauEndTol = 1e-8;
 // Cap on the T solve's marches. In sigma (#1372), with the solve's two
 // stops (a bracket narrower than the end tolerance; bisection where |r| has
 // not halved over two evaluations), F2-F7's longest solve takes 38 (45 at
@@ -3006,8 +3013,7 @@ struct TauEnd {
   // before the last, which lies past the end when the finish steps back.
   S u, s, s_min, s_min_inner;
   // The finished end: w at u = 1 (unchoked), or where sigma reaches 0
-  // (choked) the continued w = L dw/dx (1 - u_c) <= 0, which tends to 0 at
-  // the onset from both sides; w_min likewise.
+  // (choked) the continued w = L dw/dx (1 - u_c) <= 0; w_min likewise.
   S w, w_min;
   int i_min = 0;
   int i_min_inner = 0;
@@ -3229,9 +3235,12 @@ bool tau_finish(TauEnd<S>& e, const S& kappa, double L, const DwDx& dw_dx, bool 
   }
   if (choked) {
     // The choke indicator: w continued past the sonic point with its slope
-    // there, to the exit: -> 0 as x_c -> L (an exit choke) and as x_c -> x*
-    // (a throat, where dw/dx = 0 on the sonic line), so zeta_min is
-    // continuous through the onset.
+    // there, to the exit. It -> 0 as x_c -> L, so at an exit choke zeta_min
+    // is continuous through the onset (~7e-9 on #1161's cooled static duct).
+    // At a throat it is not: near the saddle the fixed-step march cannot
+    // follow the separatrix and ends on the sonic line well before x*, so
+    // zeta_min jumps at tau's own onset (1.6e-6 .. 6e-3 over 17 throat
+    // ducts). A throat's G* is the backward march's (#1374, #1365).
     e.w = L * dw_dx(const_of<S>(0.0), e.u * L) * (1.0 - e.u);
     e.w_min = e.w;
     e.i_min = kRayleighTauSteps;
@@ -3419,6 +3428,50 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     T_prev = T;
     r_prev = r;
     T = T_next;
+  }
+  // A choked march is accepted anywhere within one step of its crossing; T
+  // then moves on to the root of sigma_N(T) = 0, as it does to u_N(T) = 1
+  // unchoked, so that T*_p = -sigma_p / sigma_T in tau_T_partials is T's own
+  // tangent (an accepted T itself followed the secant's history, not the
+  // inputs: dG/dP 3.7e-2 off in the weak-cooling blend). Bracketed from below
+  // by the accepted T and from above by any march that crossed before its end
+  // or reached u = 1; dsigma_N/dT is dsigma/dtau at the end (autonomous).
+  if (choked_best) {
+    double Tc_lo = T_best;
+    double Tc_hi = T_hi;
+    double Tc = T_best;
+    TauEnd<double> ec = best;
+    for (int it = 0; it < kRayleighTauMaxIter && std::abs(ec.s) > kRayleighTauEndTol; ++it) {
+      double g, ds;
+      tau_rhs(ec.u, ec.s, kappa, L, dw_dx, g, ds);
+      if (ec.s > 0.0) {
+        Tc_lo = std::max(Tc_lo, Tc);
+      } else {
+        Tc_hi = std::min(Tc_hi, Tc);
+      }
+      double T_next = (ds < 0.0) ? Tc - ec.s / ds : -1.0;
+      if (!(T_next > Tc_lo && T_next < Tc_hi)) {
+        T_next = std::isfinite(Tc_hi) ? 0.5 * (Tc_lo + Tc_hi) : Tc_lo + best.h_step;
+      }
+      if (!(Tc_hi - Tc_lo > kRayleighTauEndTol)) {
+        break;
+      }
+      const TauEnd<double> e = tau_march<double>(w_in, kappa, T_next, d, dw_dx);
+      if (e.overshoot || !(e.u < 1.0)) {
+        Tc_hi = T_next;
+        continue;
+      }
+      if (std::abs(e.s) < std::abs(ec.s)) {
+        ec = e;
+        Tc = T_next;
+      } else if (e.s > 0.0) {
+        Tc_lo = T_next;
+      } else {
+        Tc_hi = T_next;
+      }
+    }
+    best = ec;
+    T_best = Tc;
   }
   // The end that comes first: a choked finish that lands past u = 1, or an
   // unchoked one past sigma = 0, belongs to the other branch.
@@ -5556,11 +5609,12 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     // #1161's cooled static duct, the backward exit march 6.1e-9), and the
     // polish's bracket is not capped there. A root past G* is the choke at
     // G*, so the unchoked branch ends at G* and the choking drive is the exit
-    // pressure there. G* is computed only for a root near the onset. Read
-    // by the excess at G*, not by G > G*: there the root's rounding (1e-13
-    // in log G) is ~2e-3 Pa of a static exit's drive.
+    // pressure there. Read by the excess at G*, not by G > G*: there the
+    // root's rounding (1e-13 in log G) is ~2e-3 Pa of a static exit's drive.
+    // G* (tau's own edge search) is computed only for a root near the onset
+    // (kRayleighSettleZeta).
     auto settle = [&](double lo, double f_lo, double lg) {
-      if (march_at(std::exp(lg)).zeta_min < kRayleighOnsetCheckZeta) {
+      if (march_at(std::exp(lg)).zeta_min < kRayleighSettleZeta) {
         const double lc = std::log(choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0).G);
         if (lg > lc) {
           const double f_c = F(lc);

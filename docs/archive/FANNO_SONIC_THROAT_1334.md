@@ -227,7 +227,7 @@ replaced a split forward grid, which the next paragraph records.
   first version marched w itself, with g = s / (s + kappa); #1372 moved it to
   sigma (below).
   - kappa is the sqrt(w) coefficient of L dw/dx near sonic in closed form from
-    the duct's ends (friction and cooling both feed it), times 0.1.
+    the duct's ends (friction and cooling both feed it), times 0.3.
   - The scans (128 steps, kappa, delta 1e-2, the end tolerance, the cap) are
     in the constants' comments in `src/fanno_mach.cpp` and in the evidence
     below.
@@ -286,11 +286,16 @@ missed:
 How the march ends:
 - du/dtau is odd in sigma, so a trajectory that reaches the sonic line turns
   back in u there, as x(sigma) does. The march is choked where it reaches
-  sigma = 0 within its last step at u < 1; the finish then solves sigma = 0,
-  and the end carries the choke indicator w = L dw/dx(sigma = 0) (1 - u_c),
-  which tends to 0 from both sides at the onset, so zeta_min is continuous
-  through it. A crossing at a longer T only proposes the choke: whether a
-  march crosses near a throat depends on its step.
+  sigma = 0 within its last step at u < 1; T then moves to the root of
+  sigma_N(T) = 0 and the finish solves sigma = 0, and the end carries the
+  choke indicator w = L dw/dx(sigma = 0) (1 - u_c). At an exit choke it
+  tends to 0 from both sides, so zeta_min is continuous through the onset
+  (~7e-9 on #1161's cooled static duct). At a throat it is not: near the
+  saddle the fixed-step march cannot follow the separatrix and ends on the
+  sonic line well before x\*, so zeta_min jumps at tau's own onset
+  (1.6e-6 .. 6e-3 over 17 throat ducts, review round 2); a throat's G\* is
+  the backward march's. A crossing at a longer T only proposes the choke:
+  whether a march crosses near a throat depends on its step.
 - The unchoked finish starts from the root of u's quadratic model and runs
   Newton on the model's slope, which stays away from 0 where u nears its
   maximum (the slope at the end did not: a 1307 duct's finish diverged). No
@@ -538,6 +543,10 @@ the tau march.
   | `choked_alternative` on tau's march | red: #1307's InsideTheBand |
   | cool gate 0.5 (sigma) | red: four of #1361's F2/F4 ducts fail their bounds (slow tier) |
   | the T solve's two stops | not caught, by design: results move by at most 2.4e-9; no solve runs to the cap (168 did) |
+  | no choked T refinement (review round 2) | red: the blend duct's dG/dP 3.7e-2 off its difference reference |
+  | kappa 0.1 (review round 2) | red: the blend duct's onset jump 2.2e-6 (bound 1e-6) |
+  | end tolerance 1e-6 (review round 2) | red: the blend duct's dG/dP 3.8e-4 off at 1e-2 of the drive above the onset |
+  | settle threshold 1e-4 (review round 2) | red: plus-minus-plus's onset jump 2.4e-7 (an unchoked root above G\*) |
   | w_min over all N + 1 nodes (the old count) | not caught: F1 bit-identical, F2-F7 two near-onset tangents by 1e-9. Kept: the old value was wrong, by up to 1.1e-5 near sonic |
   | polish bracket 1e-7 .. 5e-2 | not caught, by design: no result moves, only the cost |
 
@@ -566,26 +575,50 @@ the tau march.
   (6.8e-6 in w), the 85 kPa inlet point 5.9e-8. F6-17's onset jump 1.8e-15
   (3.3e-8 in w).
 - **F1** (1500 ducts): no failures; every choked G\* as in w (G\* is the
-  backward march's). Of 845 unchoked roots 398 move against the march in w,
-  median error of those 9.5e-11 -> 1.0e-10. Against main 8e722d82, 4 roots at
-  drives above 5 % of Pt0 end worse by more than 1e-9 (w: 1), the worst
-  F1-923 by 8.8e-8 (bound 2e-6). That is RK4 on sigma rather than w where
-  0.1 < sigma < 2: marching w inside the same code gives F1-923 3.5e-9 and
-  F1-495 2.3e-9 again. A hybrid state z = sigma sqrt(1 + sigma^2 / a^2)
-  does not help: an a small enough to march w there (3e-3) breaks #1337's
-  edge again (scatter 2.2e-5), and from a = 0.1 up it is sigma.
+  backward march's). Against main 8e722d82, 429 of 845 unchoked roots move,
+  399 closer; of the 30 worse one by more than 1e-9 (1.0e-8; w: 1.7e-9).
+  RK4 on sigma is less accurate than on w where 0.1 < sigma < 2 (the same
+  ODE; w is nearly linear in x there): at kappa 0.1, 4 roots ended worse by
+  up to 8.8e-8 (F1-923), and marching w inside the same code gave F1-923
+  3.5e-9 and F1-495 2.3e-9 again. A larger kappa crowds the steps over that
+  band (0.3: 1 root, 1.0e-8). A hybrid state z = sigma sqrt(1 + sigma^2 /
+  a^2) does not help: an a small enough to march w there (3e-3) breaks
+  #1337's edge again (scatter 2.2e-5), and from a = 0.1 up it is sigma.
+- **Review round 2** (an independent reviewer, at kappa 0.1, end tolerance
+  1e-6):
+  - On the weak-cooling blend (5e5 Pa, 600 K -> 592 K / 597 K, 1 m, 20 mm,
+    0 < phi < 1), dG/dP near the onset was 3.7e-2 off: a choked march was
+    accepted anywhere within one step of its crossing, but its T tangent
+    assumed T at the root of sigma_N(T) = 0. T now moves on to that root.
+    The same duct's onset jump was 1.43e-6 (bound 1e-6; w: 1.65e-8): tau
+    resolved its near-sonic exit poorly. kappa 0.3 and end tolerance 1e-8
+    bring the jump to 5.0e-8 and 7.0e-9 and dG/dP within the difference
+    reference (1e-9 at 1e-2 of the drive above the onset).
+  - The settle rule's threshold (zeta_min 1e-4) missed plus-minus-plus's
+    root above G\* (zeta_min 2.9e-4, onset jump 2.4e-7, as in w). Over
+    F1-F7, 425 polished roots fall above G\*, with zeta_min at most 3.0e-4;
+    the threshold is now 1e-2 (jump 2.5e-15).
+  - Two claims were wrong: zeta_min is continuous through the onset only at
+    an exit choke (above), and the 1161 static-drive bound's resolution is
+    the polish's root tolerance (1e-13 in log G, up to ~2e-3 Pa at the
+    choke), not the T solve's start, which has no history.
 - **F2-F7:** the march in w's pass/fail (the blend band the only failure);
   median unchoked error 6.8e-11.
 - **The constants in sigma** (on F2-F7 and ctest; kappa also on F1; numbers
   in the constants' comments): 128 steps (64 fails #1161's drive by 0.1 Pa);
-  kappa 0.1, between #1337's edge (0.05 fails) and the serghides onset jump
-  (0.4 fails); delta flat 1e-5 .. 3e-2 (nothing pins it); the cool gate
-  bit-identical 1e-3 .. 0.1 (0.5 fails four harness ducts); the onset check
-  flat 1e-6 .. 1e-2 (1e-8 fails #1161); the margin and polish bracket as
-  before. The T solve's cap is never reached (it was on 168 solves at a
-  saddle before its two stops).
-- **Cost:** per call 1.00-1.03x the march in w on F1 and F2-F7 (one machine,
-  runs at different times, about +-0.05x).
+  kappa 0.3, the largest below the serghides onset jump's edge (0.4 fails;
+  #1337's edge fails at 0.05); the end tolerance 1e-8 (1e-6 leaves the blend
+  duct's tangents off); delta flat 1e-5 .. 3e-2 (nothing pins it); the cool
+  gate bit-identical 1e-3 .. 0.1 (0.5 fails four harness ducts); the settle
+  threshold 1e-2 (1e-4 misses plus-minus-plus, 1e-8 fails #1161); the
+  margin and polish bracket as before. The T solve's cap is never reached
+  (it was on 168 solves at a saddle before its two stops).
+- **Cost** per call against the march in w: F1 1.00-1.08x; F2-F7 1.01-1.11x
+  except unchoked solves on throat ducts, 2.48x (near-onset roots: the
+  choked T refinement, the 1e-8 end tolerance, tau's G* for the settle
+  check). One machine, runs at different times, about +-0.05x.
+- **Network Jacobian** (hotcold seeds 0-12): on the march in sigma at
+  kappa 0.1, 52 cases and 1748 points, no mismatch.
 - **Tests on the head:** ctest 75 of 75; fanno, rayleigh and channel
   selection 1126 passed, 2 xfailed.
 
@@ -595,8 +628,12 @@ the tau march.
   march's, a few 1e-9 off the forward march's own onset. The settle rule
   covers the side where the forward march stays subsonic above G\*; the
   other side is the serghides onset jump that bounds kappa above (0.3:
-  4.4e-10). With G\* from the forward march kappa could rise toward F1's
-  optimum (0.5 matches the march in w there).
+  4.4e-10, bound 1e-9). With G\* from the forward march kappa could rise
+  toward F1's optimum (0.5 matches the march in w there).
+- **Near-onset roughness under tau.** Within ~1e-3 of the drive above the
+  onset on the blend duct, G(P) under tau is rougher than on main's grid
+  (Richardson spreads 4e-5 .. 1e-2 against 1e-6), so tangents there are
+  checked only to that spread.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.
