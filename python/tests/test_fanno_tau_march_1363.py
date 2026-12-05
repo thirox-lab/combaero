@@ -173,7 +173,9 @@ def test_tangents_of_a_laminar_argon_duct_near_its_choke() -> None:
 # harness, F2-F7). Scanned over margins 0 .. 0.5 on F2-F7: from 2e-4 up every
 # result is the ungated polish's; below it the onset jumps grow, F6-17's from
 # 3.3e-8 to 2.0e-7 at 1e-4 and long's from 5.4e-10 to 3.2e-8 at 1e-5 (F6-20's
-# to 1.06e-6 at 0, past the harness's 1e-6).
+# to 1.06e-6 at 0, past the harness's 1e-6). In sigma (#1372, scanned at
+# kappa 0.2) F6-17's jump is
+# 8.9e-16 from 2e-4 up, 1.2e-7 at 1e-4 and 9.4e-7 at 0, long's 0 and 4.4e-8.
 F6_17_DUCT = harness.Duct(
     F6_17["Pt0"], F6_17["Tt0"], F6_17["Tte"], F6_17["L"], F6_17["D"], F6_17["rough"],
     "serghides", F6_17_FM, harness.mixture("AR"), "F6-17-argon",
@@ -185,8 +187,8 @@ F6_17_DUCT = harness.Duct(
 )
 def test_the_choke_gate_leaves_the_onset_to_tau(duct: harness.Duct, bound: float) -> None:
     """The jump in G across the kernel's own onset of choking stays at the
-    ungated polish's (3.3e-8 and 5.4e-10); a margin below 2e-4 moves it past
-    the bound."""
+    ungated polish's (8.9e-16 and 0 in sigma); a margin below 2e-4 moves it
+    past the bound."""
     assert harness.kernel_onset_jump(duct, False) < bound
 
 

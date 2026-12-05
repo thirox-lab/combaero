@@ -230,9 +230,14 @@ TEST(FannoRayleighColdScan1161, StaticChokingDriveIsTheMarchsSubsonicEnd) {
       EXPECT_GT(dc, sonic - 10.0) << "Tt0 " << d.Tt0;
     } else {
       // When the forward march stays above the zeta floor all the way to Gc,
-      // ref equals sonic (0 Pa floor cutback) and choking_drive's upper
-      // bisection bracket (width ~2.6e-8 Pa) sits right above sonic.
-      EXPECT_NEAR(dc, sonic, 1e-6) << "Tt0 " << d.Tt0;
+      // ref equals sonic (0 Pa floor cutback) and the choke switches at the
+      // sonic drive to E's own resolution: the T solve's end tolerance leaves
+      // the exit pressure dependent on the solve's start by up to ~3e-9 of it
+      // (kRayleighTauEndTol), so a root solve and the public march disagree
+      // by that much at one flux. Measured 1.6e-9 of E (6.2e-4 Pa) at the
+      // largest of #1372's sigma scan; 1e-6 Pa, the bisection's width, held
+      // only by chance. Without the settle rule dc sits 42-45 Pa above sonic.
+      EXPECT_NEAR(dc, sonic, 1e-8 * m_gc.P_exit) << "Tt0 " << d.Tt0;
     }
   }
 }

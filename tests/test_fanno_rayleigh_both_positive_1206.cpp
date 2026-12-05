@@ -38,10 +38,12 @@ const Duct kIssue{177138.87, 1137.32, 606.41, 0.105077, 4.18657e-3, 1.0, true};
 const Duct kReview{105787.80, 1036.195, 931.352, 0.086848, 20.196e-3, 1.04505, true};
 constexpr double kReviewDrive = 1.1438082;
 
-// The first falls, from a 6000-point grid of the needed drive bisected to
-// 1e-15 in ln G (tmp/1206/gt/repro.py). The cold roots land within 3e-11
-// (issue) and 2e-9 (review, 1 Pa of drive near a fold's peak) of them; 1e-6
-// is far below the 18-48 % jumps to the later falls.
+// The issue's first falls are the LSODA reference's (rtol 1e-11, the
+// harness's exit_pressure_ref in python/tests/_fanno_throat_harness.py),
+// over the kernel's Gc: the 6000-point grid of #1206 bisected the 32-step
+// march's own needed drive, 3.5e-7 to 4.2e-6 off the reference, which the
+// tau march (#1363) resolves to 1.4e-7. 1e-6 is far below the 18-48 % jumps
+// to the later falls.
 constexpr double kBand = 1e-6;
 
 FannoChannelFlow flow(const Duct& d, double drive, double G_guess) {
@@ -61,8 +63,8 @@ TEST(FannoRayleighBothPositive1206, IssueColdCallsReturnTheFirstFall) {
   const double Gc = choked_flux(kIssue);
   const struct {
     double drive, first;
-  } cases[] = {{1532.2, 0.767094084}, {1533.5, 0.773074625}, {1535.0, 0.781878422},
-               {1536.5, 0.797573314}};
+  } cases[] = {{1532.2, 0.767093464}, {1533.5, 0.773074358}, {1535.0, 0.781878940},
+               {1536.5, 0.797576664}};
   for (const auto& c : cases) {
     const FannoChannelFlow r = flow(kIssue, c.drive, -1.0);
     EXPECT_FALSE(r.choked) << c.drive;
