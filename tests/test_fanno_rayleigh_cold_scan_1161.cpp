@@ -230,9 +230,15 @@ TEST(FannoRayleighColdScan1161, StaticChokingDriveIsTheMarchsSubsonicEnd) {
       EXPECT_GT(dc, sonic - 10.0) << "Tt0 " << d.Tt0;
     } else {
       // When the forward march stays above the zeta floor all the way to Gc,
-      // ref equals sonic (0 Pa floor cutback) and choking_drive's upper
-      // bisection bracket (width ~2.6e-8 Pa) sits right above sonic.
-      EXPECT_NEAR(dc, sonic, 1e-6) << "Tt0 " << d.Tt0;
+      // ref equals sonic (0 Pa floor cutback) and the choke switches at the
+      // sonic drive to the polish's resolution: its root is located to 1e-13
+      // in log G (brent), and at the choke the drive moves by ~1e10 Pa per
+      // unit log G, so up to ~2e-3 Pa (~5e-9 of P_exit). In #1372's sigma
+      // scan a root landed 1.3e-13 below Gc at a drive above sonic, and dc
+      // sat 6.2e-4 Pa above it; 1e-6 Pa, the bisection's width, held at the
+      // shipped constants by chance (1.7e-8 Pa). Without the settle rule dc
+      // sits 42-45 Pa above sonic.
+      EXPECT_NEAR(dc, sonic, 1e-8 * m_gc.P_exit) << "Tt0 " << d.Tt0;
     }
   }
 }

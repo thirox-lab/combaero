@@ -88,9 +88,12 @@ std::pair<double, double> fold(const Duct& d, double a, double b) {
 TEST(FannoRayleighFold1167, IssueCasesFindTheFirstCrossing) {
   const double Gc = choked_flux(kLast);
   // The issue's table: cold read Gc choked, a warm start from 0.9915 Gc the
-  // root. Both must give the root now.
+  // root. Both must give the root now. Roots: the LSODA reference's first
+  // falls (rtol 1e-11, python/tests/_fanno_throat_harness.py) over the
+  // kernel's Gc; the issue's 0.97533, 0.97963, 0.98531 were the 32-step
+  // march's, 1.6e-5 to 3.3e-5 off them (tau's march, #1363: <= 1.3e-8).
   const double drives[] = {260294.0, 260957.0, 261621.0};
-  const double roots[] = {0.97533, 0.97963, 0.98531};
+  const double roots[] = {0.9753365, 0.9796458, 0.9853434};
   for (int i = 0; i < 3; ++i) {
     const FannoChannelFlow c = flow(kLast, drives[i]);
     const FannoChannelFlow w = flow(kLast, drives[i], 0.9915 * Gc);
