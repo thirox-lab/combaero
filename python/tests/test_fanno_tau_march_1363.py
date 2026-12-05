@@ -210,3 +210,57 @@ def test_the_polish_takes_the_root_from_tau() -> None:
     G_star, _ = harness.g_star_ref(F1_372)
     G_ref = harness.unchoked_ref(F1_372, P, True, G_star)
     assert abs(r.G / G_ref - 1.0) < harness.G_BOUND
+
+
+# Review rounds 2 and 3 of #1372: the weak-cooling blend (0 < phi < 1), where
+# tau chokes while the blended zeta_min is still positive.
+BLEND_592 = harness.Duct(5e5, 600.0, 592.0, 1.0, 0.02, 1e-5, "haaland", label="blend-592")
+
+
+def _onset(duct: harness.Duct) -> float:
+    """The lowest unchoked static exit pressure (the kernel's onset, bisected)."""
+    a, b = duct.Pt0 * (1.0 - 1e-6), 1.0
+    for _ in range(50):
+        m = 0.5 * (a + b)
+        if harness.kernel_flow(duct, m, False, False).choked:
+            b = m
+        else:
+            a = m
+    return a
+
+
+def test_the_blend_onset_is_continuous() -> None:
+    """The jump in G across the onset is 1.2e-7 at kappa 0.25 (5.0e-8 at
+    0.3). tau resolves this near-sonic exit coarsely; the jump grows as kappa
+    falls: 3.1e-7 at 0.2, 8.4e-7 at 0.15, 2.2e-6 at 0.1 (#1372's round 2
+    found 1.4e-6 at 0.1).
+    The bound sits between 0.2 and 0.15; the serghides onset jump
+    (test_fanno_sonic_throat_1334) bounds kappa from above."""
+    assert harness.kernel_onset_jump(BLEND_592, False) < 5e-7
+
+
+@pytest.mark.parametrize("eps", [1e-3, 1e-2])
+def test_the_blend_tangents_near_the_onset(eps: float) -> None:
+    """Near the onset tau's root march is choked and T is refined to the root
+    of sigma_N(T) = 0, from which tau_T_partials takes T*_p. Each tangent's
+    miss against its Richardson difference, as a fraction of the harness's
+    allowance (TANGENT_REL |ref| + 2 spread), is at most 0.023 here (0.045 at
+    kappa 0.3, 0.054 at 0.2). Off the plateau dG/dP uses 69.5 of it without
+    the refinement (round 2: 3.7e-2 off) and 0.64 at end tolerance 1e-6; at
+    kappa 0.3 also 0.30 with the refinement's old lower bracket (round 3;
+    0.054 at 0.25, not caught), and 0.34 at kappa 0.15 (each at eps 1e-3 or
+    1e-2)."""
+    P = _onset(BLEND_592)
+    P += eps * (BLEND_592.Pt0 - P)
+    assert not harness.kernel_flow(BLEND_592, P, False, False).choked
+    for name, (_, _, _, excess, spread) in harness._unchoked_tangents(BLEND_592, P, False).items():
+        assert excess < 0.25, name
+        assert spread <= 1.0, name
+
+
+def test_the_settle_rule_holds_plus_minus_plus_at_its_onset() -> None:
+    """plus-minus-plus's polished root above tau's G* has zeta_min 2.9e-4: a
+    settle threshold of 1e-4 left it unsettled, an onset jump of 2.4e-7
+    (round 2), against 2.6e-15 at kRayleighSettleZeta 1e-2."""
+    pmp = next(d for d in harness.f4_ends() if d.label == "plus-minus-plus")
+    assert harness.kernel_onset_jump(pmp, False) < 1e-9

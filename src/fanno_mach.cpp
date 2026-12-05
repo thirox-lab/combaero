@@ -2091,10 +2091,10 @@ constexpr double kRayleighZetaFloor = 1e-10;
 // #1361's F1-F7 and review round 2's ducts, 425 polished roots fall above
 // G* (up to 6.7e-8 in log G); their zeta_min is at most 3.0e-4
 // (plus-minus-plus; zeta ~ sqrt(dG) near the onset). A threshold of 1e-4
-// missed it (onset jump 2.4e-7; 2.5e-15 checked); 1e-2 is 33x above the
-// largest, about 1000x in dG. Scanned 0, 1e-8, 1e-6, 1e-4, 1e-2 on F2-F7 and
-// the C++ tests (#1372): at 1e-8 and 0 #1161's static choking drive is
-// 42-45 Pa off (bound 0.1 Pa).
+// missed it (onset jump 2.4e-7; below 1e-14 checked, test_fanno_tau_march_1363);
+// 1e-2 is 33x above the largest, about 1000x in dG. Scanned 0, 1e-8, 1e-6,
+// 1e-4, 1e-2 on F2-F7 and the C++ tests (#1372): at 1e-8 and 0 #1161's
+// static choking drive is 42-45 Pa off (bound 0.1 Pa).
 constexpr double kRayleighSettleZeta = 1e-2;
 // A cooled duct's excess can fall through zero and rise again inside one
 // ln-2 bracket of the cold scan (#1167; see rayleigh_raw_flow). Its slope at
@@ -2852,23 +2852,27 @@ constexpr double kRayleighSplitGateHi = 64.0;
 //   less accurate than the one in w where 0.1 < sigma < 2 (the same ODE; RK4
 //   on sqrt(w) instead of w, which is nearly linear in x there): 4 roots end
 //   worse than main by more than 1e-9, at most 8.8e-8 (F1-923, harness bound
-//   2e-6), against 2 (3.0e-8) at 0.2, 1 (1.0e-8) at 0.3 and 1 (1.7e-9, as
-//   the march in w) at 0.5. The same crowding resolves a near-sonic exit
-//   in the weak-cooling blend (review round 2: 5e5 Pa, 600 K -> 592 K, 1 m,
-//   20 mm): its onset jump is 2.2e-6 at 0.1 (bound 1e-6) and 5.0e-8 at 0.3,
-//   and its dG/dP near the onset meets the difference reference only from
-//   0.3 (with kRayleighTauEndTol 1e-8). 0.3 is the largest value below the
-//   serghides edge; with the choked T refinement and end tolerance 1e-8,
-//   0.2 and 0.4 pass the C++ tests and F2-F7 as 0.3 does. A forward G*
-//   (#1374) would take the onset side away and let kappa rise toward F1's
-//   optimum.
+//   2e-6), against 2 (3.0e-8) at 0.2, 1 (1.7e-8) at 0.25, 1 (1.0e-8) at
+//   0.3 and 1 (1.7e-9, as the march in w) at 0.5. The same crowding
+//   resolves a near-sonic exit in the weak-cooling blend (review round 2:
+//   5e5 Pa, 600 K -> 592 K, 1 m, 20 mm): its onset jump is 2.2e-6 at 0.1
+//   (harness bound 1e-6), 8.4e-7 at 0.15, 3.1e-7 at 0.2, 1.2e-7 at 0.25 and
+//   5.0e-8 at 0.3 (test_fanno_tau_march_1363 bounds it at 5e-7); with the
+//   choked T refinement its dG/dP near the onset meets the difference
+//   reference at every kappa from 0.15 to 0.3 (review round 3). 0.25 keeps
+//   both edges at least 8x away: the serghides jump is a cliff between 0.25
+//   (9.8e-15) and 0.3 (4.4e-10, 2.3x below its bound), and the blend jump is
+//   8.4x below the harness bound. F1's accuracy alone would favour 0.3, by
+//   1e-8 against a bound of 2e-6. 0.2 .. 0.4 pass the C++ tests and F2-F7
+//   alike. A forward G* (#1374) would take the serghides edge away and let
+//   kappa rise toward F1's optimum.
 // - delta 1e-5 .. 1e-1: every test passes; results stay within 9e-9 of each
 //   other up to 3e-3, 3.7e-7 at 3e-2 (a near-onset tangent, inside its
 //   difference reference's spread), and at 1e-1 lobe-at-Ge's near-sonic root
 //   moves from 1.8e-12 to 1.0e-10 off LSODA. No test pins it; 1e-2 is the
 //   cheapest (tau marches 894k against 0.93M .. 1.03M elsewhere).
 constexpr int kRayleighTauSteps = 128;
-constexpr double kRayleighTauKappa = 0.3;
+constexpr double kRayleighTauKappa = 0.25;
 constexpr double kRayleighTauDelta = 1e-2;
 // The march is tau's where the split gate is open and the duct is cooled
 // enough to have a throat or near-sonic stretch; elsewhere main's single
@@ -2890,13 +2894,14 @@ constexpr double kRayleighCoolGate = 0.02;
 // spacing (F_T), and its tangent takes T*_p from the root, so T must sit at
 // the root to the resolution the tangents need. Near a sonic exit u_N(T) is
 // flat (du/dtau = sigma q -> 0), so |u_N - 1| <= tol leaves T loose by
-// tol / (sigma q): at 1e-6 the blend duct of review round 2 (see kappa) had
-// G(P) rough near the onset and dG/dP up to 3.8e-4 off; at 1e-8 it meets the
-// difference reference (1e-9 at 1e-2 of the drive above the onset), 1e-10
-// improves nothing. In the march in w each change in the secant's iteration
-// count stepped E on the trough at 80 kPa by 3.1e-9 of E at 1e-6, 3.0e-11
-// at 1e-8. In sigma, F2-F7 and the C++ tests do not move between 1e-6, 1e-8
-// and 1e-10 (within 3.2e-9); tau marches 1.12M, 1.28M, 1.70M.
+// tol / (sigma q): on the blend duct of review round 2 (see kappa) dG/dP near
+// the onset uses 0.64 of its difference allowance at 1e-6 against 0.045 at
+// 1e-8 (test_fanno_tau_march_1363 bounds it at 0.25); its onset jump does not
+// move (5.0e-8). 1e-10 improves nothing. In the march in w each change in
+// the secant's iteration count stepped E on the trough at 80 kPa by 3.1e-9
+// of E at 1e-6, 3.0e-11 at 1e-8. In sigma, F2-F7 and the C++ tests do not
+// move between 1e-6, 1e-8 and 1e-10 (within 3.2e-9); tau marches 1.12M,
+// 1.28M, 1.70M.
 constexpr double kRayleighTauEndTol = 1e-8;
 // Cap on the T solve's marches. In sigma (#1372), with the solve's two
 // stops (a bracket narrower than the end tolerance; bisection where |r| has
@@ -3434,13 +3439,17 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   // unchoked, so that T*_p = -sigma_p / sigma_T in tau_T_partials is T's own
   // tangent (an accepted T itself followed the secant's history, not the
   // inputs: dG/dP 3.7e-2 off in the weak-cooling blend). Bracketed from below
-  // by the accepted T and from above by any march that crossed before its end
-  // or reached u = 1; dsigma_N/dT is dsigma/dtau at the end (autonomous).
+  // by the accepted T while its sigma_N > 0, else by the solve's T_lo (no march
+  // there crossed: review round 3, where the bracket closed on an accepted T
+  // past its crossing and left sigma_N at -5e-2), and from above by any march
+  // that crossed before its end; dsigma_N/dT is dsigma/dtau at the end
+  // (autonomous). A march that reaches u = 1 first hands T to u_N(T) = 1.
   if (choked_best) {
-    double Tc_lo = T_best;
+    double Tc_lo = best.s > 0.0 ? T_best : T_lo;
     double Tc_hi = T_hi;
     double Tc = T_best;
     TauEnd<double> ec = best;
+    bool unchoked_first = false;
     for (int it = 0; it < kRayleighTauMaxIter && std::abs(ec.s) > kRayleighTauEndTol; ++it) {
       double g, ds;
       tau_rhs(ec.u, ec.s, kappa, L, dw_dx, g, ds);
@@ -3457,9 +3466,49 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         break;
       }
       const TauEnd<double> e = tau_march<double>(w_in, kappa, T_next, d, dw_dx);
-      if (e.overshoot || !(e.u < 1.0)) {
+      if (e.overshoot) {
         Tc_hi = T_next;
         continue;
+      }
+      if (!(e.u < 1.0)) {
+        // u reaches 1 at T_next while sigma_N(Tc_lo) > 0: the unchoked end
+        // comes first. T solves u_N(T) = 1 on [Tc_lo, T_next] instead (du/dtau
+        // = sigma q at the end), as the main solve would have; bisecting onto
+        // the u = 1 boundary in sigma took 22-31 marches (on the C3X vane
+        // example 39 % of refinements and 94 % of their marches).
+        double a = Tc_lo;
+        double b = T_next;
+        double Tu = T_next;
+        TauEnd<double> eu = e;
+        // Converged in T (Newton step below the end tolerance), not in u:
+        // near a sonic exit u_N(T) is flat, and |u_N - 1| <= tol would leave
+        // T loose by tol / (sigma q) (dG/dP 1.3 times its difference
+        // allowance on the blend duct).
+        for (int k = 0; k < kRayleighTauMaxIter && b - a > kRayleighTauEndTol; ++k) {
+          double gu, dsu;
+          tau_rhs(eu.u, eu.s, kappa, L, dw_dx, gu, dsu);
+          if (!(std::abs(eu.u - 1.0) > kRayleighTauEndTol * gu)) {
+            break;
+          }
+          double Tn = (gu > 0.0) ? Tu - (eu.u - 1.0) / gu : -1.0;
+          if (!(Tn > a && Tn < b)) {
+            Tn = 0.5 * (a + b);
+          }
+          const TauEnd<double> e2 = tau_march<double>(w_in, kappa, Tn, d, dw_dx);
+          if (e2.overshoot || !(e2.u < 1.0)) {
+            b = Tn;
+          } else {
+            a = Tn;
+          }
+          if (!e2.overshoot && std::abs(e2.u - 1.0) < std::abs(eu.u - 1.0)) {
+            eu = e2;
+            Tu = Tn;
+          }
+        }
+        ec = eu;
+        Tc = Tu;
+        unchoked_first = true;
+        break;
       }
       if (std::abs(e.s) < std::abs(ec.s)) {
         ec = e;
@@ -3472,6 +3521,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     }
     best = ec;
     T_best = Tc;
+    choked_best = !unchoked_first;
   }
   // The end that comes first: a choked finish that lands past u = 1, or an
   // unchoked one past sigma = 0, belongs to the other branch.

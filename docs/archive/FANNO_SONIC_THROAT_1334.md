@@ -543,10 +543,12 @@ the tau march.
   | `choked_alternative` on tau's march | red: #1307's InsideTheBand |
   | cool gate 0.5 (sigma) | red: four of #1361's F2/F4 ducts fail their bounds (slow tier) |
   | the T solve's two stops | not caught, by design: results move by at most 2.4e-9; no solve runs to the cap (168 did) |
-  | no choked T refinement (review round 2) | red: the blend duct's dG/dP 3.7e-2 off its difference reference |
-  | kappa 0.1 (review round 2) | red: the blend duct's onset jump 2.2e-6 (bound 1e-6) |
-  | end tolerance 1e-6 (review round 2) | red: the blend duct's dG/dP 3.8e-4 off at 1e-2 of the drive above the onset |
-  | settle threshold 1e-4 (review round 2) | red: plus-minus-plus's onset jump 2.4e-7 (an unchoked root above G\*) |
+  | no choked T refinement (review round 2) | red: `test_the_blend_tangents_near_the_onset`, dG/dP 69.5 times its difference allowance at 1e-3 of the drive above the onset (bound 0.25; 0.023 at the head) |
+  | the refinement's lower bracket at an accepted T past its crossing (review round 3) | red at kappa 0.3 (the same test, 0.30); not caught at 0.25 (0.054 against 0.019). No root is affected either way |
+  | kappa 0.15 / 0.1 (review round 2) | red: `test_the_blend_onset_is_continuous`, the blend duct's onset jump 8.4e-7 / 2.2e-6 (bound 5e-7; 3.1e-7 at 0.2, 1.2e-7 at 0.25) |
+  | kappa 0.35 | red: the serghides onset jump 1.03e-9 (bound 1e-9; 9.8e-15 at 0.25, 4.4e-10 at 0.3) |
+  | end tolerance 1e-6 (review round 2) | red: `test_the_blend_tangents_near_the_onset`, 0.64 (bound 0.25) |
+  | settle threshold 1e-4 (review round 2) | red: `test_the_settle_rule_holds_plus_minus_plus_at_its_onset`, onset jump 2.4e-7 (bound 1e-9; below 1e-14 at the head) |
   | w_min over all N + 1 nodes (the old count) | not caught: F1 bit-identical, F2-F7 two near-onset tangents by 1e-9. Kept: the old value was wrong, by up to 1.1e-5 near sonic |
   | polish bracket 1e-7 .. 5e-2 | not caught, by design: no result moves, only the cost |
 
@@ -576,12 +578,13 @@ the tau march.
   (3.3e-8 in w).
 - **F1** (1500 ducts): no failures; every choked G\* as in w (G\* is the
   backward march's). Against main 8e722d82, 429 of 845 unchoked roots move,
-  399 closer; of the 30 worse one by more than 1e-9 (1.0e-8; w: 1.7e-9).
+  398 closer (F1-372 2.0e-4 -> 1.1e-8); of the 31 worse one by more than
+  1e-9 (F1-923, 1.7e-8 at kappa 0.25, 1.0e-8 at 0.3; w: 1.7e-9).
   RK4 on sigma is less accurate than on w where 0.1 < sigma < 2 (the same
   ODE; w is nearly linear in x there): at kappa 0.1, 4 roots ended worse by
   up to 8.8e-8 (F1-923), and marching w inside the same code gave F1-923
   3.5e-9 and F1-495 2.3e-9 again. A larger kappa crowds the steps over that
-  band (0.3: 1 root, 1.0e-8). A hybrid state z = sigma sqrt(1 + sigma^2 /
+  band (0.25: 1 root, 1.7e-8; 0.3: 1 root, 1.0e-8). A hybrid state z = sigma sqrt(1 + sigma^2 /
   a^2) does not help: an a small enough to march w there (3e-3) breaks
   #1337's edge again (scatter 2.2e-5), and from a = 0.1 up it is sigma.
 - **Review round 2** (an independent reviewer, at kappa 0.1, end tolerance
@@ -602,13 +605,48 @@ the tau march.
     an exit choke (above), and the 1161 static-drive bound's resolution is
     the polish's root tolerance (1e-13 in log G, up to ~2e-3 Pa at the
     choke), not the T solve's start, which has no history.
+- **Review round 3** (at kappa 0.3, end tolerance 1e-8): round 2's
+  reproducers meet their bounds, and no root was found wrong (95 tau-choked
+  roots over the blend band, Pt0 2e5 .. 1e6, L 0.5 .. 2, all refined to
+  sigma_N ~ 1.4e-9).
+  - The choked T refinement did nothing when the accepted march had already
+    crossed (sigma_N < 0): its lower bracket started at the accepted T, so
+    the bracket closed at once (439 of 5137 refinements, all at probes, none
+    at a root; sigma_N stayed at up to -5e-2). The lower bracket is now the
+    solve's T_lo there. The blend duct's onset moves by 0.073 Pa and its
+    dG/dP at 1e-3 of the drive goes from 0.30 to 0.04 of its allowance.
+  - None of round 2's constants had a test (its "red" rows were probe
+    results): the blend duct and plus-minus-plus now have three in
+    `test_fanno_tau_march_1363.py` (the table below).
+  - CI's examples smoke job timed out on 3e87cec3: `hylton1983_c3x_vane.py`
+    took 219 s on main, 346 s in w (9dcd5cc3), 457 s at 6aea8d96 and more
+    than its 600 s limit at 3e87cec3. Locally (two runs sharing the machine)
+    w takes 233 s and 3e87cec3 525 s. Without the refinement it took 332 s,
+    with the settle threshold at 1e-4 454 s. 39 % of refinements never met
+    sigma_N = 0: their march reached u = 1 first, and the refinement bisected
+    onto the u = 1 boundary (22-31 marches each, 94 % of all refinement
+    marches). Such a march now hands T to u_N(T) = 1 (Newton in T, converged
+    in T: converging in u left dG/dP 1.3 times its allowance), and a
+    refinement takes 3.9 marches on average instead of 10.7: 430 s. The
+    remaining refinement marches all fall inside the settle check's forward
+    G\* searches: at a settle threshold of 1e-3 the run takes 369 s with or
+    without the refinement (1110 G\* searches at 1e-2, 429 at 1e-3).
+  - The kappa comment claimed the blend duct's dG/dP met its reference only
+    from 0.3; it meets it from 0.15. kappa is now 0.25 (the owner's choice):
+    0.3 sat 2.3x below the serghides onset jump's bound, just past a cliff
+    (9.8e-15 at 0.25, 4.4e-10 at 0.3, 1.03e-9 at 0.35), for F1 accuracy
+    worth 1e-8 against a bound of 2e-6. At 0.25: the blend onset jump
+    1.2e-7 (8.4x below the harness bound), its dG/dP at most 0.023 of the
+    allowance, F1 without failures and one root worse than main by more than
+    1e-9 (F1-923, 1.7e-8), F2-F7 as at 0.3 (the blend band the only
+    failure), ctest 75 of 75, the example 391 s.
 - **F2-F7:** the march in w's pass/fail (the blend band the only failure);
   median unchoked error 6.8e-11.
 - **The constants in sigma** (on F2-F7 and ctest; kappa also on F1; numbers
   in the constants' comments): 128 steps (64 fails #1161's drive by 0.1 Pa);
-  kappa 0.3, the largest below the serghides onset jump's edge (0.4 fails;
-  #1337's edge fails at 0.05); the end tolerance 1e-8 (1e-6 leaves the blend
-  duct's tangents off); delta flat 1e-5 .. 3e-2 (nothing pins it); the cool
+  kappa 0.25, at least 8x inside both onset-jump edges (the blend duct
+  fails at 0.15, serghides at 0.35; #1337's edge fails at 0.05); the end tolerance 1e-8 (1e-6 leaves the blend
+  duct's dG/dP at 0.64 of its allowance, against 0.045); delta flat 1e-5 .. 3e-2 (nothing pins it); the cool
   gate bit-identical 1e-3 .. 0.1 (0.5 fails four harness ducts); the settle
   threshold 1e-2 (1e-4 misses plus-minus-plus, 1e-8 fails #1161); the
   margin and polish bracket as before. The T solve's cap is never reached
@@ -627,13 +665,19 @@ the tau march.
 - **The choked flux from the forward march (#1374).** G\* is the backward
   march's, a few 1e-9 off the forward march's own onset. The settle rule
   covers the side where the forward march stays subsonic above G\*; the
-  other side is the serghides onset jump that bounds kappa above (0.3:
-  4.4e-10, bound 1e-9). With G\* from the forward march kappa could rise
+  other side is the serghides onset jump that bounds kappa above (a cliff
+  between 0.25, 9.8e-15, and 0.3, 4.4e-10; bound 1e-9). With G\* from the forward march kappa could rise
   toward F1's optimum (0.5 matches the march in w there).
 - **Near-onset roughness under tau.** Within ~1e-3 of the drive above the
   onset on the blend duct, G(P) under tau is rougher than on main's grid
   (Richardson spreads 4e-5 .. 1e-2 against 1e-6), so tangents there are
-  checked only to that spread.
+  checked only to that spread. Part of it is a kink, not noise (review
+  round 3): where tau's root march switches from choked to unchoked (592 K,
+  3.1e-4 of the drive above the onset) G is continuous to 2.8e-11, but dG/dP
+  goes from -4.8e-7 to -9.7e-7 within 1e-3 Pa past the switch, as the
+  differences confirm (plausibly F_T T\*_p with u_T = sigma q -> 0). A
+  Tt_exit sweep there leaves a trapezoid residue of 1.27e-6 of a 0.01 K
+  step (harness bound 1e-6; 1e-9 elsewhere).
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.
