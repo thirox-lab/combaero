@@ -678,6 +678,24 @@ the tau march.
   differences confirm (plausibly F_T T\*_p with u_T = sigma q -> 0). A
   Tt_exit sweep there leaves a trapezoid residue of 1.27e-6 of a 0.01 K
   step (harness bound 1e-6; 1e-9 elsewhere).
+  - Mechanism: the blend's `w_exit = phi w_tau + (1 - phi) w_grid` carries
+    tau's switch from its unchoked end to its choked indicator while the
+    grid's term, and so the blended flow, is still unchoked. At phi = 1 the
+    same switch is the onset itself.
+  - Over P from 1e-5 to 3e-3 of the drive above the onset (0.59 Pa steps),
+    the peak trapezoid residue of dG/dP is, at 592 K / 597 K: main before
+    the tau march 7.6e-6 / 1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at
+    kappa 0.3 1.2e-2 / 1.6e-3, at 0.25 2.3e-4 / 3.1e-3 (medians 1.3e-6 ..
+    2.4e-6 in all four).
+  - The owner merged #1372 with it documented; #1375 owns it, after #1374
+    (which moves the onset relative to tau's switch).
+    `test_the_blend_has_no_kink_above_its_onset` is its strict xfail
+    (bound 3e-5).
+- **The C3X vane example's time.** `hylton1983_c3x_vane.py` takes 377 s on CI
+  (main 219 s, the march in w 346 s; 3e87cec3 timed out at 600 s). The
+  owner chose to raise its limit to 900 s rather than move the settle
+  threshold to fit the limit; #1374 removes the settle rule's forward G\*
+  searches, the bulk of the excess.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.

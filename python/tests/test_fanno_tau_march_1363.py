@@ -264,3 +264,40 @@ def test_the_settle_rule_holds_plus_minus_plus_at_its_onset() -> None:
     (round 2), against 2.6e-15 at kRayleighSettleZeta 1e-2."""
     pmp = next(d for d in harness.f4_ends() if d.label == "plus-minus-plus")
     assert harness.kernel_onset_jump(pmp, False) < 1e-9
+
+
+BLEND_597 = harness.Duct(5e5, 600.0, 597.0, 1.0, 0.02, 1e-5, "haaland", label="blend-597")
+SWEEP = np.linspace(1e-5, 3e-3, 1500)  # fractions of the drive above the onset, 0.59 Pa apart
+
+
+@pytest.mark.xfail(strict=True, reason="#1375: corner in G(P) above the onset in the blend band")
+@pytest.mark.parametrize(
+    ("duct", "peak"), [(BLEND_592, 4.77e-4), (BLEND_597, 8.24e-4)], ids=["592K", "597K"]
+)
+def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) -> None:
+    """Trapezoid residue of the analytic dG/dP, (G1 - G0 - h (s0 + s1) / 2) /
+    (mean|s| h), over 61 steps of #1375's sweep around its peak; mean|s| is
+    the full sweep's, from every 100th step. A corner leaves
+    about its slope step, whatever h; smooth curvature leaves h^2 (medians
+    1.3e-6 .. 2.4e-6). Peaks over the full sweep (592 K / 597 K): main before
+    the tau march 7.6e-6 / 1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at
+    kappa 0.25 2.3e-4 / 3.1e-3. The bound is 2.3x main's worst. A fix must also
+    show the full sweep (about 17 min): it can move the corner out of these
+    windows."""
+    on = _onset(duct)
+    drive = duct.Pt0 - on
+    k = int(np.argmin(np.abs(SWEEP - peak)))
+    Ps = on + SWEEP[k - 30 : k + 31] * drive
+    rs = [harness.kernel_flow(duct, float(P), False) for P in Ps]
+    assert not any(r.choked for r in rs)
+    G = np.array([r.G for r in rs])
+    s = np.array([r.dG_dP_target for r in rs])
+    s_mean = np.mean(
+        [
+            abs(harness.kernel_flow(duct, float(on + f * drive), False).dG_dP_target)
+            for f in SWEEP[::100]
+        ]
+    )
+    h = Ps[1] - Ps[0]
+    res = (G[1:] - G[:-1] - 0.5 * (s[1:] + s[:-1]) * h) / (s_mean * h)
+    assert np.abs(res).max() < 3e-5
