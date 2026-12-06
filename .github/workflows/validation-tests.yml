@@ -182,12 +182,17 @@ jobs:
           path: cantera_validation_tests/test_summary.txt
 
   python-unit-tests:
-    # Two halves of one suite, run in parallel on separate runners: the
-    # modules marked `slow` (over 20 s on one worker) and the rest. The
-    # markers partition the suite exactly, both halves are required by the
-    # status check, and both run on every PR -- nothing is skipped before a
-    # merge. One job held them on 4 workers, where --dist loadscope keeps a
-    # module on one worker, so the few heavy modules set its wall time.
+    # One suite, split over parallel runners: the modules marked `slow` (over
+    # 20 s on one worker) and the rest, with the #1334 throat harness taken out
+    # of the slow tier into two jobs of its own. The selections partition the
+    # suite exactly (the harness halves are a -k expression and its
+    # complement), all are required by the status check through this job, and
+    # all run on every PR -- nothing is skipped before a merge. --dist
+    # loadscope keeps a module or class on one worker, so the few heavy ones
+    # set a job's wall time; the harness's cases share no state and use
+    # --dist load. With the tau march (#1372) its cases take 190-370 s each on
+    # CI, and the slow tier took 66 min, past the merge queue's check timeout
+    # (main: 27 min). #1374 removes most of that cost.
     name: Test Python Unit (${{ matrix.tier }})
     needs: changes
     if: needs.changes.outputs.pytests == 'true'
@@ -198,7 +203,16 @@ jobs:
       matrix:
         os: [ ubuntu-latest ]
         python-version: [ '3.12' ]
-        tier: [ 'not slow', 'slow' ]
+        tier: [ 'not slow', 'slow', 'slow, throat harness F2-F3', 'slow, throat harness rest' ]
+        include:
+          - tier: 'not slow'
+            select: -m "not slow" --dist loadscope
+          - tier: 'slow'
+            select: -m "slow" --dist loadscope --ignore=test_fanno_throat_harness_1334.py
+          - tier: 'slow, throat harness F2-F3'
+            select: test_fanno_throat_harness_1334.py -m "slow" --dist load -k "TestF2MultipleCrossings or TestF3Trough"
+          - tier: 'slow, throat harness rest'
+            select: test_fanno_throat_harness_1334.py -m "slow" --dist load -k "not (TestF2MultipleCrossings or TestF3Trough)"
 
     steps:
       - name: Checkout
@@ -220,7 +234,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          uv run pytest -m "${{ matrix.tier }}" -n auto --dist loadscope -q --tb=short --durations=25
+          uv run pytest ${{ matrix.select }} -n auto -q --tb=short --durations=25
 
   examples-smoke:
     name: Examples Smoke (run, not import)
