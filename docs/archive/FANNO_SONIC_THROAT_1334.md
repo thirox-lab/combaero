@@ -691,11 +691,17 @@ the tau march.
     (which moves the onset relative to tau's switch).
     `test_the_blend_has_no_kink_above_its_onset` is its strict xfail
     (bound 3e-5).
-- **The C3X vane example's time.** `hylton1983_c3x_vane.py` takes 377 s on CI
-  (main 219 s, the march in w 346 s; 3e87cec3 timed out at 600 s). The
-  owner chose to raise its limit to 900 s rather than move the settle
-  threshold to fit the limit; #1374 removes the settle rule's forward G\*
-  searches, the bulk of the excess.
+- **The C3X vane example's time.** `hylton1983_c3x_vane.py` takes 377 s
+  and 627 s on CI for the same commit (main 169-219 s, the march in w
+  346 s); 3e87cec3 timed out at 600 s, and so did e6b9299e in the merge
+  queue, in both Examples Smoke and Dependency Floors. Normalised by the
+  other examples' time on the same runner (1.3-1.4x main's), it is 2.2-2.4x
+  main per run; locally 2.0x, with the same two solver handovers (hybr
+  plateau, LM crawl) as main at proportional times, so the cost is per
+  evaluation, not a new solver path. The owner chose to raise its limit to
+  1200 s (about 2x the slowest run, main's margin at 600 s) rather than move
+  the settle threshold to fit the limit; #1374 removes the settle rule's
+  forward G\* searches, the bulk of the excess.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.

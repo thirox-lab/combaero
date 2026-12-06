@@ -26,12 +26,15 @@ KNOWN_BROKEN: dict[str, str] = {}
 # with walls, is the heaviest network any example builds); main ran it in
 # 82-116 s on CI against the 120 s default and timed out once, and the exact
 # wall composition relay (#717) adds about 10% more relay passes.
-# hylton1983_c3x_vane.py's cooled channels run the tau march (#1372): 377 s on
-# CI, against 219 s on main before it and 346 s with the march in w; an earlier
-# head timed out at 600 s. The owner chose a longer limit over tuning the
-# march's settle threshold to fit it; #1374 removes most of the excess.
+# hylton1983_c3x_vane.py's cooled channels run the tau march (#1372), about
+# 2.2-2.4x main's time per run: 377 s and 627 s on CI for the same commit
+# (main 169-219 s); the merge queue's runners took over 600 s. Other examples
+# ran 1.3x slower on the 627 s runner than on main's, so runner speed alone
+# spreads it 1.7x. The owner chose a longer limit over tuning the march's
+# settle threshold to fit it: 1200 s keeps about 2x over the slowest run seen,
+# as 600 s did for main. #1374 removes most of the excess.
 DEFAULT_TIMEOUT = 120
-SLOW_EXAMPLES: dict[str, int] = {"network_from_grid.py": 300, "hylton1983_c3x_vane.py": 900}
+SLOW_EXAMPLES: dict[str, int] = {"network_from_grid.py": 300, "hylton1983_c3x_vane.py": 1200}
 
 
 def notebook_source(path: Path) -> str:
