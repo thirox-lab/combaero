@@ -662,12 +662,15 @@ the tau march.
 
 ## Open
 
-- **The choked flux from the forward march (#1374).** G\* is the backward
-  march's, a few 1e-9 off the forward march's own onset. The settle rule
-  covers the side where the forward march stays subsonic above G\*; the
-  other side is the serghides onset jump that bounds kappa above (a cliff
-  between 0.25, 9.8e-15, and 0.3, 4.4e-10; bound 1e-9). With G\* from the forward march kappa could rise
-  toward F1's optimum (0.5 matches the march in w there).
+- **A throat's G\* is still the backward march's** (#1374 moved exit chokes
+  only; see "Exit chokes from the forward onset" below). The settle rule
+  stays for throats: over the harness's onset bisections it fires 453 times,
+  in 18 throat ducts and no exit choke, moving roots by 4e-12 .. 7e-8 in
+  log G. A throat's forward indicator has no C1 root (it goes as the saddle's
+  sqrt or (G\* - G)^(2/3), floors near 1e-10 of G and jumps at the onset), so
+  neither its onset's tangent nor one from the backward relation with the
+  two roots' offset held fixed is exact (that offset drifts: 2.5e-8 / K on
+  F6-0, against a slope of 1e-3 / K).
 - **Near-onset roughness under tau.** Within ~1e-3 of the drive above the
   onset on the blend duct, G(P) under tau is rougher than on main's grid
   (Richardson spreads 4e-5 .. 1e-2 against 1e-6), so tangents there are
@@ -687,10 +690,15 @@ the tau march.
     the tau march 7.6e-6 / 1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at
     kappa 0.3 1.2e-2 / 1.6e-3, at 0.25 2.3e-4 / 3.1e-3 (medians 1.3e-6 ..
     2.4e-6 in all four).
-  - The owner merged #1372 with it documented; #1375 owns it, after #1374
-    (which moves the onset relative to tau's switch).
+  - The owner merged #1372 with it documented; #1375 owns it.
     `test_the_blend_has_no_kink_above_its_onset` is its strict xfail
     (bound 3e-5).
+  - Re-measured on #1374: kappa's floor moves the corner but does not remove
+    it. Full-sweep peaks (592 K / 597 K): floor 0.1 8.9e-3 / 1.9e-3, 0.2
+    1.7e-3 / 3.0e-4, 0.3 (shipped) 4.1e-4 / 1.5e-4, at drive fractions
+    6.39e-5 / 4.11e-4, where the test's windows now sit. The forward exit
+    G\* leaves it alone: the corner is tau's own switch inside the blended
+    branch, below the blend's onset.
 - **The C3X vane example's time.** `hylton1983_c3x_vane.py` takes 377 s
   and 627 s on CI for the same commit (main 169-219 s, the march in w
   346 s); 3e87cec3 timed out at 600 s, and so did e6b9299e in the merge
@@ -700,8 +708,9 @@ the tau march.
   plateau, LM crawl) as main at proportional times, so the cost is per
   evaluation, not a new solver path. The owner chose to raise its limit to
   1200 s (about 2x the slowest run, main's margin at 600 s) rather than move
-  the settle threshold to fit the limit; #1374 removes the settle rule's
-  forward G\* searches, the bulk of the excess.
+  the settle threshold to fit the limit. #1374 removes the settle rule's
+  forward G\* searches for exit-type ducts: locally 362 s against 0084cfe5's
+  453 s. The limit stays at 1200 s until CI shows the new times.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
   the rise binds until its bump vanishes near 625.5 K, then the exit binds.
@@ -753,6 +762,117 @@ the tau march.
     slope at that end points at the maximum, so a sign flip of that slope
     while N(end) is within a level depth of N_max switches the factor to 1.
   Both need a near-tie of about 1e-5 lam_L / L.
+
+## Exit chokes from the forward onset (#1374)
+
+**Problem.** An exit choke's G\* came from the backward exit march, the less
+accurate of the two marches that decide the choke (on #1161's cooled static
+duct 6.05e-9 below LSODA's G\*, the forward march's onset 2.5e-9). The forward
+march stayed subsonic up to 3.5e-9 above G\*, and #1372's settle rule read a
+polished root there as the choke at G\*: the less accurate number decided, and
+a 72.7 Pa band of drive read choked though the forward march carried it.
+
+**Formulation.**
+- `choked_flux` still finds the exit's backward root lg_b and checks it as
+  before (N(L) < 0, no sonic crossing). `exit_onset` then brackets the forward
+  march's onset near it, outward from 1e-7 in log G, and closes the bracket
+  by Illinois (bisecting when a step fails to halve it) to 2e-14
+  (kRayleighExitOnsetTol, 6e-3 Pa of drive on #1161's static duct). At an
+  exit choke zeta_min is the blended exit w, linear through the onset (33 per
+  unit relative G on both sides on #1161's duct, 1e-13 apart at it).
+- The bracket is at zeta_min = kRayleighZetaFloor (1e-10), the level below
+  which every unchoked search reads a flux as choked, so the unchoked branch
+  ends at G\*. W's tangent is taken past the zero crossing, where tau's march
+  chokes: as far past it, by the bracket's secant, as it lies past G\*,
+  confirmed by one march. Bracketing at 0 put G\* 0.19 Pa of drive past the
+  branch's end on #1161's duct.
+- Cost. A march near the onset costs 13-21 ms on #1161's duct (3 ms away
+  from it), so the onset costs ~10 of them. Closing both brackets to adjacent
+  doubles took choked_flux from main's 7 ms to 343 ms, and the C3X vane
+  example from 453 s to 1440 s locally. Three things bring it back: the
+  tolerance, a per-thread cache of the last four choked fluxes (the settle
+  check and the choke ask for the same G\*), and running the settle check
+  only where a throat can bind or the exit gate is not fully open. The C3X
+  example now runs in 362 s, against main's 453 s on the same machine,
+  with identical output.
+- The search's probes on main's grid (`single_only`) keep the backward root:
+  their choke only brackets. The grid's onset lies below tau's, and taking it
+  there made a cooled duct read choked with a clear excess, skipping the
+  polish's bracket, within 0.2 Pa below the onset: the reported choke
+  flickered while G stayed at G\*.
+- G\* = lg_b + chi (lg_f - lg_b) in log G, chi = smoothstep(g_L / 2e-2) (1 -
+  phi_split), g_L = -N(L) L / lam_L (`exit_gate`, kRayleighExitGate), phi_split
+  the backward march's near-sonic split weight at b = L
+  (`manifold_split_weight`, the same gate and fades). Away from a throat's
+  handover and from a near-sonic stretch chi = 1 and G\* is the onset. Along a
+  near-sonic stretch (N's interior maximum just below zero) the binding
+  trajectory runs at w ~ 1e-6 past a near-saddle, and W's tangent degrades as
+  at a throat: without the split factor every 0.1 K step of the blend duct's
+  F5 near-sonic sweep (625.8-629 K) left a trapezoid residue of 8e-6 ..
+  1.4e-5 (bound 1e-6), with it 2.2e-7. None of F1's sampled exit chokes
+  engages the split.
+- Tangents: d ln G\* = (1 - chi) d ln G_b + chi d ln G_f + (lg_f - lg_b) dchi.
+  G_b's from Psi = inlet_w - back_w_inlet at G_b, G_f's from W = the
+  forward march's exit w (`march_w_exit_dual`, `march_w_comp` for composition)
+  at the bracket's choked end, chi's through N(L) and lam_L. All exact.
+- Heated and adiabatic ducts (tau's weight 0) get the single grid's own onset,
+  so their unchoked search ends at the same march's onset too.
+- tau's kappa gets a floor: kappa = sqrt(kappa_0^2 + 0.3^2)
+  (kRayleighTauKappaMin).
+
+**Alternatives and dead ends.**
+- *Throats from the forward onset as well.* The onset is the more accurate G\*
+  there (182 of 183 throats closer to LSODA, F4's 2.4e-7 -> 3e-11) and as
+  smooth along Tt_exit as the backward G\* (second differences equal). But its
+  indicator has no C1 root: on the blend, F6-0, plus-minus-plus and hotcold
+  zeta_min falls as sqrt(G\* - G) to ~1e-10 of G, floors at 1e-7 .. 1.5e-5 and
+  jumps to -5e-5 .. -6e-3; near the exit (the trough at L 0.02822 m) it goes
+  as (G\* - G)^(2/3). The backward relation's tangent with the offset held
+  fixed misses the offset's drift: 2.5e-5 of dG/dTt_exit on F6-0, 1.3e-5 of
+  dG/dTt0 on the trough. All 453 settle firings are at throats.
+- *Blending the throat toward the forward onset by throat_weight* (instead of
+  the exit gate). G\* was continuous, but the tangents missed the offset's
+  derivative by up to 13x their allowance (excess 6 .. 13 on Tt0).
+- *Raising the multiplier kRayleighTauKappa to 1* fixed the weak-cooling exits
+  (F1-607 1.35e-6 -> 5.2e-9) but put the serghides throat's onset 1.45e-8 below
+  its backward G\* (bound 1e-9): a throat's G\* stays backward, so that edge
+  stays. The weak exits' kappa was 15 .. 70x the serghides duct's smaller
+  (0.018 .. 0.08 against 1.31), hence the absolute floor.
+- *W's tangent at G\*.* In the gate's band G\* lies off W's root by (1 - chi)
+  dlg, and near a handover W is not linear on that scale: dG/dTt0 4e-6 off.
+- *W's tangent at the onset's subsonic end.* There u's maximum reaches 1 as
+  sigma -> 0, a double root of the unchoked finish's quadratic; on the long
+  duct at 479.896 K its discriminant fell below zero, the dual kept a stale
+  end (w 0.52) and dG/dTt_exit came out exactly 0. The choked end sits on
+  sigma_N(T) = 0 with dsigma/dtau = N(L) < 0.
+
+**Evidence** (#1361's harness, against LSODA at rtol 1e-11; main = 0084cfe5).
+- G\* on F1's 501 cooled exit chokes: median 1.3e-8 -> 2.4e-10, p95 7.6e-8 ->
+  1.3e-8, max 3.8e-7 -> 3.5e-8; one case worse than main by more than 1 %
+  (F1-768, 7.6e-9 -> 8.2e-9). Heated exits (546): max unchanged at 1.0e-6
+  (F1-286), each within 2.2e-8 of main, 278 worse and 268 better.
+  Throats and sonic inlets unchanged.
+- #1161's duct: G\* 1.8e-11 from LSODA, equal to the forward onset to
+  rounding.
+- Onset jumps: 60 random cooled F1 exits median 1.1e-14, max 7.6e-13; the 13
+  with g_L < 0.1 median 2.7e-15, max 3.9e-9 (F1-28, g_L 1.26e-2, inside the
+  gate: main's jump there 1.27e-8). Blend duct 592 K 5.9e-12 (1.2e-7 before).
+  #1161's static choking drive is the drive at the march's subsonic end, to
+  the test's bisection (its gtest bounds 0.1 Pa and 1e-8 of P_exit).
+- F1's 845 unchoked roots against a #1372-equivalent build (backward exit G\*,
+  no floor): the worst worsening 5.1e-10, median 5.9e-10 -> 5.6e-10. The
+  floor moves most roots of cooled ducts slightly. Two pre-existing misses at
+  small drives (F1-1051 9.5e-6, F1-441 1.6e-6) are #1348's offset.
+- The throat-to-exit handover on the trough swept in L: second difference over
+  the step 2.98e-5 (main's), 1.8e-3 without the gate.
+
+**Constants** (each scan is in its comment in `fanno_mach.cpp`):
+- kRayleighTauKappaMin = 0.3: cooled F1 exits' max error 9.0e-7 (none), 6.6e-8
+  (0.1), 3.5e-8 from 0.2 to 0.5; tests pass from 0 to 0.4, at 0.5 a
+  noise-level composition tangent fails.
+- kRayleighExitGate = 2e-2: worst gate-band tangent on the trough 8.2e-7 at
+  3e-3, 1.8-2.3e-7 from 1e-2 to 1e-1, the latter at the handover itself as on
+  main.
 
 ## Invariants
 

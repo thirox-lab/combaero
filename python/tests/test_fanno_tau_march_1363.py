@@ -230,13 +230,12 @@ def _onset(duct: harness.Duct) -> float:
 
 
 def test_the_blend_onset_is_continuous() -> None:
-    """The jump in G across the onset is 1.2e-7 at kappa 0.25 (5.0e-8 at
-    0.3). tau resolves this near-sonic exit coarsely; the jump grows as kappa
-    falls: 3.1e-7 at 0.2, 8.4e-7 at 0.15, 2.2e-6 at 0.1 (#1372's round 2
-    found 1.4e-6 at 0.1).
-    The bound sits between 0.2 and 0.15; the serghides onset jump
-    (test_fanno_sonic_throat_1334) bounds kappa from above."""
-    assert harness.kernel_onset_jump(BLEND_592, False) < 5e-7
+    """No jump in G across the onset: since #1374 this exit choke's G* is
+    the forward march's own onset, 5.9e-12 here. With the backward exit
+    march's G* (#1372) it was 1.2e-7 at kappa 0.25, growing as kappa fell
+    (3.1e-7 at 0.2, 8.4e-7 at 0.15, 2.2e-6 at 0.1): tau resolved this
+    near-sonic exit coarsely, and the two marches' onsets parted."""
+    assert harness.kernel_onset_jump(BLEND_592, False) < 1e-10
 
 
 @pytest.mark.parametrize("eps", [1e-3, 1e-2])
@@ -272,7 +271,7 @@ SWEEP = np.linspace(1e-5, 3e-3, 1500)  # fractions of the drive above the onset,
 
 @pytest.mark.xfail(strict=True, reason="#1375: corner in G(P) above the onset in the blend band")
 @pytest.mark.parametrize(
-    ("duct", "peak"), [(BLEND_592, 4.77e-4), (BLEND_597, 8.24e-4)], ids=["592K", "597K"]
+    ("duct", "peak"), [(BLEND_592, 6.39e-5), (BLEND_597, 4.11e-4)], ids=["592K", "597K"]
 )
 def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) -> None:
     """Trapezoid residue of the analytic dG/dP, (G1 - G0 - h (s0 + s1) / 2) /
@@ -281,12 +280,14 @@ def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) 
     about its slope step, whatever h; smooth curvature leaves h^2 (medians
     1.3e-6 .. 2.4e-6). Peaks over the full sweep (592 K / 597 K): main before
     the tau march 7.6e-6 / 1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at
-    kappa 0.25 2.3e-4 / 3.1e-3. The bound is 2.3x main's worst. A fix must also
-    show the full sweep (about 17 min): it can move the corner out of these
-    windows."""
+    kappa 0.25 2.3e-4 / 3.1e-3 (at drive fractions 4.77e-4 / 8.24e-4), with
+    #1374's kappa floor 4.1e-4 / 1.5e-4 (at 6.39e-5 / 4.11e-4; floor 0.1 8.9e-3
+    / 1.9e-3, 0.2 1.7e-3 / 3.0e-4: the floor moves the corner, it does not
+    remove it). The bound is 2.3x main's worst. A fix must also show the full
+    sweep (about 17 min): it can move the corner out of these windows."""
     on = _onset(duct)
     drive = duct.Pt0 - on
-    k = int(np.argmin(np.abs(SWEEP - peak)))
+    k = max(int(np.argmin(np.abs(SWEEP - peak))), 30)
     Ps = on + SWEEP[k - 30 : k + 31] * drive
     rs = [harness.kernel_flow(duct, float(P), False) for P in Ps]
     assert not any(r.choked for r in rs)

@@ -2085,8 +2085,12 @@ constexpr double kRayleighSubsonicEndTol = 1e-12;
 // total-pressure exit at most 1e-5 Pa. G there is within 3e-7 of Gc either way.
 constexpr double kRayleighZetaFloor = 1e-10;
 // zeta_min below which a polished root is checked against G* (settle in
-// rayleigh_raw_flow): tau's march can stay subsonic a little above the
-// backward march's G* (#1374), and a root there is the choke at G*. The
+// rayleigh_raw_flow): tau's march can stay subsonic a little above a
+// throat's backward G* (#1365), and a root there is the choke at G*. An exit
+// choke's G* is tau's own onset since #1374, so no root lies above it there
+// (in kRayleighExitGate's band G* falls short of the onset by at most its
+// offset from the backward root), and the check runs only where a throat can
+// bind (N rises through zero at the root) or that gate is not fully open. The
 // check costs tau's own G* search, so it runs only near the onset. Over
 // #1361's F1-F7 and review round 2's ducts, 425 polished roots fall above
 // G* (up to 6.7e-8 in log G); their zeta_min is at most 3.0e-4
@@ -2864,8 +2868,10 @@ constexpr double kRayleighSplitGateHi = 64.0;
 //   (9.8e-15) and 0.3 (4.4e-10, 2.3x below its bound), and the blend jump is
 //   8.4x below the harness bound. F1's accuracy alone would favour 0.3, by
 //   1e-8 against a bound of 2e-6. 0.2 .. 0.4 pass the C++ tests and F2-F7
-//   alike. A forward G* (#1374) would take the serghides edge away and let
-//   kappa rise toward F1's optimum.
+//   alike. #1374's forward exit G* leaves the serghides edge in place: that
+//   duct chokes at a throat, whose G* stays the backward march's (kappa 1
+//   for all ducts: its onset jump 1.45e-8). The weak-cooling exits are served
+//   by kRayleighTauKappaMin instead.
 // - delta 1e-5 .. 1e-1: every test passes; results stay within 9e-9 of each
 //   other up to 3e-3, 3.7e-7 at 3e-2 (a near-onset tangent, inside its
 //   difference reference's spread), and at 1e-1 lobe-at-Ge's near-sonic root
@@ -2873,6 +2879,26 @@ constexpr double kRayleighSplitGateHi = 64.0;
 //   cheapest (tau marches 894k against 0.93M .. 1.03M elsewhere).
 constexpr int kRayleighTauSteps = 128;
 constexpr double kRayleighTauKappa = 0.25;
+// kappa's floor (#1374), kappa = sqrt(kappa_0^2 + kRayleighTauKappaMin^2):
+// kappa_0 = kRayleighTauKappa (friction + cooling) is small on a short, weakly
+// cooled duct (0.018 on F1-607: L/D 9, 3.7 K, against 1.31 on the serghides
+// throat that bounds kRayleighTauKappa), where the crowding leaves the bulk
+// under-resolved: tau's exit onset there was 1.35e-6 below LSODA's G* (the
+// single grid 6e-10). Harmless while the backward march set G*; the forward
+// onset (choked_flux, exit_onset) carries it into G*. Scan at the multiplier
+// 0.25, cooled F1 exit chokes against LSODA (max / median): no floor 9.0e-7 /
+// 5.7e-10, 0.1 6.6e-8 / 4.6e-10, 0.2 3.5e-8 / 3.4e-10, 0.3 3.5e-8 / 2.4e-10,
+// 0.5 3.5e-8 / 1.8e-10 (the 3.5e-8 are long ducts, L/D ~400, flat in the floor
+// and at main's backward 4e-8). F1-414 (L/D 33, 52 K): 1.7e-7, 6.6e-8,
+// 1.2e-8, 2.6e-9, 3.2e-10. The fanno/rayleigh tests pass from 0 to 0.4; at
+// 0.5 the split grid's composition tangent (fade-mid) is 3.2e-7 off its
+// Richardson reference (bound 1e-7 + 2 spread, spread 4.6e-8), a noise-level
+// edge (2.5e-7 at 0.4 passes on its spread). 0.3 sits 1.5x above the
+// accuracy edge and 1.7x below that one. A smooth floor: max() would put a
+// kink into G where kappa_0 crosses it. The throats' G* (backward) and the
+// thrown-out multiplier scan (kappa 1 for all: the serghides throat's onset
+// jump 1.45e-8, bound 1e-9) are why the floor is absolute.
+constexpr double kRayleighTauKappaMin = 0.3;
 constexpr double kRayleighTauDelta = 1e-2;
 // The march is tau's where the split gate is open and the duct is cooled
 // enough to have a throat or near-sonic stretch; elsewhere main's single
@@ -2998,7 +3024,8 @@ S tau_kappa(const S& gamma, const S& lam_0, const S& lam_L, const S& Tt0, const 
   constexpr double kSqrt2 = 1.4142135623730951;
   const S fric = gamma * (gamma - 1.0) / kSqrt2 * sqrt_s(lam_0 * lam_0 + lam_L * lam_L);
   const S cool = kSqrt2 * (gamma + 1.0) / gamma * (Tt0 - Tt_exit) / Tt_exit;
-  return kRayleighTauKappa * (fric + cool);
+  const S k = kRayleighTauKappa * (fric + cool);
+  return sqrt_s(k * k + kRayleighTauKappaMin * kRayleighTauKappaMin);
 }
 
 // How far past the exit a stage may probe before T counts as too long:
@@ -3790,17 +3817,17 @@ ManifoldSplit find_manifold(const RayleighDuct& d, double Pt0, double b) {
 // and b itself where none engages. lam_L is the friction length at Tt_exit,
 // N_fixed(x) N at a fixed x with its partials there. The level set's tangent
 // is dx_L/dp = (dN_max/dp - c dlam_L/dp / L - N_p(x_L)) / N_x(x_L).
+// The split's weight in [0, 1] on [0, b]: manifold_gate(g) with its fades.
+// 0 where no maximum is present. Also the measure of a near-sonic stretch
+// for the exit's forward onset (exit_gate, #1374).
 template <typename S, typename NFixed>
-S manifold_split_point(const RayleighDuct& d, double Pt0, const S& b, const S& lam_L,
-                       const NFixed& N_fixed) {
-  const ManifoldSplit ms = find_manifold(d, Pt0, val_of(b));
+S manifold_split_weight(const RayleighDuct& d, const ManifoldSplit& ms, const S& b,
+                        const S& lam_L, const NFixed& N_fixed) {
   if (!ms.present) {
-    return b;
+    return const_of<S>(0.0);
   }
   const double L = d.L;
   const S Nm = N_fixed(ms.x_m);
-  const S res = Nm - kRayleighManifoldLevel * lam_L / L - N_fixed(ms.x_L);
-  const S x_L = const_of<S>(ms.x_L) + (res - const_of<S>(val_of(res))) / sonic_slope_dx(d, ms.x_L);
   const S D = kRayleighManifoldLevel * lam_L / L;
   S phi = manifold_gate(-Nm * L / lam_L);
   // N at the moving end b: its partials there plus N_x db/dp.
@@ -3818,6 +3845,21 @@ S manifold_split_point(const RayleighDuct& d, double Pt0, const S& b, const S& l
   if (ms.x_m2 >= 0.0) {
     phi = phi * smoothstep((Nm - N_fixed(ms.x_m2)) / D);
   }
+  return phi;
+}
+
+template <typename S, typename NFixed>
+S manifold_split_point(const RayleighDuct& d, double Pt0, const S& b, const S& lam_L,
+                       const NFixed& N_fixed) {
+  const ManifoldSplit ms = find_manifold(d, Pt0, val_of(b));
+  if (!ms.present) {
+    return b;
+  }
+  const double L = d.L;
+  const S Nm = N_fixed(ms.x_m);
+  const S res = Nm - kRayleighManifoldLevel * lam_L / L - N_fixed(ms.x_L);
+  const S x_L = const_of<S>(ms.x_L) + (res - const_of<S>(val_of(res))) / sonic_slope_dx(d, ms.x_L);
+  const S phi = manifold_split_weight(d, ms, b, lam_L, N_fixed);
   return (val_of(phi) > 0.0) ? b - (b - x_L) * phi : b;
 }
 
@@ -4711,7 +4753,52 @@ struct Choke {
   double G = 0.0;
   ChokeMode mode = ChokeMode::kExit;
   double xs = 0.0;  // its sonic point: 0 (inlet), L (exit) or the throat x*
+  // An exit choke (#1374): dlg = lg_f - lg_b, the forward onset's offset
+  // from the exit's backward root (G* = lg_b + exit_gate dlg in log G), and
+  // the first log G past the forward onset, where W's tangent is taken.
+  double dlg = 0.0;
+  double lg_onset_choked = std::nan("");
 };
+
+// The exit's forward weight (#1374): smoothstep(g_L / kRayleighExitGate),
+// g_L = -N(L) L / lam_L, the share of friction's pull at the sonic exit that
+// cooling leaves (the manifold split's g, about 1.5 for friction alone). 0
+// where a throat leaves through the exit (N(L) = 0), so G* there is the
+// exit's backward root, continuous with the throat's (also backward); 1 a
+// gate width away, the forward march's onset. Without it G* stepped by the
+// two roots' offset where the exit takes over (4.2e-8 of G on the trough at
+// L 0.028225 m), and the forward onset's tangent loses accuracy as the exit
+// nears a saddle (3e-7 .. 8e-7 at g_L 3e-3 .. 7e-5, 6e-9 from 8e-3). Gate
+// scan, the trough over L 0.0282268 .. 0.0285 (10 points, worst tangent
+// against Richardson): 3e-3 8.2e-7, 1e-2 1.8e-7, 2e-2 2.2e-7, 1e-1 2.3e-7;
+// the 2e-7 sit at the handover itself, as main's backward (2.4e-7 at L
+// 0.0282268). Only 3 of F1's 501 cooled exits have g_L below 2e-2 (13 below
+// 0.1; heated >= 1.5).
+constexpr double kRayleighExitGate = 2e-2;
+// Width in log G to which exit_onset locates G*: on #1161's static duct the
+// drive moves by ~3e11 Pa per unit log G at the onset, so 2e-14 is 6e-3 Pa,
+// within its gtest's 1e-8 P_exit (3.8e-3 Pa .. 6e-3 Pa margin aside, the
+// bisection's own width is 1e-6 Pa of the 0.1 Pa bound). Closing to adjacent
+// doubles instead took ~40 marches near the onset, where tau's T solve is
+// slowest: choked_flux on that duct 343 ms against main's 7 ms.
+constexpr double kRayleighExitOnsetTol = 2e-14;
+// Times 1 - the near-sonic split's weight at b = L: along a near-sonic
+// stretch (N's interior maximum just below zero) the binding trajectory runs
+// at w ~ 1e-6 past a near-saddle, and W's tangent degrades as at a throat
+// (the blend duct's F5 near-sonic sweep, 625.8-629 K: every 0.1 K step's
+// trapezoid residue 8e-6 .. 1.4e-5, bound 1e-6). The backward march resolves
+// that stretch by its split; where the split engages, G* is its root.
+template <typename S, typename NFixed>
+S exit_gate_of(const RayleighDuct& d, double Pt0, const S& N_L, const S& lam_L,
+               const NFixed& N_fixed) {
+  const S split = manifold_split_weight(d, find_manifold(d, Pt0, d.L), const_of<S>(d.L), lam_L,
+                                        N_fixed);
+  return smoothstep(-N_L * d.L / lam_L / kRayleighExitGate) * (1.0 - split);
+}
+double exit_gate(const RayleighDuct& d, double Pt0) {
+  return exit_gate_of(d, Pt0, sonic_slope(d, d.L), tau_inputs(d, Pt0).lam_L,
+                      [&](double x) { return sonic_slope(d, x); });
+}
 
 // Half-width in log G of the bracket around the forward march's edge in which
 // the candidates are solved (#1334 comment 7302987631). The forward march's
@@ -4763,9 +4850,8 @@ constexpr int kRayleighEdgePasses = 8;
 // lg_seed: log G of a choke found on main's single grid (rayleigh_raw_flow's
 // polish), which seeds the edge in place of the exit's root; single_only:
 // the edge on main's single grid.
-Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_ex,
-                  const std::vector<double>& X, double lg_seed = std::nan(""),
-                  bool single_only = false) {
+Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_ex,
+                        const std::vector<double>& X, double lg_seed, bool single_only) {
   const double G_max = fanno_sonic_mass_flux(Pt0, Tt0, X);
   const double hi0 = std::log(G_max * (1.0 - 1e-12));
   auto duct_at = [&](double logG) { return pb.duct(std::exp(logG), Tt0, Tt_ex, &X); };
@@ -4777,6 +4863,98 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   auto psi_exit = [&](double lg) {
     const RayleighDuct de = duct_at(lg);
     return inlet_w(Pt0, Tt0, de.G, X) - back_w_inlet(de, Pt0);
+  };
+  // The forward march's exit onset near lg_b, the exit's backward root
+  // (#1374). At an exit choke zeta_min is the blended exit w, C1 and linear
+  // through the onset (on #1161's cooled static duct 33 per unit relative G on
+  // both sides, 1e-13 apart at it).
+  // - G* is the lower end of a bracket of zeta_min = kRayleighZetaFloor, the
+  //   level below which every unchoked search reads a flux as choked, so the
+  //   unchoked branch ends at G* (at zeta_min > 0 instead, G* sat 0.19 Pa of
+  //   drive past the branch's end on #1161's duct). The bracket grows from
+  //   1e-7 (the roots' offset is below 1e-6 on F1; none within 1e-2 keeps the
+  //   backward root) and closes by Illinois, bisecting when a step fails to
+  //   halve it, to kRayleighExitOnsetTol.
+  // - W's tangent point (rayleigh_raw_flow) is a flux at which tau's march
+  //   chokes, just past zeta_min = 0: as far past that root, by the bracket's
+  //   secant, as the root lies past G*, widened until zeta_min <= 0.
+  auto zeta0 = [&](double lg) { return march_zeta(duct_at(lg), Pt0, single_only).zeta_min; };
+  auto level_root = [&](double lg_c, double level, double r)
+      -> std::pair<std::pair<double, double>, std::pair<double, double>> {
+    auto z = [&](double lg) { return zeta0(lg) - level; };
+    double a = lg_c - r;
+    double b = std::min(lg_c + r, hi0);
+    double za = z(a);
+    double zb = z(b);
+    while (!(za > 0.0) && r < 1e-2) {
+      b = a;
+      zb = za;
+      r *= 4.0;
+      a = lg_c - r;
+      za = z(a);
+    }
+    while (zb > 0.0 && b < hi0 && r < 1e-2) {
+      a = b;
+      za = zb;
+      r *= 4.0;
+      b = std::min(lg_c + r, hi0);
+      zb = z(b);
+    }
+    if (!(za > 0.0) || zb > 0.0) {
+      return {{std::nan(""), std::nan("")}, {0.0, 0.0}};
+    }
+    int side = 0;
+    double width = b - a;
+    for (int it = 0; it < 200 && b - a > kRayleighExitOnsetTol; ++it) {
+      double c = b - zb * (b - a) / (zb - za);
+      if (!(c > a && c < b) || b - a > 0.5 * width) {
+        c = 0.5 * (a + b);
+      }
+      if (!(c > a && c < b)) {
+        break;
+      }
+      width = b - a;
+      const double zc = z(c);
+      if (zc > 0.0) {
+        a = c;
+        za = zc;
+        if (side == -1) {
+          zb *= 0.5;
+        }
+        side = -1;
+      } else {
+        b = c;
+        zb = zc;
+        if (side == 1) {
+          za *= 0.5;
+        }
+        side = 1;
+      }
+    }
+    return {{a, b}, {za, zb}};
+  };
+  // {G*'s log G at the floor, a log G where tau's march chokes}, or {lg_b, NaN}.
+  auto exit_onset = [&](double lg_b) -> std::pair<double, double> {
+    const auto [ab, zab] = level_root(lg_b, kRayleighZetaFloor, 1e-7);
+    const auto [a, b] = ab;
+    if (std::isnan(a)) {
+      return {lg_b, std::nan("")};
+    }
+    const auto [za, zb] = zab;
+    // zeta_min = za + floor at a, falling by (za - zb) / (b - a) per unit log G.
+    const double slope = (za - zb) / (b - a);
+    double step = 2.0 * (za + kRayleighZetaFloor) / slope;
+    if (!(step > kRayleighExitOnsetTol)) {
+      step = kRayleighExitOnsetTol;
+    }
+    for (int k = 0; k < 8; ++k) {
+      const double lg_t = std::min(a + step, hi0);
+      if (!(zeta0(lg_t) > 0.0)) {
+        return {a, lg_t};
+      }
+      step *= 4.0;
+    }
+    return {a, std::nan("")};
   };
   // A throat candidate's relation: the rise nearest x0 at this flux.
   auto psi_throat = [&](double lg, double x0) {
@@ -4933,9 +5111,10 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
       // zeta_min is below kRayleighZetaFloor within ~1e-10 of G_max). Not
       // in a widened bracket: the forward march fails at G_max there.
       bool found = hi0 - edge_lo <= kRayleighForwardEdgeTol;
-      auto take = [&](double lg, ChokeMode mode, double xs) {
+      auto take = [&](double lg, ChokeMode mode, double xs, double dlg = 0.0,
+                      double lg_onset_choked = std::nan("")) {
         if (!found || lg < std::log(best.G)) {
-          best = Choke{std::exp(lg), mode, xs};
+          best = Choke{std::exp(lg), mode, xs, dlg, lg_onset_choked};
           found = true;
         }
       };
@@ -4952,7 +5131,18 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
         const double lg = seeded ? lg_exit : brent(psi_exit, lo, hi, fe_lo, fe_hi, 1e-15);
         const RayleighDuct de = duct_at(lg);
         if (sonic_slope(de, pb.L) < 0.0 && !back_exit(de, Pt0).crosses_sonic) {
-          take(lg, ChokeMode::kExit, pb.L);
+          // The search's probes (single_only) keep the backward root: their
+          // choke only brackets, and the grid's own onset sits below tau's,
+          // so a cooled duct read choked there skipped the polish's bracket
+          // within 0.2 Pa of drive below the onset (#1161's duct), the
+          // reported choke flickering while G stayed at G*.
+          if (single_only) {
+            take(lg, ChokeMode::kExit, pb.L);
+          } else {
+            const auto [lg_on, lg_on_b] = exit_onset(lg);
+            const double dlg = lg_on - lg;
+            take(lg + exit_gate(de, Pt0) * dlg, ChokeMode::kExit, pb.L, dlg, lg_on_b);
+          }
         }
       } else if (!(fe_lo > 0.0) && exit_lo && !back_exit(d_lo, Pt0).crosses_sonic) {
         too_high = true;
@@ -5087,6 +5277,44 @@ Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_e
   return best;
 }
 
+// The last few choked fluxes, reused where the same inputs come again within a
+// solve (the polish's settle check and its choke ask for the same G*; the
+// forward onset costs ~10 marches near it, 13-21 ms each on #1161's duct): a
+// pure cache, keyed on every input, as tau_cache.
+struct ChokeCacheEntry {
+  bool valid = false;
+  double Pt0 = 0.0, Tt0 = 0.0, Tt_ex = 0.0, L = 0.0, D = 0.0, rough = 0.0, fmult = 0.0;
+  double lg_seed = 0.0;
+  bool seeded = false, single_only = false;
+  std::string model;
+  std::vector<double> X;
+  Choke ck;
+};
+struct ChokeCache {
+  std::array<ChokeCacheEntry, 4> e{};
+  std::size_t next = 0;
+};
+thread_local ChokeCache choke_cache;
+
+Choke choked_flux(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_ex,
+                  const std::vector<double>& X, double lg_seed = std::nan(""),
+                  bool single_only = false) {
+  const bool seeded = !std::isnan(lg_seed);
+  for (const ChokeCacheEntry& c : choke_cache.e) {
+    if (c.valid && c.Pt0 == Pt0 && c.Tt0 == Tt0 && c.Tt_ex == Tt_ex && c.L == pb.L &&
+        c.D == pb.D && c.rough == pb.rough && c.fmult == pb.fmult && c.seeded == seeded &&
+        (!seeded || c.lg_seed == lg_seed) && c.single_only == single_only &&
+        c.model == *pb.model && c.X == X) {
+      return c.ck;
+    }
+  }
+  const Choke ck = choked_flux_solve(pb, Pt0, Tt0, Tt_ex, X, lg_seed, single_only);
+  ChokeCacheEntry& c = choke_cache.e[choke_cache.next++ % choke_cache.e.size()];
+  c = ChokeCacheEntry{true, Pt0, Tt0, Tt_ex, pb.L, pb.D, pb.rough, pb.fmult, seeded ? lg_seed : 0.0,
+                      seeded, single_only, *pb.model, X, ck};
+  return ck;
+}
+
 FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   const std::vector<double>& X = *pb.X;
   FannoChannelFlow out;
@@ -5166,6 +5394,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   bool choked = false;
   ChokeMode mode = ChokeMode::kExit;
   double xs_choke = pb.L;  // the choke's sonic point (Choke::xs)
+  double dlg_choke = 0.0;  // Choke::dlg
+  double lg_onset_choked = std::nan("");  // Choke::lg_onset_choked
   double G = 0.0;
   bool done = false;
   // The fold search of a cooled duct (#1167, #1190, #1191).
@@ -5546,6 +5776,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     choked = false;
     mode = ChokeMode::kExit;
     xs_choke = pb.L;
+    dlg_choke = 0.0;
+    lg_onset_choked = std::nan("");
     G = 0.0;
     done = false;
     f_top = std::nan("");
@@ -5614,6 +5846,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
       const Choke ck = choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, std::nan(""), single_only);
       mode = ck.mode;
       xs_choke = ck.xs;
+      dlg_choke = ck.dlg;
+      lg_onset_choked = ck.lg_onset_choked;
       const double Gc = ck.G;
       const MarchEnd mc = march_at(Gc);
       const double Fc =
@@ -5646,6 +5880,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
       G = ck.G;
       mode = ck.mode;
       xs_choke = ck.xs;
+      dlg_choke = ck.dlg;
+      lg_onset_choked = ck.lg_onset_choked;
       choked = true;
       return true;
     };
@@ -5654,17 +5890,26 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     }
     const bool main_choked = choked;
     // An unchoked root: the search's scan ends at the choke relation's G*
-    // (first_fall(log Gc)), but tau's march can stay subsonic a little past
-    // it (its onset is the more accurate one: 2.5e-9 below LSODA's G* on
-    // #1161's cooled static duct, the backward exit march 6.1e-9), and the
-    // polish's bracket is not capped there. A root past G* is the choke at
-    // G*, so the unchoked branch ends at G* and the choking drive is the exit
-    // pressure there. Read by the excess at G*, not by G > G*: there the
+    // (first_fall(log Gc)), but at a throat, whose G* is the backward march's
+    // (#1365), tau's march can stay subsonic a little past it (1e-11 .. 7e-8
+    // in log G over #1361's F1-F7), and the polish's bracket is not capped
+    // there. A root past G* is the choke at G*, so the unchoked branch ends
+    // at G* and the choking drive is the exit pressure there. An exit choke's
+    // G* is tau's own onset (#1374, choked_flux's exit_onset), so none of its
+    // roots lies past it. Read by the excess at G*, not by G > G*: there the
     // root's rounding (1e-13 in log G) is ~2e-3 Pa of a static exit's drive.
     // G* (tau's own edge search) is computed only for a root near the onset
     // (kRayleighSettleZeta).
+    // Only where a throat can bind or the exit's gate is not fully open: an
+    // exit choke's G* is otherwise the floor edge of this very march, and no
+    // unchoked root of it lies above (#1374; the check's forward onset costs
+    // ~10 marches near the onset).
+    auto may_settle = [&](double lg) {
+      const RayleighDuct d = pb.duct(std::exp(lg), pb.Tt0, pb.Tt_exit, &X);
+      return !rising_zeros(d).empty() || exit_gate(d, pb.Pt0) < 1.0;
+    };
     auto settle = [&](double lo, double f_lo, double lg) {
-      if (march_at(std::exp(lg)).zeta_min < kRayleighSettleZeta) {
+      if (march_at(std::exp(lg)).zeta_min < kRayleighSettleZeta && may_settle(lg)) {
         const double lc = std::log(choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0).G);
         if (lg > lc) {
           const double f_c = F(lc);
@@ -5762,6 +6007,24 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
 
   const RayleighDuct d_root = pb.duct(G, pb.Tt0, pb.Tt_exit, &X);
   const bool throat = choked && mode == ChokeMode::kThroat;
+  // An exit choke (#1374), ln G* = lg_b + chi dlg: each root's relation at
+  // that root, G_b = G* e^(-chi dlg) and G_f = G* e^((1 - chi) dlg). W is not
+  // linear on that scale near a throat's handover: taken at G* instead of
+  // G_f, dG/dTt0 was 4e-6 of itself off on the trough at L 0.0283 m.
+  // No forward onset found (exit_onset kept the backward root, or step 5's
+  // G_fwd): the backward relation alone, as before #1374.
+  const bool exit_choke = choked && !throat && mode == ChokeMode::kExit &&
+                          std::isfinite(lg_onset_choked);
+  const double chi_v0 = exit_choke ? exit_gate(d_root, pb.Pt0) : 0.0;
+  const double G_b = exit_choke ? G * std::exp(-chi_v0 * dlg_choke) : G;
+  // W at the onset's choked end: its unchoked end is degenerate there (u's
+  // maximum reaches 1 as sigma -> 0, the finish's quadratic has a double
+  // root; a negative discriminant left a stale end, dG/dTt_exit = 0 on the
+  // long duct at 479.9 K), the choked end sits on sigma_N(T) = 0 with
+  // dsigma/dtau = N(L) < 0. W is C1 through the onset.
+  const double G_f = exit_choke ? std::exp(lg_onset_choked) : G;
+  const RayleighDuct d_b = pb.duct(G_b, pb.Tt0, pb.Tt_exit, &X);
+  const RayleighDuct d_f = pb.duct(G_f, pb.Tt0, pb.Tt_exit, &X);
   const double xs = throat ? xs_choke : pb.L;
   Dual4 rel_dual;
   if (throat) {
@@ -5769,16 +6032,45 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     rel_dual = inlet_w_dual(pb.Pt0, pb.Tt0, G, X) -
                back_w_from_dual(d_root, pb.Pt0, throat_x_dual(d_root, xs));
   } else if (choked) {
-    // ChokeMode::kExit: Psi = inlet_w(Pt0, Tt0, G) - back_w_inlet(G, Tt0, Tt_exit) = 0.
-    rel_dual = inlet_w_dual(pb.Pt0, pb.Tt0, G, X) - back_w_inlet_dual(d_root, pb.Pt0);
+    // ChokeMode::kExit (#1374): ln G* = lg_b + chi dlg, lg_b the backward
+    // root of Psi = inlet_w - back_w_inlet, lg_b + dlg the forward onset, the
+    // root of the march's exit w W, chi = exit_gate. Each root's tangent is
+    // exact; dlg's is their difference, chi's through N(L) and lam_L.
+    rel_dual = inlet_w_dual(pb.Pt0, pb.Tt0, G_b, X) - back_w_inlet_dual(d_b, pb.Pt0);
   } else {
     const Dual4 w_exit = march_w_exit_dual(d_root, pb.Pt0);
     rel_dual = rayleigh_exit_pressure_dual(d_root, w_exit, pb.exit_total);
   }
   const double R_G = rel_dual.d[0];
-  out.dG_dPt0 = -rel_dual.d[1] / R_G;
-  out.dG_dTt0 = -rel_dual.d[2] / R_G;
-  out.dG_dTt_exit = -rel_dual.d[3] / R_G;
+  Dual4 W;    // the forward march's exit w, the forward onset's relation
+  Dual4 chi;  // exit_gate
+  if (exit_choke) {
+    W = march_w_exit_dual(d_f, pb.Pt0);
+    const Dual4 G_dual = Dual4::seed(G_b, 0);
+    const Dual4 Tt0_dual = Dual4::seed(pb.Tt0, 2);
+    const Dual4 Tte_dual = Dual4::seed(pb.Tt_exit, 3);
+    const Dual4 N_L = rayleigh_dw_dx_dual(Dual4::constant(0.0), Tte_dual,
+                                          (Tte_dual - Tt0_dual) / pb.L, G_dual, d_b);
+    const Dual4 dTt_dx_dual = (Tte_dual - Tt0_dual) / pb.L;
+    chi = exit_gate_of(d_b, pb.Pt0, N_L,
+                       rayleigh_friction_length<Dual4>(d_b, G_dual, Tte_dual, pb.Pt0),
+                       [&](double x) {
+                         return rayleigh_dw_dx_dual(Dual4::constant(0.0),
+                                                    Tt0_dual + dTt_dx_dual * x, dTt_dx_dual,
+                                                    G_dual, d_b);
+                       });
+  }
+  // d ln G* = (1 - chi) d ln G_b + chi d ln G_f + dlg dchi, dchi through G_b.
+  auto exit_blend = [&](double dG_b, double dG_f, double chi_p) {
+    if (!exit_choke) {
+      return dG_b;
+    }
+    return (1.0 - chi.v) * dG_b + chi.v * dG_f + G * dlg_choke * (chi_p + chi.d[0] * dG_b);
+  };
+  out.dG_dPt0 = exit_blend(-rel_dual.d[1] / R_G, exit_choke ? -W.d[1] / W.d[0] : 0.0, chi.d[1]);
+  out.dG_dTt0 = exit_blend(-rel_dual.d[2] / R_G, exit_choke ? -W.d[2] / W.d[0] : 0.0, chi.d[2]);
+  out.dG_dTt_exit =
+      exit_blend(-rel_dual.d[3] / R_G, exit_choke ? -W.d[3] / W.d[0] : 0.0, chi.d[3]);
   out.dG_dP_target = choked ? 0.0 : 1.0 / R_G;
   if (pb.dirs->empty()) {
     return out;
@@ -5790,8 +6082,24 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
     const double R_v =
         throat ? throat_relation_ddir(d_root, pb.Pt0, xs, (*pb.dirs)[i])
-               : rayleigh_relation_ddir(d_root, pb.Pt0, choked, pb.exit_total, (*pb.dirs)[i]);
-    out.dG_ddir[i] = -R_v / R_G;
+               : rayleigh_relation_ddir(d_b, pb.Pt0, choked, pb.exit_total, (*pb.dirs)[i]);
+    double dG_f = 0.0;
+    double chi_v = 0.0;
+    if (exit_choke) {
+      const MixTangent<1> m_v = mix_tangent<1>(X, &(*pb.dirs)[i], 0);
+      dG_f = -march_w_comp(d_f, pb.Pt0, m_v, false).d[0] / W.d[0];
+      const double dTt_dx = (pb.Tt_exit - pb.Tt0) / pb.L;
+      const DualT<1> N_L = rayleigh_dw_dx_t(DualT<1>::constant(0.0),
+                                            DualT<1>::constant(pb.Tt_exit), dTt_dx, G_b, d_b, m_v);
+      chi_v = exit_gate_of(d_b, pb.Pt0, N_L, rayleigh_friction_length_comp(d_b, pb.Pt0, m_v),
+                           [&](double x) {
+                             return rayleigh_dw_dx_t(DualT<1>::constant(0.0),
+                                                     DualT<1>::constant(pb.Tt0 + dTt_dx * x),
+                                                     dTt_dx, G_b, d_b, m_v);
+                           })
+                  .d[0];
+    }
+    out.dG_ddir[i] = exit_blend(-R_v / R_G, dG_f, chi_v);
   }
   return out;
 }
