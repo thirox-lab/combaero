@@ -4775,12 +4775,16 @@ struct Choke {
 // 0.0282268). Only 3 of F1's 501 cooled exits have g_L below 2e-2 (13 below
 // 0.1; heated >= 1.5).
 constexpr double kRayleighExitGate = 2e-2;
-// Width in log G to which exit_onset locates G*: on #1161's static duct the
-// drive moves by ~3e11 Pa per unit log G at the onset, so 2e-14 is 6e-3 Pa,
-// within its gtest's 1e-8 P_exit (3.8e-3 Pa .. 6e-3 Pa margin aside, the
-// bisection's own width is 1e-6 Pa of the 0.1 Pa bound). Closing to adjacent
-// doubles instead took ~40 marches near the onset, where tau's T solve is
-// slowest: choked_flux on that duct 343 ms against main's 7 ms.
+// Width in log G at which exit_onset's Illinois hands over to bisection,
+// which then closes G*'s bracket to adjacent doubles. G* must be the floor
+// edge itself: the unchoked branch carries roots up to it, and on exit ducts
+// no settle check catches one past G*. Stopping at 2e-14 left G* 1.2e-14
+// below the edge on MSVC (1.8e-15 on clang), an unchoked root 7e-15 above
+// G* and #1161's static choking drive 4.0e-3 Pa past the sonic drive (bound
+// 1e-8 P_exit = 3.8e-3 Pa; the drive moves ~3e11 Pa per unit log G there).
+// The bisection costs ~5 marches; Illinois all the way took ~40 (secant
+// steps stall at the floor's 1e-13 plateau), choked_flux 343 ms against
+// main's 7 ms on that duct.
 constexpr double kRayleighExitOnsetTol = 2e-14;
 // Times 1 - the near-sonic split's weight at b = L: along a near-sonic
 // stretch (N's interior maximum just below zero) the binding trajectory runs
@@ -4936,6 +4940,21 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
           za *= 0.5;
         }
         side = 1;
+      }
+    }
+    // Bisection to adjacent doubles (kRayleighExitOnsetTol).
+    for (int it = 0; it < 64; ++it) {
+      const double c = 0.5 * (a + b);
+      if (!(c > a && c < b)) {
+        break;
+      }
+      const double zc = z(c);
+      if (zc > 0.0) {
+        a = c;
+        za = zc;
+      } else {
+        b = c;
+        zb = zc;
       }
     }
     return {{a, b}, {za, zb}};

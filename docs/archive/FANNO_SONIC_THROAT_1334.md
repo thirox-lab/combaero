@@ -709,7 +709,7 @@ the tau march.
   evaluation, not a new solver path. The owner chose to raise its limit to
   1200 s (about 2x the slowest run, main's margin at 600 s) rather than move
   the settle threshold to fit the limit. #1374 removes the settle rule's
-  forward G\* searches for exit-type ducts: locally 362 s against 0084cfe5's
+  forward G\* searches for exit-type ducts: locally 419 s against 0084cfe5's
   453 s. The limit stays at 1200 s until CI shows the new times.
 
 - **N's interior bump vanishing** (design v2's open case). On the blend duct
@@ -776,8 +776,10 @@ a 72.7 Pa band of drive read choked though the forward march carried it.
 - `choked_flux` still finds the exit's backward root lg_b and checks it as
   before (N(L) < 0, no sonic crossing). `exit_onset` then brackets the forward
   march's onset near it, outward from 1e-7 in log G, and closes the bracket
-  by Illinois (bisecting when a step fails to halve it) to 2e-14
-  (kRayleighExitOnsetTol, 6e-3 Pa of drive on #1161's static duct). At an
+  by Illinois to 2e-14 (kRayleighExitOnsetTol), then by bisection to
+  adjacent doubles. G\* must be the floor edge itself: stopping at 2e-14 left
+  it 1.2e-14 below on MSVC, where an unchoked root lay past G\* and #1161's
+  static choking drive missed its bound (PR #1378's Windows CI). At an
   exit choke zeta_min is the blended exit w, linear through the onset (33 per
   unit relative G on both sides on #1161's duct, 1e-13 apart at it).
 - The bracket is at zeta_min = kRayleighZetaFloor (1e-10), the level below
@@ -788,12 +790,13 @@ a 72.7 Pa band of drive read choked though the forward march carried it.
   branch's end on #1161's duct.
 - Cost. A march near the onset costs 13-21 ms on #1161's duct (3 ms away
   from it), so the onset costs ~10 of them. Closing both brackets to adjacent
-  doubles took choked_flux from main's 7 ms to 343 ms, and the C3X vane
-  example from 453 s to 1440 s locally. Three things bring it back: the
-  tolerance, a per-thread cache of the last four choked fluxes (the settle
+  doubles by Illinois alone (its secant steps stall at the floor's plateau)
+  took choked_flux from main's 7 ms to 343 ms, and the C3X vane example from
+  453 s to 1440 s locally. Three things bring it back: Illinois to 2e-14 and
+  bisection after, a per-thread cache of the last four choked fluxes (the settle
   check and the choke ask for the same G\*), and running the settle check
   only where a throat can bind or the exit gate is not fully open. The C3X
-  example now runs in 362 s, against main's 453 s on the same machine,
+  example now runs in 419 s, against main's 453 s on the same machine,
   with identical output.
 - The search's probes on main's grid (`single_only`) keep the backward root:
   their choke only brackets. The grid's onset lies below tau's, and taking it

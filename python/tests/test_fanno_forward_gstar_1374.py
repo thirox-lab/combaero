@@ -53,9 +53,8 @@ def test_the_exit_choke_is_the_forward_onset() -> None:
     """G* is where the forward march stops carrying the flow subsonically:
     zeta_min above kRayleighZetaFloor (1e-10, the level below which every
     unchoked search reads a flux as choked) at G*, not a relative 3e-14 above
-    (G*'s log G is located to kRayleighExitOnsetTol, 2e-14; here the crossing
-    lies 1.8e-15 above it). Against LSODA 1.5e-11, the backward exit march's
-    6.05e-9."""
+    (G*'s log G is located to adjacent doubles). Against LSODA 1.5e-11, the
+    backward exit march's 6.05e-9."""
     G = harness.kernel_g_star(COOLED_STATIC)
     assert _zeta(COOLED_STATIC, G) > 1e-10
     assert not _zeta(COOLED_STATIC, G * (1.0 + 3e-14)) > 1e-10
