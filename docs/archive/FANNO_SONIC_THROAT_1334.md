@@ -901,14 +901,18 @@ roots' exit pressure missed the drive by +-1.6e-4 Pa, with the sign flipping
 from one drive to the next, a residue of +-5e-4 against a slope step of
 3.7e-7 per drive step. The march itself is smooth to ~1e-5 Pa. Brent now
 returns the secant root of its last sign-change bracket (`secant_end`, on the
-three 1e-13 G roots of `rayleigh_raw_flow`): residuals 8.5e-6 Pa at most, no
-extra march. Closing the bracket to adjacent doubles instead (as
+polish's and the settle rule's 1e-13 G roots): residuals 8.5e-6 Pa at most.
+The secant root is a G the march never saw, so the call marches it once more
+(review: 84 -> 85 marches on a cold blend solve). The warm root keeps b: its
+residual on the 597 K peak is 7.6e-6 Pa either way (24 warm solves seeded
+3e-6 .. 3e-4 off the cold root), and the extra march cost 9-16 % per warm
+call with derivatives (heated 3.9 -> 3.3 ms, cooled 47.6 -> 43.5 ms without it). Closing the bracket to adjacent doubles instead (as
 `solve_fall` does) costs Brent's last few iterations below the march's noise.
 
 **592 K: the grid's last stage.** In the blend tau keeps the flow subsonic
 while main's grid is past sonic: the onset sits where phi w_tau + (1 - phi)
-w_grid reaches the floor, at w_grid ~ -phi / (1 - phi) times their gap
-(-4e-8 here). The grid is stretched so that a near-sonic exit's last step
+w_grid reaches the floor, at w_grid ~ -phi times their gap (-1.6e-8 here,
+phi 0.59, tau's w +1.1e-8). The grid is stretched so that a near-sonic exit's last step
 (2.3e-5 of L here) runs w from ~1.4 h |N| to ~0, and RK4's fourth stage, at
 the step's end, lands within ~3e-9 of the exit w. dw/dx goes as N + c
 sqrt(2 w), clamped at M = 1 for w <= 0, so where that stage's argument
@@ -922,8 +926,8 @@ like RK4), whose stages lie at 0.21 h and 0.79 h, where w is still ~0.2 of
 its value at the step's start: they reach w = 0 only at an exit w of about
 -0.27 of that (-8.6e-6 here), deep past any onset. The stage equations are
 solved by a fixed four functional iterations from k1, so the step stays a
-smooth map of the inputs; each iteration multiplies the stage error by
-h d(dw/dx)/dw, ~6e-3 here. The same step runs in the Dual4 and composition
+smooth map of the inputs; each iteration cuts the exit's error by ~1e-4
+here (2.6e-7, 3.4e-11, 3.3e-15 after 0, 1, 2). The same step runs in the Dual4 and composition
 tangent passes. It applies to every duct, not only the blend: limiting it to
 0 < phi < 1 would step w at phi = 0.
 
@@ -943,8 +947,9 @@ tangent passes. It applies to every duct, not only the blend: limiting it to
   cannot vanish at phi = 0 without leaving that range.
 
 **Evidence.**
-- Full sweep (592 K / 597 K): 4.1e-4 / 1.5e-4 -> 1.7e-5 / 1.9e-5, medians
-  1.8e-6 / 1.7e-6 unchanged; the top five on each duct lie 1.4e-5 .. 1.9e-5,
+- Full sweep (592 K / 597 K): 4.1e-4 / 1.5e-4 -> 1.7e-5 / 1.9e-5 against the
+  mean slope of all 1500 drives (1.8e-5 / 2.0e-5 against the test's
+  every-100th mean, independent review), medians 1.8e-6 / 1.7e-6 unchanged; the top five on each duct lie 1.4e-5 .. 1.9e-5,
   scattered over the sweep. The secant root alone: 4.1e-4 / 1.8e-5.
 - kRayleighGaussIters, on 38 near-sonic exits (F2, F4, F6 and the two blend
   ducts at 0.99 .. 0.99999 of G\*), P_exit against 12 iterations: 0
@@ -955,10 +960,20 @@ tangent passes. It applies to every duct, not only the blend: limiting it to
 - #1361's harness against #1378: 635 of 1225 exit-choke and throat G\* move,
   by at most 7.3e-10 (543 closer); 638 of 845 unchoked roots by at most
   1.6e-10 (worst worsening 1.9e-11); no choke flips; onset jumps unchanged.
-- C3X example: 441.5 s against 418.8 s. Per kernel call the cost is the same;
-  the network solve makes 6.7 % more calls for identical printed results, a
-  path that moves with 1e-10 changes of G (the secant root alone 421.9 s, the
-  Gauss step alone 454.3 s; 2, 3 or 4 iterations 444, 441, 441 s).
+- C3X example: 458 s against #1378's 419 s (+9.3 %, two alternating runs
+  each, one core; 0.12.0 152 s). Two parts, separated by recording each
+  build's kernel calls and replaying them on both:
+  - Per call +4.4 %: #1378's 8474 calls on both builds, a fixed 1500-call
+    sample alternated four times, 84.5 s against 80.95 s of CPU (spread
+    0.15 s). The Gauss step's four iterations evaluate dw/dx 8 times where
+    RK4's last three stages did 3, +5 of ~129 per march; the polish's
+    secant root adds one march per cold solve.
+  - The network solve takes 8892 calls against 8474 (+4.9 %), with every
+    printed result identical: the solve's path moves with 1e-10 changes of G.
+  An earlier reading, "the same cost per call", compared per-class averages
+  over different call mixes and was wrong (independent review). The warm
+  root's secant cost 9-16 % per warm call with derivatives and did nothing
+  for the residual, so it was dropped.
 
 ## Invariants
 

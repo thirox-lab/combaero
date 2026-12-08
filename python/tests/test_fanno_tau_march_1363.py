@@ -330,10 +330,11 @@ def test_the_polish_root_meets_its_drive(frac: float) -> None:
 
 def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
     """kRayleighGaussIters' plateau: at 0.99999 of blend-597's G*, where the
-    last step runs onto sonic, the exit pressure equals the fully iterated
-    Gauss-Legendre step's (12 iterations) to 1e-12. Off the plateau: 1
-    iteration 3.4e-11, 0 (explicit Euler) 2.6e-7; 2 iterations 3.3e-15, 3 and
-    more identical. The value pins the whole march, so a deliberate change to
+    exit is near sonic (w 8.5e-5, the last step starting at 1.2e-4), the exit
+    pressure equals the fully iterated Gauss-Legendre step's (12 iterations)
+    to 1e-12. Off the plateau: 1 iteration 3.4e-11, 0 (explicit Euler)
+    2.6e-7, RK4 as the last step 2.1e-11; 2 iterations 3.3e-15, 3 and more
+    identical. The value pins the whole march, so a deliberate change to
     the march re-pins it from 12 iterations."""
     d = BLEND_597
     m = cb.fanno_rayleigh_march(

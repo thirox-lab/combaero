@@ -173,10 +173,11 @@ double composite_gl(const Fn& f, double a, double b) {
 // stop at a budget (60 e-folds of flux, for example), and an interval they
 // leave unbracketed used to return a point of it as the root (#868).
 // secant_end: return the secant root of the final sign-change bracket [b, c]
-// instead of b, its end nearest the root. Either end can be the one left at
-// the tolerance, so a root stopped at rel_tol carries up to rel_tol |b| of
+// instead of b, its end with the smaller |f|. Either end can be the one left
+// at the tolerance, so a root stopped at rel_tol carries up to rel_tol |b| of
 // noise from one input to the next; the secant's error is second order in
-// the bracket's width (#1375).
+// the bracket's width (#1375). The secant root is a point fn never saw, so a
+// caller that needs fn's state there pays one more evaluation.
 template <typename Fn>
 double brent(const Fn& fn, double a, double b, double fa, double fb, double rel_tol,
              bool secant_end = false) {
@@ -3637,15 +3638,15 @@ void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& w_
 // below w = 0), so where that stage crosses w = 0 the exit w has a sqrt
 // cusp in the inputs. On a duct marched by the grid alone that happens past
 // its onset (exit w ~ -3e-9), where nothing reads it; in the blend band tau
-// keeps the flow subsonic until the grid's w reaches -phi / (1 - phi) times
-// their gap (-4e-8 on #1375's 592 K duct), so the cusp lands in G(P): a
+// keeps the flow subsonic until the grid's w reaches -phi times their gap
+// (-1.6e-8 at #1375's 592 K duct's onset, phi 0.59), so the cusp lands in G(P): a
 // 3.5 % step of dP_exit/dG and a trapezoid residue of 4.1e-4 of the slope.
 // Gauss-Legendre's stages sit at 0.21 h and 0.79 h, where w is still ~0.2
 // of its value at the step's start: they reach w = 0 only at an exit w of
 // about -0.27 of that (-8.6e-6 there), deep past any onset.
 // The stage equations are solved by kRayleighGaussIters functional
 // iterations from k1, a fixed count (a smooth map of the inputs, no stopping
-// test). Each multiplies the stages' error by h d(dw/dx)/dw, ~6e-3 there.
+// test). Each cuts the exit's error by ~1e-4 at blend-597's near-sonic exit.
 // Scanned on #1361's F2/F4/F6 ducts and the two blend ducts at 0.99 ..
 // 0.99999 of G* (38 near-sonic exits), P_exit against 12 iterations: 0
 // iterations (explicit Euler) 2.6e-7, 1 3.4e-11, 2 3.3e-15, 3 to 8
@@ -5926,7 +5927,10 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           }
         }
         if (!done) {
-          G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13, true));
+          // b, not the secant root (#1375's polish): a warm root's +-3e-13
+          // of log G is below Newton's resolution of the network, and the
+          // secant root's extra march cost 9-16 % per warm call.
+          G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13));
           done = true;
         }
       }
