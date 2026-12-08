@@ -815,6 +815,10 @@ a 72.7 Pa band of drive read choked though the forward march carried it.
   G_b's from Psi = inlet_w - back_w_inlet at G_b, G_f's from W = the
   forward march's exit w (`march_w_exit_dual`, `march_w_comp` for composition)
   at the bracket's choked end, chi's through N(L) and lam_L. All exact.
+- Edge cases: with no friction (lam_L = 0) the gate is 1 (g_L = +inf, no
+  split; dividing by lam_L made every tangent NaN, review of #1378), and
+  where no choked point is found for W's tangent G\* stays the backward root,
+  value and tangent alike.
 - Heated and adiabatic ducts (tau's weight 0) get the single grid's own onset,
   so their unchoked search ends at the same march's onset too.
 - tau's kappa gets a floor: kappa = sqrt(kappa_0^2 + 0.3^2)

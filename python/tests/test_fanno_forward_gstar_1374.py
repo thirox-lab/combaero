@@ -52,12 +52,13 @@ def _zeta(d: Duct, G: float) -> float:
 def test_the_exit_choke_is_the_forward_onset() -> None:
     """G* is where the forward march stops carrying the flow subsonically:
     zeta_min above kRayleighZetaFloor (1e-10, the level below which every
-    unchoked search reads a flux as choked) at G*, not a relative 1e-14 above
-    (G*'s log G is located to adjacent doubles). Against LSODA 1.8e-11, the
-    backward exit march's 6.05e-9."""
+    unchoked search reads a flux as choked) at G*, not a relative 3e-14 above
+    (G*'s log G is located to kRayleighExitOnsetTol, 2e-14; here the crossing
+    lies 1.8e-15 above it). Against LSODA 1.5e-11, the backward exit march's
+    6.05e-9."""
     G = harness.kernel_g_star(COOLED_STATIC)
     assert _zeta(COOLED_STATIC, G) > 1e-10
-    assert not _zeta(COOLED_STATIC, G * (1.0 + 1e-14)) > 1e-10
+    assert not _zeta(COOLED_STATIC, G * (1.0 + 3e-14)) > 1e-10
     assert abs(G / G_REF_1161 - 1.0) < 1e-10
 
 
@@ -105,7 +106,7 @@ def test_tangents_inside_the_exit_gate(L: float, bound: float) -> None:
     assert worst < bound
 
 
-def test_the_onset_tangent_is_taken_on_the_choked_side() -> None:
+def test_the_tangent_where_the_onset_tangent_once_broke() -> None:
     """W's tangent comes from the onset's choked end. At its subsonic end u's
     maximum reaches 1 as sigma -> 0, a double root of the unchoked finish.
     With G* at zeta_min = 0, taken there, it came out on
@@ -125,3 +126,18 @@ def test_the_onset_tangent_is_taken_on_the_choked_side() -> None:
     d = Duct(5e5, 600.0, T, 1.0, 0.02, 1e-5, "haaland", label="long")
     ref, spread = harness.resolved(lambda v: harness.kernel_g_star(d, Tte=v), T)
     assert r.dG_dTt_exit == pytest.approx(ref, rel=1e-6 + 2 * spread / abs(ref))
+
+
+def test_a_frictionless_heated_exit_choke_has_finite_tangents() -> None:
+    """f_multiplier 0 (a pure Rayleigh duct, heated 600 -> 900 K): the exit
+    gate's g_L = -N(L) L / lam_L divided by lam_L = 0, and every tangent came
+    out NaN (review of #1378; main 0.00119, 0.159, -0.447 in Pt0, Tt0,
+    Tt_exit). They match Richardson differences of G*."""
+    d = Duct(5e5, 600.0, 900.0, 0.1, 0.02, 0.0, "haaland", 0.0, label="rayleigh")
+    r = harness.kernel_flow(d, 1e3, False)
+    assert r.choked
+    for an, name in ((r.dG_dPt0, "Pt0"), (r.dG_dTt0, "Tt0"), (r.dG_dTt_exit, "Tte")):
+        ref, spread = harness.resolved(
+            lambda v, n=name: harness.kernel_g_star(d, **{n: v}), getattr(d, name)
+        )
+        assert an == pytest.approx(ref, rel=1e-7 + 2 * spread / abs(ref)), name

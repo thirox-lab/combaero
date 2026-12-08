@@ -4791,6 +4791,13 @@ constexpr double kRayleighExitOnsetTol = 2e-14;
 template <typename S, typename NFixed>
 S exit_gate_of(const RayleighDuct& d, double Pt0, const S& N_L, const S& lam_L,
                const NFixed& N_fixed) {
+  // No friction (f_multiplier 0): g_L is +inf at an exit choke and there is no
+  // split. Dividing by lam_L = 0 left the dual parts NaN (0 * NaN through the
+  // clamped smoothstep): every tangent of a frictionless heated exit choke was
+  // NaN (review of #1378).
+  if (!(val_of(lam_L) > 0.0)) {
+    return const_of<S>(1.0);
+  }
   const S split = manifold_split_weight(d, find_manifold(d, Pt0, d.L), const_of<S>(d.L), lam_L,
                                         N_fixed);
   return smoothstep(-N_L * d.L / lam_L / kRayleighExitGate) * (1.0 - split);
@@ -4954,7 +4961,9 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
       }
       step *= 4.0;
     }
-    return {a, std::nan("")};
+    // No choked point for W's tangent: the backward root, value and tangent
+    // alike (with a's offset kept, the tangent would miss chi dlg's terms).
+    return {lg_b, std::nan("")};
   };
   // A throat candidate's relation: the rise nearest x0 at this flux.
   auto psi_throat = [&](double lg, double x0) {
