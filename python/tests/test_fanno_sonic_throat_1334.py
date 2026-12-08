@@ -90,9 +90,10 @@ def _rfd(f, x: float, h: float) -> float:
 
 
 def _resolved(f, x: float) -> tuple[float, float]:
-    """A Richardson difference and its spread over three step sizes."""
+    """A Richardson difference and its spread over three step sizes: the
+    widest gap among all three (the middle one's noise counts, #1371)."""
     refs = [_rfd(f, x, s * abs(x)) for s in (1e-4, 3e-5, 1e-5)]
-    return refs[1], abs(refs[0] - refs[2])
+    return refs[1], max(refs) - min(refs)
 
 
 def _is_throat(duct: dict, G: float, Tte: float) -> bool:
@@ -318,5 +319,5 @@ def test_unchoked_tangents_on_the_split_grid(duct: dict, P: float | None, exit_t
         ref, spread = _resolved(f, x)
         assert an == pytest.approx(ref, rel=1e-7 + 2 * spread / abs(ref))
     refs = [_rfd(G_v, 0.0, h) for h in (1e-4, 3e-5, 1e-5)]
-    spread = abs(refs[0] - refs[2])
+    spread = max(refs) - min(refs)
     assert r.dG_ddir[0] == pytest.approx(refs[1], rel=1e-7 + 2 * spread / abs(refs[1]))

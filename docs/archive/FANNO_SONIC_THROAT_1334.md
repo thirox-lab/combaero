@@ -699,6 +699,9 @@ the tau march.
     6.39e-5 / 4.11e-4, where the test's windows now sit. The forward exit
     G\* leaves it alone: the corner is tau's own switch inside the blended
     branch, below the blend's onset.
+  - Fixed by #1375, which found that reading wrong for the corners left
+    after #1374: see "The blend's corners (#1375)" below. Full-sweep peaks
+    now 1.7e-5 / 1.9e-5.
 - **The C3X vane example's time.** `hylton1983_c3x_vane.py` takes 377 s
   and 627 s on CI for the same commit (main 169-219 s, the march in w
   346 s); 3e87cec3 timed out at 600 s, and so did e6b9299e in the merge
@@ -881,6 +884,82 @@ a 72.7 Pa band of drive read choked though the forward march carried it.
   3e-3, 1.8-2.3e-7 from 1e-2 to 1e-1, the latter at the handover itself as on
   main.
 
+## The blend's corners (#1375)
+
+**Problem.** After #1374, #1375's full sweep (1500 drives from 1e-5 to 3e-3 of
+the drive above the onset, 0.59 Pa apart) still peaked at a trapezoid residue
+of 4.1e-4 (592 K) and 1.5e-4 (597 K) of the slope, against a bound of 3e-5
+(2.3x main's worst before the tau march). The issue read both as tau's switch
+from its unchoked end to its choked indicator inside the blend. At both peaks
+tau's root march is unchoked (its exit w ~ +2.6e-8 and +5e-7), so neither is
+that switch. They have two causes.
+
+**597 K: the root's own tolerance.** The polish solves for G by Brent in
+log G to rel_tol 1e-13 of |log G|, about 3.3e-13, and returned b, either end
+of its last bracket. Here that is 2.1e-10 of G, or 1.6e-4 Pa of drive: the
+roots' exit pressure missed the drive by +-1.6e-4 Pa, with the sign flipping
+from one drive to the next, a residue of +-5e-4 against a slope step of
+3.7e-7 per drive step. The march itself is smooth to ~1e-5 Pa. Brent now
+returns the secant root of its last sign-change bracket (`secant_end`, on the
+three 1e-13 G roots of `rayleigh_raw_flow`): residuals 8.5e-6 Pa at most, no
+extra march. Closing the bracket to adjacent doubles instead (as
+`solve_fall` does) costs Brent's last few iterations below the march's noise.
+
+**592 K: the grid's last stage.** In the blend tau keeps the flow subsonic
+while main's grid is past sonic: the onset sits where phi w_tau + (1 - phi)
+w_grid reaches the floor, at w_grid ~ -phi / (1 - phi) times their gap
+(-4e-8 here). The grid is stretched so that a near-sonic exit's last step
+(2.3e-5 of L here) runs w from ~1.4 h |N| to ~0, and RK4's fourth stage, at
+the step's end, lands within ~3e-9 of the exit w. dw/dx goes as N + c
+sqrt(2 w), clamped at M = 1 for w <= 0, so where that stage's argument
+crosses 0 the exit w has a square-root cusp in G: P_exit(G) steps its slope
+by 3.5 % within 5e-9 of G. On a duct marched by the grid alone the crossing
+(exit w ~ -3e-9) lies past the onset, where nothing reads it; this is why
+main never showed it.
+
+**Formulation.** The grid's last step is two-stage Gauss-Legendre (order 4,
+like RK4), whose stages lie at 0.21 h and 0.79 h, where w is still ~0.2 of
+its value at the step's start: they reach w = 0 only at an exit w of about
+-0.27 of that (-8.6e-6 here), deep past any onset. The stage equations are
+solved by a fixed four functional iterations from k1, so the step stays a
+smooth map of the inputs; each iteration multiplies the stage error by
+h d(dw/dx)/dw, ~6e-3 here. The same step runs in the Dual4 and composition
+tangent passes. It applies to every duct, not only the blend: limiting it to
+0 < phi < 1 would step w at phi = 0.
+
+**Alternatives.**
+- An inverse last step, x(d) with dx/dd = d / ((1 + d) dw/dx) and d = 1/M^2
+  - 1, choked where x(0) <= L with w continued as N (L - x_c): smooth through
+  sonic, and C1 at its own switch to the truncation error. But it is singular
+  wherever dw/dx -> 0 in the last step, so it needs a gate back to the
+  forward step, and the forward step's own error near sonic (the stage at
+  the end) would then show as a step at the gate.
+- A regularised sqrt(w) near 0 in the grid's right-hand side: spreads the
+  cusp over its width, but the width would be chosen against the sweep's own
+  step, and it changes the grid's physics near sonic on every duct.
+- Handing the blend over to tau as the grid nears sonic: at small phi the
+  cusp still lies above the onset with weight ~1 whenever phi exceeds the
+  crossing's offset over the tau-grid gap (~0.1 here), and the hand-over
+  cannot vanish at phi = 0 without leaving that range.
+
+**Evidence.**
+- Full sweep (592 K / 597 K): 4.1e-4 / 1.5e-4 -> 1.7e-5 / 1.9e-5, medians
+  1.8e-6 / 1.7e-6 unchanged; the top five on each duct lie 1.4e-5 .. 1.9e-5,
+  scattered over the sweep. The secant root alone: 4.1e-4 / 1.8e-5.
+- kRayleighGaussIters, on 38 near-sonic exits (F2, F4, F6 and the two blend
+  ducts at 0.99 .. 0.99999 of G\*), P_exit against 12 iterations: 0
+  iterations 2.6e-7, 1 3.4e-11, 2 3.3e-15, 3 to 8 identical.
+- Falsified: without the secant root the root-residual test (8 drives) and
+  both kink windows fail; with RK4 as the last step the 592 K window and the
+  Gauss plateau pin fail; with one iteration the pin fails.
+- #1361's harness against #1378: 635 of 1225 exit-choke and throat G\* move,
+  by at most 7.3e-10 (543 closer); 638 of 845 unchoked roots by at most
+  1.6e-10 (worst worsening 1.9e-11); no choke flips; onset jumps unchanged.
+- C3X example: 441.5 s against 418.8 s. Per kernel call the cost is the same;
+  the network solve makes 6.7 % more calls for identical printed results, a
+  path that moves with 1e-10 changes of G (the secant root alone 421.9 s, the
+  Gauss step alone 454.3 s; 2, 3 or 4 iterations 444, 441, 441 s).
+
 ## Invariants
 
 - At x\* = L the throat march is the exit's, and the exit's is main's bit for
@@ -931,7 +1010,10 @@ a 72.7 Pa band of drive read choked though the forward march carried it.
   term in the Dual4 and composition tangents (trough at 76 kPa), the tangents
   on F6-17, the polish (F1-372), and the choke gate's margin (the onset jumps
   of F6-17 and long, which leave their plateau below a margin of 2e-4; F6-17's
-  also bounds kappa from above and the cool gate).
+  also bounds kappa from above and the cool gate), and #1375's blend: no
+  corner in G(P) above the onset at 592 K and 597 K, the polish root's own
+  exit pressure against its drive, and the grid's last step pinned to the
+  converged Gauss-Legendre step (kRayleighGaussIters' plateau).
 - `python/tests/test_fanno_inlet_grading_nan_1367.py`: finite tangents where
   the sonic rise leaves through the inlet.
 - `test_fanno_rayleigh.py::test_an_interior_throat` and

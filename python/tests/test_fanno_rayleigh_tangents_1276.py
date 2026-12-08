@@ -34,11 +34,50 @@ def test_d2cp_python_bindings_match_fd_across_regions() -> None:
 
 
 @pytest.mark.parametrize(
-    ("label", "Pt0", "Tt0", "Tt_ex", "P_t", "exit_total", "L", "D", "rough", "model", "fmult"),
+    (
+        "label",
+        "Pt0",
+        "Tt0",
+        "Tt_ex",
+        "P_t",
+        "exit_total",
+        "L",
+        "D",
+        "rough",
+        "model",
+        "fmult",
+        "step",
+    ),
     [
-        ("heated_haaland", 5e5, 800.0, 1200.0, 3.0e5, False, 0.30, 0.02, 1e-5, "haaland", 1.0),
-        ("cooled_colebrook", 5e5, 900.0, 700.0, 4.6e5, True, 2.0, 0.02, 5e-5, "colebrook", 1.0),
-        ("fixed_static", 4e5, 500.0, 900.0, 2.5e5, False, 0.40, 0.02, 0.0, "fixed", 0.025),
+        (
+            "heated_haaland",
+            5e5,
+            800.0,
+            1200.0,
+            3.0e5,
+            False,
+            0.30,
+            0.02,
+            1e-5,
+            "haaland",
+            1.0,
+            3e-4,
+        ),
+        (
+            "cooled_colebrook",
+            5e5,
+            900.0,
+            700.0,
+            4.6e5,
+            True,
+            2.0,
+            0.02,
+            5e-5,
+            "colebrook",
+            1.0,
+            1e-3,
+        ),
+        ("fixed_static", 4e5, 500.0, 900.0, 2.5e5, False, 0.40, 0.02, 0.0, "fixed", 0.025, 3e-4),
     ],
 )
 def test_unchoked_discrete_tangents_match_march_fd(
@@ -53,7 +92,18 @@ def test_unchoked_discrete_tangents_match_march_fd(
     rough: float,
     model: str,
     fmult: float,
+    step: float,
 ) -> None:
+    """The kernel's exact tangents against Richardson differences of the
+    march's exit pressure at the kernel's root. Each reference is taken at
+    2/3, 1 and 4/3 of the case's step, and its own spread over the three
+    counts in the allowance (#1371): the march carries noise that a
+    difference divides by its step, so at 3e-4 cooled_colebrook's dG/dTt0
+    spread by 1.7e-8 among roots 5e-14 apart, above this test's 1e-8, while
+    the analytic tangent did not move. Its step is 1e-3 (spread 2.2e-9).
+    heated_haaland keeps 3e-4, which avoids the NASA-9 [950, 1050] K C2
+    bridge in most of its stencils (1e-3 fails there by 1.4e-8); its dG/dTt0
+    reference still spreads by 1.2e-8, which the allowance then carries."""
     air = cb.species.dry_air()
     r = cb.fanno_rayleigh_channel_flow(
         Pt0, Tt0, Tt_ex, air, P_t, exit_total, L, D, rough, model, fmult, -1.0, [], True
@@ -64,19 +114,23 @@ def test_unchoked_discrete_tangents_match_march_fd(
         m = cb.fanno_rayleigh_march(Gx, Ptx, T0x, Tex, air, L, D, rough, model, fmult)
         return m.Pt_exit if exit_total else m.P_exit
 
-    # Step 3e-4 avoids both the NASA-9 [950, 1050] K C2 bridge edge (on main
-    # step 6 xm sits at Ts=950.05 K so both -h and -h/2 cross 950 K and cancel;
-    # with alpha > 0 it shifts to 950.09 K so only -h crosses at 5e-4) and
-    # Colebrook's 1e-10 solver noise floor below ~2e-4.
-    e_g = _rfd(lambda v: e_of(v, Pt0, Tt0, Tt_ex), r.G, 3e-4 * r.G)
-    e_pt = _rfd(lambda v: e_of(r.G, v, Tt0, Tt_ex), Pt0, 3e-4 * Pt0)
-    e_t0 = _rfd(lambda v: e_of(r.G, Pt0, v, Tt_ex), Tt0, 3e-4 * Tt0)
-    e_te = _rfd(lambda v: e_of(r.G, Pt0, Tt0, v), Tt_ex, 3e-4 * Tt_ex)
+    def refs(num: Callable[[float], float]) -> tuple[float, float]:
+        out = []
+        for f in (2.0 / 3.0, 1.0, 4.0 / 3.0):
+            h = f * step
+            e_g = _rfd(lambda v: e_of(v, Pt0, Tt0, Tt_ex), r.G, h * r.G)
+            out.append(num(h) / e_g)
+        return out[1], max(out) - min(out)
 
-    assert r.dG_dP_target == pytest.approx(1.0 / e_g, rel=1e-8)
-    assert r.dG_dPt0 == pytest.approx(-e_pt / e_g, rel=1e-8)
-    assert r.dG_dTt0 == pytest.approx(-e_t0 / e_g, rel=1e-8)
-    assert r.dG_dTt_exit == pytest.approx(-e_te / e_g, rel=1e-8)
+    checks = (
+        (r.dG_dP_target, lambda h: 1.0),
+        (r.dG_dPt0, lambda h: -_rfd(lambda v: e_of(r.G, v, Tt0, Tt_ex), Pt0, h * Pt0)),
+        (r.dG_dTt0, lambda h: -_rfd(lambda v: e_of(r.G, Pt0, v, Tt_ex), Tt0, h * Tt0)),
+        (r.dG_dTt_exit, lambda h: -_rfd(lambda v: e_of(r.G, Pt0, Tt0, v), Tt_ex, h * Tt_ex)),
+    )
+    for an, num in checks:
+        ref, spread = refs(num)
+        assert an == pytest.approx(ref, rel=1e-8 + 2.0 * spread / abs(ref)), label
 
 
 @pytest.mark.parametrize(
