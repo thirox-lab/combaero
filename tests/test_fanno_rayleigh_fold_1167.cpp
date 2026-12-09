@@ -107,12 +107,13 @@ TEST(FannoRayleighFold1167, IssueCasesFindTheFirstCrossing) {
     EXPECT_NEAR(needed(kLast, c.G), drives[i], 1e-6 * drives[i]) << drives[i];
   }
   // The interior fold: at 100 Pa the issue's warm start from 0.12 Gc found
-  // the first fall, the cold scan Gc choked. 0.12269 Gc, LSODA 0.122659
-  // (0.12215 before #1348, the w march's zero-flow offset).
+  // the first fall, the cold scan Gc choked. 0.122659 Gc, LSODA's 0.1226588
+  // to 2e-6 since #1381's grid (0.12269 on #1348's march, 0.12215 before
+  // #1348, the w march's zero-flow offset).
   const double Gi = choked_flux(kInterior);
   const FannoChannelFlow c = flow(kInterior, 100.0);
   EXPECT_FALSE(c.choked);
-  EXPECT_NEAR(c.G / Gi, 0.12269, 1e-5);
+  EXPECT_NEAR(c.G / Gi, 0.122659, 1e-5);
   // Both land on the first fall (within 2e-12 of a bisected reference here);
   // they differ by the root's rounding at 100 Pa on 2 bar, ~2e-12 on clang
   // and 1.7e-11 on MSVC. 1e-9 is the bound measured over 41k kernel calls

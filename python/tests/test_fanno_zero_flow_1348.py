@@ -68,13 +68,20 @@ def test_a_laminar_duct_needs_a_drive_linear_in_the_flow() -> None:
 
 @pytest.mark.parametrize(("drive", "G_ref"), [(2.0, 0.755803), (10.0, 14.4953)])
 def test_the_1373_roots_meet_the_reference(drive: float, G_ref: float) -> None:
-    """The unchoked roots against LSODA's: 1e-4 and 5.5e-5 relative now (the
-    reference's own ~1.6e-4 Pa floor). The old march's 1.79 Pa offset left
-    0.0704 and 13.34 (-91 % and -8 %, #1373's 190x jump between them)."""
+    """The unchoked roots against LSODA: the reference's exit pressure at the
+    kernel's root meets the drive to the march's accuracy, 1e-8 Pt0 (#1381):
+    3.1e-10 and 1.0e-9 Pt0 now. At these drives the needed drive is so flat
+    in G that 1e-8 Pt0 is ~5e-4 of G, so the roots are also checked against
+    LSODA's G to 1e-3: 9e-5 and 4e-5 now. The old march's 1.79 Pa offset
+    left 0.0704 and 13.34 (-91 % and -8 %, #1373's 190x jump between them).
+    (#1382 bounded G at 2e-4 relative, twice its measured error, not a
+    derived bound: #1381's grids move it by up to 2.8e-4, inside 6e-9 Pt0.)"""
     d = COLD_1373
-    r = harness.kernel_flow(d, d.Pt0 - drive, False)
+    P = d.Pt0 - drive
+    r = harness.kernel_flow(d, P, False)
     assert not r.choked
-    assert pytest.approx(G_ref, rel=2e-4) == r.G
+    assert abs(harness.exit_pressure_ref(d, r.G, False) - P) < 1e-8 * d.Pt0
+    assert pytest.approx(G_ref, rel=1e-3) == r.G
 
 
 def test_1373s_small_drives_solve() -> None:
