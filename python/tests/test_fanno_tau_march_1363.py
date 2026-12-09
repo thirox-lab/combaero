@@ -335,9 +335,12 @@ def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
     to 1e-12. Off the plateau: 1 iteration 3.4e-11, 0 (explicit Euler)
     2.6e-7, RK4 as the last step 2.1e-11; 2 iterations 3.3e-15, 3 and more
     identical. The value pins the whole march, so a deliberate change to
-    the march re-pins it from 12 iterations."""
+    the march re-pins it from 12 iterations. Re-pinned for #1348's v = w - w0
+    march (from 206704.48882248593, 1.8e-11): the scan there gives 0
+    iterations 2.6e-7, 1 3.4e-11, RK4 as the last step 2.1e-11, 2 and more
+    identical."""
     d = BLEND_597
     m = cb.fanno_rayleigh_march(
         636.9072265746038, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
     )
-    assert abs(m.P_exit / 206704.48882248593 - 1.0) < 1e-12
+    assert abs(m.P_exit / 206704.48881873983 - 1.0) < 1e-12
