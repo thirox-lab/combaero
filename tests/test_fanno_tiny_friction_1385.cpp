@@ -251,18 +251,22 @@ TEST(FannoTinyFriction1385, SmallFrictionWindowBoundAndContinuous) {
   EXPECT_TRUE(std::isfinite(r_near_lo.dG_dP_target));
 
   // Upper-edge binding: P* + 1 Pa at fm = 1e-8 (delta_est ~ 2e-7 > kHi) must
-  // match central FD in dG/dP to 1e-3 (fails if kHi is raised into >= 1e-6).
+  // match the independent forward fanno_duct exit pressure and inverse slope
+  // (fails if kHi is raised into >= 1e-6, where small_friction_flow's dG/dP
+  // errs by 3.5% and exit.P misses P_hi by ~0.04 Pa).
   const double P_hi = P_star + 1.0;
   const FannoChannelFlow r_hi =
       fanno_channel_flow(Pt0, Tt0, X, P_hi, false, L, D, 0.0, "fixed", 1e-8);
-  const double hP = 1e-1;
-  const double fd_P =
-      (fanno_channel_flow(Pt0, Tt0, X, P_hi + hP, false, L, D, 0.0, "fixed", 1e-8, -1.0, {}, false)
-           .G -
-       fanno_channel_flow(Pt0, Tt0, X, P_hi - hP, false, L, D, 0.0, "fixed", 1e-8, -1.0, {}, false)
-           .G) /
-      (2.0 * hP);
-  EXPECT_NEAR(r_hi.dG_dP_target / fd_P, 1.0, 1e-3);
+  const FannoDuctResult fwd =
+      fanno_duct(Pt0, Tt0, r_hi.G, X, L, D, 0.0, "fixed", 1e-8);
+  EXPECT_FALSE(fwd.choked);
+  EXPECT_NEAR(fwd.exit.P, P_hi, 1e-3);
+  const double hG = 1e-11 * r_hi.G;
+  const double dP_dG_fwd =
+      (fanno_duct(Pt0, Tt0, r_hi.G + hG, X, L, D, 0.0, "fixed", 1e-8).exit.P -
+       fanno_duct(Pt0, Tt0, r_hi.G - hG, X, L, D, 0.0, "fixed", 1e-8).exit.P) /
+      (2.0 * hG);
+  EXPECT_NEAR(r_hi.dG_dP_target * dP_dG_fwd, 1.0, 2e-3);
 
   // Continuity in P_target across the blend band at fixed fm = 1e-7 ("fixed")
   // and fm = 2e-6 ("haaland"): trapezoid residue stays near the smooth floor.
