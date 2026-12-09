@@ -240,12 +240,15 @@ def test_rayleigh_choke_search_on_an_extreme_heating_solves() -> None:
     carried exactly (#1348) the duct chokes at G* 17.22, LSODA (rtol 1e-11)
     17.80 on the same extrapolated thermo; at 5e4 K the root is 36.588 against
     LSODA's 36.592 (the old march 22.4). Brent's own no-sign-change throw is
-    pinned in test_fanno_mach_bracket_1242."""
+    pinned in test_fanno_mach_bracket_1242. G* is pinned at the kernel's own
+    value: the 3.2 % gap to LSODA at this unphysical heating is not
+    investigated (noted on #1381), so a band around LSODA wide enough to hold
+    it would test nothing."""
     args = (266266.38, 1603.23)
     tail = (X_AIR, 136765.9, False, 0.0142, 0.0897, 0.0, "haaland", 1.0, 0.0636, [], False)
     hot = cb.fanno_rayleigh_channel_flow(*args, 211975.1, *tail)
     assert hot.choked
-    assert pytest.approx(17.80, rel=0.05) == hot.G
+    assert pytest.approx(17.2223, rel=1e-4) == hot.G
     warm = cb.fanno_rayleigh_channel_flow(*args, 5e4, *tail)
     assert not warm.choked
     assert pytest.approx(36.592, rel=1e-3) == warm.G

@@ -80,6 +80,17 @@ with the new march. The polish now reads tau's excess at G* in that case
 positive, the settle rule's definition of the choking drive. At a sonic
 inlet tau is choked at G* and the case keeps its verdict (rsweep (2, 800)).
 
+The first version read G* only where main read choked. GCC (CI's ubuntu
+job, reproduced on aarch64) showed the same window at an exit choke with
+main unchoked. There G* is the floor edge to adjacent doubles, but the cut
+top (`subsonic_end`) only to 1e-12 in log G. On #1161's cooled static duct
+(Pt0 1 MPa, 1200 -> 824 K) the cut top sat 7.1e-13 below G*, with an excess
+of +0.022 Pa there and -0.225 Pa at G*. The duct read choked from 0.225 Pa
+below its sonic drive, and the choking drive by bisection sat 0.225 Pa low
+(bound 3.8e-3 Pa); the macOS build passed. The fix reads
+G* whenever no fall is found, whatever main read.
+test_fanno_rayleigh_cold_scan_1161's choke-edge tests pin it on GCC.
+
 ## Evidence
 
 - #1205's 1005 cooled ducts: median |offset| 6.8e-13 .. 1.0e-12 Pt0 in every
@@ -95,11 +106,16 @@ inlet tau is choked at G* and the case keeps its verdict (rsweep (2, 800)).
 - Folds: the straddle duct's peak 2.150901 Pa against LSODA's 2.150886
   (2.15199 before), the interior duct's laminar peaks 19.443 / 13.751 Pa
   against 19.444 / 13.751 (19.7 / 14.0 before), the near-peak dip duct's
-  roots 1e-6 from LSODA (6e-6 .. 1e-5 before). The pins moved to these.
+  roots 1e-6 from LSODA (6e-6 .. 1e-5 before). The pins moved to the new
+  kernel's values, LSODA's in their comments: they are regression pins. Some
+  bands exclude LSODA's value (the interior duct's 100 Pa root 0.1226909
+  against 0.1226588, band 1e-5; #1381's mid-flux truncation, which the 0.4 Pa
+  fold amplifies).
 - #868's unphysical exit temperature (2.1e5 K, 132x heating): the old
   march collapsed (P_exit = 6830 G at any G) and the choke search found no
   sign change; now G* 17.22 against LSODA's 17.80, and at 5e4 K the root is
-  36.588 against 36.592 (22.4 before).
+  36.588 against 36.592 (22.4 before). G* is pinned at the kernel's 17.2223:
+  the 3.2 % gap at this unphysical heating is not investigated (#1381).
 - F1's 845 unchoked roots against LSODA (main's venv against this build):
   median 8.9e-10 -> 3.6e-10, p95 1.2e-6 -> 1.9e-7, max 4.4e-4 -> 1.3e-4;
   596 closer, 226 worse, no choke flips. The worst worsenings are #1381's
@@ -152,5 +168,6 @@ truncation of the O(M^2) part, #1381.
   small drives, rsweep (2, 800), and low-drive tangents (Dual4 and
   composition). On main 12 of 13 fail; dropping w0's G-tangent in the Dual4
   pass fails 5 tangent tests, its composition tangent 8.
-- test_fanno_sonic_throat_1334's onset jump pins the polish fix (3.9e-9
-  without it).
+- test_fanno_sonic_throat_1334's onset jump pins the polish fix at a throat
+  (3.9e-9 without it); test_fanno_rayleigh_cold_scan_1161's choke-edge tests
+  pin it at a static exit on GCC.

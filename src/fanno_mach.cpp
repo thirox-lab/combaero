@@ -4224,7 +4224,7 @@ struct ZeroFlowW {
 inline double log1p_any(double x) { return std::log1p(x); }
 template <int N>
 solver::DualN<N> log1p_any(const solver::DualN<N>& x) {
-  return lift_any(std::log1p(x.v), 1.0 / (1.0 + x.v), x);
+  return solver::dlog1p(x);
 }
 
 // w0 and dw0/dx from the gas's R, a^2(Tt) and d(a^2)/dT at Tt, in the
@@ -6320,25 +6320,32 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           if (ff.found) {
             return settle(ff.lo, ff.f_lo, std::log(solve_fall(ff)));
           }
-          // Main read choked, but the choking drive is tau's exit pressure at
-          // G* (settle's rule): at a throat G* lies below tau's sonic flux
-          // (5.5e-10 in G on test_fanno_sonic_throat_1334's serghides duct),
-          // and P_exit rises again between them (by 1.25 Pa there), so both
-          // ends can be positive while the excess at G* is not. The root then
-          // lies below G*. Main's grid reads that duct choked or not by its
-          // own error at G* (-712 Pa before #1348, +92 Pa after), so without
-          // this the onset moved with it (G jumped by 3.9e-9 at the onset).
-          // Only where tau's march is still subsonic at G* (a throat; at a
-          // sonic inlet it is choked there, and F is the choke indicator).
-          if (main_choked) {
-            const double lc = std::log(choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0).G);
-            if (lc > lo && march_at(std::exp(lc)).zeta_min > kRayleighZetaFloor) {
-              const double f_c = F(lc);
-              if (f_c <= 0.0) {
-                G = std::exp(brent(F, lo, lc, f_lo, f_c, 1e-13));
-                choked = false;
-                return true;
-              }
+          // No fall up to the cut top, but the choking drive is tau's exit
+          // pressure at G* (settle's rule), and the cut top is not G*:
+          // - at a throat G* lies below tau's sonic flux (5.5e-10 in G on
+          //   test_fanno_sonic_throat_1334's serghides duct), and P_exit rises
+          //   again between them (by 1.25 Pa there), so both ends can be
+          //   positive while the excess at G* is not. Main's grid reads that
+          //   duct choked or not by its own error at G* (-712 Pa before
+          //   #1348, +92 Pa after); without this the onset moved with it (G
+          //   jumped by 3.9e-9);
+          // - at an exit choke G* is the floor edge to adjacent doubles
+          //   (kRayleighExitOnsetTol), the cut top only to
+          //   kRayleighSubsonicEndTol (1e-12 in log G, ~0.3 Pa of a static
+          //   exit's drive). A root in between read choked: on GCC #1161's
+          //   cooled static duct (Tt0 1200 K) cut 7.1e-13 below G*, its
+          //   excess +0.022 Pa there and -0.225 Pa at G*, so it read choked
+          //   up to 0.225 Pa below its sonic drive (main's search unchoked).
+          // The root then lies below G*. Only where tau's march is still
+          // subsonic at G* (at a sonic inlet it is choked there, and F is the
+          // choke indicator).
+          const double lc = std::log(choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0).G);
+          if (lc > lo && march_at(std::exp(lc)).zeta_min > kRayleighZetaFloor) {
+            const double f_c = F(lc);
+            if (f_c <= 0.0) {
+              G = std::exp(brent(F, lo, lc, f_lo, f_c, 1e-13));
+              choked = false;
+              return true;
             }
           }
           return tau_choke();

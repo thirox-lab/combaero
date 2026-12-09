@@ -228,7 +228,10 @@ TEST(InnerSolveCap868, FannoInletMachIsLinearAtVanishingFlux) {
 // thermo, and at 5e4 K the root is 36.588 against LSODA's 36.592 (the old
 // march 22.4). Heating to 1e8 K solves too, so this duct no longer reaches
 // the throw; Brent's own no-sign-change throw is pinned in
-// test_fanno_mach_bracket_1242.
+// test_fanno_mach_bracket_1242. G* is pinned at the kernel's own value: the
+// 3.2 % gap to LSODA at this unphysical heating is not investigated (noted
+// on #1381), so a band around LSODA wide enough to hold it would test
+// nothing.
 TEST(InnerSolveCap868, RayleighChokeSearchOnAnExtremeHeatingSolves) {
   const std::vector<double> X = dry_air();
   auto flow = [&](double Tt_exit) {
@@ -237,7 +240,7 @@ TEST(InnerSolveCap868, RayleighChokeSearchOnAnExtremeHeatingSolves) {
   };
   const FannoChannelFlow hot = flow(211975.1);
   EXPECT_TRUE(hot.choked);
-  EXPECT_NEAR(hot.G / 17.80, 1.0, 0.05);
+  EXPECT_NEAR(hot.G / 17.2223, 1.0, 1e-4);
   const FannoChannelFlow warm = flow(5e4);
   EXPECT_FALSE(warm.choked);
   EXPECT_NEAR(warm.G / 36.592, 1.0, 1e-3);
