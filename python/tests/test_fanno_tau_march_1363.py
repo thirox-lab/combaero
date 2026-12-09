@@ -314,18 +314,32 @@ def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) 
 @pytest.mark.parametrize("frac", np.linspace(4.05e-4, 4.19e-4, 8))
 def test_the_polish_root_meets_its_drive(frac: float) -> None:
     """The unchoked root's own exit pressure against the drive it solved for,
-    on #1375's 597 K peak. Brent's last bracket is ~3e-13 wide in log G, or
-    ~3e-4 Pa of drive here; returning one end of it left +-1.6e-4 Pa, the
-    bracket's secant root 8.5e-6 at most (the march's own noise, ~1e-5 Pa)."""
+    on #1375's 597 K peak, to the march's own rounding. Brent's last bracket
+    is ~3e-13 wide in log G, or ~3e-4 Pa of drive here; returning one end of
+    it left +-1.6e-4 Pa. The bracket's secant root lands where the march's
+    noisy P_exit crosses the drive, so the value at the root is one noise
+    sample: over 41 fluxes 1e-13 apart around it, P_exit off its line spans
+    up to 1.9e-5 Pa on #1380's march and 3.0e-5 on #1348's (macOS and aarch64
+    GCC alike), and the residual is at most 1.10 of that band at every one of
+    these drives on both platforms. The bound is twice the band measured
+    here; a bracket end fails it by 2.7x or more (#1382: a fixed 3e-5 sat
+    inside the noise and failed on GCC at 3.3e-5)."""
     on = _onset(BLEND_597)
     P = on + frac * (BLEND_597.Pt0 - on)
     d = BLEND_597
     r = harness.kernel_flow(d, P, False, False)
     assert not r.choked
-    m = cb.fanno_rayleigh_march(
-        r.G, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
-    )
-    assert abs(m.P_exit - P) < 3e-5
+
+    def p_exit(G: float) -> float:
+        return cb.fanno_rayleigh_march(
+            G, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
+        ).P_exit
+
+    k = np.arange(-20, 21)
+    pe = np.array([p_exit(r.G * (1.0 + j * 1e-13)) for j in k])
+    band = np.abs(pe - np.polyval(np.polyfit(k, pe, 1), k)).max()
+    assert band < 5e-5  # the march's own noise, not a bracket end
+    assert abs(p_exit(r.G) - P) < 2.0 * band
 
 
 def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
