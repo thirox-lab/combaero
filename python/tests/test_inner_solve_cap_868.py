@@ -232,12 +232,22 @@ def test_set_vh_mass_is_the_enthalpy_inverse() -> None:
     assert pytest.approx(3.0e5, rel=1e-9) == st.P
 
 
-def test_rayleigh_choke_search_without_a_sign_change_raises() -> None:
+def test_rayleigh_choke_search_on_an_extreme_heating_solves() -> None:
     """An unphysical exit Tt (a solver probe in the C3X vane example) left the
-    choke search unbracketed; main returned G = 6.3e-5, choked, as its root."""
+    choke search unbracketed; main returned G = 6.3e-5, choked, as its root,
+    and after #868 the search threw. The cause was the march: at 132x heating
+    its w collapsed (P_exit = 6830 G at any G). With the zero-flow trajectory
+    carried exactly (#1348) the duct chokes at G* 17.22, LSODA (rtol 1e-11)
+    17.80 on the same extrapolated thermo; at 5e4 K the root is 36.588 against
+    LSODA's 36.592 (the old march 22.4). Brent's own no-sign-change throw is
+    pinned in test_fanno_mach_bracket_1242."""
     args = (266266.38, 1603.23)
     tail = (X_AIR, 136765.9, False, 0.0142, 0.0897, 0.0, "haaland", 1.0, 0.0636, [], False)
-    with pytest.raises(RuntimeError, match="no sign change"):
-        cb.fanno_rayleigh_channel_flow(*args, 211975.1, *tail)
+    hot = cb.fanno_rayleigh_channel_flow(*args, 211975.1, *tail)
+    assert hot.choked
+    assert pytest.approx(17.80, rel=0.05) == hot.G
+    warm = cb.fanno_rayleigh_channel_flow(*args, 5e4, *tail)
+    assert not warm.choked
+    assert pytest.approx(36.592, rel=1e-3) == warm.G
     ok = cb.fanno_rayleigh_channel_flow(*args, 2000.0, *tail)
     assert ok.G > 0.0 and not ok.choked

@@ -32,29 +32,33 @@ struct Case {
   double guess;  // places a warm bracket end on the dip's rising crossing
 };
 
-// From the #1206 fold sweep's ground truth (rsweep ducts (seed, k); dense
-// needed-drive grid, folds golden-refined, the first fall and rising crossing
-// bisected to machine precision against the kernel's own march; no kernel
-// bracket logic). Drives 0.99999 of the way up the fold's band, guess 1.001x
-// the dip's rising crossing: before #1221, main returned the rising crossing.
+// From the #1206 fold sweep's ducts (rsweep (seed, k)), regenerated on the
+// march that carries the zero-flow trajectory exactly (#1348): dense needed-
+// drive grid, the fold's peak and valley golden-refined, the first fall and
+// the excess's rising crossing just past the peak bisected to machine
+// precision against the kernel's own march; no kernel bracket logic. Drives
+// 0.99999 of the way up the fold's band, guess 1.001x the rising crossing:
+// before #1221, main returned the rising crossing. The folds are the LSODA
+// reference's too (peaks within 3e-5 Pa of it); #4823's sat 0.23 Pa low on
+// the old march, its zero-flow offset (#1348).
 const Case kR1008{{105787.80410853265, 1036.195206507452, 931.3523221535137, 0.08684772270785689,
                    0.020196137042498154, 0.0, 1.045051934528771, true, "haaland"},
-                  1.1553241394866045,
-                  2.9285782769082354,
-                  2.9315908706208385 * 1.001};
+                  1.155325516068685,
+                  2.9285710393559743,
+                  2.9315999656960487 * 1.001};
 const Case kR3092{{1926908.6296252967, 1923.1165135646884, 1364.7275630384754, 0.11627250252396268,
                    0.009383313294004455, 0.0, 1.0, true, "haaland"},
-                  2.2949718273158304,
-                  7.4663566815227771,
-                  7.4855788075446235 * 1.001};
+                  2.294961056570094,
+                  7.466361201236785,
+                  7.485588437529604 * 1.001};
 // A deeper dip (0.7 mPa, 0.99 of the band; rsweep (4, 823), static exit):
 // the guess puts the last widening's upper end (1.064x the guess) on the
 // rising crossing. Before #1221, main returned that crossing.
 const Case kR4823{{376443.11135940684, 1336.1805388982839, 434.1327334181294, 0.30493706715635316,
                    0.016752827082123504, 1.9024691672720516e-07, 1.0, false, "haaland"},
-                  1.1048811150901019,
-                  2.7259658442912285,
-                  2.8718825003648591 / 1.064};
+                  1.3347154143559654,
+                  2.7956894016854603,
+                  2.8002944755458223 / 1.064};
 
 // The cold roots land within 4e-6 of the references (root rounding near the
 // fold's peak, where the excess is flat); the misses were 1e-3 to 5e-2 off.

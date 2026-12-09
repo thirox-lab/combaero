@@ -82,7 +82,9 @@ TEST(FannoRayleighBothPositive1206, ReviewDuctWarmAndColdAgree) {
   const double Gc = choked_flux(kReview);
   const FannoChannelFlow c = flow(kReview, kReviewDrive, -1.0);
   ASSERT_FALSE(c.choked);
-  EXPECT_NEAR(c.G / (0.019942574 * Gc), 1.0, kBand);
+  // The kernel's first fall; LSODA's is 0.019942200 (0.019942574 before
+  // #1348, the w march's zero-flow offset).
+  EXPECT_NEAR(c.G / (0.019942433 * Gc), 1.0, kBand);
   // From the cold root's old value (0.029521 Gc) and around the first fall.
   for (const double s : {0.010, 0.0199, 0.0201, 0.029521}) {
     const FannoChannelFlow w = flow(kReview, kReviewDrive, s * Gc);

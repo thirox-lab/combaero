@@ -107,11 +107,12 @@ TEST(FannoRayleighFold1167, IssueCasesFindTheFirstCrossing) {
     EXPECT_NEAR(needed(kLast, c.G), drives[i], 1e-6 * drives[i]) << drives[i];
   }
   // The interior fold: at 100 Pa the issue's warm start from 0.12 Gc found
-  // 0.12215 Gc, the cold scan Gc choked.
+  // the first fall, the cold scan Gc choked. 0.12269 Gc, LSODA 0.122659
+  // (0.12215 before #1348, the w march's zero-flow offset).
   const double Gi = choked_flux(kInterior);
   const FannoChannelFlow c = flow(kInterior, 100.0);
   EXPECT_FALSE(c.choked);
-  EXPECT_NEAR(c.G / Gi, 0.12215, 1e-5);
+  EXPECT_NEAR(c.G / Gi, 0.12269, 1e-5);
   // Both land on the first fall (within 2e-12 of a bisected reference here);
   // they differ by the root's rounding at 100 Pa on 2 bar, ~2e-12 on clang
   // and 1.7e-11 on MSVC. 1e-9 is the bound measured over 41k kernel calls
@@ -164,9 +165,10 @@ TEST(FannoRayleighFold1167, ColdAndWarmAgreeThroughEachFold) {
 
 TEST(FannoRayleighFold1167, LaminarFoldColdScanFindsTheFirstFall) {
   // The interior duct's needed drive also peaks in its laminar range and
-  // dips before the transition raises it again (static exit: 19.7 Pa near
-  // 0.03 Gc, then 18.4 Pa near 0.047 Gc; total-pressure exit: 14.0 Pa near
-  // 0.02 Gc, then below zero). Between those drives the excess falls, rises
+  // dips before the transition raises it again (static exit: 19.444 Pa at
+  // 0.0298 Gc, then 18.194 Pa at 0.0458 Gc; total-pressure exit: 13.751 Pa
+  // at 0.0199 Gc, then below zero; LSODA, the kernel within 2e-3 Pa. Before
+  // #1348 the march's zero-flow offset put them at 19.7, 18.4 and 14.0 Pa). Between those drives the excess falls, rises
   // and falls within a factor of 1.6 of flux, and the cold scan must take the
   // first fall. On the total-pressure exit both crossings lay in one bracket
   // from 13.02 Pa up to the peak, and the old scan read the duct choked. Reference: the
@@ -177,9 +179,9 @@ TEST(FannoRayleighFold1167, LaminarFoldColdScanFindsTheFirstFall) {
     bool exit_total;
     double drive;
   };
-  for (const Case& k : {Case{false, 18.6}, Case{false, 18.9}, Case{false, 19.2},
-                        Case{false, 19.5}, Case{false, 19.65}, Case{true, 13.0},
-                        Case{true, 13.5}, Case{true, 13.7}, Case{true, 13.85}}) {
+  for (const Case& k : {Case{false, 18.4}, Case{false, 18.7}, Case{false, 19.0},
+                        Case{false, 19.2}, Case{false, 19.4}, Case{true, 13.0},
+                        Case{true, 13.3}, Case{true, 13.5}, Case{true, 13.7}}) {
     double a = 0.002 * Gc, b = a;
     ASSERT_LT(needed(kInterior, a, k.exit_total), k.drive);
     for (int i = 1; i <= 4000; ++i) {
@@ -281,15 +283,16 @@ TEST(FannoRayleighFold1167, DerivativesAtTheNewRootsMatchDifferences) {
 
 TEST(FannoRayleighFold1167, ADipNearTheFoldPeakIsSearchedToTheEnd) {
   // A fold whose excess spans ~20x the drive (static exit: the needed drive
-  // peaks at 354.198 Pa near 0.48 Gc, then falls to about -7400 Pa at the
+  // peaks at 354.218 Pa at 0.4813 Gc, then falls to about -7400 Pa at the
   // choke). Within ~1 Pa below the peak the dip is shallow against that
   // span; a minimiser stop scaled by the drive gave up there and read the
-  // duct choked (found in review). Reference: a 3001-point grid first fall,
-  // bisected (these inputs, rounded, put the roots at 0.4700448 and 0.4743297 Gc).
+  // duct choked (found in review). LSODA (rtol 1e-11) puts the roots at
+  // 0.4700553 and 0.4743468 Gc; the kernel's were 0.4700494 and 0.4743373
+  // before #1348 (the w march's zero-flow offset).
   const Duct d{204095.106, 627.788, 327.196, 0.0475957, 0.0329094};
   const double Gc = choked_flux(d);
   const double drives[] = {353.398, 353.9};
-  const double roots[] = {0.4700494, 0.4743373};
+  const double roots[] = {0.4700547, 0.4743458};
   for (int i = 0; i < 2; ++i) {
     const FannoChannelFlow c = flow(d, drives[i]);
     EXPECT_FALSE(c.choked) << drives[i];
