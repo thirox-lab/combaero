@@ -71,7 +71,7 @@ TEST(FannoTinyFriction1385, IssueReproducersEvaluateAcrossTinyMultipliers) {
   const double multipliers[] = {0.0, 1e-308, 1e-18, 1e-16, 1e-14, 1e-12, 1e-10, 1e-8, 1e-6, 1e-4};
   for (const double fm : multipliers) {
     for (const bool exit_total : {false, true}) {
-      for (const std::string& model : {"fixed", "haaland", "serghides", "colebrook", "petukhov"}) {
+      for (const char* model : {"fixed", "haaland", "serghides", "colebrook", "petukhov"}) {
         for (const double drive : {0.0, 0.3, 0.5, 1.0, 2.0, 300.0, 3.0e4, 1.5e5}) {
           const double P = Pt0 - drive;
           const FannoChannelFlow r0 = fanno_channel_flow(Pt0, Tt0, X, P, exit_total, L, D, 0.0,
@@ -111,7 +111,7 @@ TEST(FannoTinyFriction1385, SubFloorViscousMatchesZeroFrictionLimit) {
   constexpr double L = 0.5;
   constexpr double D = 0.01;
 
-  for (const std::string& model : {"haaland", "serghides", "colebrook", "petukhov"}) {
+  for (const char* model : {"haaland", "serghides", "colebrook", "petukhov"}) {
     for (const double drive : {0.0, 0.05, 0.3, 0.5, 0.9}) {
       const double P = Pt0 - drive;
       const FannoChannelFlow r0 =
