@@ -106,8 +106,10 @@ Metrics:
 | exponent 2 everywhere | 3.4e-8 | 1.1e-7 | heated exits p95 3.2e-8, max 1.8e-7 | - |
 | 64 steps, t^3 | 1.7e-8 | 4.6e-8 | heated p95 1.1e-8, throats 4.2e-9 | - |
 | gate + uniform away | 1.85e-8 | 5.3e-8 | unchanged | 2 Pa root 5.7e-4 off |
-| gate + monitor, B 0.5 / 1 / 2 / 3 / 4 | 1.0 / 1.0 / 1.5 / 1.3 / 1.8e-8 | 4.8-5.5e-8 | unchanged | within 6e-9 Pt0 at B 1-3 |
-| (Lo, Hi) (2, 4) / (2.5, 5) / (2.5, 8) / (2.5, 16), B 2 | 1.5e-8 x3 / 1.35e-7 | 4.8-5.5e-8 / 7.2e-8 | unchanged | - |
+| gate + monitor, B 0.25 / 0.5 / 1 / 2 / 3 / 4 / 8 (final source) | 1.4 / 1.1 / 1.3 / 1.2 / 1.5 / 1.8 / 1.6e-8 | 4.8-5.5e-8 | unchanged | 2 Pa root 0.84-1.02e-4 off in G at every B (uniform: 5.7e-4) |
+| (Lo, Hi) (2, 4) / (2.5, 5) / (2.5, 8) / (2.5, 16), B 2 | 1.5e-8 x3 / 7.7e-8 (F1-296 at 0.7 G*) | 4.8-5.5e-8 / 7.2e-8 | unchanged | - |
+| Lo 1, B 2 | 1.2e-8 | - | heated exits p95 6.2e-7, max 1.2e-6 | - |
+| Lambda without the heating term | 1.2e-8 | - | heated exits p95 4.2e-6, max 6.0e-6 | - |
 | d 1e-3 / 1e-2 / 0.1, B 2 | 1.2e-8 / 1.5e-8 / 3.5e-8 | 4.8 / 4.9 / 6.7e-8 | unchanged | - |
 
 Shipped: B 2, (Lo, Hi) (2.5, 5), d 1e-3. Every exit choke and throat is main's
@@ -144,10 +146,19 @@ cases.
 ## Tests
 
 - `test_fanno_grid_gate_1381.py`:
-  - mid-flux exit pressure against LSODA on F1-766, F1-1443 and F1-296;
+  - mid-flux exit pressure against LSODA on F1-766, F1-1443 and F1-296 at
+    0.3, 0.5 and 0.7 G*, bound 2e-8 Pt0. It fails at Hi 16 (F1-296 at 0.7
+    G*, 7.7e-8).
+  - two heated exit chokes' G* (F1-1430, F1-298) against LSODA's, bound
+    1e-7 relative (2.6e-8 and 1.1e-8 now). It fails without Lambda's heating
+    term (5.6e-6, 4.2e-6) and at Lo 1 (1.1e-6, 5.2e-7).
   - tangents (dG/dP, dG/dPt0, dG/dTt0, dG/dTt_exit) inside the blend,
-    against Richardson.
+    against Richardson. They fail without g's tangent.
 - `test_fanno_zero_flow_1348.py`'s #1373 roots, restated against the
   march's accuracy (LSODA's exit pressure at the root within 1e-8 Pt0 of
   the drive). #1382 had bounded G at 2e-4 relative, twice its measured
-  error rather than a derived bound.
+  error rather than a derived bound. The 2 Pa root's G is bounded at 3e-4,
+  between the B plateau (<= 1.02e-4) and B = 0 (5.7e-4); the 10 Pa root's
+  at 1e-3, as it moves up to 2.8e-4 inside the plateau.
+- d's edge (0.1) fails `test_low_drive_tangents_carry_the_zero_flow_trajectory[F1-441]`.
+- u_k's tangent binds no test (see Tangent check).

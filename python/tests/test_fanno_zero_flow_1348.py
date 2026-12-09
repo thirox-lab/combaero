@@ -66,8 +66,10 @@ def test_a_laminar_duct_needs_a_drive_linear_in_the_flow() -> None:
     assert abs(k[0] / k[1] - 1.0) < 2e-5
 
 
-@pytest.mark.parametrize(("drive", "G_ref"), [(2.0, 0.755803), (10.0, 14.4953)])
-def test_the_1373_roots_meet_the_reference(drive: float, G_ref: float) -> None:
+@pytest.mark.parametrize(
+    ("drive", "G_ref", "g_rel"), [(2.0, 0.755803, 3e-4), (10.0, 14.4953, 1e-3)]
+)
+def test_the_1373_roots_meet_the_reference(drive: float, G_ref: float, g_rel: float) -> None:
     """The unchoked roots against LSODA: the reference's exit pressure at the
     kernel's root meets the drive to the march's accuracy, 1e-8 Pt0 (#1381):
     3.1e-10 and 1.0e-9 Pt0 now. At these drives the needed drive is so flat
@@ -75,13 +77,17 @@ def test_the_1373_roots_meet_the_reference(drive: float, G_ref: float) -> None:
     LSODA's G to 1e-3: 9e-5 and 4e-5 now. The old march's 1.79 Pa offset
     left 0.0704 and 13.34 (-91 % and -8 %, #1373's 190x jump between them).
     (#1382 bounded G at 2e-4 relative, twice its measured error, not a
-    derived bound: #1381's grids move it by up to 2.8e-4, inside 6e-9 Pt0.)"""
+    derived bound: #1381's grids move it by up to 2.8e-4, inside 6e-9 Pt0.)
+    The 2 Pa root binds #1381's monitor grid (kRayleighGridMonitor): it is
+    0.84-1.02e-4 off over B 0.25-8 and 5.7e-4 at B = 0, the uniform away grid
+    that loses this duct's cold-exit cells; hence 3e-4 there. The 10 Pa root
+    moves -1.3e-4 .. +2.8e-4 over the same B, either sign, and keeps 1e-3."""
     d = COLD_1373
     P = d.Pt0 - drive
     r = harness.kernel_flow(d, P, False)
     assert not r.choked
     assert abs(harness.exit_pressure_ref(d, r.G, False) - P) < 1e-8 * d.Pt0
-    assert pytest.approx(G_ref, rel=1e-3) == r.G
+    assert pytest.approx(G_ref, rel=g_rel) == r.G
 
 
 def test_1373s_small_drives_solve() -> None:

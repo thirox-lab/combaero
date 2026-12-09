@@ -2295,18 +2295,25 @@ constexpr double kRayleighGrading = 3.0;
 // against LSODA; #1373's roots; exit chokes and throats against main's grid):
 // - main's t^3 grid: 1.3e-6 (F1-296; strongly cooled 1.4e-8 .. 1.5e-7),
 //   roots p95 1.9e-7.
-// - uniform away grid (B = 0): 1.85e-8, 5.3e-8, but #1373's duct (cooled
-//   1500 -> 30 K) loses its cold-exit cells: its 2 Pa root 5.7e-4 off.
-// - B 0.5 / 1 / 2 / 3 / 4: 1.0e-8 / 1.0e-8 / 1.5e-8 / 1.3e-8 / 1.8e-8, roots
-//   p95 4.8-5.5e-8; #1373's roots within 6e-9 Pt0 of LSODA's drive at B 1-3
-//   (the 10 Pa root's G moves -2.8e-4 .. +2.0e-4 with B, truncation of the
-//   same size either sign), at B 4 the grid starves the rest of the duct.
+// - uniform away grid (B = 0): 2.3e-8, but #1373's duct (cooled 1500 -> 30
+//   K) loses its cold-exit cells: its 2 Pa root 5.7e-4 off LSODA's in G.
+// - B 0.25 / 0.5 / 1 / 2 / 3 / 4 / 8: 1.4 / 1.1 / 1.3 / 1.2 / 1.5 / 1.8 /
+//   1.6e-8, roots p95 4.8-5.5e-8; #1373's 2 Pa root 0.84-1.02e-4 off at
+//   every B (its 10 Pa root moves -1.3e-4 .. +2.8e-4 with B, truncation of
+//   either sign). Flat from 0.25 to 8; the edge is B = 0.
 // - (Lo, Hi) at B 2: (2, 4), (2.5, 5), (2.5, 8) 1.5e-8, roots 4.8-5.5e-8;
-//   Hi 16 1.35e-7. Every choke is main's bit for bit once Lo is above all
-//   onsets' r_h (F1's largest 1.94; Lo 2.5 leaves 29 %).
+//   Hi 16 7.7e-8 (F1-296 at 0.7 G*, still on the t^3 grid). Every choke is
+//   main's bit for bit once Lo is above all onsets' r_h (F1's largest 1.94;
+//   Lo 2.5 leaves 29 %); at Lo 1 heated exit chokes enter the blend and
+//   their G* p95 against LSODA goes 1.1e-7 -> 6.2e-7.
+// - Lambda without the heating term (friction only): heated exit chokes'
+//   G* p95 1.1e-7 -> 4.2e-6, max 6.0e-6.
 // - d 1e-3 / 1e-2: 1.2e-8 / 1.5e-8; d 0.1 3.5e-8.
-// test_fanno_grid_gate_1381 bounds the mid-flux error at 2e-8 Pt0 (plateau
-// <= 1.5e-8; off it >= 3.5e-8) and checks the tangents inside the blend.
+// test_fanno_grid_gate_1381 bounds the mid-flux error at 2e-8 Pt0 at 0.3,
+// 0.5 and 0.7 G* (fails at Hi 16), two heated exit chokes' G* at 1e-7 of
+// LSODA's (fails at Lo 1 and without the heating term), and the tangents
+// inside the blend; test_fanno_zero_flow_1348 bounds #1373's 2 Pa root at
+// 3e-4 in G (fails at B = 0).
 constexpr double kRayleighGridGateLo = 2.5;
 constexpr double kRayleighGridGateHi = 5.0;
 constexpr double kRayleighGridMonitor = 2.0;
