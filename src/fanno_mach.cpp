@@ -172,8 +172,15 @@ double composite_gl(const Fn& f, double a, double b) {
 // root to converge to and it throws: the bracket searches before each call
 // stop at a budget (60 e-folds of flux, for example), and an interval they
 // leave unbracketed used to return a point of it as the root (#868).
+// secant_end: return the secant root of the final sign-change bracket [b, c]
+// instead of b, its end with the smaller |f|. Either end can be the one left
+// at the tolerance, so a root stopped at rel_tol carries up to rel_tol |b| of
+// noise from one input to the next; the secant's error is second order in
+// the bracket's width (#1375). The secant root is a point fn never saw, so a
+// caller that needs fn's state there pays one more evaluation.
 template <typename Fn>
-double brent(const Fn& fn, double a, double b, double fa, double fb, double rel_tol) {
+double brent(const Fn& fn, double a, double b, double fa, double fb, double rel_tol,
+             bool secant_end = false) {
   if (fa != 0.0 && fb != 0.0 && (fa > 0.0) == (fb > 0.0)) {
     char buf[160];
     std::snprintf(buf, sizeof buf,
@@ -199,6 +206,9 @@ double brent(const Fn& fn, double a, double b, double fa, double fb, double rel_
     const double tol = 2.0 * 1e-16 * std::abs(b) + 0.5 * rel_tol * std::abs(b);
     const double m = 0.5 * (c - b);
     if (std::abs(m) <= tol || fb == 0.0) {
+      if (secant_end && fb != 0.0 && fc != fb && (fc > 0.0) != (fb > 0.0)) {
+        return b - fb * (c - b) / (fc - fb);
+      }
       return b;
     }
     if (std::abs(e) >= tol && std::abs(fa) > std::abs(fb)) {
@@ -3620,6 +3630,42 @@ void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& w_
   }
 }
 
+// The forward grid's last step, onto the exit, is two-stage Gauss-Legendre
+// (order 4, as RK4), whose stages sit inside the step (#1375). The grid is
+// stretched so that a near-sonic exit's last step runs w from ~1.4 h |N|
+// down to ~0, and RK4's fourth stage, at the step's end, then lands within
+// ~3e-9 of the exit's w. dw/dx goes as N + c sqrt(2 w) (clamped at M = 1
+// below w = 0), so where that stage crosses w = 0 the exit w has a sqrt
+// cusp in the inputs. On a duct marched by the grid alone that happens past
+// its onset (exit w ~ -3e-9), where nothing reads it; in the blend band tau
+// keeps the flow subsonic until the grid's w reaches -phi times their gap
+// (-1.6e-8 at #1375's 592 K duct's onset, phi 0.59), so the cusp lands in G(P): a
+// 3.5 % step of dP_exit/dG and a trapezoid residue of 4.1e-4 of the slope.
+// Gauss-Legendre's stages sit at 0.21 h and 0.79 h, where w is still ~0.2
+// of its value at the step's start: they reach w = 0 only at an exit w of
+// about -0.27 of that (-8.6e-6 there), deep past any onset.
+// The stage equations are solved by kRayleighGaussIters functional
+// iterations from k1, a fixed count (a smooth map of the inputs, no stopping
+// test). Each cuts the exit's error by ~1e-4 at blend-597's near-sonic exit.
+// Scanned on #1361's F2/F4/F6 ducts and the two blend ducts at 0.99 ..
+// 0.99999 of G* (38 near-sonic exits), P_exit against 12 iterations: 0
+// iterations (explicit Euler) 2.6e-7, 1 3.4e-11, 2 3.3e-15, 3 to 8
+// identical; one above the first identical count.
+constexpr int kRayleighGaussIters = 4;
+template <typename S, typename Rhs>
+S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& rhs) {
+  constexpr double kS3 = 0.28867513459481287;  // sqrt(3) / 6
+  S K1 = k1;
+  S K2 = k1;
+  for (int it = 0; it < kRayleighGaussIters; ++it) {
+    const S n1 = rhs(w + h * (0.25 * K1 + (0.25 - kS3) * K2), x0 + (0.5 - kS3) * h);
+    const S n2 = rhs(w + h * ((0.25 + kS3) * K1 + 0.25 * K2), x0 + (0.5 + kS3) * h);
+    K1 = n1;
+    K2 = n2;
+  }
+  return w + 0.5 * h * (K1 + K2);
+}
+
 // The near-sonic stretch (#1334). Where cooling nearly cancels friction at
 // M = 1, N has an interior maximum N_max just below zero, and the zero of
 // dw/dx sits at w ~ 1e-6 to 1e-5 there: the trajectory that binds runs along
@@ -4009,10 +4055,16 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0, bool single_only = false)
     const double h = x1 - x0;
     const double k1 = rayleigh_dw_dx(w, Tt_at(x0), dTt_dx, d);
     dws[i] = k1;
-    const double k2 = rayleigh_dw_dx(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, d);
-    const double k3 = rayleigh_dw_dx(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, d);
-    const double k4 = rayleigh_dw_dx(w + h * k3, Tt_at(x1), dTt_dx, d);
-    w += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    if (i + 1 == n) {
+      w = gauss_last_step<double>(w, x0, h, k1, [&](double ww, double xx) {
+        return rayleigh_dw_dx(ww, Tt_at(xx), dTt_dx, d);
+      });
+    } else {
+      const double k2 = rayleigh_dw_dx(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, d);
+      const double k3 = rayleigh_dw_dx(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, d);
+      const double k4 = rayleigh_dw_dx(w + h * k3, Tt_at(x1), dTt_dx, d);
+      w += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    }
     ws[i + 1] = w;
     if (w < wmin) {
       wmin = w;
@@ -4365,6 +4417,10 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
     const Dual4& x1 = xn[i + 1];
     const Dual4 h = x1 - x0;
     const Dual4 k1 = rhs(w, x0);
+    if (i + 1 == kRayleighSteps) {
+      w = gauss_last_step<Dual4>(w, x0, h, k1, rhs);
+      break;
+    }
     const Dual4 k2 = rhs(w + 0.5 * h * k1, x0 + 0.5 * h);
     const Dual4 k3 = rhs(w + 0.5 * h * k2, x0 + 0.5 * h);
     const Dual4 k4 = rhs(w + h * k3, x1);
@@ -4623,6 +4679,12 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
   for (int i = 0; i < kRayleighSteps; ++i) {
     const DualT<1> h = xn[i + 1] - xn[i];
     const DualT<1> k1 = rhs(w, Tt_at(xn[i]));
+    if (i + 1 == kRayleighSteps) {
+      w = gauss_last_step<DualT<1>>(
+          w, xn[i], h, k1,
+          [&](const DualT<1>& ww, const DualT<1>& xx) { return rhs(ww, Tt_at(xx)); });
+      break;
+    }
     const DualT<1> k2 = rhs(w + 0.5 * h * k1, Tt_at(xn[i] + 0.5 * h));
     const DualT<1> k3 = rhs(w + 0.5 * h * k2, Tt_at(xn[i] + 0.5 * h));
     const DualT<1> k4 = rhs(w + h * k3, Tt_at(xn[i + 1]));
@@ -5865,6 +5927,9 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           }
         }
         if (!done) {
+          // b, not the secant root (#1375's polish): a warm root's +-3e-13
+          // of log G is below Newton's resolution of the network, and the
+          // secant root's extra march cost 9-16 % per warm call.
           G = std::exp(brent(F, lo, hi, f_lo, f_hi, 1e-13));
           done = true;
         }
@@ -5944,7 +6009,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           if (f_c > 0.0) {
             return tau_choke();
           }
-          lg = brent(F, lo, lc, f_lo, f_c, 1e-13);
+          lg = brent(F, lo, lc, f_lo, f_c, 1e-13, true);
         }
       }
       G = std::exp(lg);
@@ -5963,7 +6028,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         }
         const double f_hi = F(hi);
         if (f_hi <= 0.0) {
-          return settle(lo, f_lo, brent(F, lo, hi, f_lo, f_hi, 1e-13));
+          return settle(lo, f_lo, brent(F, lo, hi, f_lo, f_hi, 1e-13, true));
         }
         if (cut) {
           // Both ends positive up to tau's sonic flux: a fold's root pair can

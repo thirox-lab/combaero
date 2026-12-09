@@ -278,9 +278,10 @@ def richardson(f: Callable[[float], float], x: float, h: float) -> float:
 
 
 def resolved(f: Callable[[float], float], x: float) -> tuple[float, float]:
-    """A Richardson difference (step 3e-5 |x|) and its spread over 1e-4 .. 1e-5 |x|."""
+    """A Richardson difference (step 3e-5 |x|) and its spread over 1e-4 .. 1e-5 |x|:
+    the widest gap among all three, so the middle step's own noise counts (#1371)."""
     r = [richardson(f, x, s * abs(x)) for s in (1e-4, 3e-5, 1e-5)]
-    return r[1], abs(r[0] - r[2])
+    return r[1], max(r) - min(r)
 
 
 # --- metrics ------------------------------------------------------------------

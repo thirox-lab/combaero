@@ -269,22 +269,29 @@ BLEND_597 = harness.Duct(5e5, 600.0, 597.0, 1.0, 0.02, 1e-5, "haaland", label="b
 SWEEP = np.linspace(1e-5, 3e-3, 1500)  # fractions of the drive above the onset, 0.59 Pa apart
 
 
-@pytest.mark.xfail(strict=True, reason="#1375: corner in G(P) above the onset in the blend band")
 @pytest.mark.parametrize(
     ("duct", "peak"), [(BLEND_592, 6.39e-5), (BLEND_597, 4.11e-4)], ids=["592K", "597K"]
 )
 def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) -> None:
     """Trapezoid residue of the analytic dG/dP, (G1 - G0 - h (s0 + s1) / 2) /
-    (mean|s| h), over 61 steps of #1375's sweep around its peak; mean|s| is
-    the full sweep's, from every 100th step. A corner leaves
-    about its slope step, whatever h; smooth curvature leaves h^2 (medians
-    1.3e-6 .. 2.4e-6). Peaks over the full sweep (592 K / 597 K): main before
-    the tau march 7.6e-6 / 1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at
-    kappa 0.25 2.3e-4 / 3.1e-3 (at drive fractions 4.77e-4 / 8.24e-4), with
-    #1374's kappa floor 4.1e-4 / 1.5e-4 (at 6.39e-5 / 4.11e-4; floor 0.1 8.9e-3
-    / 1.9e-3, 0.2 1.7e-3 / 3.0e-4: the floor moves the corner, it does not
-    remove it). The bound is 2.3x main's worst. A fix must also show the full
-    sweep (about 17 min): it can move the corner out of these windows."""
+    (mean|s| h), over 61 steps of #1375's sweep around the peaks it had; mean|s|
+    is the full sweep's, from every 100th step. A corner leaves about its slope
+    step, whatever h; smooth curvature leaves h^2 (medians 1.7e-6 .. 1.8e-6).
+    Full-sweep peaks (592 K / 597 K): main before the tau march 7.6e-6 /
+    1.3e-5, the march in w 1.5e-4 / 1.5e-4, sigma at kappa 0.25 2.3e-4 /
+    3.1e-3, after #1374 4.1e-4 / 1.5e-4 (at drive fractions 6.39e-5 / 4.11e-4,
+    these windows), now 1.7e-5 / 1.9e-5, scattered over the sweep. The two
+    peaks had two causes (#1375):
+    - 597 K: the polish's Brent root stopped at 1e-13 in log G and returned
+      either end of its last bracket, so G carried +-2e-10 from one drive to
+      the next (P residual +-1.6e-4 Pa). It now returns the bracket's secant
+      root: 1.8e-5 with that alone.
+    - 592 K: in the blend tau keeps the flow subsonic while main's grid is
+      already past sonic, and the grid's last RK4 stage, at the step's end,
+      crossed w = 0, where dw/dx has its sqrt(w) corner. The last step is
+      now Gauss-Legendre, whose stages are interior: 4.1e-4 with the secant
+      root alone.
+    The bound is 2.3x main's worst."""
     on = _onset(duct)
     drive = duct.Pt0 - on
     k = max(int(np.argmin(np.abs(SWEEP - peak))), 30)
@@ -302,3 +309,35 @@ def test_the_blend_has_no_kink_above_its_onset(duct: harness.Duct, peak: float) 
     h = Ps[1] - Ps[0]
     res = (G[1:] - G[:-1] - 0.5 * (s[1:] + s[:-1]) * h) / (s_mean * h)
     assert np.abs(res).max() < 3e-5
+
+
+@pytest.mark.parametrize("frac", np.linspace(4.05e-4, 4.19e-4, 8))
+def test_the_polish_root_meets_its_drive(frac: float) -> None:
+    """The unchoked root's own exit pressure against the drive it solved for,
+    on #1375's 597 K peak. Brent's last bracket is ~3e-13 wide in log G, or
+    ~3e-4 Pa of drive here; returning one end of it left +-1.6e-4 Pa, the
+    bracket's secant root 8.5e-6 at most (the march's own noise, ~1e-5 Pa)."""
+    on = _onset(BLEND_597)
+    P = on + frac * (BLEND_597.Pt0 - on)
+    d = BLEND_597
+    r = harness.kernel_flow(d, P, False, False)
+    assert not r.choked
+    m = cb.fanno_rayleigh_march(
+        r.G, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
+    )
+    assert abs(m.P_exit - P) < 3e-5
+
+
+def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
+    """kRayleighGaussIters' plateau: at 0.99999 of blend-597's G*, where the
+    exit is near sonic (w 8.5e-5, the last step starting at 1.2e-4), the exit
+    pressure equals the fully iterated Gauss-Legendre step's (12 iterations)
+    to 1e-12. Off the plateau: 1 iteration 3.4e-11, 0 (explicit Euler)
+    2.6e-7, RK4 as the last step 2.1e-11; 2 iterations 3.3e-15, 3 and more
+    identical. The value pins the whole march, so a deliberate change to
+    the march re-pins it from 12 iterations."""
+    d = BLEND_597
+    m = cb.fanno_rayleigh_march(
+        636.9072265746038, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
+    )
+    assert abs(m.P_exit / 206704.48882248593 - 1.0) < 1e-12
