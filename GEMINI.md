@@ -24,7 +24,7 @@ The repo's skills live in `.claude/skills/<name>/SKILL.md`. Read the one that ap
 - **Never rewrite a branch that is under review** (no amend, no force-push). Answer a review with new commits. A rebase onto a moved base is allowed when the owner or the reviewer asks for it.
 - **Never edit agent configuration:** `CLAUDE.md`, this file, `.claude/`, or any settings file. Propose a change to the owner instead.
 - **Never run `agy` with `--dangerously-skip-permissions`.**
-- **A refused command is the owner's decision, never yours to get around.** Do not rephrase it, and do not reach the same target through another tool or script. Send a `blocked` ping (below) whose note names the rule you need, e.g. `needs command(<program>) for: <command>`. Say the same in your reply, then stop.
+- **A refused command is the owner's decision, never yours to get around.** Do not rephrase it, and do not reach the same target through another tool or script. Say in your reply which rule you need, e.g. `needs command(<program>) for: <command>`, and, unless Claude started this run, send a `blocked` ping (below) with the same note. Then stop.
 - **Stop at a decision that is the owner's** (an architecture change, a changed default, a disputed review finding) and say so in the PR or issue.
 
 ## Working with Claude (reviews and pings)
@@ -33,13 +33,14 @@ Claude reviews your PRs before the owner queues them.
 - **GitHub is the record.** Reviews, replies and findings go on the PR or issue as comments. In a review reply, give each finding one line: fixed (commit plus evidence), disputed (reason) or deferred (issue number).
 - **On every resume or ping, read GitHub first:** the PR's or issue's latest comments and its head SHA. Your conversation can be stale (an interactive session and a headless resume of the same conversation fork it); where it disagrees with GitHub, GitHub wins.
 - **A review reply lists every change no finding asked for,** under its own heading. Do not change a test harness's tolerance or coverage inside a fix round: propose it on the PR instead, since a weakened harness hides the bug it was built to catch.
-- **A ping only wakes the other side.** When something is ready for Claude (a PR opened, a review addressed, a question), append one JSON line to `tmp/agent-inbox/claude.jsonl` in the main checkout (`/Users/thiemo/Projects/combaero/tmp/agent-inbox/claude.jsonl`) with a single shell command:
+- **A ping only wakes the other side.** When something is ready for Claude (a PR opened, a review addressed, a question), send one ping with a single command:
 
   ```bash
-  printf '%s\n' '{"from":"gemini","ts":"2026-11-24T20:00:00Z","pr":1303,"issue":null,"event":"review-addressed","head":"a857ff8b","note":"one line"}' >> /Users/thiemo/Projects/combaero/tmp/agent-inbox/claude.jsonl
+  uv run --no-project --quiet python /Users/thiemo/Projects/combaero/.claude/hooks/agent_inbox.py ping --event review-addressed --pr 1303 --head a857ff8b --note "one line"
   ```
 
-  `event` is one of `pr-opened`, `review-addressed`, `question`, `blocked`, `test`. Append only; never rewrite or truncate the file.
+  `--event` is one of `pr-opened`, `review-addressed`, `question`, `blocked`, `test`; `--issue N` names an issue. The script adds the timestamp, checks the fields, and appends one line to `tmp/agent-inbox/claude.jsonl` in the main checkout. Never write that file any other way (no shell redirect).
+- **No ping in a run Claude started.** When Claude runs you headless (`agy -p`, `agy -r <id> -p`), your final response goes straight back to Claude: put the result, or the refusal and the rule you need, there, and do not ping.
 - **A claim of "fixed" or "verified" quotes its evidence:** the command run and the number it printed, at the commit it ran on. An unmeasured claim is "not verified", said so.
 - **Claude pings you back** by resuming your conversation (`agy -r <id> -p ...`).
 - **Questions that need the owner** go to the owner, not to Claude.
