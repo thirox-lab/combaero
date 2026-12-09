@@ -120,3 +120,39 @@ def test_no_forward_drive_has_no_choked_alternative(drive: float) -> None:
     assert alt.G == 0.0 and math.isnan(alt.exit_margin)
     assert _flow(391.0, drive).G == 0.0
     assert _alt(391.0, 1.5).admissible
+
+
+# test_fanno_sonic_throat_1334's serghides duct: a cooled throat choke, not
+# bistable near its onset.
+SERGHIDES = (
+    338298.9004525346,
+    843.562557211881,
+    292.46972630713555,
+    0.33787667177422886,
+    0.005485353644998541,
+    1e-6,
+    "serghides",
+)
+
+
+@pytest.mark.parametrize("exit_total", [True, False])
+@pytest.mark.parametrize("dP", [-50.0, -1.0, -0.1, 0.1, 1.0, 30.0, 80.0])
+def test_the_alternative_reads_the_exit_pressure_the_channel_flow_reads(
+    exit_total: bool, dP: float
+) -> None:
+    """The verdict at G* is the polish's: tau's exit pressure there, where tau
+    is still subsonic (#1382 review). Main's single grid answered before; at
+    this duct's G* it sat +81 Pa above tau's (-712 Pa before #1348), so choked
+    read admissible up to 81 Pa above a drive the channel flow solved
+    unchoked. Off the fold, admissible is then the channel flow's own choked
+    verdict, and the margin is the public (tau) march's exit pressure at G*."""
+    Pt0, Tt0, Te, L, Dd, rough, model = SERGHIDES
+    Gs = cb.fanno_rayleigh_choked_mass_flux(Pt0, Tt0, Te, X, L, Dd, rough, model, 1.0)
+    m = cb.fanno_rayleigh_march(Gs, Pt0, Tt0, Te, X, L, Dd, rough, model, 1.0)
+    P = (m.Pt_exit if exit_total else m.P_exit) + dP
+    flow = cb.fanno_rayleigh_channel_flow(
+        Pt0, Tt0, Te, X, P, exit_total, L, Dd, rough, model, 1.0, -1.0, [], False
+    )
+    alt = cb.fanno_rayleigh_choked_alternative(Pt0, Tt0, Te, X, P, exit_total, L, Dd, rough, model)
+    assert alt.admissible == flow.choked
+    assert abs(alt.exit_margin + dP) < 1e-9 * P

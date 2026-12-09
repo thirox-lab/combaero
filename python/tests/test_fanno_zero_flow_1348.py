@@ -28,6 +28,9 @@ F1_441 = harness.Duct(
     182705.58965863756, 1193.2507397008749, 450.888443116072, 3.763654561421158,
     0.033790312409177514, 0.0, "serghides", 1.0, label="F1-441",
 )  # fmt: skip
+# #1348's heated example: 2.65 MPa, 448 -> 1873 K, L/D 35 (main +3.7e-6 Pt0,
+# 9.9 Pa, at every flux).
+HEATED = harness.Duct(2.65e6, 448.0, 1873.0, 0.35, 0.01, 0.0, "haaland", 1.0, label="heated")
 # #1373's duct: air cooled 1500 -> 30 K, laminar at these drives.
 COLD_1373 = harness.Duct(5e5, 1500.0, 30.0, 0.5, 0.01, 1e-5, "haaland", 1.0, label="1373")
 
@@ -36,15 +39,20 @@ def _march(d: harness.Duct, G: float) -> cb.FannoRayleighMarch:
     return cb.fanno_rayleigh_march(G, d.Pt0, d.Tt0, d.Tte, d.x, d.L, d.D, d.rough, d.model, d.fm)
 
 
-@pytest.mark.parametrize("duct", [F1_1051, F1_441], ids=["F1-1051", "F1-441"])
+@pytest.mark.parametrize("exit_total", [False, True], ids=["static", "total"])
+@pytest.mark.parametrize("duct", [F1_1051, F1_441, HEATED], ids=["F1-1051", "F1-441", "heated"])
 @pytest.mark.parametrize("frac", [1e-4, 1e-3, 1e-2])
-def test_the_needed_drive_vanishes_with_the_flow(duct: harness.Duct, frac: float) -> None:
+def test_the_needed_drive_vanishes_with_the_flow(
+    duct: harness.Duct, frac: float, exit_total: bool
+) -> None:
     """The exit pressure against LSODA's (rtol 1e-11) at the same flux, as a
-    fraction of Pt0: 3e-11 .. 9e-11 now, +1.55e-7 and -5.19e-7 at every one
-    of these fluxes before (a constant, so a drive offset)."""
+    fraction of Pt0: at most 2.4e-10 now (heated), against a constant at every
+    one of these fluxes before (a drive offset): F1-1051 +1.55e-7, F1-441
+    -5.19e-7, the heated duct +3.72e-6. Static and total exits alike."""
     G = frac * harness.kernel_g_star(duct)
-    ref = harness.exit_pressure_ref(duct, G, False)
-    assert abs(_march(duct, G).P_exit - ref) < 1e-9 * duct.Pt0
+    ref = harness.exit_pressure_ref(duct, G, exit_total)
+    m = _march(duct, G)
+    assert abs((m.Pt_exit if exit_total else m.P_exit) - ref) < 1e-9 * duct.Pt0
 
 
 def test_a_laminar_duct_needs_a_drive_linear_in_the_flow() -> None:
@@ -141,3 +149,32 @@ def test_low_drive_tangents_carry_the_zero_flow_trajectory(duct: harness.Duct) -
             for h in (1e-4, 3e-5, 1e-5)]  # fmt: skip
     spread = abs(comp[0] - comp[2])
     assert r.dG_ddir[0] == pytest.approx(comp[1], rel=1e-6 + 2 * spread / abs(comp[1]))
+
+
+# test_fanno_sonic_throat_1334's serghides throat duct.
+SERGHIDES = harness.Duct(
+    338298.9004525346, 843.562557211881, 292.46972630713555, 0.33787667177422886,
+    0.005485353644998541, 1e-6, "serghides", 1.0, label="serghides",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("exit_total", [False, True], ids=["static", "total"])
+@pytest.mark.parametrize("dP", [0.01, 0.1, 0.5, 1.0])
+def test_the_root_below_a_throat_choke_meets_its_drive(exit_total: bool, dP: float) -> None:
+    """Within ~1.25 Pa above the choking drive the polish solves below G* on
+    tau's excess at G* (#1348). That Brent solve returns its last bracket's
+    secant root, as the settle and polish solves do (#1375): returning an end
+    left 4.05e-5 Pa at dP 0.1 (total exit), now <= 6.7e-6 Pa, the march's own
+    noise (#1382 review). Bound as test_fanno_tau_march_1363's."""
+    d = SERGHIDES
+    Gs = cb.fanno_rayleigh_choked_mass_flux(
+        d.Pt0, d.Tt0, d.Tte, d.x, d.L, d.D, d.rough, d.model, d.fm
+    )
+    m = _march(d, Gs)
+    P = (m.Pt_exit if exit_total else m.P_exit) + dP
+    r = cb.fanno_rayleigh_channel_flow(
+        d.Pt0, d.Tt0, d.Tte, d.x, P, exit_total, d.L, d.D, d.rough, d.model, d.fm, -1.0, [], False
+    )
+    assert not r.choked
+    mr = _march(d, r.G)
+    assert abs((mr.Pt_exit if exit_total else mr.P_exit) - P) < 3e-5

@@ -3,3 +3,4 @@
   - At an exit choke the cut stops up to 1e-12 in log G below G*, about 0.3 Pa of a static exit's drive. On GCC, #1161's cooled static duct read choked up to 0.225 Pa below its sonic drive. It now reads unchoked up to the sonic drive.
 
   The re-solve now reads the excess at G* whenever tau's march is still subsonic there.
+- **`fanno_rayleigh_choked_alternative` now reads the exit pressure at G* that `fanno_rayleigh_channel_flow` reads (#1348).** That is tau's march where tau is still subsonic at G*, and main's single grid only at a sonic inlet. Main's grid differed from tau's by its truncation at G*: on #1360's serghides throat duct by +81 Pa, so choked flow was reported admissible up to 81 Pa above a drive the channel flow solved unchoked (-712 Pa, the other way, before the corrected march). Away from a fold, the alternative's verdict is now the channel flow's own.

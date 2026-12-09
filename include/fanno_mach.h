@@ -333,7 +333,9 @@ double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit,
 // one reached by a slow ramp from rest (see above); this says whether choked
 // flow would also hold. Choked flow is admissible when the exit pressure at
 // the choked flux (static, or total if exit_total) is at or above P_target:
-// the exit is then under-expanded against it. One choke solve and one march,
+// the exit is then under-expanded against it, read as the channel flow's
+// polish reads it (tau's march at G*, main's grid where tau is choked there).
+// One choke solve and one or two marches,
 // about the cost of a cold call; meant for reporting a solution, not for a
 // residual. The verdict is exact for the boundary values given (Tt_exit
 // held): in a network the end states move with the flow, so it says nothing

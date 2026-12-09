@@ -4232,8 +4232,10 @@ solver::DualN<N> log1p_any(const solver::DualN<N>& x) {
 template <typename S>
 ZeroFlowW<S> zero_flow_w(const S& Tt, const S& dTt_dx, const S& G, const S& Pt0, const S& R,
                          const S& a2, const S& a2T) {
-  const S GRT = G * R * Tt;
-  const S dq = (Pt0 * Pt0 * a2) / (GRT * GRT) - 1.0;
+  // Pt0 / (G R Tt) first: squaring each side first under- or overflows at
+  // extreme scales (Pt0 1e-170 gave 0 / 0).
+  const S r = Pt0 / (G * R * Tt);
+  const S dq = r * r * a2 - 1.0;
   return {dq - log1p_any(dq), dq * (a2T / a2 - 2.0 / Tt) * dTt_dx};
 }
 
@@ -6343,7 +6345,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           if (lc > lo && march_at(std::exp(lc)).zeta_min > kRayleighZetaFloor) {
             const double f_c = F(lc);
             if (f_c <= 0.0) {
-              G = std::exp(brent(F, lo, lc, f_lo, f_c, 1e-13));
+              G = std::exp(brent(F, lo, lc, f_lo, f_c, 1e-13, true));
               choked = false;
               return true;
             }
@@ -6570,16 +6572,23 @@ FannoChokedAlternative fanno_rayleigh_choked_alternative(
   static const std::vector<std::vector<double>> kNone;
   const RayleighProblem pb{Pt0, Tt0, Tt_exit, P_target, L, D, roughness, f_multiplier, &X,
                            &friction_model, exit_total, -1.0, &kNone, false};
-  // The same exit pressure at the choke as the cold path's choke test in
-  // rayleigh_raw_flow (its Fc), so "admissible" is the kernel's own verdict.
+  // The exit pressure at the choke that rayleigh_raw_flow's polish reads (its
+  // settle rule), so "admissible" is the kernel's own verdict: tau's march at
+  // G* where tau is still subsonic there (a throat, whose G* lies below tau's
+  // sonic flux, or an exit choke, whose G* is tau's own floor edge). Main's
+  // single grid answered before, and differed from tau by its truncation at
+  // G*: on test_fanno_sonic_throat_1334's serghides duct -712 Pa before
+  // #1348 and +81 Pa after, so choked read admissible up to 81 Pa above a
+  // drive the channel flow solved unchoked (#1382 review). Where tau is
+  // choked at G* (a sonic inlet) its exit is the sonic line, and main's
+  // grid, which the cold path's choke test (Fc) reads, decides.
   out.G = choked_flux(pb, Pt0, Tt0, Tt_exit, X).G;
   const RayleighDuct d = pb.duct(out.G, Tt0, Tt_exit, &X);
-  // Fc is read on main's single grid during the search (single_only), so the
-  // verdict is that march's too: tau's march at G* itself ends on the sonic
-  // line (a trajectory that reaches it turns back), not past the throat.
-  const bool single_only = true;
+  const MarchEnd tau = march_zeta(d, Pt0);
+  const bool tau_subsonic = tau.zeta_min > kRayleighZetaFloor;
   out.exit_margin =
-      rayleigh_exit_pressure(d, march_zeta(d, Pt0, single_only), exit_total) - P_target;
+      rayleigh_exit_pressure(d, tau_subsonic ? tau : march_zeta(d, Pt0, true), exit_total) -
+      P_target;
   out.admissible = out.exit_margin >= 0.0;
   return out;
 }
