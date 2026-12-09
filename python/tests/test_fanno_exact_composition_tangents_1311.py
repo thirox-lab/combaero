@@ -19,6 +19,8 @@ must stay below 5e-4 so a poor reference cannot pass a poor tangent); at
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 import combaero as cb
@@ -111,12 +113,12 @@ def test_dG_ddir_is_linear_in_the_direction(heated: bool, drive: float) -> None:
 
 
 @pytest.mark.parametrize("drive", [0.5, 0.9])
-def test_a_frictionless_duct_below_the_floor_is_refused_not_nan(drive: float) -> None:
-    """The tangent length keeps the value function's checks (#1354 review):
-    with f = 0 the inlet Mach can pass the exit's by round-off, which
-    fanno_length_between refuses; the tangent version returned G = NaN."""
+def test_a_frictionless_duct_below_the_floor_solves_not_nan(drive: float) -> None:
+    """#1354 review originally pinned that f = 0 below the floor raised
+    ValueError instead of returning G = NaN; #1355 routes f = 0 to the
+    closed-form isentropic solver so it now evaluates cleanly."""
     X = cb.mass_to_mole(Y_AIR)
-    with pytest.raises(ValueError, match="need 0 < M1 <= M2 <= 1"):
-        cb.fanno_channel_flow(
-            PT0, TT0, X, PT0 - drive, False, L, D, 0.0, "fixed", 0.0, -1.0, [], False
-        )
+    r = cb.fanno_channel_flow(
+        PT0, TT0, X, PT0 - drive, False, L, D, 0.0, "fixed", 0.0, -1.0, [], False
+    )
+    assert math.isfinite(r.G) and r.G > 0.0
