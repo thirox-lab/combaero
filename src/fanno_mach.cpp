@@ -1025,8 +1025,188 @@ std::vector<double> d_ddir(const std::vector<double>& X,
   return out;
 }
 
+// Composite 12-point Gauss-Legendre over s in [0, dT] (t = Tt0 - s), split at
+// every point where cp is not smooth (cp_breakpoints). Parameterising by the
+// drop s from Tt0 keeps full precision in dT when dT << Tt0 (e.g. 1 Pa on
+// 1000 bar), avoiding Tt0 - (Tt0 - dT) cancellation.
+template <typename Fn>
+double gl12_split_down(const Fn& f, double Tt0, double dT) {
+  auto seg = [&](double lo, double hi) {
+    const double c = 0.5 * (lo + hi);
+    const double h = 0.5 * (hi - lo);
+    double acc = 0.0;
+    for (std::size_t j = 0; j < kGlX.size(); ++j) {
+      acc += kGlW[j] * (f(c - h * kGlX[j]) + f(c + h * kGlX[j]));
+    }
+    return acc * h;
+  };
+  const std::vector<double>& bps = cp_breakpoints();
+  double s_lo = 0.0;
+  double total = 0.0;
+  for (std::size_t i = bps.size(); i > 0; --i) {
+    const double bp = bps[i - 1];
+    if (bp >= Tt0) {
+      continue;
+    }
+    const double s_bp = Tt0 - bp;
+    if (s_bp >= dT) {
+      break;
+    }
+    if (s_bp > s_lo) {
+      total += seg(s_lo, s_bp);
+      s_lo = s_bp;
+    }
+  }
+  total += seg(s_lo, dT);
+  return total;
+}
+
+// Frictionless adiabatic limit (f_multiplier == 0, #1355): the flow is
+// isentropic throughout the duct (M_in = M_exit = M, Pt_exit = Pt0).
+//   - exit_total == true: Pt_exit = Pt0 > P_target at every positive drive, so
+//     the duct chokes immediately at G* = fanno_sonic_mass_flux(Pt0, Tt0, X),
+//     matching the f -> 0+ limit.
+//   - exit_total == false: chokes at G* for P_target <= P*, and for
+//     P* < P_target < Pt0 solves the isentrope in dT = Tt0 - T directly via
+//     gl12_split_down so both value and exact analytic partials avoid low-drive
+//     cancellation and meet the choked branch C1 at P = P*.
+FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
+  const std::vector<double>& X = *pb.X;
+  if (*pb.model != "fixed") {
+    // Unknown friction tags must still throw even when f_multiplier == 0 (#1213).
+    (void)solver::friction_and_jacobian(*pb.model, 1.0, pb.rough / pb.D);
+  }
+  FannoChannelFlow out;
+  auto cp_over_RT_s = [&](double s) {
+    const double t = pb.Tt0 - s;
+    return cp(t, X) / (thermo::R_GAS * t);
+  };
+  const double T_star = static_T(pb.Tt0, 1.0, X);
+  const double dT_star = pb.Tt0 - T_star;
+  const double ds_star = gl12_split_down(cp_over_RT_s, pb.Tt0, dT_star);
+  const double ds_target = !(pb.P > 0.0)
+                               ? std::numeric_limits<double>::infinity()
+                               : ((pb.P <= 0.5 * pb.Pt0) ? std::log(pb.Pt0 / pb.P)
+                                                         : -std::log1p(-(pb.Pt0 - pb.P) / pb.Pt0));
+  if (pb.exit_total || ds_target >= ds_star) {
+    out.choked = true;
+    out.M_in = 1.0;
+    out.M_exit = 1.0;
+    out.G = fanno_sonic_mass_flux(pb.Pt0, pb.Tt0, X);
+    if (!pb.with_derivatives) {
+      return out;
+    }
+    out.dG_dP_target = 0.0;
+    out.dG_dPt0 = out.G / pb.Pt0;
+    out.dG_dTt0 = isentropic_flux_slopes(pb.Pt0, pb.Tt0, 1.0, X).dTt;
+    if (!pb.dirs->empty()) {
+      out.dG_ddir.assign(pb.dirs->size(), 0.0);
+      for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
+        out.dG_ddir[i] = isentropic_flux_t(pb.Pt0, DualT<1>::constant(pb.Tt0),
+                                           DualT<1>::constant(1.0),
+                                           mix_tangent<1>(X, &(*pb.dirs)[i], 0))
+                             .d[0];
+      }
+    }
+    return out;
+  }
+
+  // Unchoked static-exit isentrope: solve integral_0^{dT} cp(Tt0 - s)/(R_u (Tt0 - s)) ds =
+  // ds_target.
+  double lo = 0.0;
+  double hi = dT_star;
+  double dT = -pb.Tt0 * std::expm1(-thermo::R_GAS / cp(pb.Tt0, X) * ds_target);
+  if (!(dT > lo && dT < hi)) {
+    dT = 0.5 * (lo + hi);
+  }
+  constexpr int kMaxIter = 60;
+  bool converged = false;
+  for (int it = 0; it < kMaxIter; ++it) {
+    const double f = gl12_split_down(cp_over_RT_s, pb.Tt0, dT) - ds_target;
+    if (f == 0.0) {
+      converged = true;
+      break;
+    }
+    if (f > 0.0) {
+      hi = dT;
+    } else {
+      lo = dT;
+    }
+    const double fp = cp_over_RT_s(dT);
+    double dT_new = (fp > 0.0) ? dT - f / fp : 0.5 * (lo + hi);
+    if (!(dT_new > lo && dT_new < hi)) {
+      dT_new = 0.5 * (lo + hi);
+    }
+    if (std::abs(dT_new - dT) <= 1e-14 * dT || hi - lo <= 1e-14 * dT) {
+      dT = dT_new;
+      converged = true;
+      break;
+    }
+    dT = dT_new;
+  }
+  if (!converged && !inner_solve::cap_exit_is_root(hi - lo, dT)) {
+    inner_solve::throw_no_convergence("fanno frictionless", kMaxIter, "dT bracket [K]", hi - lo);
+  }
+
+  const double T = pb.Tt0 - dT;
+  const double R = specific_gas_constant(X);
+  const double inv_mw = 1000.0 / mwmix(X);
+  const double dh =
+      inv_mw * gl12_split_down([&](double s) { return cp(pb.Tt0 - s, X); }, pb.Tt0, dT);
+  const double u = std::sqrt(2.0 * dh);
+  const double a = std::sqrt(sound_speed_sq(T, X));
+  const double M = std::min(u / a, 1.0);
+  const double G = pb.P / (R * T) * u;
+  out.choked = false;
+  out.G = G;
+  out.M_in = M;
+  out.M_exit = M;
+  if (!pb.with_derivatives) {
+    return out;
+  }
+
+  // Exact isentropic partials for any thermally perfect gas:
+  //   dG/dP   = -(1 - M^2) / u
+  //   dG/dPt0 = (G - P dG/dP) / Pt0  (degree-1 homogeneity in (Pt0, P))
+  //   dG/dTt0 = G cp(Tt0)/Tt0 * (dT / (2 dh) - 1 / cp(T))
+  const double cpT = cp_mass(T, X);
+  const double cpTt = cp_mass(pb.Tt0, X);
+  const double one_m_M2 = std::max(0.0, 1.0 - M * M);
+  out.dG_dP_target = -one_m_M2 / u;
+  out.dG_dPt0 = (G - pb.P * out.dG_dP_target) / pb.Pt0;
+  out.dG_dTt0 = G * (cpTt / pb.Tt0) * (dT / (2.0 * dh) - 1.0 / cpT);
+  if (!pb.dirs->empty()) {
+    const std::vector<std::vector<double>>& dirs = *pb.dirs;
+    out.dG_ddir.assign(dirs.size(), 0.0);
+    for (std::size_t i = 0; i < dirs.size(); ++i) {
+      const MixTangent<1> m = mix_tangent<1>(X, &dirs[i], 0);
+      const double I_sv = gl12_split_down(
+          [&](double s) {
+            const double t = pb.Tt0 - s;
+            return cp(t, m.dX) / (thermo::R_GAS * t);
+          },
+          pb.Tt0, dT);
+      const double T_v = (R * T / cpT) * I_sv;
+      // Cancellation-free energy tangent (t - T = dT - s):
+      //   u u_v = (1000/MW) int_0^{dT} ((dT - s)/(Tt0 - s)) cp_mol(Tt0 - s, dX) ds - (MW_v/MW) dh.
+      const double u_uv = inv_mw * gl12_split_down(
+                                       [&](double s) {
+                                         const double t = pb.Tt0 - s;
+                                         return ((dT - s) / t) * cp(t, m.dX);
+                                       },
+                                       pb.Tt0, dT) -
+                          (m.mw_v / m.mw) * dh;
+      out.dG_ddir[i] = G * (m.mw_v / m.mw - T_v / T + u_uv / (2.0 * dh));
+    }
+  }
+  return out;
+}
+
 // The raw (unregularised) solve at drive Pt0 - P > 0.
 FannoChannelFlow raw_flow(const FlowProblem& pb) {
+  if (pb.fmult == 0.0) {
+    return frictionless_flow(pb);
+  }
   const std::vector<double>& X = *pb.X;
   FannoChannelFlow out;
   // A back pressure at or below zero (a solver probe; vacuum at best) chokes
