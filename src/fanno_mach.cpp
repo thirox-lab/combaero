@@ -1119,26 +1119,42 @@ double gl12_split_down(const Fn& f, double Tt0, double dT) {
   return total;
 }
 
-// Frictionless adiabatic limit (f_multiplier == 0, #1355): the flow is
-// isentropic throughout the duct (M_in = M_exit = M, Pt_exit = Pt0).
-//   - exit_total == true: Pt_exit = Pt0 > P_target at every positive drive, so
-//     the duct chokes immediately at G* = fanno_sonic_mass_flux(Pt0, Tt0, X),
-//     matching the f -> 0+ limit.
-//   - exit_total == false: chokes at G* for P_target <= P*, and for
-//     P* < P_target < Pt0 solves the isentrope in dT = Tt0 - T directly via
-//     gl12_split_down so both value and exact analytic partials avoid low-drive
-//     cancellation and meet the choked branch C1 at P = P*.
-FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
+// Small-friction and frictionless adiabatic solver (f_multiplier >= 0 with
+// small dimensionless friction entropy rise delta = (dh / (R T)) * f * L / D,
+// #1355, #1385).
+//
+// Along an adiabatic constant-area duct, entropy rises by
+//   ds / R = (gamma M^2 / 2) f dx / D = (dh / (R T)) f dx / D.
+// When delta << 1 (including exact f_multiplier == 0), Mach and temperature
+// vary along the duct by O(delta), so evaluating the friction entropy rise at
+// the exit state gives:
+//   - Choked (ds_target >= ds* + delta* for static exit, or ds_target >= delta*
+//     for total exit): G_c = G_sonic * exp(-delta*) with delta* = (gamma* / 2)
+//     f(Re*) L / D (relative error O(delta^(3/2)); exact at f = 0).
+//   - Unchoked static exit: solves ds(dT) + (dh(dT) / (R T)) f(Re) L / D =
+//     ds_target directly in the temperature drop dT = Tt0 - T via
+//     gl12_split_down (relative error O(lam * delta); exact at f = 0),
+//     avoiding both Pt0 - P and M_exit - M_in cancellation.
+// All partials are exact analytic implicit derivatives with no finite
+// differences.
+FannoChannelFlow small_friction_flow(const FlowProblem& pb) {
   const std::vector<double>& X = *pb.X;
-  if (*pb.model != "fixed") {
+  const std::string& model = *pb.model;
+  const bool fixed_model = (model == "fixed");
+  const double e_D = pb.rough / pb.D;
+  if (!fixed_model) {
     // Unknown friction tags must still throw even when f_multiplier == 0 (#1213).
-    (void)solver::friction_and_jacobian(*pb.model, 1.0, pb.rough / pb.D);
+    (void)solver::friction_and_jacobian(model, 1.0, e_D);
   }
   FannoChannelFlow out;
   auto cp_over_RT_s = [&](double s) {
     const double t = pb.Tt0 - s;
     return cp(t, X) / (thermo::R_GAS * t);
   };
+  const double R = specific_gas_constant(X);
+  const double mw = mwmix(X);
+  const double inv_mw = 1000.0 / mw;
+  const double L_D = pb.L / pb.D;
   const double T_star = static_T(pb.Tt0, 1.0, X);
   const double dT_star = pb.Tt0 - T_star;
   const double ds_star = gl12_split_down(cp_over_RT_s, pb.Tt0, dT_star);
@@ -1146,31 +1162,153 @@ FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
                                ? std::numeric_limits<double>::infinity()
                                : ((pb.P <= 0.5 * pb.Pt0) ? std::log(pb.Pt0 / pb.P)
                                                          : -std::log1p(-(pb.Pt0 - pb.P) / pb.Pt0));
-  if (pb.exit_total || ds_target >= ds_star) {
+
+  // Sonic friction entropy rise delta* = (gamma* / 2) f(Re*) L / D and choked
+  // flux G_c = G_sonic * exp(-delta*).
+  const double G_sonic = fanno_sonic_mass_flux(pb.Pt0, pb.Tt0, X);
+  const double cp_star_mol = cp(T_star, X);
+  const double gamma_star = cp_star_mol / (cp_star_mol - thermo::R_GAS);
+  double delta_star = 0.0;
+  double G_c = G_sonic;
+  double beta_star = 0.0;
+  if (pb.fmult > 0.0) {
+    if (fixed_model) {
+      delta_star = 0.5 * gamma_star * pb.fmult * L_D;
+      G_c = G_sonic * std::exp(-delta_star);
+    } else {
+      const double mu_star = viscosity(T_star, pb.Pt0, X);
+      for (int it = 0; it < 12; ++it) {
+        const double Re = G_c * pb.D / mu_star;
+        const auto [f0, df_dRe] = solver::friction_and_jacobian(model, Re, e_D).result;
+        delta_star = 0.5 * gamma_star * (pb.fmult * f0) * L_D;
+        beta_star = (f0 > 0.0) ? (Re * df_dRe / f0) : 0.0;
+        const double G_next = G_sonic * std::exp(-delta_star);
+        if (std::abs(G_next - G_c) <= 1e-15 * G_c) {
+          G_c = G_next;
+          break;
+        }
+        G_c = G_next;
+      }
+    }
+  }
+
+  if (pb.exit_total || ds_target >= ds_star + delta_star) {
     out.choked = true;
-    out.M_in = 1.0;
     out.M_exit = 1.0;
-    out.G = fanno_sonic_mass_flux(pb.Pt0, pb.Tt0, X);
+    out.G = G_c;
+    out.M_in = (pb.fmult == 0.0) ? 1.0 : std::min(1.0, fanno_inlet_mach(pb.Pt0, pb.Tt0, G_c, X));
     if (!pb.with_derivatives) {
       return out;
     }
+    const double denom = 1.0 + delta_star * beta_star;
     out.dG_dP_target = 0.0;
-    out.dG_dPt0 = out.G / pb.Pt0;
-    out.dG_dTt0 = isentropic_flux_slopes(pb.Pt0, pb.Tt0, 1.0, X).dTt;
+    out.dG_dPt0 = G_c / (pb.Pt0 * denom);
+    const double dln_Gsonic_dTt0 = isentropic_flux_slopes(pb.Pt0, pb.Tt0, 1.0, X).dTt / G_sonic;
+    double d_delta_dTt0 = 0.0;
+    if (pb.fmult > 0.0) {
+      const MixTangent<1> m0 = mix_tangent<1>(X, nullptr, 0);
+      const DualT<1> T_s = static_T_t(DualT<1>::seed(pb.Tt0, 0), DualT<1>::constant(1.0), m0);
+      const DualT<1> cp_s = cp_molar_t(T_s, m0);
+      const DualT<1> gam_s = cp_s / (cp_s - thermo::R_GAS);
+      if (fixed_model) {
+        d_delta_dTt0 = 0.5 * gam_s.d[0] * pb.fmult * L_D;
+      } else {
+        const TransportDerivatives tr = transport_and_dT(T_star, pb.Pt0, X);
+        const double dln_mu = (tr.dmu_dT / tr.mu) * T_s.d[0];
+        d_delta_dTt0 = delta_star * (gam_s.d[0] / gam_s.v - beta_star * dln_mu);
+      }
+    }
+    out.dG_dTt0 = G_c * (dln_Gsonic_dTt0 - d_delta_dTt0) / denom;
     if (!pb.dirs->empty()) {
       out.dG_ddir.assign(pb.dirs->size(), 0.0);
+      TransportDerivatives tr_star;
+      std::vector<double> g_mu_star;
+      if (pb.fmult > 0.0 && !fixed_model) {
+        tr_star = transport_and_dT(T_star, pb.Pt0, X);
+        g_mu_star = viscosity_dX(T_star, pb.Pt0, X);
+      }
       for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
-        out.dG_ddir[i] = isentropic_flux_t(pb.Pt0, DualT<1>::constant(pb.Tt0),
-                                           DualT<1>::constant(1.0),
-                                           mix_tangent<1>(X, &(*pb.dirs)[i], 0))
-                             .d[0];
+        const MixTangent<1> mv = mix_tangent<1>(X, &(*pb.dirs)[i], 0);
+        const double dln_Gsonic_dv =
+            isentropic_flux_t(pb.Pt0, DualT<1>::constant(pb.Tt0), DualT<1>::constant(1.0), mv)
+                .d[0] /
+            G_sonic;
+        double d_delta_dv = 0.0;
+        if (pb.fmult > 0.0) {
+          const DualT<1> T_s = static_T_t(DualT<1>::constant(pb.Tt0), DualT<1>::constant(1.0), mv);
+          const DualT<1> cp_s = cp_molar_t(T_s, mv);
+          const DualT<1> gam_s = cp_s / (cp_s - thermo::R_GAS);
+          if (fixed_model) {
+            d_delta_dv = 0.5 * gam_s.d[0] * pb.fmult * L_D;
+          } else {
+            double dmu_dX = 0.0;
+            for (std::size_t k = 0; k < g_mu_star.size(); ++k) {
+              dmu_dX += g_mu_star[k] * mv.dX[k];
+            }
+            const double dln_mu = (tr_star.dmu_dT * T_s.d[0] + dmu_dX) / tr_star.mu;
+            d_delta_dv = delta_star * (gam_s.d[0] / gam_s.v - beta_star * dln_mu);
+          }
+        }
+        out.dG_ddir[i] = G_c * (dln_Gsonic_dv - d_delta_dv) / denom;
       }
     }
     return out;
   }
 
-  // Unchoked static-exit isentrope: solve integral_0^{dT} cp(Tt0 - s)/(R_u (Tt0 - s)) ds =
-  // ds_target.
+  // Unchoked static exit: solve ds(dT) + (dh(dT) / (R T)) * f(Re) * L / D = ds_target.
+  struct StateEval {
+    double T = 0.0;
+    double ds = 0.0;
+    double I_h = 0.0;
+    double dh = 0.0;
+    double u = 0.0;
+    double G = 0.0;
+    double cpT = 0.0;
+    double mu = 0.0;
+    double dmu_dT = 0.0;
+    double beta = 0.0;
+    double delta = 0.0;
+    double dlnG_ddT = 0.0;
+    double ddelta_ddT = 0.0;
+    double F = 0.0;
+    double F_dT = 0.0;
+  };
+  auto cp_s = [&](double s) { return cp(pb.Tt0 - s, X); };
+  auto eval_state = [&](double dT) -> StateEval {
+    StateEval st;
+    st.T = pb.Tt0 - dT;
+    st.ds = gl12_split_down(cp_over_RT_s, pb.Tt0, dT);
+    st.cpT = cp_mass(st.T, X);
+    if (pb.fmult == 0.0) {
+      st.F = st.ds - ds_target;
+      st.F_dT = st.cpT / (R * st.T);
+      return st;
+    }
+    st.I_h = gl12_split_down(cp_s, pb.Tt0, dT);
+    st.dh = inv_mw * st.I_h;
+    st.u = std::sqrt(2.0 * st.dh);
+    st.G = (pb.P / (R * st.T)) * st.u;
+    double f_val = pb.fmult;
+    if (!fixed_model) {
+      const TransportDerivatives tr = transport_and_dT(st.T, pb.P, X);
+      st.mu = tr.mu;
+      st.dmu_dT = tr.dmu_dT;
+      const double Re = st.G * pb.D / st.mu;
+      const auto [f0, df_dRe] = solver::friction_and_jacobian(model, Re, e_D).result;
+      f_val = pb.fmult * f0;
+      st.beta = (f0 > 0.0) ? (Re * df_dRe / f0) : 0.0;
+    }
+    const double q = st.I_h / (thermo::R_GAS * st.T);
+    st.delta = q * f_val * L_D;
+    st.dlnG_ddT = 1.0 / st.T + st.cpT / (2.0 * st.dh);
+    const double dln_mu_dT = (!fixed_model && st.mu > 0.0) ? (st.dmu_dT / st.mu) : 0.0;
+    st.ddelta_ddT =
+        st.delta * (st.cpT / st.dh + 1.0 / st.T + st.beta * (st.dlnG_ddT + dln_mu_dT));
+    st.F = st.ds + st.delta - ds_target;
+    st.F_dT = st.cpT / (R * st.T) + st.ddelta_ddT;
+    return st;
+  };
+
   double lo = 0.0;
   double hi = dT_star;
   double dT = -pb.Tt0 * std::expm1(-thermo::R_GAS / cp(pb.Tt0, X) * ds_target);
@@ -1180,18 +1318,17 @@ FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
   constexpr int kMaxIter = 60;
   bool converged = false;
   for (int it = 0; it < kMaxIter; ++it) {
-    const double f = gl12_split_down(cp_over_RT_s, pb.Tt0, dT) - ds_target;
-    if (f == 0.0) {
+    const StateEval st = eval_state(dT);
+    if (st.F == 0.0) {
       converged = true;
       break;
     }
-    if (f > 0.0) {
+    if (st.F > 0.0) {
       hi = dT;
     } else {
       lo = dT;
     }
-    const double fp = cp_over_RT_s(dT);
-    double dT_new = (fp > 0.0) ? dT - f / fp : 0.5 * (lo + hi);
+    double dT_new = (st.F_dT > 0.0) ? dT - st.F / st.F_dT : 0.5 * (lo + hi);
     if (!(dT_new > lo && dT_new < hi)) {
       dT_new = 0.5 * (lo + hi);
     }
@@ -1203,39 +1340,94 @@ FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
     dT = dT_new;
   }
   if (!converged && !inner_solve::cap_exit_is_root(hi - lo, dT)) {
-    inner_solve::throw_no_convergence("fanno frictionless", kMaxIter, "dT bracket [K]", hi - lo);
+    inner_solve::throw_no_convergence("fanno small_friction", kMaxIter, "dT bracket [K]", hi - lo);
   }
 
-  const double T = pb.Tt0 - dT;
-  const double R = specific_gas_constant(X);
-  const double inv_mw = 1000.0 / mwmix(X);
-  const double dh =
-      inv_mw * gl12_split_down([&](double s) { return cp(pb.Tt0 - s, X); }, pb.Tt0, dT);
+  const StateEval st = eval_state(dT);
+  const double T = st.T;
+  const double I_h = (pb.fmult == 0.0) ? gl12_split_down(cp_s, pb.Tt0, dT) : st.I_h;
+  const double dh = inv_mw * I_h;
   const double u = std::sqrt(2.0 * dh);
   const double a = std::sqrt(sound_speed_sq(T, X));
   const double M = std::min(u / a, 1.0);
   const double G = pb.P / (R * T) * u;
   out.choked = false;
   out.G = G;
-  out.M_in = M;
   out.M_exit = M;
+  if (pb.fmult == 0.0) {
+    out.M_in = M;
+  } else {
+    const double gam_T = isentropic_expansion_coefficient(T, X);
+    const double b = std::max(0.0, 1.0 - M * M);
+    const double c_m = st.delta * (1.0 + 0.5 * (gam_T - 1.0) * M * M);
+    const double dM_rel =
+        (c_m > 0.0) ? (2.0 * c_m / (b + std::sqrt(b * b + 4.0 * M * M * c_m))) : 0.0;
+    out.M_in = M * std::max(0.0, 1.0 - dM_rel);
+  }
   if (!pb.with_derivatives) {
     return out;
   }
 
-  // Exact isentropic partials for any thermally perfect gas:
-  //   dG/dP   = -(1 - M^2) / u
-  //   dG/dPt0 = (G - P dG/dP) / Pt0  (degree-1 homogeneity in (Pt0, P))
-  //   dG/dTt0 = G cp(Tt0)/Tt0 * (dT / (2 dh) - 1 / cp(T))
-  const double cpT = cp_mass(T, X);
-  const double cpTt = cp_mass(pb.Tt0, X);
+  const double cpT = st.cpT;
   const double one_m_M2 = std::max(0.0, 1.0 - M * M);
-  out.dG_dP_target = -one_m_M2 / u;
-  out.dG_dPt0 = (G - pb.P * out.dG_dP_target) / pb.Pt0;
-  out.dG_dTt0 = G * (cpTt / pb.Tt0) * (dT / (2.0 * dh) - 1.0 / cpT);
+  if (pb.fmult == 0.0) {
+    const double cpTt = cp_mass(pb.Tt0, X);
+    out.dG_dP_target = -one_m_M2 / u;
+    out.dG_dPt0 = (G - pb.P * out.dG_dP_target) / pb.Pt0;
+    out.dG_dTt0 = G * (cpTt / pb.Tt0) * (dT / (2.0 * dh) - 1.0 / cpT);
+    if (!pb.dirs->empty()) {
+      const std::vector<std::vector<double>>& dirs = *pb.dirs;
+      out.dG_ddir.assign(dirs.size(), 0.0);
+      for (std::size_t i = 0; i < dirs.size(); ++i) {
+        const MixTangent<1> m = mix_tangent<1>(X, &dirs[i], 0);
+        const double I_sv = gl12_split_down(
+            [&](double s) {
+              const double t = pb.Tt0 - s;
+              return cp(t, m.dX) / (thermo::R_GAS * t);
+            },
+            pb.Tt0, dT);
+        const double T_v = (R * T / cpT) * I_sv;
+        const double u_uv = inv_mw * gl12_split_down(
+                                         [&](double s) {
+                                           const double t = pb.Tt0 - s;
+                                           return ((dT - s) / t) * cp(t, m.dX);
+                                         },
+                                         pb.Tt0, dT) -
+                            (m.mw_v / m.mw) * dh;
+        out.dG_ddir[i] = G * (m.mw_v / m.mw - T_v / T + u_uv / (2.0 * dh));
+      }
+    }
+    return out;
+  }
+
+  // Exact analytic implicit derivatives of F(dT; P, Pt0, Tt0, X) = 0.
+  const double dln_mu_dT = (!fixed_model && st.mu > 0.0) ? (st.dmu_dT / st.mu) : 0.0;
+  const double num_P =
+      -cpT * one_m_M2 / (2.0 * dh) + st.delta * (cpT / dh + 1.0 / T + st.beta * dln_mu_dT);
+  out.dG_dP_target = (G / (pb.P * st.F_dT)) * num_P;
+  const double G_dT = G * st.dlnG_ddT;
+  out.dG_dPt0 = G_dT / (pb.Pt0 * st.F_dT);
+
+  const double dIh_dTt0 = gl12_split_down([&](double s) { return dcp_dT(pb.Tt0 - s, X); }, pb.Tt0,
+                                          dT);
+  const double dds_dTt0 = gl12_split_down(
+      [&](double s) {
+        const double t = pb.Tt0 - s;
+        return (dcp_dT(t, X) * t - cp(t, X)) / (thermo::R_GAS * t * t);
+      },
+      pb.Tt0, dT);
+  const double dlnG_dTt0 = -1.0 / T + dIh_dTt0 / (2.0 * I_h);
+  const double ddelta_dTt0 =
+      st.delta * (dIh_dTt0 / I_h - 1.0 / T + st.beta * (dlnG_dTt0 - dln_mu_dT));
+  out.dG_dTt0 = G * dlnG_dTt0 - G_dT * ((dds_dTt0 + ddelta_dTt0) / st.F_dT);
+
   if (!pb.dirs->empty()) {
     const std::vector<std::vector<double>>& dirs = *pb.dirs;
     out.dG_ddir.assign(dirs.size(), 0.0);
+    std::vector<double> g_mu;
+    if (st.beta != 0.0) {
+      g_mu = viscosity_dX(T, pb.P, X);
+    }
     for (std::size_t i = 0; i < dirs.size(); ++i) {
       const MixTangent<1> m = mix_tangent<1>(X, &dirs[i], 0);
       const double I_sv = gl12_split_down(
@@ -1244,27 +1436,172 @@ FannoChannelFlow frictionless_flow(const FlowProblem& pb) {
             return cp(t, m.dX) / (thermo::R_GAS * t);
           },
           pb.Tt0, dT);
-      const double T_v = (R * T / cpT) * I_sv;
-      // Cancellation-free energy tangent (t - T = dT - s):
-      //   u u_v = (1000/MW) int_0^{dT} ((dT - s)/(Tt0 - s)) cp_mol(Tt0 - s, dX) ds - (MW_v/MW) dh.
-      const double u_uv = inv_mw * gl12_split_down(
-                                       [&](double s) {
-                                         const double t = pb.Tt0 - s;
-                                         return ((dT - s) / t) * cp(t, m.dX);
-                                       },
-                                       pb.Tt0, dT) -
-                          (m.mw_v / m.mw) * dh;
-      out.dG_ddir[i] = G * (m.mw_v / m.mw - T_v / T + u_uv / (2.0 * dh));
+      const double I_hv = gl12_split_down([&](double s) { return cp(pb.Tt0 - s, m.dX); }, pb.Tt0,
+                                          dT);
+      // Cancellation-free combination I_hv - R_u T I_sv = int_0^{dT} ((dT - s)/t) cp(t, dX) ds.
+      const double I_uv = gl12_split_down(
+          [&](double s) {
+            const double t = pb.Tt0 - s;
+            return ((dT - s) / t) * cp(t, m.dX);
+          },
+          pb.Tt0, dT);
+      const double dlnG_dv = 0.5 * (m.mw_v / m.mw) + I_hv / (2.0 * I_h);
+      double dln_mu_dv = 0.0;
+      if (st.beta != 0.0) {
+        double dmu_v = 0.0;
+        for (std::size_t k = 0; k < g_mu.size(); ++k) {
+          dmu_v += g_mu[k] * m.dX[k];
+        }
+        dln_mu_dv = dmu_v / st.mu;
+      }
+      const double ddelta_dv = st.delta * (I_hv / I_h + st.beta * (dlnG_dv - dln_mu_dv));
+      const double bracket = 0.5 * (m.mw_v / m.mw) * st.F_dT +
+                             (cpT / (R * T)) * (I_uv / (2.0 * I_h)) - I_sv / T +
+                             (I_hv / (2.0 * I_h)) * st.ddelta_ddT - st.dlnG_ddT * ddelta_dv;
+      out.dG_ddir[i] = (G / st.F_dT) * bracket;
     }
   }
   return out;
 }
 
+// Smooth friction-entropy-rise proxy delta_est and its analytic partials for
+// blending small_friction_flow into raw_flow_fanno across
+// [kFannoSmallFricLo, kFannoSmallFricHi] (#1385).
+struct SmallFricProxy {
+  double delta = 0.0;
+  double dP = 0.0;
+  double dPt0 = 0.0;
+  double dTt0 = 0.0;
+  std::vector<double> ddir;
+};
+
+SmallFricProxy eval_small_fric_proxy(const FlowProblem& pb, bool need_derivs) {
+  SmallFricProxy pr;
+  const std::vector<double>& X = *pb.X;
+  const double L_D = pb.L / pb.D;
+  const bool fixed_model = (*pb.model == "fixed");
+  double s_cap = 1.0;
+  double dln_s_dP = 0.0;
+  double dln_s_dPt0 = 0.0;
+  if (!pb.exit_total && pb.P > 0.0) {
+    const double ds_t = (pb.P <= 0.5 * pb.Pt0) ? std::log(pb.Pt0 / pb.P)
+                                               : -std::log1p(-(pb.Pt0 - pb.P) / pb.Pt0);
+    s_cap = ds_t / (1.0 + ds_t);
+    if (need_derivs && ds_t > 0.0) {
+      const double fac = 1.0 / (ds_t * (1.0 + ds_t));
+      dln_s_dP = -fac / pb.P;
+      dln_s_dPt0 = fac / pb.Pt0;
+    }
+  }
+  if (fixed_model) {
+    pr.delta = pb.fmult * L_D * s_cap;
+    if (need_derivs) {
+      pr.dP = pr.delta * dln_s_dP;
+      pr.dPt0 = pr.delta * dln_s_dPt0;
+      pr.ddir.assign(pb.dirs->size(), 0.0);
+    }
+    return pr;
+  }
+  const double R = specific_gas_constant(X);
+  const double G_est = pb.Pt0 * std::sqrt(2.0 * s_cap / (R * pb.Tt0));
+  double mu0 = 0.0;
+  double dmu_dT = 0.0;
+  if (need_derivs) {
+    const TransportDerivatives tr = transport_and_dT(pb.Tt0, pb.Pt0, X);
+    mu0 = tr.mu;
+    dmu_dT = tr.dmu_dT;
+  } else {
+    mu0 = viscosity(pb.Tt0, pb.Pt0, X);
+  }
+  const double Re_est = G_est * pb.D / mu0;
+  const auto [f0, df_dRe] =
+      solver::friction_and_jacobian(*pb.model, Re_est, pb.rough / pb.D).result;
+  pr.delta = pb.fmult * f0 * L_D * s_cap;
+  if (!need_derivs) {
+    return pr;
+  }
+  const double beta = (f0 > 0.0) ? (Re_est * df_dRe / f0) : 0.0;
+  pr.dP = pr.delta * (1.0 + 0.5 * beta) * dln_s_dP;
+  pr.dPt0 = pr.delta * (beta / pb.Pt0 + (1.0 + 0.5 * beta) * dln_s_dPt0);
+  pr.dTt0 = -pr.delta * beta * (0.5 / pb.Tt0 + dmu_dT / mu0);
+  pr.ddir.assign(pb.dirs->size(), 0.0);
+  if (!pb.dirs->empty() && beta != 0.0) {
+    const std::vector<double> g_mu = viscosity_dX(pb.Tt0, pb.Pt0, X);
+    for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
+      const MixTangent<1> m = mix_tangent<1>(X, &(*pb.dirs)[i], 0);
+      double dmu_v = 0.0;
+      for (std::size_t k = 0; k < g_mu.size(); ++k) {
+        dmu_v += g_mu[k] * m.dX[k];
+      }
+      pr.ddir[i] = pr.delta * beta * (0.5 * (m.mw_v / m.mw) - dmu_v / mu0);
+    }
+  }
+  return pr;
+}
+
+// Forward declaration of the Mach-quadrature raw Fanno solver.
+FannoChannelFlow raw_flow_fanno(const FlowProblem& pb);
+
 // The raw (unregularised) solve at drive Pt0 - P > 0.
 FannoChannelFlow raw_flow(const FlowProblem& pb) {
   if (pb.fmult == 0.0) {
-    return frictionless_flow(pb);
+    return small_friction_flow(pb);
   }
+  if (pb.fmult > 0.0) {
+    const double ds_t = !(pb.P > 0.0)
+                            ? std::numeric_limits<double>::infinity()
+                            : ((pb.P <= 0.5 * pb.Pt0) ? std::log(pb.Pt0 / pb.P)
+                                                      : -std::log1p(-(pb.Pt0 - pb.P) / pb.Pt0));
+    const double s_cap = (pb.exit_total || !(pb.P > 0.0)) ? 1.0 : (ds_t / (1.0 + ds_t));
+    // Fast skip for normal ducts: base Darcy f > 1e-4 for all physical Re, so
+    // fmult * (L/D) * s_cap >= 1e5 * kFannoSmallFricHi implies delta_est >> kHi.
+    const double fast_gate = (*pb.model == "fixed") ? kFannoSmallFricHi : (1.0e5 * kFannoSmallFricHi);
+    if (pb.fmult * (pb.L / pb.D) * s_cap < fast_gate) {
+      const SmallFricProxy pr0 = eval_small_fric_proxy(pb, false);
+      // On total-pressure exits, small_friction_flow handles the choked regime;
+      // an unchoked total-pressure exit (ds_t < 2 * delta_est, only reachable at
+      // extreme Pt0 > 5e9 Pa at 1 Pa drive) stays on raw_flow_fanno.
+      if (!pb.exit_total || ds_t >= 2.0 * pr0.delta) {
+        if (pr0.delta <= kFannoSmallFricLo) {
+          return small_friction_flow(pb);
+        }
+        if (pr0.delta < kFannoSmallFricHi) {
+          const double span = kFannoSmallFricHi - kFannoSmallFricLo;
+          const double xi = (pr0.delta - kFannoSmallFricLo) / span;
+          const double xi2 = xi * xi;
+          const double one_m_xi = 1.0 - xi;
+          const double w = xi2 * xi * (10.0 + xi * (-15.0 + 6.0 * xi));
+          const double dw_ddelta = 30.0 * xi2 * one_m_xi * one_m_xi / span;
+          const FannoChannelFlow r_sf = small_friction_flow(pb);
+          const FannoChannelFlow r_fa = raw_flow_fanno(pb);
+          FannoChannelFlow out;
+          out.choked = r_sf.choked && r_fa.choked;
+          out.G = w * r_fa.G + (1.0 - w) * r_sf.G;
+          out.M_in = w * r_fa.M_in + (1.0 - w) * r_sf.M_in;
+          out.M_exit = w * r_fa.M_exit + (1.0 - w) * r_sf.M_exit;
+          if (!pb.with_derivatives) {
+            return out;
+          }
+          const SmallFricProxy pr = eval_small_fric_proxy(pb, true);
+          const double dG = r_fa.G - r_sf.G;
+          out.dG_dP_target =
+              w * r_fa.dG_dP_target + (1.0 - w) * r_sf.dG_dP_target + dw_ddelta * pr.dP * dG;
+          out.dG_dPt0 = w * r_fa.dG_dPt0 + (1.0 - w) * r_sf.dG_dPt0 + dw_ddelta * pr.dPt0 * dG;
+          out.dG_dTt0 = w * r_fa.dG_dTt0 + (1.0 - w) * r_sf.dG_dTt0 + dw_ddelta * pr.dTt0 * dG;
+          out.dG_ddir.assign(pb.dirs->size(), 0.0);
+          for (std::size_t i = 0; i < pb.dirs->size(); ++i) {
+            out.dG_ddir[i] = w * r_fa.dG_ddir[i] + (1.0 - w) * r_sf.dG_ddir[i] +
+                             dw_ddelta * pr.ddir[i] * dG;
+          }
+          return out;
+        }
+      }
+    }
+  }
+  return raw_flow_fanno(pb);
+}
+
+FannoChannelFlow raw_flow_fanno(const FlowProblem& pb) {
   const std::vector<double>& X = *pb.X;
   FannoChannelFlow out;
   // A back pressure at or below zero (a solver probe; vacuum at best) chokes
@@ -1524,10 +1861,13 @@ void blend_end_states(FannoChannelFlow& out, const FannoChannelFlow& at, double 
 // enters only through R, in both prefactors (c_acc and fric_pref are each
 // proportional to R), and through each node's mu: with Re = G D / mu,
 // d(mu F_Re(Re))/dmu = F_Re - Re F_Re'.
-double low_mach_drop_ddir(double G, double c_acc, double fric_pref, int n_nodes,
-                          const double* w_gl, const double* Tt_n, const double* mu_n,
-                          const std::string& model, double e_D, double D, double Pt0,
-                          const std::vector<double>& X, const std::vector<double>& v) {
+// Returns {d(dp)/dv, dF/dv} at fixed G.
+std::pair<double, double> low_mach_drop_ddir(double G, double c_acc, double fric_pref, int n_nodes,
+                                             const double* w_gl, const double* Tt_n,
+                                             const double* mu_n, const std::string& model,
+                                             double e_D, double D, double Pt0,
+                                             const std::vector<double>& X,
+                                             const std::vector<double>& v) {
   const MixTangent<1> m = mix_tangent<1>(X, &v, 0);
   const double R_rel = -m.mw_v / m.mw;  // dR/dv / R
   double I_fric = 0.0;
@@ -1548,11 +1888,11 @@ double low_mach_drop_ddir(double G, double c_acc, double fric_pref, int n_nodes,
   const double A = c_acc * G * G;
   const double A_v = A * R_rel;
   if (A >= 0.0 || !(F > 0.0)) {
-    return F_v + A_v;
+    return {F_v + A_v, F_v};
   }
   const double den = F - 2.0 * A;
   const double sq = std::sqrt(F / den);
-  return sq * (F - 3.0 * A) / den * F_v + sq * F / den * A_v;
+  return {sq * (F - 3.0 * A) / den * F_v + sq * F / den * A_v, F_v};
 }
 
 struct LowMachSolution {
@@ -1784,7 +2124,8 @@ LowMachSolution low_mach_duct_flow(double Pt0, double Tt0, double Tt_exit,
       for (std::size_t i = 0; i < dirs.size(); ++i) {
         sol.dG_ddir[i] = -low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(),
                                              Tt_n.data(), mu_n.data(), model, e_D, D, Pt0, X,
-                                             dirs[i]) /
+                                             dirs[i])
+                              .first /
                          ddp_dG;
       }
     }
@@ -1889,9 +2230,9 @@ SigmaDerivs compute_floor_sigma_derivs(const FannoChannelFlow& at, const EvalAtD
   return sd;
 }
 
-// Evaluate dp_inc(G) and its analytical partials at a given mass flux G (used
-// to compute chi = dp_inc(at.G) / kFannoFlowDriveFloor and d(chi)/dtheta for
-// the sub-floor choking smoothstep).
+// Evaluate dp_inc(G) and its viscous component F(G) with analytical partials at
+// a given mass flux G (used for chi = dp_inc(at.G) / floor and chi_F = F(at.G)
+// / floor in the sub-floor smoothsteps).
 struct LowMachDpAtG {
   bool valid = false;
   double dp = 0.0;
@@ -1899,6 +2240,11 @@ struct LowMachDpAtG {
   double ddp_dTt0 = 0.0;
   double ddp_dTt_exit = 0.0;
   std::vector<double> ddp_ddir;
+  double F = 0.0;
+  double dF_dG = 0.0;
+  double dF_dTt0 = 0.0;
+  double dF_dTt_exit = 0.0;
+  std::vector<double> dF_ddir;
 };
 
 LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std::vector<double>& X,
@@ -1974,6 +2320,8 @@ LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std:
   }
   const double F = fric_pref * G * I_fric;
   const double F_G = fric_pref * I_fric_G;
+  out.F = F;
+  out.dF_dG = F_G;
   const double A = c_acc * G * G;
   const double A_G = 2.0 * c_acc * G;
   double wF = 1.0;
@@ -2010,16 +2358,23 @@ LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std:
   if (tied_Tt) {
     out.ddp_dTt0 = ddp_dTt0 + ddp_dTt_exit;
     out.ddp_dTt_exit = 0.0;
+    out.dF_dTt0 = dF_dTt0 + dF_dTt_exit;
+    out.dF_dTt_exit = 0.0;
   } else {
     out.ddp_dTt0 = ddp_dTt0;
     out.ddp_dTt_exit = ddp_dTt_exit;
+    out.dF_dTt0 = dF_dTt0;
+    out.dF_dTt_exit = dF_dTt_exit;
   }
   if (!dirs.empty()) {
     out.ddp_ddir.assign(dirs.size(), 0.0);
+    out.dF_ddir.assign(dirs.size(), 0.0);
     for (std::size_t i = 0; i < dirs.size(); ++i) {
-      out.ddp_ddir[i] = low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(),
-                                           Tt_n.data(), mu_n.data(), model, e_D, D, Pt0, X,
-                                           dirs[i]);
+      const auto [dp_v, F_v] = low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(),
+                                                  Tt_n.data(), mu_n.data(), model, e_D, D, Pt0, X,
+                                                  dirs[i]);
+      out.ddp_ddir[i] = dp_v;
+      out.dF_ddir[i] = F_v;
     }
   }
   return out;
@@ -2080,7 +2435,8 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
     const LowMachDpAtG dp_at = low_mach_dp_at_G(Pt0, Tt0, Tt_exit, X, at.G, exit_total, L, D, rough,
                                                 model, fmult, dirs, with_derivatives, tied_Tt);
     const double chi = dp_at.valid ? (dp_at.dp / floor) : 0.0;
-    if (dp_at.valid && chi > kFannoLowMachDropLo) {
+    const double chi_f = dp_at.valid ? (dp_at.F / floor) : 0.0;
+    if (dp_at.valid && chi > kFannoLowMachDropLo && chi_f > kFannoLowMachFricLo) {
       const LowMachSolution low_1 =
           low_mach_duct_flow(Pt0, Tt0, Tt_exit, X, floor, exit_total, L, D, rough, model, fmult,
                              dirs, with_derivatives, tied_Tt);
@@ -2089,16 +2445,27 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
             low_mach_duct_flow(Pt0, Tt0, Tt_exit, X, drive, exit_total, L, D, rough, model, fmult,
                                dirs, with_derivatives, tied_Tt);
         if (low.valid) {
-          double w = 1.0;
-          double dw_dchi = 0.0;
+          double w_chi = 1.0;
+          double dw_chi_dchi = 0.0;
           if (chi < kFannoLowMachDropHi) {
             const double span = kFannoLowMachDropHi - kFannoLowMachDropLo;
             const double xi = (chi - kFannoLowMachDropLo) / span;
             const double xi2 = xi * xi;
             const double one_m_xi = 1.0 - xi;
-            w = xi2 * xi * (10.0 + xi * (-15.0 + 6.0 * xi));
-            dw_dchi = 30.0 * xi2 * one_m_xi * one_m_xi / span;
+            w_chi = xi2 * xi * (10.0 + xi * (-15.0 + 6.0 * xi));
+            dw_chi_dchi = 30.0 * xi2 * one_m_xi * one_m_xi / span;
           }
+          double w_f = 1.0;
+          double dw_f_dchi_f = 0.0;
+          if (chi_f < kFannoLowMachFricHi) {
+            const double span = kFannoLowMachFricHi - kFannoLowMachFricLo;
+            const double xi = (chi_f - kFannoLowMachFricLo) / span;
+            const double xi2 = xi * xi;
+            const double one_m_xi = 1.0 - xi;
+            w_f = xi2 * xi * (10.0 + xi * (-15.0 + 6.0 * xi));
+            dw_f_dchi_f = 30.0 * xi2 * one_m_xi * one_m_xi / span;
+          }
+          const double w = w_chi * w_f;
 
           const double r = low_1.G / at.G;
           const double u = std::clamp(low.G / low_1.G, 0.0, 1.0);
@@ -2172,37 +2539,44 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
           }
 
           auto chain_param = [&](double dG_inc, double dG_inc_1, double dG_comp_1, double dsig_c,
-                                 double dsig_l, double ddp_at_dtheta, bool is_Pt0) {
+                                 double dsig_l, double ddp_at_dtheta, double dF_at_dtheta,
+                                 bool is_Pt0) {
             const double du = (dG_inc - u * dG_inc_1) / low_1.G;
             const double dr = (dG_inc_1 - r * dG_comp_1) / at.G;
             const double ds = (dsig_c - s * dsig_l) / sigma_low;
             const double dG_visc =
                 dG_comp_1 * y + at.G * (dy_du * du + dy_dr * dr + dy_ds * ds);
             const double dG_cub = h * dG_comp_1 + at.G * dh_dsigma * dsig_c;
-            double dchi = 0.0;
-            if (dw_dchi != 0.0) {
-              dchi = (dp_at.ddp_dG * dG_comp_1 + ddp_at_dtheta) / floor -
-                     (is_Pt0 ? (chi / Pt0) : 0.0);
+            double dw = 0.0;
+            if (dw_chi_dchi != 0.0) {
+              const double dchi = (dp_at.ddp_dG * dG_comp_1 + ddp_at_dtheta) / floor -
+                                  (is_Pt0 ? (chi / Pt0) : 0.0);
+              dw += dw_chi_dchi * dchi * w_f;
             }
-            return w * dG_visc + (1.0 - w) * dG_cub + dw_dchi * dchi * (G_visc - G_cub);
+            if (dw_f_dchi_f != 0.0) {
+              const double dchi_f = (dp_at.dF_dG * dG_comp_1 + dF_at_dtheta) / floor -
+                                    (is_Pt0 ? (chi_f / Pt0) : 0.0);
+              dw += w_chi * dw_f_dchi_f * dchi_f;
+            }
+            return w * dG_visc + (1.0 - w) * dG_cub + dw * (G_visc - G_cub);
           };
           out.dG_dP_target = -dG_ddrive;
           const double dG_dPt0_fixed = chain_param(
               low.dG_dPt0_fixed_drive, low_1.dG_dPt0_fixed_drive, at.dG_dPt0 + at.dG_dP_target,
-              have_sig_d ? sig_d.dPt0_fixed : 0.0, sig_low_d.dPt0_fixed, 0.0, true);
+              have_sig_d ? sig_d.dPt0_fixed : 0.0, sig_low_d.dPt0_fixed, 0.0, 0.0, true);
           out.dG_dPt0 = dG_ddrive + dG_dPt0_fixed;
           out.dG_dTt0 = chain_param(low.dG_dTt0, low_1.dG_dTt0, at.dG_dTt0,
                                     have_sig_d ? sig_d.dTt0 : 0.0, sig_low_d.dTt0, dp_at.ddp_dTt0,
-                                    false);
+                                    dp_at.dF_dTt0, false);
           out.dG_dTt_exit =
               chain_param(low.dG_dTt_exit, low_1.dG_dTt_exit, at.dG_dTt_exit,
                           have_sig_d ? sig_d.dTt_exit : 0.0, sig_low_d.dTt_exit, dp_at.ddp_dTt_exit,
-                          false);
+                          dp_at.dF_dTt_exit, false);
           out.dG_ddir.assign(dirs.size(), 0.0);
           for (std::size_t i = 0; i < dirs.size(); ++i) {
             out.dG_ddir[i] = chain_param(low.dG_ddir[i], low_1.dG_ddir[i], at.dG_ddir[i],
                                          have_sig_d ? sig_d.ddir[i] : 0.0, sig_low_d.ddir[i],
-                                         dp_at.ddp_ddir[i], false);
+                                         dp_at.ddp_ddir[i], dp_at.dF_ddir[i], false);
           }
           return out;
         }

@@ -143,9 +143,21 @@ double fanno_choked_mass_flux(double Pt, double Tt,
 //     a C2 quintic smoothstep blends smoothly into the odd cubic of
 //     flow_drive_floor.h so sub-floor choked ducts do not compress their entire
 //     ramp into a stiff boundary layer and L -> 0 / f_multiplier -> 0 stay regular.
+//     On static-exit ducts (exit_total == false), the exit dynamic head keeps
+//     chi ~ 1 even as f_multiplier -> 0+, while the laminar boundary-layer width
+//     dp_lam = R0^2 / (4 c_acc) = (1/4) chi_F^2 * floor (chi_F = F(at.G) / floor)
+//     collapses below float64 resolution and the zero-drive slope diverges as
+//     1 / f_multiplier. A second C2 quintic smoothstep on chi_F in
+//     [kFannoLowMachFricLo, kFannoLowMachFricHi] blends static-exit viscous
+//     ducts smoothly into the same odd cubic so f -> 0+ stays regular and agrees
+//     with f = 0 below the floor (#1385).
 //   - For fixed/frictionless ducts (model == "fixed" or f_multiplier <= 0,
 //     where the laminar slope is infinite at zero drive), the flux is blended
 //     C1 into the odd cubic of flow_drive_floor.h.
+//     Note: pure isentropic flow down to drive = 0 has infinite zero-drive slope
+//     and cannot satisfy the #1209/#1216 single-floor finite-slope contract at
+//     kFannoFlowDriveFloor = 1 Pa, so f = 0 and viscous f -> 0+ meet on the
+//     1 Pa odd cubic below the floor.
 // At or below zero drive the flux is 0 (the caller reverses the duct for
 // reversed flow), and at exactly zero drive its partials are the branch's
 // finite slope there (#1209). M_in and M_exit are the flow's at G there too
@@ -190,6 +202,43 @@ constexpr double kFannoFlowDriveFloor = 1.0;
 //     cubic, preventing a stiff sub-floor choking boundary layer).
 constexpr double kFannoLowMachDropLo = 0.125;
 constexpr double kFannoLowMachDropHi = 0.25;
+
+// C2 smoothstep window on chi_F = F(at.G) / kFannoFlowDriveFloor, the viscous
+// friction-drop fraction at the 1 Pa floor (#1385):
+//   - On static-exit ducts (exit_total == false), the exit dynamic head keeps
+//     chi = (F + A) / floor ~ 1 even as f_multiplier -> 0+. Meanwhile the
+//     laminar-to-inertial crossover drive is dp_lam = (1/4) chi_F^2 * floor:
+//     at chi_F = 1e-4, dp_lam = 2.5e-9 Pa (resolvable in float64 up to 100 bar);
+//     at chi_F = 1e-5, dp_lam = 2.5e-11 Pa (~1 float64 ULP of Pt0 = 2e5 Pa).
+//   - Scan across chi_F in [1e-7, 1e-1]: below 1e-5 the laminar boundary layer
+//     is sub-ULP at atmospheric pressure and zero-drive slope exceeds 1e5;
+//     above 1e-4 every physical creeping-flow duct (L/D >= 0.01, f_multiplier =
+//     1, Pt0 <= 1e7 Pa: chi_F >= 6.7e-4; L/D = 1, 100 bar: chi_F = 3.18e-2)
+//     stays bit-for-bit on the #1216 viscous low-Mach closure. The plateau is
+//     [1e-5, 1e-3]; [1e-5, 1e-4] sits at its lower (float64-ULP) edge so tiny
+//     f_multiplier blends C2-smoothly onto the 1 Pa odd cubic, agreeing with
+//     f_multiplier = 0 and preventing 1 / f_multiplier zero-drive slope blow-up.
+constexpr double kFannoLowMachFricLo = 1.0e-5;
+constexpr double kFannoLowMachFricHi = 1.0e-4;
+
+// C2 smoothstep window on delta_est, the dimensionless friction entropy rise
+// proxy ln(Pt0 / Pt_exit) ~ (dh / (R T)) * f * (L / D), blending the adiabatic
+// small-friction entropy solver into the Mach-quadrature Fanno solver (#1385):
+//   - Scan across delta_est in [1e-16, 1e-5] over Pt0 = 2e5..1e8 Pa, drive =
+//     1..1.5e5 Pa (including P* + 0.001 Pa and choked), L/D = 1e-2..1e4, both
+//     exits, and fixed/viscous models:
+//       * delta_est <= 2e-14: raw_flow_fanno throws fanno_length_between
+//         (Mi > Me by round-off at P* + 100 Pa: 1.95e-14; 2 Pa / 300 Pa /
+//         1e8 Pa / haaland 1 Pa: 1.8e-16 .. 7.5e-16).
+//       * delta_est <= 1e-12: fanno_choked_mass_flux clamps to G_max.
+//       * delta_est in [1e-11, 1e-9]: flat overlap plateau where both solvers
+//         are well-conditioned and agree to <= 1e-12 in G at 300 Pa..choked
+//         (<= 3e-10 at 2 Pa, Fanno's own s_mass cancellation floor) and all
+//         blended partials match central differences to <= 1.1e-5.
+//       * delta_est >= 1e-7: small_friction_flow O(lam * delta) truncation
+//         grows above 1e-10 at moderate Mach and near-sonic dG/dP degrades.
+constexpr double kFannoSmallFricLo = 1.0e-11;
+constexpr double kFannoSmallFricHi = 1.0e-10;
 
 // Internal finite-difference steps for floor log-slope derivatives
 // d(sigma)/dtheta at drive = kFannoFlowDriveFloor (owner-approved exception in
