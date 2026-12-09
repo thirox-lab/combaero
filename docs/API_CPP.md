@@ -860,10 +860,12 @@ double fanno_choked_mass_flux(double Pt, double Tt, const std::vector<double>& X
 // sonic bound (chi in [kFannoLowMachDropLo = 0.125, kFannoLowMachDropHi = 0.25])
 // into the odd cubic of flow_drive_floor.h when vanishing length (L -> 0) or
 // f_multiplier -> 0 chokes the duct deep below 1 Pa, and across
-// chi_F = F(at.G) / kFannoFlowDriveFloor in
-// [kFannoLowMachFricLo = 1e-5, kFannoLowMachFricHi = 1e-4] on static-exit
-// viscous ducts so f_multiplier -> 0+ agrees with f_multiplier = 0 on the 1 Pa
-// odd cubic (#1385); fixed/frictionless ducts use the odd cubic directly.
+// f_multiplier in [kFannoLowMachFmultLo = 1e-7, kFannoLowMachFmultHi = 1e-6]
+// (a user-switch gate shared with fanno_rayleigh_channel_flow via
+// apply_sub_floor_blend) so f_multiplier -> 0+ agrees with f_multiplier = 0 on
+// the 1 Pa odd cubic while physical short ducts and tuners (f_multiplier >=
+// 1e-6) stay on #1216's low-Mach closure bit-for-bit (#1385); fixed/frictionless
+// ducts use the odd cubic directly.
 // Above the floor, tiny friction (delta_est in
 // [kFannoSmallFricLo = 1e-11, kFannoSmallFricHi = 1e-10]) blends C2-smoothly
 // into a cancellation-free adiabatic entropy solver in dT = Tt0 - T (#1355, #1385).

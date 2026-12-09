@@ -3,10 +3,12 @@
 //      and viscous models, both static and total exits, with and without
 //      derivatives) evaluates continuously in G and every partial without
 //      throwing fanno_length_between: need 0 < M1 <= M2 <= 1.
-//   2. Below the 1 Pa drive floor, static-exit viscous models blend smoothly
-//      into the 1 Pa odd cubic via chi_F = F(at.G) / floor in
-//      [kFannoLowMachFricLo, kFannoLowMachFricHi], so f_multiplier -> 0+ agrees
-//      with f_multiplier == 0 and keeps a finite zero-drive slope.
+//   2. Below the 1 Pa drive floor, the shared apply_sub_floor_blend gates
+//      viscous models on f_multiplier alone across [kFannoLowMachFmultLo = 1e-7,
+//      kFannoLowMachFmultHi = 1e-6], so f_multiplier -> 0+ agrees with
+//      f_multiplier == 0 on the 1 Pa odd cubic (in both fanno_channel_flow and
+//      fanno_rayleigh_channel_flow) while physical short ducts and ordinary
+//      tuners (f_multiplier >= 1e-6) stay on main's #1216 closure bit-for-bit.
 //   3. Plateau tests fail if either smoothstep window leaves its valid plateau.
 
 #include <gtest/gtest.h>
@@ -29,10 +31,10 @@ namespace {
 
 std::vector<double> air_X() {
   std::vector<double> X(num_species(), 0.0);
-  X[species_index_from_name("N2")] = 0.78084;
-  X[species_index_from_name("O2")] = 0.20946;
-  X[species_index_from_name("AR")] = 0.00934;
-  X[species_index_from_name("CO2")] = 0.00036;
+  X[species_index_from_name("N2")] = 0.7808;
+  X[species_index_from_name("O2")] = 0.2095;
+  X[species_index_from_name("AR")] = 0.0093;
+  X[species_index_from_name("CO2")] = 0.0004;
   return X;
 }
 
@@ -164,14 +166,14 @@ TEST(FannoTinyFriction1385, AnalyticPartialsMatchCentralDifferencesAcrossBlendBa
       {"blend_fixed_2Pa_1e-7", 2e5, 400.0, 2.0, false, 0.5, 0.01, "fixed", 1e-7, 5e-5},
       {"blend_fixed_300Pa_7e-10", 2e5, 400.0, 300.0, false, 0.5, 0.01, "fixed", 7e-10, 1e-5},
       {"blend_fixed_3e4Pa_7e-12", 2e5, 400.0, 3.0e4, false, 0.5, 0.01, "fixed", 7e-12, 1e-5},
+      {"blend_fixed_choked_1.5e-12", 2e5, 400.0, 1.0e5, false, 0.5, 0.01, "fixed", 1.5e-12, 1e-5},
       {"blend_haaland_2Pa_2e-6", 2e5, 400.0, 2.0, false, 0.5, 0.01, "haaland", 2e-6, 5e-5},
       {"blend_haaland_300Pa_2.5e-8", 2e5, 400.0, 300.0, false, 0.5, 0.01, "haaland", 2.5e-8, 1e-5},
       {"blend_haaland_total_6e-11", 2e5, 400.0, 300.0, true, 0.5, 0.01, "haaland", 6e-11, 1e-5},
-      // Strictly inside [kFannoLowMachFricLo, kFannoLowMachFricHi] sub-floor band
-      // (haaland at 2e5, 400 K, L/D = 50: fm = 1e-5 gives chi_F ~ 3.6e-5)
-      {"sub_chiF_mid_0.3Pa", 2e5, 400.0, 0.3, false, 0.5, 0.01, "haaland", 1e-5, 5e-5},
-      {"sub_chiF_mid_0.5Pa", 2e5, 400.0, 0.5, false, 0.5, 0.01, "haaland", 1e-5, 5e-5},
-      {"sub_chiF_below_0.3Pa", 2e5, 400.0, 0.3, false, 0.5, 0.01, "haaland", 1e-8, 2e-5},
+      // Strictly inside [kFannoLowMachFmultLo, kFannoLowMachFmultHi] sub-floor band
+      {"sub_fmult_mid_0.3Pa", 2e5, 400.0, 0.3, false, 0.5, 0.01, "haaland", 5e-7, 5e-5},
+      {"sub_fmult_mid_0.5Pa", 2e5, 400.0, 0.5, false, 0.5, 0.01, "haaland", 5e-7, 5e-5},
+      {"sub_fmult_below_0.3Pa", 2e5, 400.0, 0.3, false, 0.5, 0.01, "haaland", 1e-8, 2e-5},
   };
 
   for (const Case& c : cases) {
@@ -209,7 +211,11 @@ TEST(FannoTinyFriction1385, AnalyticPartialsMatchCentralDifferencesAcrossBlendBa
                          (2.0 * hY);
 
     if (r.choked) {
-      EXPECT_DOUBLE_EQ(r.dG_dP_target, 0.0) << c.name;
+      // Inside [kFannoSmallFricLo, kFannoSmallFricHi] on static exits, the blend
+      // weight's P_target dependence contributes dw_ddelta * pr.dP * (r_fa.G -
+      // r_sf.G) ~ 1e-20 .. 2e-16 kg/(m^2 s Pa) even when both branches are
+      // choked. Bound in the derivative's own units (G / Pt0) rather than == 0.
+      EXPECT_NEAR(r.dG_dP_target, 0.0, 1e-12 * r.G / c.Pt0) << c.name;
     } else {
       EXPECT_NEAR(r.dG_dP_target / fd_P, 1.0, c.tol) << c.name;
     }
@@ -244,7 +250,7 @@ TEST(FannoTinyFriction1385, SmallFrictionWindowBoundAndContinuous) {
   EXPECT_GT(rel_drop, 3.0e-13);
   EXPECT_LT(rel_drop, 4.0e-13);
 
-  const double P_star = 105687.549483;
+  const double P_star = fanno_state_at_mach(G_star, Tt0, 1.0, X).P;
   const FannoChannelFlow r_near_lo =
       fanno_channel_flow(Pt0, Tt0, X, P_star + 100.0, false, L, D, 0.0, "fixed", 1e-15);
   EXPECT_FALSE(r_near_lo.choked);
@@ -257,11 +263,10 @@ TEST(FannoTinyFriction1385, SmallFrictionWindowBoundAndContinuous) {
   const double P_hi = P_star + 1.0;
   const FannoChannelFlow r_hi =
       fanno_channel_flow(Pt0, Tt0, X, P_hi, false, L, D, 0.0, "fixed", 1e-8);
-  const FannoDuctResult fwd =
-      fanno_duct(Pt0, Tt0, r_hi.G, X, L, D, 0.0, "fixed", 1e-8);
+  const FannoDuctResult fwd = fanno_duct(Pt0, Tt0, r_hi.G, X, L, D, 0.0, "fixed", 1e-8);
   EXPECT_FALSE(fwd.choked);
   EXPECT_NEAR(fwd.exit.P, P_hi, 1e-3);
-  const double hG = 1e-11 * r_hi.G;
+  const double hG = 3e-12 * r_hi.G;
   const double dP_dG_fwd =
       (fanno_duct(Pt0, Tt0, r_hi.G + hG, X, L, D, 0.0, "fixed", 1e-8).exit.P -
        fanno_duct(Pt0, Tt0, r_hi.G - hG, X, L, D, 0.0, "fixed", 1e-8).exit.P) /
@@ -278,8 +283,7 @@ TEST(FannoTinyFriction1385, SmallFrictionWindowBoundAndContinuous) {
     for (int k = 0; k < 200; ++k) {
       const double drive = 1.01 * std::pow(50.0 / 1.01, static_cast<double>(k) / 199.0);
       const double P = Pt0 - drive;
-      const FannoChannelFlow r =
-          fanno_channel_flow(Pt0, Tt0, X, P, false, L, D, 0.0, model, fm);
+      const FannoChannelFlow r = fanno_channel_flow(Pt0, Tt0, X, P, false, L, D, 0.0, model, fm);
       if (k > 0) {
         const double trap = 0.5 * (r.dG_dP_target + prev_r.dG_dP_target) * (P - prev_P);
         const double res = std::abs((r.G - prev_r.G) - trap) / std::abs(r.G - prev_r.G);
@@ -292,16 +296,15 @@ TEST(FannoTinyFriction1385, SmallFrictionWindowBoundAndContinuous) {
   }
 }
 
-TEST(FannoTinyFriction1385, SubFloorFricWindowBoundAndContinuous) {
-  // Pins [kFannoLowMachFricLo = 1e-5, kFannoLowMachFricHi = 1e-4] inside its
-  // valid plateau [1e-5, 1e-3]:
-  //   1. Below kLo (fm = 1e-6 -> chi_F ~ 3.6e-6): pure odd cubic matching f = 0.
-  //   2. Inside (kLo, kHi) (fm = 1e-5 -> chi_F ~ 3.6e-5): strictly between odd
-  //      cubic and viscous low-Mach closure.
-  //   3. Above kHi (short real duct L/D = 0.01, fm = 1.0, Pt0 = 1e5 Pa ->
-  //      chi_F ~ 6.7e-4): recovers Hagen-Poiseuille as drive -> 0.
-  //   4. Smooth sweep across [kLo, kHi] has no jump > 5% of at.G (fails if
-  //      replaced by a hard switch, which jumps ~18% of at.G).
+TEST(FannoTinyFriction1385, SubFloorFmultWindowBoundAndContinuous) {
+  // Pins [kFannoLowMachFmultLo = 1e-7, kFannoLowMachFmultHi = 1e-6] inside its
+  // valid plateau [1e-8, 1e-3]:
+  //   1. Lower plateau edge (fails if window moves below 1e-8, e.g. [1e-9,
+  //      1e-8]): fm = 1e-8 at 0.3 Pa and 0 Pa matches f = 0 on the odd cubic.
+  //   2. Upper plateau edge (fails if window moves above 1e-3, e.g. [1e-3,
+  //      1e-2]): fm = 1e-3 tuner stays bit-identical to main (2badef32).
+  //   3. Inside [1e-7, 1e-6] (fm = 5e-7): strictly between odd cubic and
+  //      low-Mach closure; 5%-step sweep across [1e-7, 1e-6] has no jump.
   const std::vector<double> X = air_X();
   constexpr double Pt0 = 2.0e5;
   constexpr double Tt0 = 400.0;
@@ -312,22 +315,23 @@ TEST(FannoTinyFriction1385, SubFloorFricWindowBoundAndContinuous) {
   const FannoChannelFlow r0 =
       fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 0.0);
   const FannoChannelFlow r_lo =
-      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-6);
+      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-8);
   const FannoChannelFlow r_mid =
-      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-5);
+      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 5e-7);
   const FannoChannelFlow r_hi =
-      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-4);
+      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-6);
 
-  EXPECT_NEAR(r_lo.G / r0.G, 1.0, 1e-5);
+  EXPECT_NEAR(r_lo.G / r0.G, 1.0, 1e-6);
   EXPECT_GT(r_mid.G, r0.G + 0.05 * (r_hi.G - r0.G));
   EXPECT_LT(r_mid.G, r_hi.G - 0.05 * (r_hi.G - r0.G));
 
-  // Continuity sweep across chi_F in [3.6e-6, 3.6e-4]: 5% steps in fm.
+  // Continuity sweep across [1e-7, 1e-6]: 5% steps in f_multiplier.
   const FannoChannelFlow at =
       fanno_channel_flow(Pt0, Tt0, X, Pt0 - kFannoFlowDriveFloor, false, L, D, 0.0, "haaland", 0.0);
-  double prev_G = r_lo.G;
-  for (int k = 1; k <= 95; ++k) {
-    const double fm_k = 1e-6 * std::pow(1.05, k);
+  double prev_G =
+      fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", 1e-7, -1.0, {}, false).G;
+  for (int k = 1; k <= 50; ++k) {
+    const double fm_k = 1e-7 * std::pow(1.05, k);
     const double G_k =
         fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, "haaland", fm_k, -1.0, {}, false)
             .G;
@@ -335,14 +339,58 @@ TEST(FannoTinyFriction1385, SubFloorFricWindowBoundAndContinuous) {
     prev_G = G_k;
   }
 
-  // Short real duct (L/D = 0.01, fm = 1.0, Pt0 = 1e5 Pa, chi_F ~ 6.7e-4 > kHi):
-  // still recovers Hagen-Poiseuille at creeping drive (fails if kHi > 6.7e-4).
+  // Upper plateau edge: fm = 1e-3 tuner matches main (2badef32) bit-for-bit
+  // across all four viscous friction models.
+  struct TunerPin {
+    const char* model;
+    double G;
+    double dG_dP;
+  };
+  const TunerPin tuner_pins[] = {
+      {"haaland", 1.0186317780534335, -1.7038567098724076},
+      {"colebrook", 1.018631799054186, -1.7038567819692318},
+      {"serghides", 1.0186317990393436, -1.7038567818191788},
+      {"petukhov", 1.0186317668088642, -1.7038566650727036},
+  };
+  for (const TunerPin& pin : tuner_pins) {
+    const FannoChannelFlow rt =
+        fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, pin.model, 1e-3);
+    EXPECT_NEAR(rt.G, pin.G, 1.0e-12 * pin.G) << pin.model;
+    EXPECT_NEAR(rt.dG_dP_target, pin.dG_dP, 1.0e-12 * std::abs(pin.dG_dP)) << pin.model;
+  }
+}
+
+TEST(FannoTinyFriction1385, ShortDuctsAndTunersMatchMain) {
+  // Pins PR #1386 round-1 review reproducers against main (2badef32). Under
+  // the old chi_F gate these dropped by -87.5% and -63%.
+  const std::vector<double> X = air_X();
+
+  // Reproducer 1: colebrook short duct (L/D = 1e-4, fm = 1, drive = 0.01 Pa).
+  // apply_sub_floor_blend takes w_f = 1.0 bit-identically; the 1.1e-11 relative
+  // difference from main's 0.15239849353147353 is solely from raw_flow(1 Pa)
+  // entering [kFannoSmallFricLo, kFannoSmallFricHi] (delta_est = 1.9e-11).
+  const FannoChannelFlow r_cb =
+      fanno_channel_flow(1.0e5, 300.0, X, 1.0e5 - 0.01, false, 1.0e-4, 1.0, 0.0, "colebrook", 1.0);
+  EXPECT_NEAR(r_cb.G, 0.15239849353147353, 1.0e-10 * 0.15239849353147353);
+  EXPECT_NEAR(r_cb.dG_dP_target, -7.619922089529433, 1.0e-10 * 7.619922089529433);
+
+  // Reproducer 2: haaland tuned short duct (L/D = 1e-2, fm = 0.1, drive =
+  // 0.05 Pa). Bit-identical to main (2badef32) on the same platform; 1e-12 rel
+  // tol allows cross-platform libm rounding across macOS/Linux/Windows CI.
+  const FannoChannelFlow r_hl =
+      fanno_channel_flow(1.0e5, 350.0, X, 1.0e5 - 0.05, false, 1.0e-3, 0.1, 0.0, "haaland", 0.1);
+  EXPECT_NEAR(r_hl.G, 0.31548837013185654, 1.0e-12 * 0.31548837013185654);
+  EXPECT_NEAR(r_hl.dG_dP_target, -3.1549435568244246, 1.0e-12 * 3.1549435568244246);
+  EXPECT_NEAR(r_hl.dG_dPt0, 3.1549451343034387, 1.0e-12 * 3.1549451343034387);
+  EXPECT_NEAR(r_hl.dG_dTt0, -0.00045072012287490594, 1.0e-12 * 0.00045072012287490594);
+
+  // Short real duct (L/D = 0.01, fm = 1.0, Pt0 = 1e5 Pa): recovers
+  // Hagen-Poiseuille at creeping drive.
   constexpr double P_hp = 1.0e5;
   constexpr double T_hp = 300.0;
   constexpr double D_hp = 0.01;
   constexpr double L_hp = 1.0e-4;
-  const double dp_req = 1.0e-10;
-  const double Pb_hp = P_hp - dp_req;
+  const double Pb_hp = P_hp - 1.0e-10;
   const double dp_actual = P_hp - Pb_hp;
   const double rho = density(T_hp, P_hp, X);
   const double mu = viscosity(T_hp, P_hp, X);
@@ -350,4 +398,92 @@ TEST(FannoTinyFriction1385, SubFloorFricWindowBoundAndContinuous) {
   const FannoChannelFlow r_hp =
       fanno_channel_flow(P_hp, T_hp, X, Pb_hp, false, L_hp, D_hp, 0.0, "haaland", 1.0);
   EXPECT_NEAR(r_hp.G / g_hp, 1.0, 2e-3);
+}
+
+TEST(FannoTinyFriction1385, RayleighSubFloorMatchesZeroAtTinyFmultAndMainOnShortDuct) {
+  // apply_sub_floor_blend is shared with fanno_rayleigh_channel_flow:
+  //   1. At fm = 1e-8 (below kFannoLowMachFmultLo = 1e-7), Rayleigh at 0.05 Pa
+  //      matches f_multiplier = 0 on the 1 Pa odd cubic (static and heated
+  //      total exit).
+  //   2. Inside [kFannoLowMachFmultLo, kFannoLowMachFmultHi] (fm = 5e-7),
+  //      Rayleigh analytic partials match central differences.
+  //   3. On a short Rayleigh duct (L = 1e-5, D = 0.01, fm = 1.0, drive = 0.05
+  //      Pa) and on a tuner (fm = 1e-3), Rayleigh is bit-identical to main
+  //      (2badef32).
+  const std::vector<double> X = air_X();
+  const std::vector<double> Y = mole_to_mass(X);
+  const std::vector<double> v_swap = dir_o2_n2();
+  constexpr double Pt0 = 2.0e5;
+  constexpr double Tt0 = 400.0;
+  constexpr double drive = 0.05;
+  const double P = Pt0 - drive;
+
+  for (const std::pair<double, bool>& cfg :
+       std::vector<std::pair<double, bool>>{{400.0, false}, {500.0, true}}) {
+    const double Tt_exit = cfg.first;
+    const bool exit_total = cfg.second;
+    const FannoChannelFlow r0 = fanno_rayleigh_channel_flow(
+        Pt0, Tt0, Tt_exit, X, P, exit_total, 0.5, 0.01, 0.0, "haaland", 0.0, -1.0, {v_swap}, true);
+    const FannoChannelFlow rf = fanno_rayleigh_channel_flow(
+        Pt0, Tt0, Tt_exit, X, P, exit_total, 0.5, 0.01, 0.0, "haaland", 1e-8, -1.0, {v_swap}, true);
+    EXPECT_NEAR(rf.G / r0.G, 1.0, 1e-6) << "Tt_exit=" << Tt_exit << " tot=" << exit_total;
+    EXPECT_NEAR(rf.dG_dP_target / r0.dG_dP_target, 1.0, 1e-6);
+    EXPECT_NEAR(rf.dG_dPt0 / r0.dG_dPt0, 1.0, 1e-6);
+    EXPECT_NEAR(rf.dG_dTt0 / r0.dG_dTt0, 1.0, 1e-5);
+    EXPECT_NEAR(rf.dG_dTt_exit / r0.dG_dTt_exit, 1.0, 1e-5);
+    EXPECT_NEAR(rf.dG_ddir[0] / r0.dG_ddir[0], 1.0, 1e-5);
+
+    // In-window central-FD check at fm = 5e-7.
+    const FannoChannelFlow rm = fanno_rayleigh_channel_flow(
+        Pt0, Tt0, Tt_exit, X, P, exit_total, 0.5, 0.01, 0.0, "haaland", 5e-7, -1.0, {v_swap}, true);
+    auto eval_G = [&](double p0, double t0, double te, const std::vector<double>& xk, double pb) {
+      return fanno_rayleigh_channel_flow(p0, t0, te, xk, pb, exit_total, 0.5, 0.01, 0.0, "haaland",
+                                         5e-7, -1.0, {}, false)
+          .G;
+    };
+    const double hP = 1e-4 * drive;
+    const double hT = 1e-3 * Tt0;
+    const double hY = 1e-3;
+    const double fd_P =
+        (eval_G(Pt0, Tt0, Tt_exit, X, P + hP) - eval_G(Pt0, Tt0, Tt_exit, X, P - hP)) / (2.0 * hP);
+    const double fd_Pt =
+        (eval_G(Pt0 + hP, Tt0, Tt_exit, X, P) - eval_G(Pt0 - hP, Tt0, Tt_exit, X, P)) / (2.0 * hP);
+    const double fd_Tt0 =
+        (eval_G(Pt0, Tt0 + hT, Tt_exit, X, P) - eval_G(Pt0, Tt0 - hT, Tt_exit, X, P)) / (2.0 * hT);
+    const double fd_Tte =
+        (eval_G(Pt0, Tt0, Tt_exit + hT, X, P) - eval_G(Pt0, Tt0, Tt_exit - hT, X, P)) / (2.0 * hT);
+    const double fd_Y = (eval_G(Pt0, Tt0, Tt_exit, shift_X(Y, v_swap, hY), P) -
+                         eval_G(Pt0, Tt0, Tt_exit, shift_X(Y, v_swap, -hY), P)) /
+                        (2.0 * hY);
+    EXPECT_NEAR(rm.dG_dP_target / fd_P, 1.0, 5e-5);
+    EXPECT_NEAR(rm.dG_dPt0 / fd_Pt, 1.0, 5e-5);
+    EXPECT_NEAR(rm.dG_dTt0 / fd_Tt0, 1.0, 5e-5);
+    EXPECT_NEAR(rm.dG_dTt_exit / fd_Tte, 1.0, 5e-5);
+    EXPECT_NEAR(rm.dG_ddir[0] / fd_Y, 1.0, 5e-5);
+  }
+
+  // Short Rayleigh ducts (L = 1e-5, D = 0.01, fm = 1.0, drive = 0.05 Pa):
+  // bit-identical to main (2badef32) on the same platform (1e-12 rel tol for
+  // cross-platform libm). Under the old chi_F gate these dropped by -6.1%.
+  const FannoChannelFlow r_short_400 = fanno_rayleigh_channel_flow(
+      Pt0, Tt0, 400.0, X, P, false, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
+  EXPECT_NEAR(r_short_400.G, 0.4172872503873824, 1.0e-12 * 0.4172872503873824);
+  EXPECT_NEAR(r_short_400.dG_dP_target, -4.173609238454643, 1.0e-12 * 4.173609238454643);
+  EXPECT_NEAR(r_short_400.dG_dPt0, 4.173610281859353, 1.0e-12 * 4.173610281859353);
+  EXPECT_NEAR(r_short_400.dG_dTt0, 0.0005213584822189097, 1.0e-12 * 0.0005213584822189097);
+  EXPECT_NEAR(r_short_400.dG_dTt_exit, -0.0010431925204585377, 1.0e-12 * 0.0010431925204585377);
+
+  const FannoChannelFlow r_short_500 = fanno_rayleigh_channel_flow(
+      Pt0, Tt0, 500.0, X, P, true, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
+  EXPECT_NEAR(r_short_500.G, 0.8343552285567232, 1.0e-12 * 0.8343552285567232);
+  EXPECT_NEAR(r_short_500.dG_dP_target, -8.347139699153928, 1.0e-12 * 8.347139699153928);
+  EXPECT_NEAR(r_short_500.dG_dPt0, 8.347141785975932, 1.0e-12 * 8.347141785975932);
+  EXPECT_NEAR(r_short_500.dG_dTt0, 0.004169233986794645, 1.0e-12 * 0.004169233986794645);
+  EXPECT_NEAR(r_short_500.dG_dTt_exit, -0.004170613325629913, 1.0e-12 * 0.004170613325629913);
+
+  // Tuned Rayleigh duct (fm = 1e-3): bit-identical to main (2badef32).
+  const FannoChannelFlow r_tuner_400 =
+      fanno_rayleigh_channel_flow(Pt0, Tt0, 400.0, X, P, false, 0.5, 0.01, 0.0, "haaland", 1e-3);
+  EXPECT_NEAR(r_tuner_400.G, 0.4136812291169963, 1.0e-12 * 0.4136812291169963);
+  EXPECT_NEAR(r_tuner_400.dG_dP_target, -4.173445924975051, 1.0e-12 * 4.173445924975051);
 }

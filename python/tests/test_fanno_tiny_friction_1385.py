@@ -5,12 +5,15 @@ Verifies:
    and all registered friction models down to 1e-308 and 0) evaluate on both
    static and total exits, with and without derivatives.
 2. Below the 1 Pa drive floor, viscous models at f -> 0+ (1e-8..1e-308) agree
-   with f = 0 on the 1 Pa odd cubic, with finite zero-drive slope.
-3. Analytic partials match central differences inside both C2 blend bands
-   ([kFannoSmallFricLo, kFannoSmallFricHi] and [kFannoLowMachFricLo,
-   kFannoLowMachFricHi]) and in pure small_friction_flow.
-4. Continuity in G and all partials as f_multiplier sweeps continuously from 0
-   to 1e-2 across both exits, and across extreme L/D and Pt0.
+   with f = 0 on the 1 Pa odd cubic (in both fanno_channel_flow and
+   fanno_rayleigh_channel_flow), with finite zero-drive slope.
+3. Physical short ducts (L/D = 1e-4..1e-2) and realistic tuners
+   (f_multiplier = 1e-3..1) stay on main's #1216 low-Mach closure.
+4. Analytic partials match central differences inside both C2 blend bands
+   ([kFannoSmallFricLo, kFannoSmallFricHi] and [kFannoLowMachFmultLo,
+   kFannoLowMachFmultHi]) and in pure small_friction_flow.
+5. Continuity in G and all partials as f_multiplier sweeps continuously across
+   both exits.
 """
 
 from __future__ import annotations
@@ -102,6 +105,69 @@ def test_subfloor_viscous_f_to_zero_matches_frictionless(model: str, drive: floa
         assert rf.dG_dPt0 == pytest.approx(r0.dG_dPt0, rel=1e-6)
 
 
+def test_short_ducts_and_tuners_match_main() -> None:
+    """PR #1386 review reproducers: physical short ducts and realistic tuners
+    stay on main's #1216 low-Mach closure rather than blending onto the odd cubic."""
+    # colebrook short duct (L/D = 1e-4, fm = 1, drive = 0.01 Pa):
+    # w_f = 1.0 bit-identically; 1.1e-11 relative diff is solely from raw_flow(1 Pa)
+    # entering [kFannoSmallFricLo, kFannoSmallFricHi] (delta_est = 1.9e-11).
+    r_cb = cb.fanno_channel_flow(
+        1.0e5, 300.0, X_AIR, 1.0e5 - 0.01, False, 1.0e-4, 1.0, 0.0, "colebrook", 1.0, -1.0, [], True
+    )
+    assert pytest.approx(0.15239849353147353, rel=1e-10) == r_cb.G
+    assert r_cb.dG_dP_target == pytest.approx(-7.619922089529433, rel=1e-10)
+
+    # haaland tuned short duct (L/D = 1e-2, fm = 0.1, drive = 0.05 Pa):
+    # bit-identical to main (2badef32) on same platform; rel=1e-12 for cross-platform libm.
+    r_hl = cb.fanno_channel_flow(
+        1.0e5, 350.0, X_AIR, 1.0e5 - 0.05, False, 1.0e-3, 0.1, 0.0, "haaland", 0.1, -1.0, [], True
+    )
+    assert pytest.approx(0.31548837013185654, rel=1e-12) == r_hl.G
+    assert r_hl.dG_dP_target == pytest.approx(-3.1549435568244246, rel=1e-12)
+    assert r_hl.dG_dPt0 == pytest.approx(3.1549451343034387, rel=1e-12)
+    assert r_hl.dG_dTt0 == pytest.approx(-0.00045072012287490594, rel=1e-12)
+
+    # Realistic tuner (fm = 1e-3, drive = 0.3 Pa): bit-identical to main (2badef32).
+    r_tuner = cb.fanno_channel_flow(
+        PT0, TT0, X_AIR, PT0 - 0.3, False, L, D, 0.0, "haaland", 1e-3, -1.0, [], True
+    )
+    assert pytest.approx(1.0186317780534335, rel=1e-12) == r_tuner.G
+    assert r_tuner.dG_dP_target == pytest.approx(-1.7038567098724076, rel=1e-12)
+
+
+@pytest.mark.parametrize(("tt_exit", "exit_total"), [(400.0, False), (500.0, True)])
+def test_rayleigh_subfloor_tiny_fmult_matches_zero(tt_exit: float, exit_total: bool) -> None:
+    """Shared apply_sub_floor_blend makes Rayleigh fm = 1e-8 match f = 0 at 0.05 Pa."""
+    p_target = PT0 - 0.05
+    r0 = cb.fanno_rayleigh_channel_flow(
+        PT0, TT0, tt_exit, X_AIR, p_target, exit_total, L, D, 0.0, "haaland", 0.0, -1.0, [], True
+    )
+    rf = cb.fanno_rayleigh_channel_flow(
+        PT0, TT0, tt_exit, X_AIR, p_target, exit_total, L, D, 0.0, "haaland", 1e-8, -1.0, [], True
+    )
+    assert pytest.approx(r0.G, rel=1e-6) == rf.G
+    assert rf.dG_dP_target == pytest.approx(r0.dG_dP_target, rel=1e-6)
+    assert rf.dG_dPt0 == pytest.approx(r0.dG_dPt0, rel=1e-6)
+    assert rf.dG_dTt0 == pytest.approx(r0.dG_dTt0, rel=1e-5)
+    assert rf.dG_dTt_exit == pytest.approx(r0.dG_dTt_exit, rel=1e-5)
+
+
+def test_rayleigh_short_duct_bit_identical_to_main() -> None:
+    """Short Rayleigh ducts (fm = 1.0, L = 1e-5, D = 0.01) stay bit-identical to main."""
+    p_target = PT0 - 0.05
+    r_400 = cb.fanno_rayleigh_channel_flow(
+        PT0, TT0, 400.0, X_AIR, p_target, False, 1.0e-5, 0.01, 0.0, "haaland", 1.0, -1.0, [], True
+    )
+    assert pytest.approx(0.4172872503873824, rel=1e-12) == r_400.G
+    assert r_400.dG_dP_target == pytest.approx(-4.173609238454643, rel=1e-12)
+
+    r_500 = cb.fanno_rayleigh_channel_flow(
+        PT0, TT0, 500.0, X_AIR, p_target, True, 1.0e-5, 0.01, 0.0, "haaland", 1.0, -1.0, [], True
+    )
+    assert pytest.approx(0.8343552285567232, rel=1e-12) == r_500.G
+    assert r_500.dG_dP_target == pytest.approx(-8.347139699153928, rel=1e-12)
+
+
 @pytest.mark.parametrize(
     ("pt0", "drive", "exit_total", "length", "model", "fm", "tol"),
     [
@@ -118,12 +184,13 @@ def test_subfloor_viscous_f_to_zero_matches_frictionless(model: str, drive: floa
         # Inside [kFannoSmallFricLo, kFannoSmallFricHi] blend band
         (2e5, 2.0, False, 0.5, "fixed", 1e-7, 5e-5),
         (2e5, 300.0, False, 0.5, "fixed", 7e-10, 1e-5),
+        (2e5, 1.0e5, False, 0.5, "fixed", 1.5e-12, 1e-5),
         (2e5, 2.0, False, 0.5, "haaland", 2e-6, 5e-5),
         (2e5, 300.0, False, 0.5, "haaland", 2.5e-8, 1e-5),
         (2e5, 300.0, True, 0.5, "haaland", 6e-11, 1e-5),
-        # Inside [kFannoLowMachFricLo, kFannoLowMachFricHi] sub-floor band
-        (2e5, 0.3, False, 0.5, "haaland", 1e-5, 5e-5),
-        (2e5, 0.5, False, 0.5, "haaland", 1e-5, 5e-5),
+        # Inside [kFannoLowMachFmultLo, kFannoLowMachFmultHi] sub-floor band
+        (2e5, 0.3, False, 0.5, "haaland", 5e-7, 5e-5),
+        (2e5, 0.5, False, 0.5, "haaland", 5e-7, 5e-5),
     ],
 )
 def test_partials_match_central_differences(
@@ -173,7 +240,9 @@ def test_partials_match_central_differences(
     )
 
     if r.choked:
-        assert r.dG_dP_target == 0.0
+        # Blend weight's P dependence leaves ~1e-20 .. 2e-16 kg/(m^2 s Pa)
+        # inside [kFannoSmallFricLo, kFannoSmallFricHi] on static exits.
+        assert abs(r.dG_dP_target) <= 1e-12 * r.G / pt0
     else:
         assert r.dG_dP_target == pytest.approx(fd_p, rel=tol)
     assert r.dG_dPt0 == pytest.approx(fd_pt, rel=tol)

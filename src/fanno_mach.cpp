@@ -1861,13 +1861,11 @@ void blend_end_states(FannoChannelFlow& out, const FannoChannelFlow& at, double 
 // enters only through R, in both prefactors (c_acc and fric_pref are each
 // proportional to R), and through each node's mu: with Re = G D / mu,
 // d(mu F_Re(Re))/dmu = F_Re - Re F_Re'.
-// Returns {d(dp)/dv, dF/dv} at fixed G.
-std::pair<double, double> low_mach_drop_ddir(double G, double c_acc, double fric_pref, int n_nodes,
-                                             const double* w_gl, const double* Tt_n,
-                                             const double* mu_n, const std::string& model,
-                                             double e_D, double D, double Pt0,
-                                             const std::vector<double>& X,
-                                             const std::vector<double>& v) {
+// Returns d(dp)/dv at fixed G.
+double low_mach_drop_ddir(double G, double c_acc, double fric_pref, int n_nodes, const double* w_gl,
+                          const double* Tt_n, const double* mu_n, const std::string& model,
+                          double e_D, double D, double Pt0, const std::vector<double>& X,
+                          const std::vector<double>& v) {
   const MixTangent<1> m = mix_tangent<1>(X, &v, 0);
   const double R_rel = -m.mw_v / m.mw;  // dR/dv / R
   double I_fric = 0.0;
@@ -1888,11 +1886,11 @@ std::pair<double, double> low_mach_drop_ddir(double G, double c_acc, double fric
   const double A = c_acc * G * G;
   const double A_v = A * R_rel;
   if (A >= 0.0 || !(F > 0.0)) {
-    return {F_v + A_v, F_v};
+    return F_v + A_v;
   }
   const double den = F - 2.0 * A;
   const double sq = std::sqrt(F / den);
-  return {sq * (F - 3.0 * A) / den * F_v + sq * F / den * A_v, F_v};
+  return sq * (F - 3.0 * A) / den * F_v + sq * F / den * A_v;
 }
 
 struct LowMachSolution {
@@ -2124,8 +2122,7 @@ LowMachSolution low_mach_duct_flow(double Pt0, double Tt0, double Tt_exit,
       for (std::size_t i = 0; i < dirs.size(); ++i) {
         sol.dG_ddir[i] = -low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(),
                                              Tt_n.data(), mu_n.data(), model, e_D, D, Pt0, X,
-                                             dirs[i])
-                              .first /
+                                             dirs[i]) /
                          ddp_dG;
       }
     }
@@ -2230,9 +2227,8 @@ SigmaDerivs compute_floor_sigma_derivs(const FannoChannelFlow& at, const EvalAtD
   return sd;
 }
 
-// Evaluate dp_inc(G) and its viscous component F(G) with analytical partials at
-// a given mass flux G (used for chi = dp_inc(at.G) / floor and chi_F = F(at.G)
-// / floor in the sub-floor smoothsteps).
+// Evaluate dp_inc(G) with analytical partials at a given mass flux G (used
+// for chi = dp_inc(at.G) / floor in the sub-floor smoothstep).
 struct LowMachDpAtG {
   bool valid = false;
   double dp = 0.0;
@@ -2240,11 +2236,6 @@ struct LowMachDpAtG {
   double ddp_dTt0 = 0.0;
   double ddp_dTt_exit = 0.0;
   std::vector<double> ddp_ddir;
-  double F = 0.0;
-  double dF_dG = 0.0;
-  double dF_dTt0 = 0.0;
-  double dF_dTt_exit = 0.0;
-  std::vector<double> dF_ddir;
 };
 
 LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std::vector<double>& X,
@@ -2320,8 +2311,6 @@ LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std:
   }
   const double F = fric_pref * G * I_fric;
   const double F_G = fric_pref * I_fric_G;
-  out.F = F;
-  out.dF_dG = F_G;
   const double A = c_acc * G * G;
   const double A_G = 2.0 * c_acc * G;
   double wF = 1.0;
@@ -2358,23 +2347,15 @@ LowMachDpAtG low_mach_dp_at_G(double Pt0, double Tt0, double Tt_exit, const std:
   if (tied_Tt) {
     out.ddp_dTt0 = ddp_dTt0 + ddp_dTt_exit;
     out.ddp_dTt_exit = 0.0;
-    out.dF_dTt0 = dF_dTt0 + dF_dTt_exit;
-    out.dF_dTt_exit = 0.0;
   } else {
     out.ddp_dTt0 = ddp_dTt0;
     out.ddp_dTt_exit = ddp_dTt_exit;
-    out.dF_dTt0 = dF_dTt0;
-    out.dF_dTt_exit = dF_dTt_exit;
   }
   if (!dirs.empty()) {
     out.ddp_ddir.assign(dirs.size(), 0.0);
-    out.dF_ddir.assign(dirs.size(), 0.0);
     for (std::size_t i = 0; i < dirs.size(); ++i) {
-      const auto [dp_v, F_v] = low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(),
-                                                  Tt_n.data(), mu_n.data(), model, e_D, D, Pt0, X,
-                                                  dirs[i]);
-      out.ddp_ddir[i] = dp_v;
-      out.dF_ddir[i] = F_v;
+      out.ddp_ddir[i] = low_mach_drop_ddir(G, c_acc, fric_pref, n_nodes, w_gl.data(), Tt_n.data(),
+                                           mu_n.data(), model, e_D, D, Pt0, X, dirs[i]);
     }
   }
   return out;
@@ -2431,12 +2412,11 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
   const double dh_dsigma = 0.5 * t * (t * t - 1.0);
   const bool have_sig_d = with_derivatives && drive > 0.0 && sig_d.ddir.size() == dirs.size();
 
-  if (at.G > 0.0 && model != "fixed" && fmult > 0.0) {
+  if (at.G > 0.0 && model != "fixed" && fmult > kFannoLowMachFmultLo) {
     const LowMachDpAtG dp_at = low_mach_dp_at_G(Pt0, Tt0, Tt_exit, X, at.G, exit_total, L, D, rough,
                                                 model, fmult, dirs, with_derivatives, tied_Tt);
     const double chi = dp_at.valid ? (dp_at.dp / floor) : 0.0;
-    const double chi_f = dp_at.valid ? (dp_at.F / floor) : 0.0;
-    if (dp_at.valid && chi > kFannoLowMachDropLo && chi_f > kFannoLowMachFricLo) {
+    if (dp_at.valid && chi > kFannoLowMachDropLo) {
       const LowMachSolution low_1 =
           low_mach_duct_flow(Pt0, Tt0, Tt_exit, X, floor, exit_total, L, D, rough, model, fmult,
                              dirs, with_derivatives, tied_Tt);
@@ -2456,16 +2436,14 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
             dw_chi_dchi = 30.0 * xi2 * one_m_xi * one_m_xi / span;
           }
           double w_f = 1.0;
-          double dw_f_dchi_f = 0.0;
-          if (chi_f < kFannoLowMachFricHi) {
-            const double span = kFannoLowMachFricHi - kFannoLowMachFricLo;
-            const double xi = (chi_f - kFannoLowMachFricLo) / span;
+          if (fmult < kFannoLowMachFmultHi) {
+            const double span = kFannoLowMachFmultHi - kFannoLowMachFmultLo;
+            const double xi = (fmult - kFannoLowMachFmultLo) / span;
             const double xi2 = xi * xi;
-            const double one_m_xi = 1.0 - xi;
             w_f = xi2 * xi * (10.0 + xi * (-15.0 + 6.0 * xi));
-            dw_f_dchi_f = 30.0 * xi2 * one_m_xi * one_m_xi / span;
           }
           const double w = w_chi * w_f;
+          const double dw_dchi = dw_chi_dchi * w_f;
 
           const double r = low_1.G / at.G;
           const double u = std::clamp(low.G / low_1.G, 0.0, 1.0);
@@ -2539,44 +2517,37 @@ FannoChannelFlow apply_sub_floor_blend(const FannoChannelFlow& at, const SigmaDe
           }
 
           auto chain_param = [&](double dG_inc, double dG_inc_1, double dG_comp_1, double dsig_c,
-                                 double dsig_l, double ddp_at_dtheta, double dF_at_dtheta,
-                                 bool is_Pt0) {
+                                 double dsig_l, double ddp_at_dtheta, bool is_Pt0) {
             const double du = (dG_inc - u * dG_inc_1) / low_1.G;
             const double dr = (dG_inc_1 - r * dG_comp_1) / at.G;
             const double ds = (dsig_c - s * dsig_l) / sigma_low;
             const double dG_visc =
                 dG_comp_1 * y + at.G * (dy_du * du + dy_dr * dr + dy_ds * ds);
             const double dG_cub = h * dG_comp_1 + at.G * dh_dsigma * dsig_c;
-            double dw = 0.0;
-            if (dw_chi_dchi != 0.0) {
-              const double dchi = (dp_at.ddp_dG * dG_comp_1 + ddp_at_dtheta) / floor -
-                                  (is_Pt0 ? (chi / Pt0) : 0.0);
-              dw += dw_chi_dchi * dchi * w_f;
+            double dchi = 0.0;
+            if (dw_dchi != 0.0) {
+              dchi = (dp_at.ddp_dG * dG_comp_1 + ddp_at_dtheta) / floor -
+                     (is_Pt0 ? (chi / Pt0) : 0.0);
             }
-            if (dw_f_dchi_f != 0.0) {
-              const double dchi_f = (dp_at.dF_dG * dG_comp_1 + dF_at_dtheta) / floor -
-                                    (is_Pt0 ? (chi_f / Pt0) : 0.0);
-              dw += w_chi * dw_f_dchi_f * dchi_f;
-            }
-            return w * dG_visc + (1.0 - w) * dG_cub + dw * (G_visc - G_cub);
+            return w * dG_visc + (1.0 - w) * dG_cub + dw_dchi * dchi * (G_visc - G_cub);
           };
           out.dG_dP_target = -dG_ddrive;
           const double dG_dPt0_fixed = chain_param(
               low.dG_dPt0_fixed_drive, low_1.dG_dPt0_fixed_drive, at.dG_dPt0 + at.dG_dP_target,
-              have_sig_d ? sig_d.dPt0_fixed : 0.0, sig_low_d.dPt0_fixed, 0.0, 0.0, true);
+              have_sig_d ? sig_d.dPt0_fixed : 0.0, sig_low_d.dPt0_fixed, 0.0, true);
           out.dG_dPt0 = dG_ddrive + dG_dPt0_fixed;
           out.dG_dTt0 = chain_param(low.dG_dTt0, low_1.dG_dTt0, at.dG_dTt0,
                                     have_sig_d ? sig_d.dTt0 : 0.0, sig_low_d.dTt0, dp_at.ddp_dTt0,
-                                    dp_at.dF_dTt0, false);
+                                    false);
           out.dG_dTt_exit =
               chain_param(low.dG_dTt_exit, low_1.dG_dTt_exit, at.dG_dTt_exit,
                           have_sig_d ? sig_d.dTt_exit : 0.0, sig_low_d.dTt_exit, dp_at.ddp_dTt_exit,
-                          dp_at.dF_dTt_exit, false);
+                          false);
           out.dG_ddir.assign(dirs.size(), 0.0);
           for (std::size_t i = 0; i < dirs.size(); ++i) {
             out.dG_ddir[i] = chain_param(low.dG_ddir[i], low_1.dG_ddir[i], at.dG_ddir[i],
                                          have_sig_d ? sig_d.ddir[i] : 0.0, sig_low_d.ddir[i],
-                                         dp_at.ddp_ddir[i], dp_at.dF_ddir[i], false);
+                                         dp_at.ddp_ddir[i], false);
           }
           return out;
         }
