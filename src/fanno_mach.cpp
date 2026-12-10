@@ -2302,13 +2302,26 @@ constexpr double kRayleighGrading = 3.0;
 //   every B (its 10 Pa root moves -1.3e-4 .. +2.8e-4 with B, truncation of
 //   either sign). Flat from 0.25 to 8; the edge is B = 0.
 // - (Lo, Hi) at B 2: (2, 4), (2.5, 5), (2.5, 8) 1.5e-8, roots 4.8-5.5e-8;
-//   Hi 16 7.7e-8 (F1-296 at 0.7 G*, still on the t^3 grid). Every choke is
-//   main's bit for bit once Lo is above all onsets' r_h (F1's largest 1.94;
+//   Hi 16 7.7e-8 (F1-296 at 0.7 G*, still on the t^3 grid). Every F1 choke
+//   is main's bit for bit once Lo is above all F1 onsets' r_h (largest 1.94;
 //   Lo 2.5 leaves 29 %); at Lo 1 heated exit chokes enter the blend and
-//   their G* p95 against LSODA goes 1.1e-7 -> 6.2e-7.
+//   their G* p95 against LSODA goes 1.1e-7 -> 6.2e-7. Beyond F1's heating
+//   (<= 1.8x) onsets reach r_h 3.44 (#1357's sample, 2.6-4x heated), so
+//   those G* are blended: over its 201 heated ducts (all exit chokes) the
+//   median |G* - LSODA| stays 4.1e-8, the max goes 1.24e-5 -> 7.4e-6, 24 are
+//   farther than on the t^3 grid and 26 instead of 24 exceed 2e-6.
 // - Lambda without the heating term (friction only): heated exit chokes'
-//   G* p95 1.1e-7 -> 4.2e-6, max 6.0e-6.
-// - d 1e-3 / 1e-2: 1.2e-8 / 1.5e-8; d 0.1 3.5e-8.
+//   G* p95 1.1e-7 -> 4.2e-6, max 6.0e-6. The term's weight c (gamma + 1)^2
+//   / 2 is a trade, not a plateau (#1357's 201 heated ducts, P_exit p95 at
+//   0.8 / 0.9 G* against the t^3 grid's 3.6e-6 / 6.4e-6; its exit chokes):
+//   c 1: 3.5e-7 / 2.5e-6, G* 24 farther; c 1.5: 1.5e-6 / 5.1e-6, 1 farther;
+//   c 2: 2.8e-6 / 6.4e-6, no G* farther; c 3: 0.7 G* back at 2.1e-6. At
+//   every c the 0.1-0.5 G* rows are unchanged; at c 1 a few points (<= 1.6e-7
+//   Pt0 at 0.3-0.7 G*, 2-4x heated) are worse than on the t^3 grid.
+//   c 1 keeps the near-choke gain.
+// - d 1e-3 / 1e-2: 1.2e-8 / 1.5e-8; d 0.1 3.5e-8 (fails F1-296 at 0.7 G*,
+//   the upper edge). No result pins the lower side: d only rounds the
+//   monitor's |y| at the inlet, where y = 0.
 // test_fanno_grid_gate_1381 bounds the mid-flux error at 2e-8 Pt0 at 0.3,
 // 0.5 and 0.7 G* (fails at Hi 16), two heated exit chokes' G* at 1e-7 of
 // LSODA's (fails at Lo 1 and without the heating term), and the tangents
@@ -2320,7 +2333,13 @@ constexpr double kRayleighGridMonitor = 2.0;
 constexpr double kRayleighGridMonitorSmooth = 1e-3;
 // ln+(Tt_exit / Tt0) is ln times smootherstep(ln / kRayleighGridHeatGate):
 // C2 through the adiabatic duct, exactly 0 on a cooled one. At ln below it
-// the heating term (<= 0.03) is small against gamma lam_L.
+// the heating term (<= 0.03) is small against gamma lam_L. Scanned 1e-5 ..
+// 0.1 on an adiabatic duct (1 MPa, 800 K, L/D 100) swept through Tt_exit =
+// Tt0 (+-0.3 % and +-0.03 %, 60 steps) at r_h 2.7 (in the blend) and 12.6:
+// the trapezoid residue of G against its slope is the same at every value
+// (<= 6.5e-8 of a step), and the grid
+// tests pass; at 1 F1-298's heated exit choke fails. No result pins the
+// lower side.
 constexpr double kRayleighGridHeatGate = 0.01;
 // Width in log G to which the cold scan locates the largest flux the march
 // carries subsonically (rayleigh_raw_flow, #1161): well inside the gap

@@ -112,8 +112,35 @@ Metrics:
 | Lambda without the heating term | 1.2e-8 | - | heated exits p95 4.2e-6, max 6.0e-6 | - |
 | d 1e-3 / 1e-2 / 0.1, B 2 | 1.2e-8 / 1.5e-8 / 3.5e-8 | 4.8 / 4.9 / 6.7e-8 | unchanged | - |
 
-Shipped: B 2, (Lo, Hi) (2.5, 5), d 1e-3. Every exit choke and throat is main's
-grid bit for bit.
+Shipped: B 2, (Lo, Hi) (2.5, 5), d 1e-3. Every F1 exit choke and throat is
+main's grid bit for bit (F1 heats up to 1.8x; its onsets' r_h <= 1.94).
+
+**Beyond F1's heating** (review round 1). On #1357's sample, 2.6-4x heated exit
+onsets reach r_h 3.44, inside the blend. The 201 ducts heated more than 1.2x
+(all exit chokes) were checked against LSODA, with G* and P_exit at 0.1-0.9 of
+LSODA's G*. The heating term's weight c (gamma + 1)^2 / 2 trades the near-choke
+gain against the G* of those chokes:
+
+| c | P_exit p95 at 0.7 / 0.8 / 0.9 G* (t^3 grid: 2.3e-6 / 3.6e-6 / 6.4e-6) | exit-choke G* against LSODA (t^3: median 4.1e-8, max 1.24e-5, 24 above 2e-6) |
+|---|---|---|
+| 1 (shipped) | 8.0e-8 / 3.5e-7 / 2.5e-6 | median 4.1e-8, max 7.4e-6, 26 above 2e-6; 24 farther than t^3 |
+| 1.5 | 9.5e-8 / 1.5e-6 / 5.1e-6 | max 1.24e-5, 23 above; 1 farther |
+| 2 | 2.7e-7 / 2.8e-6 / 6.4e-6 | none farther |
+| 3 | 2.1e-6 / 3.6e-6 / 6.4e-6 | none farther |
+
+- At every c, the 0.1-0.5 G* rows are unchanged: p95 1.6e-9 .. 3.6e-8, against 3.8e-8 .. 9.9e-7 on t^3.
+- A few points stay more than 2x worse than t^3. At c 1: 1 at 0.3 G*, 3 at 0.6 and 1 at 0.7, all at most 1.6e-7 Pt0, on 2-4x heated ducts. Near the choke at c 1: 4 at 0.8 and 5 at 0.9 G*.
+- c 1 keeps the near-choke gain. The exit-choke G* change is a trade: its median stays the same, its maximum improves.
+
+**Heat gate** (`kRayleighGridHeatGate`, 0.01), scanned 1e-5 .. 0.1:
+- Duct: adiabatic, 1 MPa, 800 K, L/D 100. Swept through Tt_exit = Tt0 at r_h 2.7 (in the blend) and 12.6.
+- The trapezoid residue of G against its slope is the same at every value, at most 6.5e-8 of a step. The grid tests pass.
+- At 1, F1-298's heated exit choke fails. Nothing pins the lower side.
+
+**d's lower side** is not pinned either. `test_low_drive_tangents_carry_the_zero_flow_trajectory[F1-441]` failing at d 1e-6 is not d:
+- At that duct's 1e-4 Pt0 drive the march's P_exit carries round-off noise of about 1e-12 Pt0 (#1324). That is about 1e-8 in G, and its size varies from one Tt ratio to the next.
+- F1-441's geometry on main shows it at Tt_exit/Tt0 0.7 and 0.2 (cubic-fit residual 5e-8 and 2.7e-7 Pa). On this grid it shows at 0.378, F1-441's own ratio. The #1388 fix does not change it.
+- The test then reads 0.54 and 0.67 of its allowance, against 0.10 and 0.21 on main. A local fit over +-1e-4 of Tt0 matches the analytic dG/dTt0 to 2e-7.
 
 ### #1357's map
 
@@ -128,10 +155,12 @@ haaland, dry air, seed 1357), at G / G_max = 0.001, 0.01, 0.1, 0.3, below
 | heated at 0.3 G_max | 3.8e-7 / 5.7e-5 / 1.2e-4 | 6.0e-8 / 1.5e-5 / 4.9e-5 | 8.7e-9 / 6.1e-7 / 1.0e-5 |
 | cooled < 0.8x at 0.1 G_max | 3.3e-7 / 3.7e-5 / 1.3e-3 | 1.9e-8 / 2.6e-6 / 7.0e-5 | 1.4e-8 / 6.0e-7 / 7.6e-6 |
 | cooled at 0.3 G_max | 1.8e-8 / 5.6e-6 / 1.1e-4 | 2.7e-9 / 3.5e-6 / 1.0e-4 | 1.6e-9 / 4.3e-7 / 7.5e-6 |
-| largest absolute error | 0.41 Pa | 0.18 Pa | 0.0042 Pa |
+| largest absolute error | 63.2 Pa | 15.8 Pa | 12.2 Pa (M-367, 0.915 G*, 4.3e-6 Pt0) |
 
+- **Correction (review round 1).** This row first read 0.41 / 0.18 / 0.0042 Pa. The summary sorted its worst points by error over max(drive, 1e-30), so the 18 points with drive <= 0 sorted first.
 - **#1357's own worst duct** (Pt0 11.9 bar, 405 -> 1306 K, L 8.98 m, D 30.1 mm, G 2.39): +0.1415 Pa on an 8.54 Pa drive on main; 0.0000 on #1382 and on this PR. It was #1348's zero-flow offset.
-- **The heated tail** is below main's median at every flux, and the worst point is 4.6e-5 of its drive (at 0.001 G_max, where the drive is smallest; not separated from the reference's own error there).
+- **The heated tail** is below main's median at every flux. Its worst point is 4.6e-5 of its drive, at 0.001 G_max, where the drive is smallest and the reference's own error is not separated.
+- **The cooled tail** at 0.001 and 0.01 G_max reaches 6.3e-4 and 1.9e-4 of its drive, the same as on #1382. Whether that is LSODA's error or the march's was not settled.
 
 ### Tangent check
 
