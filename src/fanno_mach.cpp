@@ -3117,7 +3117,10 @@ constexpr double kRayleighCoolGate = 0.02;
 // the secant's iteration count stepped E on the trough at 80 kPa by 3.1e-9
 // of E at 1e-6, 3.0e-11 at 1e-8. In sigma, F2-F7 and the C++ tests do not
 // move between 1e-6, 1e-8 and 1e-10 (within 3.2e-9); tau marches 1.12M,
-// 1.28M, 1.70M.
+// 1.28M, 1.70M. Where the iteration count changed, the finished end stepped
+// by F_T times T's residual (7.3e-8 Pt0 on #1388's 9.7 K duct; gone at
+// 1e-10); tau_solve's secant onto the root leaves 5e-11 Pt0 at 1e-8 with no
+// extra march (test_fanno_tau_end_step_1388).
 constexpr double kRayleighTauEndTol = 1e-8;
 // Cap on the T solve's marches. In sigma (#1372), with the solve's two
 // stops (a bracket narrower than the end tolerance; bisection where |r| has
@@ -3380,9 +3383,10 @@ TauEnd<S> tau_march(const S& w_in, const S& kappa, const S& T, const RayleighDuc
 // means u turns back before 1 and the caller takes the choked end. Choked,
 // Newton runs on dsigma/dtau at the current end. With the end enforced
 // here, T only has to put the end within kRayleighTauEndTol: the end then
-// depends on T through the truncation error alone, so T's own solve can
-// stop loosely without stepping G. Returns false where no unchoked end
-// exists.
+// depends on T through the truncation error alone (F_T), and tau_solve
+// carries it onto the root from its last two evaluations, so where T's own
+// solve stops leaves G no step at first order (#1388). Returns false where
+// no unchoked end exists.
 template <typename S, typename DwDx>
 bool tau_finish(TauEnd<S>& e, const S& kappa, double L, const DwDx& dw_dx, bool choked) {
   auto step = [&](const S& h, S& du, S& ds) {
@@ -3479,6 +3483,37 @@ struct TauSolve {
   double w_min = 0.0;
   int i_min = 0;
   bool choked = false;  // the march ends on sigma = 0 before u = 1
+  // w_exit's shift from the finished end at T onto the root (#1388): the
+  // tangent passes re-march at T and add it to their value.
+  double w_shift = 0.0;
+};
+
+// The two evaluations of one branch's residual (u_N - 1 unchoked, sigma_N
+// choked) nearest its root, for the end's extrapolation onto the root.
+struct TauNear {
+  TauEnd<double> e[2];
+  double T[2] = {0.0, 0.0};
+  double r[2] = {0.0, 0.0};
+  int n = 0;
+  void note(const TauEnd<double>& end, double t, double res) {
+    if (n > 0 && t == T[0]) {
+      return;
+    }
+    if (n == 0 || std::abs(res) < std::abs(r[0])) {
+      e[1] = e[0];
+      T[1] = T[0];
+      r[1] = r[0];
+      e[0] = end;
+      T[0] = t;
+      r[0] = res;
+      n = std::min(n + 1, 2);
+    } else if (n == 1 || (t != T[1] && std::abs(res) < std::abs(r[1]))) {
+      e[1] = end;
+      T[1] = t;
+      r[1] = res;
+      n = 2;
+    }
+  }
 };
 
 // The last solve, reused where the same inputs come again (the tangent
@@ -3591,6 +3626,8 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   // the solve bisects instead, as the cold scan's subsonic_end does.
   double r_1 = std::numeric_limits<double>::infinity();
   double r_2 = r_1;
+  TauNear near_u;
+  TauNear near_s;
   for (int it = 0; it < kRayleighTauMaxIter; ++it) {
     // |du/dtau| = |sigma q| <= 1, so a continuous u_N(T) cannot miss u = 1 by
     // more than kRayleighTauEndTol at both ends of a bracket that narrow: u_N
@@ -3615,10 +3652,12 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         T_best = T;
         r_best = 0.0;
         choked_best = true;
+        near_s.note(e, T, e.s);
         break;
       }
     }
     const double r = e.u - 1.0;
+    near_u.note(e, T, r);
     if (std::abs(r) < r_best) {
       best = e;
       T_best = T;
@@ -3697,6 +3736,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         double b = T_next;
         double Tu = T_next;
         TauEnd<double> eu = e;
+        near_u.note(e, T_next, e.u - 1.0);
         // Converged in T (Newton step below the end tolerance), not in u:
         // near a sonic exit u_N(T) is flat, and |u_N - 1| <= tol would leave
         // T loose by tol / (sigma q) (dG/dP 1.3 times its difference
@@ -3712,6 +3752,9 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
             Tn = 0.5 * (a + b);
           }
           const TauEnd<double> e2 = tau_march<double>(w_in, kappa, Tn, d, dw_dx);
+          if (!e2.overshoot) {
+            near_u.note(e2, Tn, e2.u - 1.0);
+          }
           if (e2.overshoot || !(e2.u < 1.0)) {
             b = Tn;
           } else {
@@ -3727,6 +3770,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         unchoked_first = true;
         break;
       }
+      near_s.note(e, T_next, e.s);
       if (std::abs(e.s) < std::abs(ec.s)) {
         ec = e;
         Tc = T_next;
@@ -3760,6 +3804,30 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   out.w_min = fin.w_min;
   out.i_min = fin.i_min;
   out.choked = choked_best;
+  // The solve stops anywhere within kRayleighTauEndTol of the root, and the
+  // finished end still moves with T through the steps' spacing (F_T), so
+  // where the solve's iteration count changes the end stepped (7.3e-8 Pt0
+  // on #1388's 9.7 K duct). The end is carried onto the root along the
+  // secant through the finished ends of the two evaluations nearest it:
+  // w(T*) = w_b - r_b (w_b - w_2) / (r_b - r_2), which leaves the stop's
+  // trace at second order (r_b r_2) with no extra march. Its tangent is
+  // the one the passes already take, F_p - F_T u_p / u_T: the derivative of
+  // the first-order correction at fixed T.
+  const TauNear& nr = choked_best ? near_s : near_u;
+  const double r_b = choked_best ? best.s : best.u - 1.0;
+  if (nr.n == 2 && nr.T[0] == T_best && nr.T[1] != T_best && nr.r[1] != r_b &&
+      std::abs(r_b) <= kRayleighTauEndTol) {
+    TauEnd<double> fin2 = nr.e[1];
+    const bool ok2 = tau_finish(fin2, kappa, L, dw_dx, choked_best);
+    if (ok2 && (choked_best ? !(fin2.u > 1.0) : !(fin2.s < 0.0))) {
+      const double shift = -r_b * (fin.w - fin2.w) / (r_b - nr.r[1]);
+      out.w_exit = fin.w + shift;
+      out.w_shift = shift;
+      if (fin.i_min == kRayleighTauSteps) {
+        out.w_min = out.w_exit;
+      }
+    }
+  }
   tau_cache.store(d, w_in, kappa, out);
   return out;
 }
@@ -4657,6 +4725,7 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
     const Dual4 u_N = ts.choked ? e.s : e.u;
     tau_finish(e, kappa, d.L, rhs_s, ts.choked);
     w_tau = e.w;
+    w_tau.v += ts.w_shift;
     const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked);
     for (int i = 0; i < 4; ++i) {
       w_tau.d[i] -= F_T * u_N.d[i] / u_T;
@@ -4936,6 +5005,7 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
     const double u_v = ts.choked ? e.s.d[0] : e.u.d[0];
     tau_finish(e, kappa, d.L, rhs_x, ts.choked);
     w_tau = e.w;
+    w_tau.v += ts.w_shift;
     // T's own pass carries T in the dual slot, so no composition direction.
     const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked);
     w_tau.d[0] -= F_T * u_v / u_T;

@@ -104,13 +104,17 @@ def test_the_tangents_carry_the_march_length() -> None:
     inputs, and so does the spacing of its steps: dE/dp = E_p + E_T T*_p.
     Trough at P 76 kPa, Tt_exit 298.88 K, unchoked: dG/dTt_exit is 1.0e-7 off
     Richardson with the T*_p term, 6.6e-5 without (dG/dPt0 5.5e-11, 1.6e-6).
+    G is 151 there and moves only 3.7e-5 of itself per K, so at a 1e-3 K step
+    G's round-off (~1e-14 of G) reads ~1e-6 in the reference: 1.9e-7 on
+    #1382, 1.1e-6 with #1388's end on the root, the analytic tangent
+    identical. At 1e-2 K both agree with it to 2e-8 (3e-3 .. 3e-2 K: <= 2e-8).
     The composition tangent takes the same term in its own march
     (march_w_comp): along O2 -> N2 in mass fraction at 76 kPa, 3.0e-8 off with
     it, 1.2e-4 without."""
     P, T = 76000.0, 298.88
     r = _flow(T, P)
     assert not r.choked
-    ref_T = _richardson(lambda x: _flow(x, P, derivs=False).G, T, 1e-3)
+    ref_T = _richardson(lambda x: _flow(x, P, derivs=False).G, T, 1e-2)
     ref_P = _richardson(lambda x: _flow(T, P, derivs=False, Pt0=x).G, TROUGH["Pt0"], 0.5)
     assert r.dG_dTt_exit == pytest.approx(ref_T, rel=1e-6)
     assert r.dG_dPt0 == pytest.approx(ref_P, rel=1e-7)
@@ -318,12 +322,15 @@ def test_the_polish_root_meets_its_drive(frac: float) -> None:
     is ~3e-13 wide in log G, or ~3e-4 Pa of drive here; returning one end of
     it left +-1.6e-4 Pa. The bracket's secant root lands where the march's
     noisy P_exit crosses the drive, so the value at the root is one noise
-    sample: over 41 fluxes 1e-13 apart around it, P_exit off its line spans
-    up to 1.9e-5 Pa on #1380's march and 3.0e-5 on #1348's (macOS and aarch64
-    GCC alike), and the residual is at most 1.10 of that band at every one of
-    these drives on both platforms. The bound is twice the band measured
-    here; a bracket end fails it by 2.7x or more (#1382: a fixed 3e-5 sat
-    inside the noise and failed on GCC at 3.3e-5)."""
+    sample. The band is P_exit's largest deviation off its line over 201
+    fluxes 1e-13 apart around the root (+-1e-11): 2.6e-5 .. 3.7e-5 Pa at
+    every drive here, on #1382's march and on #1388's (macOS). 41 fluxes
+    under-sampled it: their band ranged 7e-6 .. 3e-5 from drive to drive, and
+    with #1388's smoother T solve one drive's band fell to 7.1e-6 against a
+    1.6e-5 residual on Linux GCC (2.3x). Against the 201-flux band the
+    residual is at most 0.63 of it on #1382 and 0.42 on #1388. The bound is
+    twice the band; a bracket end (~1.5e-4 Pa) fails it by 2.0x or more
+    (#1382: a fixed 3e-5 sat inside the noise and failed on GCC at 3.3e-5)."""
     on = _onset(BLEND_597)
     P = on + frac * (BLEND_597.Pt0 - on)
     d = BLEND_597
@@ -335,7 +342,7 @@ def test_the_polish_root_meets_its_drive(frac: float) -> None:
             G, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
         ).P_exit
 
-    k = np.arange(-20, 21)
+    k = np.arange(-100, 101)
     pe = np.array([p_exit(r.G * (1.0 + j * 1e-13)) for j in k])
     band = np.abs(pe - np.polyval(np.polyfit(k, pe, 1), k)).max()
     assert band < 5e-5  # the march's own noise, not a bracket end
