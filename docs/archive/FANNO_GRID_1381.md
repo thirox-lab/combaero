@@ -138,9 +138,11 @@ gain against the G* of those chokes:
 - At 1, F1-298's heated exit choke fails. Nothing pins the lower side.
 
 **d's lower side** is not pinned either. `test_low_drive_tangents_carry_the_zero_flow_trajectory[F1-441]` failing at d 1e-6 is not d:
-- At that duct's 1e-4 Pt0 drive the march's P_exit carries round-off noise of about 1e-12 Pt0 (#1324). That is about 1e-8 in G, and its size varies from one Tt ratio to the next.
-- F1-441's geometry on main shows it at Tt_exit/Tt0 0.7 and 0.2 (cubic-fit residual 5e-8 and 2.7e-7 Pa). On this grid it shows at 0.378, F1-441's own ratio. The #1388 fix does not change it.
-- The test then reads 0.54 and 0.67 of its allowance, against 0.10 and 0.21 on main. A local fit over +-1e-4 of Tt0 matches the analytic dG/dTt0 to 2e-7.
+- At that duct's 1e-4 Pt0 drive, G(Tt0) carries a smooth wave of about 5e-9 of G, with a period of about 2e-3 Tt0. Its source is not isolated.
+- It is not round-off. The second differences and local fits sit at ~3e-11 of G on both builds.
+- Main has the same kind of wave on F1-441's geometry at Tt_exit/Tt0 0.2 (4.7e-9) and 0.7 (9.3e-10). This grid moves it to 0.378, F1-441's own ratio (2.8e-9), and leaves 3e-11 / 5e-11 at 0.2 / 0.7.
+- The test's Richardson steps (1e-4 .. 1e-5 Tt0) see its curvature, so the test reads 0.54 and 0.67 of its allowance, against 0.10 and 0.21 on main.
+- The analytic dG/dTt0 is the exact derivative of the wavy G: a fit over +-1e-4 matches it to 5e-7.
 
 ### #1357's map
 
