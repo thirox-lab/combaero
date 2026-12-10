@@ -339,8 +339,9 @@ TEST(FannoTinyFriction1385, SubFloorFmultWindowBoundAndContinuous) {
     prev_G = G_k;
   }
 
-  // Upper plateau edge: fm = 1e-3 tuner matches main (2badef32) bit-for-bit
-  // across all four viscous friction models.
+  // Upper plateau edge: fm = 1e-3 tuner matches main (2badef32) bit-for-bit on
+  // the same platform (1e-7 rel tol accommodates <= 6.6e-9 cross-platform
+  // libm/FMA differences at the 1 Pa floor across macOS/Linux/Windows CI).
   struct TunerPin {
     const char* model;
     double G;
@@ -355,8 +356,8 @@ TEST(FannoTinyFriction1385, SubFloorFmultWindowBoundAndContinuous) {
   for (const TunerPin& pin : tuner_pins) {
     const FannoChannelFlow rt =
         fanno_channel_flow(Pt0, Tt0, X, P_sub, false, L, D, 0.0, pin.model, 1e-3);
-    EXPECT_NEAR(rt.G, pin.G, 1.0e-12 * pin.G) << pin.model;
-    EXPECT_NEAR(rt.dG_dP_target, pin.dG_dP, 1.0e-12 * std::abs(pin.dG_dP)) << pin.model;
+    EXPECT_NEAR(rt.G, pin.G, 1.0e-7 * pin.G) << pin.model;
+    EXPECT_NEAR(rt.dG_dP_target, pin.dG_dP, 1.0e-7 * std::abs(pin.dG_dP)) << pin.model;
   }
 }
 
@@ -367,22 +368,23 @@ TEST(FannoTinyFriction1385, ShortDuctsAndTunersMatchMain) {
 
   // Reproducer 1: colebrook short duct (L/D = 1e-4, fm = 1, drive = 0.01 Pa).
   // apply_sub_floor_blend takes w_f = 1.0 bit-identically; the 1.1e-11 relative
-  // difference from main's 0.15239849353147353 is solely from raw_flow(1 Pa)
-  // entering [kFannoSmallFricLo, kFannoSmallFricHi] (delta_est = 1.9e-11).
+  // difference from main's 0.15239849353147353 on macOS is solely from
+  // raw_flow(1 Pa) entering [kFannoSmallFricLo, kFannoSmallFricHi] (delta_est =
+  // 1.9e-11). 1e-7 rel tol accommodates cross-platform libm differences.
   const FannoChannelFlow r_cb =
       fanno_channel_flow(1.0e5, 300.0, X, 1.0e5 - 0.01, false, 1.0e-4, 1.0, 0.0, "colebrook", 1.0);
-  EXPECT_NEAR(r_cb.G, 0.15239849353147353, 1.0e-10 * 0.15239849353147353);
-  EXPECT_NEAR(r_cb.dG_dP_target, -7.619922089529433, 1.0e-10 * 7.619922089529433);
+  EXPECT_NEAR(r_cb.G, 0.15239849353147353, 1.0e-7 * 0.15239849353147353);
+  EXPECT_NEAR(r_cb.dG_dP_target, -7.619922089529433, 1.0e-7 * 7.619922089529433);
 
   // Reproducer 2: haaland tuned short duct (L/D = 1e-2, fm = 0.1, drive =
-  // 0.05 Pa). Bit-identical to main (2badef32) on the same platform; 1e-12 rel
-  // tol allows cross-platform libm rounding across macOS/Linux/Windows CI.
+  // 0.05 Pa). Bit-identical to main (2badef32) on the same platform; 1e-7 rel
+  // tol allows <= 6.6e-9 cross-platform libm/FMA rounding across CI runners.
   const FannoChannelFlow r_hl =
       fanno_channel_flow(1.0e5, 350.0, X, 1.0e5 - 0.05, false, 1.0e-3, 0.1, 0.0, "haaland", 0.1);
-  EXPECT_NEAR(r_hl.G, 0.31548837013185654, 1.0e-12 * 0.31548837013185654);
-  EXPECT_NEAR(r_hl.dG_dP_target, -3.1549435568244246, 1.0e-12 * 3.1549435568244246);
-  EXPECT_NEAR(r_hl.dG_dPt0, 3.1549451343034387, 1.0e-12 * 3.1549451343034387);
-  EXPECT_NEAR(r_hl.dG_dTt0, -0.00045072012287490594, 1.0e-12 * 0.00045072012287490594);
+  EXPECT_NEAR(r_hl.G, 0.31548837013185654, 1.0e-7 * 0.31548837013185654);
+  EXPECT_NEAR(r_hl.dG_dP_target, -3.1549435568244246, 1.0e-7 * 3.1549435568244246);
+  EXPECT_NEAR(r_hl.dG_dPt0, 3.1549451343034387, 1.0e-7 * 3.1549451343034387);
+  EXPECT_NEAR(r_hl.dG_dTt0, -0.00045072012287490594, 1.0e-7 * 0.00045072012287490594);
 
   // Short real duct (L/D = 0.01, fm = 1.0, Pt0 = 1e5 Pa): recovers
   // Hagen-Poiseuille at creeping drive.
@@ -463,27 +465,28 @@ TEST(FannoTinyFriction1385, RayleighSubFloorMatchesZeroAtTinyFmultAndMainOnShort
   }
 
   // Short Rayleigh ducts (L = 1e-5, D = 0.01, fm = 1.0, drive = 0.05 Pa):
-  // bit-identical to main (2badef32) on the same platform (1e-12 rel tol for
-  // cross-platform libm). Under the old chi_F gate these dropped by -6.1%.
+  // bit-identical to main (2badef32) on the same platform (1e-7 rel tol for
+  // <= 6.6e-9 cross-platform libm/FMA differences at the 1 Pa floor). Under the
+  // old chi_F gate these dropped by -6.1%.
   const FannoChannelFlow r_short_400 = fanno_rayleigh_channel_flow(
       Pt0, Tt0, 400.0, X, P, false, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
-  EXPECT_NEAR(r_short_400.G, 0.4172872503873824, 1.0e-12 * 0.4172872503873824);
-  EXPECT_NEAR(r_short_400.dG_dP_target, -4.173609238454643, 1.0e-12 * 4.173609238454643);
-  EXPECT_NEAR(r_short_400.dG_dPt0, 4.173610281859353, 1.0e-12 * 4.173610281859353);
-  EXPECT_NEAR(r_short_400.dG_dTt0, 0.0005213584822189097, 1.0e-12 * 0.0005213584822189097);
-  EXPECT_NEAR(r_short_400.dG_dTt_exit, -0.0010431925204585377, 1.0e-12 * 0.0010431925204585377);
+  EXPECT_NEAR(r_short_400.G, 0.4172872503873824, 1.0e-7 * 0.4172872503873824);
+  EXPECT_NEAR(r_short_400.dG_dP_target, -4.173609238454643, 1.0e-7 * 4.173609238454643);
+  EXPECT_NEAR(r_short_400.dG_dPt0, 4.173610281859353, 1.0e-7 * 4.173610281859353);
+  EXPECT_NEAR(r_short_400.dG_dTt0, 0.0005213584822189097, 1.0e-7 * 0.0005213584822189097);
+  EXPECT_NEAR(r_short_400.dG_dTt_exit, -0.0010431925204585377, 1.0e-7 * 0.0010431925204585377);
 
   const FannoChannelFlow r_short_500 = fanno_rayleigh_channel_flow(
       Pt0, Tt0, 500.0, X, P, true, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
-  EXPECT_NEAR(r_short_500.G, 0.8343552285567232, 1.0e-12 * 0.8343552285567232);
-  EXPECT_NEAR(r_short_500.dG_dP_target, -8.347139699153928, 1.0e-12 * 8.347139699153928);
-  EXPECT_NEAR(r_short_500.dG_dPt0, 8.347141785975932, 1.0e-12 * 8.347141785975932);
-  EXPECT_NEAR(r_short_500.dG_dTt0, 0.004169233986794645, 1.0e-12 * 0.004169233986794645);
-  EXPECT_NEAR(r_short_500.dG_dTt_exit, -0.004170613325629913, 1.0e-12 * 0.004170613325629913);
+  EXPECT_NEAR(r_short_500.G, 0.8343552285567232, 1.0e-7 * 0.8343552285567232);
+  EXPECT_NEAR(r_short_500.dG_dP_target, -8.347139699153928, 1.0e-7 * 8.347139699153928);
+  EXPECT_NEAR(r_short_500.dG_dPt0, 8.347141785975932, 1.0e-7 * 8.347141785975932);
+  EXPECT_NEAR(r_short_500.dG_dTt0, 0.004169233986794645, 1.0e-7 * 0.004169233986794645);
+  EXPECT_NEAR(r_short_500.dG_dTt_exit, -0.004170613325629913, 1.0e-7 * 0.004170613325629913);
 
   // Tuned Rayleigh duct (fm = 1e-3): bit-identical to main (2badef32).
   const FannoChannelFlow r_tuner_400 =
       fanno_rayleigh_channel_flow(Pt0, Tt0, 400.0, X, P, false, 0.5, 0.01, 0.0, "haaland", 1e-3);
-  EXPECT_NEAR(r_tuner_400.G, 0.4136812291169963, 1.0e-12 * 0.4136812291169963);
-  EXPECT_NEAR(r_tuner_400.dG_dP_target, -4.173445924975051, 1.0e-12 * 4.173445924975051);
+  EXPECT_NEAR(r_tuner_400.G, 0.4136812291169963, 1.0e-7 * 0.4136812291169963);
+  EXPECT_NEAR(r_tuner_400.dG_dP_target, -4.173445924975051, 1.0e-7 * 4.173445924975051);
 }
