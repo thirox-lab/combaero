@@ -1,5 +1,7 @@
 # The forward march's grid away from the choke (#1381, #1357)
 
+> Superseded by `FANNO_FORWARD_GRID_1387.md`: one grid without the flux gate.
+
 ## Problem
 
 The Fanno-Rayleigh forward march integrates w (or, since #1348, v = w -

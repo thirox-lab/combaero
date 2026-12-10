@@ -2242,20 +2242,16 @@ FannoChannelFlow fanno_channel_flow(double Pt0, double Tt0, const std::vector<do
 
 namespace {
 
-// Fixed RK4 march on a smooth mesh graded toward the exit (#1337):
-//   x_i = L (1 - t_i^p * exp(-alpha * (1 - t_i)^p)),  t_i = 1 - i / N,
-//   alpha_back = ln(1 + lam),  lam = f_ref L / D,
-//   alpha_fwd  = ln(1 + lam_eff),  lam_eff = lam^2 / (lam + w_in).
-// A FIXED step count and C-infinity map, so the march is smooth in all
-// arguments and Dual4 differentiates the grid and ODE stages exactly.
-//   - Backward sonic march (back_w_inlet): exit is sonic (w_exit = 0), so
-//     alpha = ln(1 + lam) scales exit steps as (D / f) / N^p to resolve the
-//     O(D / f) sonic acceleration layer on arbitrarily long laminar ducts.
-//   - Forward march (march_zeta): smooth rational gate lam / (lam + w_in) on
-//     lam. Near choke (w_in ~ gamma lam) alpha_fwd ~ ln(1 + lam / (1 + gamma))
-//     resolves the sonic layer; at low Mach (w_in >> lam) lam_eff -> 0 so nodes
-//     stay spread across the duct instead of crowding the exit on heated/cooled
-//     low-Re ducts.
+// Fixed RK4 march on a smooth mesh, its step count FIXED, so the march is
+// smooth in all arguments and Dual4 differentiates the grid and ODE stages
+// exactly.
+//   - Backward sonic march (back_w_inlet), graded toward the exit (#1337):
+//       x_i = L (1 - t_i^p * exp(-alpha * (1 - t_i)^p)),  t_i = 1 - i / N,
+//       alpha = ln(1 + lam),  lam = f_ref L / D.
+//     The exit is sonic (w_exit = 0), so alpha scales exit steps as
+//     (D / f) / N^p to resolve the O(D / f) sonic acceleration layer on
+//     arbitrarily long laminar ducts.
+//   - Forward march (march_zeta): fwd_grid, set by the end temperatures.
 //
 // The state marched is the Fanno-regular coordinate w = 1/M^2 - 1 + ln(M^2) >= 0:
 // near M = 1, w ~ (1 - M^2)^2 / 2 = zeta / 2 (regular at sonic); at low Mach
@@ -2263,84 +2259,66 @@ namespace {
 // full relative precision at low Mach and removing the theta Riccati blow-up.
 constexpr int kRayleighSteps = 32;
 constexpr double kRayleighGrading = 3.0;
-// The forward grid (#1381, #1357) blends two grids by sonic proximity:
-// rayleigh_node_x's t^3 grading toward the exit near the onset, and away
-// from it a grid that equidistributes the stagnation temperature's relative
-// change. The t^3 grading crowds nodes at the exit, which only the
-// near-sonic exit layer needs; at mid flux it left the inlet cells coarse
-// (the first is 9 % of L), and that truncation reached 1.3e-7 Pt0 on
-// strongly cooled ducts at 0.3-0.5 G* and 1.3e-6 on a 1.8x heated one
-// (F1-296). A uniform grid there leaves <= 7e-9 and 1.9e-8, but a duct
-// cooled 1500 -> 30 K (#1373) needs its fine cells at the cold exit even at
-// low flux: its temperature scale Tt / |dTt/dx| is 0.02 L there.
+// The forward grid (#1387, after #1381 and #1357) depends on the duct's two
+// end temperatures only. In t = (1 - x / L)^(1/3) its nodes divide equally
+//   M = (1 - t^3)                                          length
+//     + H (sqrt(y^2 + d^2) - d), y = ln(Tt / Tt0)          temperature
+//     + E (1 - ln(1 + a t) / ln(1 + a))                    sonic exit
+//     + J sum_b |S_b(Tt) - S_b(Tt0)|                       cp's breakpoints
+// with S_b(T) = tanh((T - T_b) / (c T_b)) / 2 at each cp_breakpoints() T_b.
 //
-// Away grid: nodes u_k = x_k / L equidistribute M(u) = u + B (sqrt(y^2 +
-// d^2) - d), y = ln(Tt(u) / Tt0) (a smooth |ln Tt| change; B =
-// kRayleighGridMonitor, d = kRayleighGridMonitorSmooth): the monitor 1/L +
-// B |d ln Tt / dx|, so a cell spans at most 1/N of the duct and of its
-// log-temperature range alike.
+// Exit term: at a sonic exit w ~ xi + O(xi^1.5), xi = 1 - x / L. RK4's error
+// on cells graded xi = t^p goes as k^(1.5 p - 5) N^(-1.5 p) at the k-th cell
+// from the exit, so fourth order needs p > 8/3: p = 3, the variable t. The
+// logarithm is t^3 grading for a t < 1 and equal cells per decade of xi above.
 //
-// Blend: x_k = g xg_k + (1 - g) xm_k, with weight g = 1 near the onset (the
-// t^3 grid bit for bit), 0 away from it, smootherstep in log r_h between, where
-//   r_h = w_in / Lambda,  Lambda = gamma lam_L + (gamma + 1)^2 / 2 ln+(Tt_exit / Tt0),
-// the inlet's w over the duct's pull on the sonic line (dw/dx at M = 1
-// integrated over x: friction's gamma lam_L plus Rayleigh heating's term, the
-// generalised Fanno limit; cooling is not counted, as it pulls away from
-// sonic). r_h at G* is <= 1.94 over #1361's F1 exit chokes (heated
-// 1.03-1.94, cooled <= 1.07, throats <= 0.27); at 0.5 G* it is >= 2.57.
-// g = 1 for r_h <= Lo, 0 for r_h >= Hi.
+// Breakpoint term: cp/R is bridged over 950 .. 1050 K (C2, its higher
+// derivatives jump at both ends), a window one cell of a strongly heated
+// duct can span. Ducts that cross it held nearly all of the error left on
+// #1381's grid: at 0.9 G* p95 3.9e-6 Pt0 over 94 heated ducts that cross it,
+// 1.9e-8 over 31 that stay below. Where a cell straddles one of the window's
+// ends its error still moves with its place: a wave of the exit pressure in
+// Tt0 of ~1e-12 Pt0, on every grid tried (#1391). The grid follows Tt; the
+// static T that cp is read at lags it by up to 17 % near M = 1, which the
+// scans below include.
 //
-// Scans (metrics: worst |P_exit - LSODA| / Pt0 over 0.1-0.7 G* on eight F1
-// ducts, the 1.8x heated F1-296 among them; F1's 845 unchoked roots, p95
-// against LSODA; #1373's roots; exit chokes and throats against main's grid):
-// - main's t^3 grid: 1.3e-6 (F1-296; strongly cooled 1.4e-8 .. 1.5e-7),
-//   roots p95 1.9e-7.
-// - uniform away grid (B = 0): 2.3e-8, but #1373's duct (cooled 1500 -> 30
-//   K) loses its cold-exit cells: its 2 Pa root 5.7e-4 off LSODA's in G.
-// - B 0.25 / 0.5 / 1 / 2 / 3 / 4 / 8: 1.4 / 1.1 / 1.3 / 1.2 / 1.5 / 1.8 /
-//   1.6e-8, roots p95 4.8-5.5e-8; #1373's 2 Pa root 0.84-1.02e-4 off at
-//   every B (its 10 Pa root moves -1.3e-4 .. +2.8e-4 with B, truncation of
-//   either sign). Flat from 0.25 to 8; the edge is B = 0.
-// - (Lo, Hi) at B 2: (2, 4), (2.5, 5), (2.5, 8) 1.5e-8, roots 4.8-5.5e-8;
-//   Hi 16 7.7e-8 (F1-296 at 0.7 G*, still on the t^3 grid). Every F1 choke
-//   is main's bit for bit once Lo is above all F1 onsets' r_h (largest 1.94;
-//   Lo 2.5 leaves 29 %); at Lo 1 heated exit chokes enter the blend and
-//   their G* p95 against LSODA goes 1.1e-7 -> 6.2e-7. Beyond F1's heating
-//   (<= 1.8x) onsets reach r_h 3.44 (#1357's sample, 2.6-4x heated), so
-//   those G* are blended: over its 201 heated ducts (all exit chokes) the
-//   median |G* - LSODA| stays 4.1e-8, the max goes 1.24e-5 -> 7.4e-6, 24 are
-//   farther than on the t^3 grid and 26 instead of 24 exceed 2e-6.
-// - Lambda without the heating term (friction only): heated exit chokes'
-//   G* p95 1.1e-7 -> 4.2e-6, max 6.0e-6. The term's weight c (gamma + 1)^2
-//   / 2 is a trade, not a plateau (#1357's 201 heated ducts, P_exit p95 at
-//   0.8 / 0.9 G* against the t^3 grid's 3.6e-6 / 6.4e-6; its exit chokes):
-//   c 1: 3.5e-7 / 2.5e-6, G* 24 farther; c 1.5: 1.5e-6 / 5.1e-6, 1 farther;
-//   c 2: 2.8e-6 / 6.4e-6, no G* farther; c 3: 0.7 G* back at 2.1e-6. At
-//   every c the 0.1-0.5 G* rows are unchanged; at c 1 a few points (<= 1.6e-7
-//   Pt0 at 0.3-0.7 G*, 2-4x heated) are worse than on the t^3 grid.
-//   c 1 keeps the near-choke gain.
-// - d 1e-3 / 1e-2: 1.2e-8 / 1.5e-8; d 0.1 3.5e-8 (fails F1-296 at 0.7 G*,
-//   the upper edge). No result pins the lower side: d only rounds the
-//   monitor's |y| at the inlet, where y = 0.
-// test_fanno_grid_gate_1381 bounds the mid-flux error at 2e-8 Pt0 at 0.3,
-// 0.5 and 0.7 G* (fails at Hi 16), two heated exit chokes' G* at 1e-7 of
-// LSODA's (fails at Lo 1 and without the heating term), and the tangents
-// inside the blend; test_fanno_zero_flow_1348 bounds #1373's 2 Pa root at
-// 3e-4 in G (fails at B = 0).
-constexpr double kRayleighGridGateLo = 2.5;
-constexpr double kRayleighGridGateHi = 5.0;
-constexpr double kRayleighGridMonitor = 2.0;
-constexpr double kRayleighGridMonitorSmooth = 1e-3;
-// ln+(Tt_exit / Tt0) is ln times smootherstep(ln / kRayleighGridHeatGate):
-// C2 through the adiabatic duct, exactly 0 on a cooled one. At ln below it
-// the heating term (<= 0.03) is small against gamma lam_L. Scanned 1e-5 ..
-// 0.1 on an adiabatic duct (1 MPa, 800 K, L/D 100) swept through Tt_exit =
-// Tt0 (+-0.3 % and +-0.03 %, 60 steps) at r_h 2.7 (in the blend) and 12.6:
-// the trapezoid residue of G against its slope is the same at every value
-// (<= 6.5e-8 of a step), and the grid
-// tests pass; at 1 F1-298's heated exit choke fails. No result pins the
-// lower side.
-constexpr double kRayleighGridHeatGate = 0.01;
+// Scans, one constant at a time from the values here. Metrics, against LSODA
+// (rtol 1e-11): P_exit / Pt0 at 0.9 G* and the exit chokes' G*, both p95 / max
+// over 201 ducts heated 1.2-4x (#1357's sample); G* over #1361's 1047 F1 exit
+// chokes, max; worst |P_exit| / Pt0 at 0.1-0.7 G* on eight F1 ducts. #1381's grid:
+// 2.5e-6 / 7.1e-6, 4.5e-6 / 7.4e-6, 1.5e-6, 1.2e-8.
+//             P_exit, 0.9 G*      G*, heated          G*, F1   mid flux
+//   here      4.5e-8 / 6.7e-8     1.6e-7 / 3.0e-7     1.3e-7   5.5e-9
+//   H 0       6.5e-7 / 1.8e-6     5.9e-7 / 1.6e-6     1.0e-7   4.0e-9
+//   H 1       8.1e-8 / 1.4e-7     1.7e-7 / 2.5e-7     1.2e-7   4.7e-9
+//   H 4       3.6e-8 / 6.9e-8     2.5e-7 / 6.3e-7     1.5e-7   5.1e-9
+//   H 8       4.3e-8 / 5.5e-8     5.9e-7 / 1.8e-6     2.4e-7   5.3e-9
+//   E 1       1.8e-8 / 3.6e-8     2.0e-6 / 5.3e-6     1.5e-6   1.8e-9
+//   E 2       2.2e-8 / 3.4e-8     5.0e-7 / 1.2e-6     3.9e-7   2.4e-9
+//   E 8       1.0e-7 / 2.1e-7     1.3e-7 / 2.3e-7     6.4e-8   1.8e-8
+//   E 16      2.4e-7 / 5.5e-7     2.0e-7 / 4.5e-7     1.0e-7   8.6e-8
+//   J 0       1.9e-6 / 3.2e-6     1.3e-6 / 2.1e-6     1.6e-7   3.6e-8
+//   J 0.5     9.1e-8 / 2.0e-7     1.3e-7 / 2.2e-7     7.5e-8   2.2e-8
+//   J 2       6.5e-8 / 1.1e-7     3.4e-7 / 5.8e-7     3.0e-7   7.3e-10
+//   J 4       2.1e-7 / 3.4e-7     1.1e-6 / 1.6e-6     1.1e-6   2.1e-9
+//   c 0.0125  4.6e-7 / 8.4e-7     4.3e-7 / 8.1e-7     3.2e-7   3.8e-8
+//   c 0.025   8.8e-8 / 1.7e-7     1.9e-7 / 3.2e-7     1.3e-7   1.1e-8
+//   c 0.1     5.8e-8 / 9.6e-8     1.6e-7 / 2.7e-7     1.2e-7   1.3e-8
+//   c 0.2     1.4e-7 / 2.5e-7     1.8e-7 / 2.9e-7     1.1e-7   1.8e-8
+//   a 0.5     2.8e-8 / 6.5e-8     2.3e-7 / 6.6e-7     1.9e-7   7.0e-9
+//   a 8       4.5e-8 / 7.5e-8     1.9e-7 / 2.8e-7     1.5e-7   5.9e-9
+//   a 64      5.4e-8 / 1.3e-7     4.6e-7 / 6.5e-7     4.2e-7   3.7e-9
+// E trades the choke against mid flux (the cells each gets); the others are
+// flat about their values. d is flat 1e-5 .. 1e-2; 0.1 takes the first pair to
+// 7.4e-8 / 3.4e-7. Every row keeps #1373's 2 Pa root within 1.03e-4 of
+// LSODA's G. test_fanno_forward_grid_1387 fails at H 0 and 8, E 1 and 16,
+// J 0 and 4, c 0.0125, a 64 and d 0.1.
+constexpr double kFwdGridHeat = 2.0;         // H
+constexpr double kFwdGridHeatSmooth = 1e-3;  // d
+constexpr double kFwdGridExit = 4.0;         // E
+constexpr double kFwdGridExitStretch = 4.0;  // a
+constexpr double kFwdGridJoin = 1.0;         // J
+constexpr double kFwdGridJoinWidth = 0.05;   // c, the bridges' half width
 // Width in log G to which the cold scan locates the largest flux the march
 // carries subsonically (rayleigh_raw_flow, #1161): well inside the gap
 // between the march's own sonic point and the choke relation's flux (~3e-7
@@ -2784,30 +2762,6 @@ Scalar rayleigh_grid_alpha_back(const RayleighDuct& d, const Scalar& G_val, cons
   }
 }
 
-// Forward-march stretching exponent gated by sonic proximity:
-//   lam_eff = lam^2 / (lam + w_in),  alpha = ln(1 + lam_eff).
-// Matches alpha_back at w_in = 0, stays O(ln(lam)) near choke where w_in ~
-// gamma * lam, and vanishes smoothly as lam^2 / w_in at low Mach.
-template <typename Scalar>
-Scalar rayleigh_grid_alpha_fwd(const RayleighDuct& d, const Scalar& G_val, const Scalar& Tte_val,
-                               const Scalar& w_in, double Pt0) {
-  constexpr bool kIsDual = !std::is_same_v<Scalar, double>;
-  const Scalar lam = rayleigh_friction_length<Scalar>(d, G_val, Tte_val, Pt0);
-  if constexpr (kIsDual) {
-    if (!(lam.v > 0.0)) {
-      return Dual4::constant(0.0);
-    }
-    const Dual4 lam_eff = lam * (lam / (lam + w_in));
-    return lift_dual(std::log1p(lam_eff.v), 1.0 / (1.0 + lam_eff.v), lam_eff);
-  } else {
-    if (!(lam > 0.0)) {
-      return 0.0;
-    }
-    const double lam_eff = lam * (lam / (lam + w_in));
-    return std::log1p(lam_eff);
-  }
-}
-
 template <typename Scalar>
 Scalar rayleigh_node_x(int i, double L, const Scalar& alpha) {
   constexpr bool kIsDual = !std::is_same_v<Scalar, double>;
@@ -3065,10 +3019,9 @@ struct MarchEnd {
 constexpr int kRayleighMaxNodes = 2 * kRayleighSteps + 1;
 
 // How near sonic the forward march can come, for tau's weight below.
-// r = w_in / (gamma lam), with lam the friction length at Tt_exit (the sonic
-// proximity rayleigh_grid_alpha_fwd uses) and gamma the gas's at Tt_exit: at
-// an exit choke w_in ~ gamma lam (the Fanno limit), so r is O(1) there and
-// smaller at a throat. It grows as 1/G at low flux, where a change of grid
+// r = w_in / (gamma lam), with lam the friction length at Tt_exit and gamma
+// the gas's there: at an exit choke w_in ~ gamma lam (the Fanno limit), so r
+// is O(1) there and smaller at a throat. It grows as 1/G at low flux, where a change of grid
 // only shifts the 32-step march's own error (9 % of a 1 Pa drive at
 // M = 2e-3), and that made the needed drive non-monotone in G. So the weight
 // is 1 for r <= Lo, 0 for r >= Hi (main's single grid bit for bit), C1 in
@@ -3268,89 +3221,99 @@ template <int N>
 solver::DualN<N> sqrt_s(const solver::DualN<N>& x) {
   return solver::dsqrt(x);
 }
-inline double log_s(double x) { return std::log(x); }
-template <int N>
-solver::DualN<N> log_s(const solver::DualN<N>& x) {
-  return solver::dlog(x);
-}
 
-// The forward grid's blend weight (kRayleighGridGateLo): 1 near the onset
-// (the t^3 grid), 0 at mid and low flux (the monitor grid), from r_h =
-// w_in / Lambda. ln_heat is ln(Tt_exit / Tt0); gamma the gas's at Tt_exit.
-template <typename S>
-S fwd_grid_weight(const S& w_in, const S& lam_L, const S& gamma, const S& ln_heat) {
-  const S heat = val_of(ln_heat) > 0.0
-                     ? 0.5 * (gamma + 1.0) * (gamma + 1.0) * ln_heat *
-                           smootherstep(ln_heat / kRayleighGridHeatGate)
-                     : const_of<S>(0.0);
-  const S lam = gamma * lam_L + heat;
-  if (!(val_of(lam) > 0.0)) {
-    return const_of<S>(0.0);  // frictionless and not heated: no sonic layer to grade
-  }
-  const S u = log_s(w_in / lam / kRayleighGridGateLo) /
-              std::log(kRayleighGridGateHi / kRayleighGridGateLo);
-  return 1.0 - smootherstep(u);
-}
-
-// The monitor grid's nodes u_k = x_k / L (kRayleighGridMonitor) for
-// ln_heat = ln(Tt_exit / Tt0), and du_k / d ln_heat. M(u) = u + B (sqrt(y^2
-// + d^2) - d), y = ln(1 + r u), r = Tt_exit / Tt0 - 1, is increasing in u
-// (y and dy/du share r's sign), so M(u_k) = (k / N) M(1) has one root,
-// found by Newton from k / N kept inside its bracket. The tangent by implicit
-// differentiation: du_k = -(M_th(u_k) - (k / N) M_th(1)) / M_u(u_k) dth.
-// The grid depends on ln_heat alone, so one solve serves every march of a
-// call: cached per thread on its value.
-struct MonitorGrid {
-  double ln_heat = std::numeric_limits<double>::quiet_NaN();
+// The forward grid's nodes u_k = x_k / L (kFwdGridHeat) for a duct heated or
+// cooled from Tt0 to Tte, with their slopes in both. In t = (1 - u)^(1/3) the
+// monitor
+//   M = 1 - t^3 + H (sqrt(y^2 + d^2) - d) + E (1 - ln(1 + a t) / ln(1 + a))
+//       + J sum_b |S_b(Tt(u)) - S_b(Tt0)|,
+// y = ln(Tt(u) / Tt0), S_b(T) = tanh((T - T_b) / (c T_b)) / 2, is smooth and
+// falls monotonically from M(1) at the exit (t = 0) to 0 at the inlet, so
+// M(t_k) = (k / N) M(1) has one root, found by Newton from the node before it
+// inside its bracket. Slopes by implicit differentiation. The grid depends on
+// the two temperatures alone, so one solve serves every march of a call:
+// cached per thread on them and on the thermo model (its T_b).
+struct FwdGrid {
+  double Tt0 = std::numeric_limits<double>::quiet_NaN();
+  double Tte = 0.0;
+  const std::vector<double>* breaks = nullptr;
   std::array<double, kRayleighSteps + 1> u{};
-  std::array<double, kRayleighSteps + 1> du{};
+  std::array<double, kRayleighSteps + 1> du_dTt0{};
+  std::array<double, kRayleighSteps + 1> du_dTte{};
 };
 
-const MonitorGrid& monitor_grid(double ln_heat) {
-  thread_local MonitorGrid g;
-  if (g.ln_heat == ln_heat) {
+const FwdGrid& fwd_grid(double Tt0, double Tte) {
+  thread_local FwdGrid g;
+  const std::vector<double>& breaks = cp_breakpoints();
+  if (g.Tt0 == Tt0 && g.Tte == Tte && g.breaks == &breaks) {
     return g;
   }
-  constexpr double B = kRayleighGridMonitor;
-  constexpr double d = kRayleighGridMonitorSmooth;
-  const double e = std::exp(ln_heat);
-  const double r = e - 1.0;
-  // M, dM/du and dM/dln_heat at u.
-  auto eval = [&](double u) {
-    const double q = 1.0 + r * u;
-    const double y = std::log1p(r * u);
-    const double h = std::sqrt(y * y + d * d);
-    return std::array<double, 3>{u + B * (h - d), 1.0 + B * (y / h) * (r / q),
-                                 B * (y / h) * (u * e / q)};
+  g.Tt0 = Tt0;
+  g.Tte = Tte;
+  g.breaks = &breaks;
+  constexpr double kFar = 20.0;  // tanh is +-1 to rounding beyond
+  const double T_lo = std::min(Tt0, Tte), T_hi = std::max(Tt0, Tte);
+  thread_local std::vector<double> near;
+  near.clear();
+  for (const double b : breaks) {
+    const double far = kFar * kFwdGridJoinWidth * b;
+    if (T_lo < b + far && T_hi > b - far) {
+      near.push_back(b);
+    }
+  }
+  const double sg = Tte < Tt0 ? -1.0 : 1.0;
+  const double la = std::log1p(kFwdGridExitStretch);
+  struct Eval {
+    double m, m_t, m_0, m_e;  // M and its partials in t, Tt0, Tte
   };
-  const auto end = eval(1.0);
+  auto eval = [&](double t) {
+    const double v = t * t * t, u = 1.0 - v;
+    const double T = Tt0 + (Tte - Tt0) * u;
+    const double y = std::log1p((Tte - Tt0) / Tt0 * u);
+    const double h = std::sqrt(y * y + kFwdGridHeatSmooth * kFwdGridHeatSmooth);
+    const double m_y = kFwdGridHeat * y / h;
+    double m = u + kFwdGridHeat * (h - kFwdGridHeatSmooth) +
+               kFwdGridExit * (1.0 - std::log1p(kFwdGridExitStretch * t) / la);
+    double m_T = m_y / T;  // at fixed Tt0
+    double m_0 = -m_y / Tt0;
+    for (const double b : near) {
+      const double w = kFwdGridJoinWidth * b;
+      const double th = std::tanh((T - b) / w), th0 = std::tanh((Tt0 - b) / w);
+      m += 0.5 * kFwdGridJoin * sg * (th - th0);
+      m_T += 0.5 * kFwdGridJoin * sg * (1.0 - th * th) / w;
+      m_0 -= 0.5 * kFwdGridJoin * sg * (1.0 - th0 * th0) / w;
+    }
+    const double m_t = -3.0 * t * t * (1.0 + m_T * (Tte - Tt0)) -
+                       kFwdGridExit * kFwdGridExitStretch / ((1.0 + kFwdGridExitStretch * t) * la);
+    return Eval{m, m_t, m_0 + m_T * v, m_T * u};
+  };
+  const Eval end = eval(0.0);
   g.u[0] = 0.0;
-  g.du[0] = 0.0;
   g.u[kRayleighSteps] = 1.0;
-  g.du[kRayleighSteps] = 0.0;
+  double t = 1.0;
   for (int k = 1; k < kRayleighSteps; ++k) {
     const double frac = static_cast<double>(k) / kRayleighSteps;
-    const double target = frac * end[0];
-    double lo = 0.0, hi = 1.0, u = frac;
+    double lo = 0.0, hi = t;
+    Eval m = eval(t);
     for (int it = 0; it < 60; ++it) {
-      const auto m = eval(u);
-      const double f = m[0] - target;
-      (f < 0.0 ? lo : hi) = u;
-      double next = u - f / m[1];
+      const double f = m.m - frac * end.m;
+      (f < 0.0 ? hi : lo) = t;
+      double next = t - f / m.m_t;
       if (!(next > lo && next < hi)) {
         next = 0.5 * (lo + hi);
       }
-      if (std::abs(next - u) <= 1e-15) {
-        u = next;
+      const bool done = std::abs(next - t) <= 1e-15;
+      t = next;
+      m = eval(t);
+      if (done) {
         break;
       }
-      u = next;
     }
-    const auto m = eval(u);
-    g.u[k] = u;
-    g.du[k] = -(m[2] - frac * end[2]) / m[1];
+    g.u[k] = 1.0 - t * t * t;
+    const double u_m = -3.0 * t * t / m.m_t;
+    g.du_dTt0[k] = u_m * (frac * end.m_0 - m.m_0);
+    g.du_dTte[k] = u_m * (frac * end.m_e - m.m_e);
   }
-  g.ln_heat = ln_heat;
   return g;
 }
 
@@ -4021,31 +3984,14 @@ std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, dou
   return {e.w.d[0], u_T};
 }
 
-// main's single forward grid (#1381): rayleigh_node_x's t^3 map stretched by
-// alpha = ln(1 + lam^2 / (lam + w_in)), in #1369's overflow-free form,
-// blended with monitor_grid's by fwd_grid_weight g:
-//   x_k = g xg_k + (1 - g) L u_k.
-// At g = 1 (near the onset) it is rayleigh_node_x's grid bit for bit. g and
-// u_k move with the inputs, and their tangents enter each node.
+// main's single forward grid, fwd_grid's nodes with the tangents of the
+// caller's temperatures.
 template <typename S>
-void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& w_in,
-                     const S& lam_L, const S& gamma, const S& ln_heat) {
-  S alpha = const_of<S>(0.0);
-  if (val_of(lam_L) > 0.0) {
-    const S lam_eff = lam_L * (lam_L / (lam_L + w_in));
-    alpha = lift_any(std::log1p(val_of(lam_eff)), 1.0 / (1.0 + val_of(lam_eff)), lam_eff);
-  }
-  const S g = fwd_grid_weight(w_in, lam_L, gamma, ln_heat);
-  if (val_of(g) >= 1.0) {
-    for (int k = 0; k <= kRayleighSteps; ++k) {
-      xn[k] = rayleigh_node_x<S>(k, L, alpha);
-    }
-    return;
-  }
-  const MonitorGrid& mg = monitor_grid(val_of(ln_heat));
+void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& Tt0,
+                     const S& Tte) {
+  const FwdGrid& g = fwd_grid(val_of(Tt0), val_of(Tte));
   for (int k = 0; k <= kRayleighSteps; ++k) {
-    const S xm = L * lift_any(mg.u[k], mg.du[k], ln_heat);
-    xn[k] = val_of(g) > 0.0 ? g * rayleigh_node_x<S>(k, L, alpha) + (1.0 - g) * xm : xm;
+    xn[k] = L * (lift_any(g.u[k], g.du_dTt0[k], Tt0) + lift_any(0.0, g.du_dTte[k], Tte));
   }
 }
 
@@ -4069,7 +4015,9 @@ void single_fwd_grid(std::array<S, kRayleighMaxNodes>& xn, double L, const S& w_
 // Scanned on #1361's F2/F4/F6 ducts and the two blend ducts at 0.99 ..
 // 0.99999 of G* (38 near-sonic exits), P_exit against 12 iterations: 0
 // iterations (explicit Euler) 2.6e-7, 1 3.4e-11, 2 3.3e-15, 3 to 8
-// identical; one above the first identical count.
+// identical; one above the first identical count. On #1387's grid, over
+// nine exit chokes at the same fractions (six heated 1.7-3.9x): 0 2.7e-6,
+// 1 1.3e-9, 2 5.2e-13, 3 and 4 identical.
 constexpr int kRayleighGaussIters = 4;
 template <typename S, typename Rhs>
 S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& rhs) {
@@ -4381,7 +4329,7 @@ TauInputs tau_inputs(const RayleighDuct& d, double Pt0) {
 double tau_predict(const RayleighDuct& d, const TauInputs& ti) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   std::array<double, kRayleighMaxNodes> xq{};
-  single_fwd_grid<double>(xq, d.L, ti.w_in, ti.lam_L, ti.gamma, std::log(d.Tt_exit / d.Tt0));
+  single_fwd_grid<double>(xq, d.L, d.Tt0, d.Tt_exit);
   double wq = ti.w_in, Tp = 0.0;
   const double d4 = std::pow(kRayleighTauDelta, 4);
   static const double gx[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563,
@@ -4452,8 +4400,8 @@ std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const Tau
 // at any G it is a smooth function of x (it only shifts what RK4 integrates).
 // Fading w0 out near sonic (w - s(w0), s ~ w0^2 / 2c there) trades heated
 // exit chokes' G* against mid-flux accuracy monotonically in c, with no
-// plateau (docs/archive/FANNO_ZERO_FLOW_1348.md); both are #1381's bulk
-// truncation, so the march carries the full w0.
+// plateau (docs/archive/FANNO_ZERO_FLOW_1348.md); both are truncation, the
+// grid's to remove (kFwdGridHeat), so the march carries the full w0.
 template <typename S>
 struct ZeroFlowW {
   S w0;
@@ -4511,7 +4459,6 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0, bool single_only = false)
   out.M_in = ti.M_in;
   const double w_in = ti.w_in;
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
-  const double lam_L = ti.lam_L;
   const double phi = single_only ? 0.0 : ti.phi;
   TauSolve ts;
   if (phi > 0.0) {
@@ -4531,7 +4478,7 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0, bool single_only = false)
   std::array<double, kRayleighMaxNodes> dws{};
   std::array<double, kRayleighMaxNodes> xn{};
   ws[0] = w;
-  single_fwd_grid<double>(xn, d.L, w_in, lam_L, ti.gamma, std::log(d.Tt_exit / d.Tt0));
+  single_fwd_grid<double>(xn, d.L, d.Tt0, d.Tt_exit);
   const int n = kRayleighSteps;
   auto Tt_at = [&](double x) { return d.Tt0 + dTt_dx * x; };
   // RK4 on v = w - w0(x) (zero_flow_w); nodes and slopes stay in w.
@@ -4881,7 +4828,7 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
   const Dual4 w_in = inlet_w_dual(Pt0, d.Tt0, d.G, *d.X);
   const Dual4 lam_L = rayleigh_friction_length<Dual4>(d, G_dual, Tte_dual, Pt0);
   const Dual4 gamma = gamma_t<4>(Tte_dual, mix_tangent<4>(*d.X, nullptr, 0));
-  const Dual4 phi = tau_weight<Dual4>(d, w_in, lam_L, gamma, log_s(Tt0_dual / Tte_dual));
+  const Dual4 phi = tau_weight<Dual4>(d, w_in, lam_L, gamma, solver::dlog(Tt0_dual / Tte_dual));
   Dual4 w_tau = w_in;
   if (phi.v > 0.0) {
     const Dual4 lam_0 = rayleigh_friction_length<Dual4>(d, G_dual, Tt0_dual, Pt0);
@@ -4906,7 +4853,7 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
     }
   }
   std::array<Dual4, kRayleighMaxNodes> xn{};
-  single_fwd_grid<Dual4>(xn, d.L, w_in, lam_L, gamma, log_s(Tte_dual / Tt0_dual));
+  single_fwd_grid<Dual4>(xn, d.L, Tt0_dual, Tte_dual);
   // march_zeta's RK4 on v = w - w0(x), w0 moving with (G, Pt0, Tt0, Tt_exit).
   const Dual4 Pt0_dual = Dual4::seed(Pt0, 1);
   auto z_at = [&](const Dual4& x) { return zero_flow_w(Tt_at(x), dTt_dx, G_dual, Pt0_dual, *d.X); };
@@ -5185,8 +5132,8 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
     }
   }
   std::array<DualT<1>, kRayleighMaxNodes> xn{};
-  single_fwd_grid<DualT<1>>(xn, d.L, w_in, lam_L, gamma,
-                            DualT<1>::constant(std::log(d.Tt_exit / d.Tt0)));
+  single_fwd_grid<DualT<1>>(xn, d.L, DualT<1>::constant(d.Tt0),
+                            DualT<1>::constant(d.Tt_exit));
   // march_zeta's RK4 on v = w - w0(x), w0 moving with composition.
   auto z_at = [&](const DualT<1>& x) { return zero_flow_w(Tt_at(x), dTt_dx, d.G, Pt0, m); };
   auto rhs_v = [&](const DualT<1>& v, const DualT<1>& x, const ZeroFlowW<DualT<1>>& z) {
