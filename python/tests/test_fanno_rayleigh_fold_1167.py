@@ -43,7 +43,9 @@ NEAR_PEAK = (204095.106, 627.788, 327.196, 0.0475957, 0.0329094)
         # 0.98531 before #1363: the tau-march's 0.985343 is an LSODA
         # integration's (rtol 1e-11) 0.9853434.
         (LAST, 261621.0, False, 0.98534),
-        (INTERIOR, 100.0, False, 0.12215),  # the fold in an interior bracket
+        # The fold in an interior bracket. 0.12215 before #1348 (the w march's
+        # zero-flow offset); LSODA (rtol 1e-11) 0.122659.
+        (INTERIOR, 100.0, False, 0.12269),
         (INTERIOR, 13.7, True, None),  # the laminar fold, total-pressure exit
         (NEAR_PEAK, 353.9, False, 0.47434),  # 0.3 Pa below a fold's peak
     ],

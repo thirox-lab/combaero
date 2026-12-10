@@ -4196,6 +4196,72 @@ std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const Tau
                         });
 }
 
+// The zero-flow trajectory (#1348, #1205). As G -> 0 the flow is at rest: P
+// = Pt0 and T = Tt(x), so 1/M^2 = q(x) = Pt0^2 a^2(Tt) / (G^2 R^2 Tt^2) and
+// w = q - 1 - ln q. The march's own dw/dx goes to dw0/dx = (q - 1)
+// (a^2_T / a^2 - 2 / Tt) dTt/dx there, a rational function of x that RK4 on
+// 32 graded steps integrates only to ~1e-6 relative over a fivefold cooling.
+// The exit relation turns w's relative error into half of it in P_exit, a
+// drive Pt0 - P_exit that stays at that fraction of Pt0 as G -> 0 instead of
+// vanishing (F1-1051 +1.6e-7 Pt0, F1-441 -5.2e-7, #1205's 1027 cooled ducts
+// a median 6.2e-7 at Tt_exit/Tt0 0.2-0.3; 64 steps took the first two to
+// 1.3e-8 and 3.5e-9, so it is truncation). The forward marches therefore
+// carry v = w - w0(x): dv/dx = dw/dx(w0 + v) - dw0/dx, whose zero-flow part
+// is exact and whose rest, friction and the O(M^2) corrections, is O(1)
+// against w's O(1/M^2). Same ODE, same grid and stages; only the variable
+// RK4 sees differs. No constant: w0 is the limit itself, for any gas, and
+// at any G it is a smooth function of x (it only shifts what RK4 integrates).
+// Fading w0 out near sonic (w - s(w0), s ~ w0^2 / 2c there) trades heated
+// exit chokes' G* against mid-flux accuracy monotonically in c, with no
+// plateau (docs/archive/FANNO_ZERO_FLOW_1348.md); both are #1381's bulk
+// truncation, so the march carries the full w0.
+template <typename S>
+struct ZeroFlowW {
+  S w0;
+  S dw0;
+};
+
+inline double log1p_any(double x) { return std::log1p(x); }
+template <int N>
+solver::DualN<N> log1p_any(const solver::DualN<N>& x) {
+  return solver::dlog1p(x);
+}
+
+// w0 and dw0/dx from the gas's R, a^2(Tt) and d(a^2)/dT at Tt, in the
+// caller's scalar.
+template <typename S>
+ZeroFlowW<S> zero_flow_w(const S& Tt, const S& dTt_dx, const S& G, const S& Pt0, const S& R,
+                         const S& a2, const S& a2T) {
+  // Pt0 / (G R Tt) first: squaring each side first under- or overflows at
+  // extreme scales (Pt0 1e-170 gave 0 / 0).
+  const S r = Pt0 / (G * R * Tt);
+  const S dq = r * r * a2 - 1.0;
+  return {dq - log1p_any(dq), dq * (a2T / a2 - 2.0 / Tt) * dTt_dx};
+}
+
+ZeroFlowW<double> zero_flow_w(double Tt, double dTt_dx, double G, double Pt0,
+                              const std::vector<double>& X) {
+  return zero_flow_w<double>(Tt, dTt_dx, G, Pt0, specific_gas_constant(X), sound_speed_sq(Tt, X),
+                             sound_speed_sq_dT(Tt, X));
+}
+
+// In Dual4 over (G, Pt0, Tt0, Tt_exit), at fixed composition.
+ZeroFlowW<Dual4> zero_flow_w(const Dual4& Tt, const Dual4& dTt_dx, const Dual4& G,
+                             const Dual4& Pt0, const std::vector<double>& X) {
+  const double a2T = sound_speed_sq_dT(Tt.v, X);
+  return zero_flow_w<Dual4>(Tt, dTt_dx, G, Pt0, Dual4::constant(specific_gas_constant(X)),
+                            lift_dual(sound_speed_sq(Tt.v, X), a2T, Tt),
+                            lift_dual(a2T, sound_speed_sq_d2T(Tt.v, X), Tt));
+}
+
+// Along a composition direction, at fixed (G, Pt0, Tt0, Tt_exit).
+ZeroFlowW<DualT<1>> zero_flow_w(const DualT<1>& Tt, double dTt_dx, double G, double Pt0,
+                                const MixTangent<1>& m) {
+  return zero_flow_w<DualT<1>>(Tt, DualT<1>::constant(dTt_dx), DualT<1>::constant(G),
+                               DualT<1>::constant(Pt0), gas_constant_t<1>(m),
+                               sound_speed_sq_t<1>(Tt, m), sound_speed_sq_dT_t<1>(Tt, m));
+}
+
 // The forward march (#1363): main's single grid where tau's weight is 0, the
 // tau march where it is 1, and w_exit and min w blended by it between.
 // single_only: main's single grid wherever, the search's probes
@@ -4229,22 +4295,32 @@ MarchEnd march_zeta(const RayleighDuct& d, double Pt0, bool single_only = false)
   single_fwd_grid<double>(xn, d.L, w_in, lam_L);
   const int n = kRayleighSteps;
   auto Tt_at = [&](double x) { return d.Tt0 + dTt_dx * x; };
+  // RK4 on v = w - w0(x) (zero_flow_w); nodes and slopes stay in w.
+  auto z_at = [&](double x) { return zero_flow_w(Tt_at(x), dTt_dx, d.G, Pt0, *d.X); };
+  auto rhs_v = [&](double v, double x, const ZeroFlowW<double>& z) {
+    return rayleigh_dw_dx(z.w0 + v, Tt_at(x), dTt_dx, d) - z.dw0;
+  };
+  ZeroFlowW<double> z0 = z_at(xn[0]);
+  double v = w - z0.w0;
   for (int i = 0; i < n; ++i) {
     const double x0 = xn[i];
     const double x1 = xn[i + 1];
     const double h = x1 - x0;
-    const double k1 = rayleigh_dw_dx(w, Tt_at(x0), dTt_dx, d);
-    dws[i] = k1;
+    const ZeroFlowW<double> z1 = z_at(x1);
+    const double k1 = rhs_v(v, x0, z0);
+    dws[i] = k1 + z0.dw0;
     if (i + 1 == n) {
-      w = gauss_last_step<double>(w, x0, h, k1, [&](double ww, double xx) {
-        return rayleigh_dw_dx(ww, Tt_at(xx), dTt_dx, d);
-      });
+      v = gauss_last_step<double>(v, x0, h, k1,
+                                  [&](double vv, double xx) { return rhs_v(vv, xx, z_at(xx)); });
     } else {
-      const double k2 = rayleigh_dw_dx(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h), dTt_dx, d);
-      const double k3 = rayleigh_dw_dx(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h), dTt_dx, d);
-      const double k4 = rayleigh_dw_dx(w + h * k3, Tt_at(x1), dTt_dx, d);
-      w += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+      const ZeroFlowW<double> zm = z_at(x0 + 0.5 * h);
+      const double k2 = rhs_v(v + 0.5 * h * k1, x0 + 0.5 * h, zm);
+      const double k3 = rhs_v(v + 0.5 * h * k2, x0 + 0.5 * h, zm);
+      const double k4 = rhs_v(v + h * k3, x1, z1);
+      v += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
     }
+    w = z1.w0 + v;
+    z0 = z1;
     ws[i + 1] = w;
     if (w < wmin) {
       wmin = w;
@@ -4589,23 +4665,37 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
       return w_tau;
     }
   }
-  Dual4 w = w_in;
   std::array<Dual4, kRayleighMaxNodes> xn{};
   single_fwd_grid<Dual4>(xn, d.L, w_in, lam_L);
+  // march_zeta's RK4 on v = w - w0(x), w0 moving with (G, Pt0, Tt0, Tt_exit).
+  const Dual4 Pt0_dual = Dual4::seed(Pt0, 1);
+  auto z_at = [&](const Dual4& x) { return zero_flow_w(Tt_at(x), dTt_dx, G_dual, Pt0_dual, *d.X); };
+  auto rhs_v = [&](const Dual4& v, const Dual4& x, const ZeroFlowW<Dual4>& z) {
+    return rhs(z.w0 + v, x) - z.dw0;
+  };
+  ZeroFlowW<Dual4> z0 = z_at(xn[0]);
+  Dual4 v = w_in - z0.w0;
   for (int i = 0; i < kRayleighSteps; ++i) {
     const Dual4& x0 = xn[i];
     const Dual4& x1 = xn[i + 1];
     const Dual4 h = x1 - x0;
-    const Dual4 k1 = rhs(w, x0);
+    const ZeroFlowW<Dual4> z1 = z_at(x1);
+    const Dual4 k1 = rhs_v(v, x0, z0);
     if (i + 1 == kRayleighSteps) {
-      w = gauss_last_step<Dual4>(w, x0, h, k1, rhs);
+      v = gauss_last_step<Dual4>(v, x0, h, k1, [&](const Dual4& vv, const Dual4& xx) {
+        return rhs_v(vv, xx, z_at(xx));
+      });
+      z0 = z1;
       break;
     }
-    const Dual4 k2 = rhs(w + 0.5 * h * k1, x0 + 0.5 * h);
-    const Dual4 k3 = rhs(w + 0.5 * h * k2, x0 + 0.5 * h);
-    const Dual4 k4 = rhs(w + h * k3, x1);
-    w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    const ZeroFlowW<Dual4> zm = z_at(x0 + 0.5 * h);
+    const Dual4 k2 = rhs_v(v + 0.5 * h * k1, x0 + 0.5 * h, zm);
+    const Dual4 k3 = rhs_v(v + 0.5 * h * k2, x0 + 0.5 * h, zm);
+    const Dual4 k4 = rhs_v(v + h * k3, x1, z1);
+    v = v + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    z0 = z1;
   }
+  const Dual4 w = z0.w0 + v;
   if (phi.v > 0.0) {
     return phi * w_tau + (1.0 - phi) * w;
   }
@@ -4853,23 +4943,35 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
       return w_tau;
     }
   }
-  DualT<1> w = w_in;
   std::array<DualT<1>, kRayleighMaxNodes> xn{};
   single_fwd_grid<DualT<1>>(xn, d.L, w_in, lam_L);
+  // march_zeta's RK4 on v = w - w0(x), w0 moving with composition.
+  auto z_at = [&](const DualT<1>& x) { return zero_flow_w(Tt_at(x), dTt_dx, d.G, Pt0, m); };
+  auto rhs_v = [&](const DualT<1>& v, const DualT<1>& x, const ZeroFlowW<DualT<1>>& z) {
+    return rhs(z.w0 + v, Tt_at(x)) - z.dw0;
+  };
+  ZeroFlowW<DualT<1>> z0 = z_at(xn[0]);
+  DualT<1> v = w_in - z0.w0;
   for (int i = 0; i < kRayleighSteps; ++i) {
     const DualT<1> h = xn[i + 1] - xn[i];
-    const DualT<1> k1 = rhs(w, Tt_at(xn[i]));
+    const ZeroFlowW<DualT<1>> z1 = z_at(xn[i + 1]);
+    const DualT<1> k1 = rhs_v(v, xn[i], z0);
     if (i + 1 == kRayleighSteps) {
-      w = gauss_last_step<DualT<1>>(
-          w, xn[i], h, k1,
-          [&](const DualT<1>& ww, const DualT<1>& xx) { return rhs(ww, Tt_at(xx)); });
+      v = gauss_last_step<DualT<1>>(
+          v, xn[i], h, k1,
+          [&](const DualT<1>& vv, const DualT<1>& xx) { return rhs_v(vv, xx, z_at(xx)); });
+      z0 = z1;
       break;
     }
-    const DualT<1> k2 = rhs(w + 0.5 * h * k1, Tt_at(xn[i] + 0.5 * h));
-    const DualT<1> k3 = rhs(w + 0.5 * h * k2, Tt_at(xn[i] + 0.5 * h));
-    const DualT<1> k4 = rhs(w + h * k3, Tt_at(xn[i + 1]));
-    w = w + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    const DualT<1> xm = xn[i] + 0.5 * h;
+    const ZeroFlowW<DualT<1>> zm = z_at(xm);
+    const DualT<1> k2 = rhs_v(v + 0.5 * h * k1, xm, zm);
+    const DualT<1> k3 = rhs_v(v + 0.5 * h * k2, xm, zm);
+    const DualT<1> k4 = rhs_v(v + h * k3, xn[i + 1], z1);
+    v = v + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    z0 = z1;
   }
+  const DualT<1> w = z0.w0 + v;
   if (phi.v > 0.0) {
     return phi * w_tau + (1.0 - phi) * w;
   }
@@ -6220,6 +6322,34 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           if (ff.found) {
             return settle(ff.lo, ff.f_lo, std::log(solve_fall(ff)));
           }
+          // No fall up to the cut top, but the choking drive is tau's exit
+          // pressure at G* (settle's rule), and the cut top is not G*:
+          // - at a throat G* lies below tau's sonic flux (5.5e-10 in G on
+          //   test_fanno_sonic_throat_1334's serghides duct), and P_exit rises
+          //   again between them (by 1.25 Pa there), so both ends can be
+          //   positive while the excess at G* is not. Main's grid reads that
+          //   duct choked or not by its own error at G* (-712 Pa before
+          //   #1348, +92 Pa after); without this the onset moved with it (G
+          //   jumped by 3.9e-9);
+          // - at an exit choke G* is the floor edge to adjacent doubles
+          //   (kRayleighExitOnsetTol), the cut top only to
+          //   kRayleighSubsonicEndTol (1e-12 in log G, ~0.3 Pa of a static
+          //   exit's drive). A root in between read choked: on GCC #1161's
+          //   cooled static duct (Tt0 1200 K) cut 7.1e-13 below G*, its
+          //   excess +0.022 Pa there and -0.225 Pa at G*, so it read choked
+          //   up to 0.225 Pa below its sonic drive (main's search unchoked).
+          // The root then lies below G*. Only where tau's march is still
+          // subsonic at G* (at a sonic inlet it is choked there, and F is the
+          // choke indicator).
+          const double lc = std::log(choked_flux(pb, pb.Pt0, pb.Tt0, pb.Tt_exit, X, lg0).G);
+          if (lc > lo && march_at(std::exp(lc)).zeta_min > kRayleighZetaFloor) {
+            const double f_c = F(lc);
+            if (f_c <= 0.0) {
+              G = std::exp(brent(F, lo, lc, f_lo, f_c, 1e-13, true));
+              choked = false;
+              return true;
+            }
+          }
           return tau_choke();
         }
       }
@@ -6442,16 +6572,23 @@ FannoChokedAlternative fanno_rayleigh_choked_alternative(
   static const std::vector<std::vector<double>> kNone;
   const RayleighProblem pb{Pt0, Tt0, Tt_exit, P_target, L, D, roughness, f_multiplier, &X,
                            &friction_model, exit_total, -1.0, &kNone, false};
-  // The same exit pressure at the choke as the cold path's choke test in
-  // rayleigh_raw_flow (its Fc), so "admissible" is the kernel's own verdict.
+  // The exit pressure at the choke that rayleigh_raw_flow's polish reads (its
+  // settle rule), so "admissible" is the kernel's own verdict: tau's march at
+  // G* where tau is still subsonic there (a throat, whose G* lies below tau's
+  // sonic flux, or an exit choke, whose G* is tau's own floor edge). Main's
+  // single grid answered before, and differed from tau by its truncation at
+  // G*: on test_fanno_sonic_throat_1334's serghides duct -712 Pa before
+  // #1348 and +81 Pa after, so choked read admissible up to 81 Pa above a
+  // drive the channel flow solved unchoked (#1382 review). Where tau is
+  // choked at G* (a sonic inlet) its exit is the sonic line, and main's
+  // grid, which the cold path's choke test (Fc) reads, decides.
   out.G = choked_flux(pb, Pt0, Tt0, Tt_exit, X).G;
   const RayleighDuct d = pb.duct(out.G, Tt0, Tt_exit, &X);
-  // Fc is read on main's single grid during the search (single_only), so the
-  // verdict is that march's too: tau's march at G* itself ends on the sonic
-  // line (a trajectory that reaches it turns back), not past the throat.
-  const bool single_only = true;
+  const MarchEnd tau = march_zeta(d, Pt0);
+  const bool tau_subsonic = tau.zeta_min > kRayleighZetaFloor;
   out.exit_margin =
-      rayleigh_exit_pressure(d, march_zeta(d, Pt0, single_only), exit_total) - P_target;
+      rayleigh_exit_pressure(d, tau_subsonic ? tau : march_zeta(d, Pt0, true), exit_total) -
+      P_target;
   out.admissible = out.exit_margin >= 0.0;
   return out;
 }

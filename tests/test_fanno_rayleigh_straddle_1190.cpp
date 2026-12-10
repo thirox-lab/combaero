@@ -31,8 +31,10 @@ struct Duct {
   bool exit_total;
 };
 
-// The issue's duct (static exit): the needed drive peaks at 2.15199 Pa near
-// 0.0161 Gc and dips to 2.12681 Pa near 0.0197 Gc, its laminar range.
+// The issue's duct (static exit): the needed drive peaks at 2.150886 Pa at
+// 0.016108 Gc and dips to 2.125705 Pa at 0.019674 Gc, its laminar range
+// (LSODA, rtol 1e-11; the kernel within 1.5e-5 Pa; 2.15199 and 2.12681 Pa
+// before the march carried the zero-flow trajectory exactly, #1348).
 const Duct kIssue{199111.5, 868.17, 348.98, 0.09662, 9.1945e-3, false};
 // Random cooled ducts (seed 41 of the #1190 sweep) whose fold the ends'
 // slopes of the straddling bracket do not show: a fold near the choke on a
@@ -96,10 +98,10 @@ TEST(FannoRayleighStraddle1190, IssueDriveReturnsTheFirstFall) {
   const double Gc = choked_flux(kIssue);
   const FannoChannelFlow c = flow(kIssue, 2.145);
   EXPECT_FALSE(c.choked);
-  // The issue's table: the first fall at 0.0150297 Gc (w32 march, closer to
-  // the 512-step reference 0.0151077 than the old theta32 0.0150235); the
-  // third crossing, which the scan returned, at 0.021177 Gc.
-  EXPECT_NEAR(c.G / Gc, 0.0150297, 1e-6);
+  // The first fall at 0.0151077 Gc: LSODA's 0.0151089, the 512-step march's
+  // 0.0151077 (0.0150297 before #1348, the w march's zero-flow offset); the
+  // third crossing, which the old scan returned, at 0.021177 Gc.
+  EXPECT_NEAR(c.G / Gc, 0.0151077, 1e-6);
   // The root itself is defined only to the march's rounding at 2 Pa of
   // drive on 2 bar: needed - drive changes sign within up to 3.3e-7 of it in
   // ln G over this duct's drives (measured, macOS clang), and another
@@ -117,7 +119,7 @@ TEST(FannoRayleighStraddle1190, IssueFoldBandReturnsTheFirstFall) {
   const double Gc = choked_flux(kIssue);
   const Reference ref(kIssue, 0.005, 0.035, 3000);
   for (int i = 0; i < 24; ++i) {
-    const double drive = 2.1270 + (2.1519 - 2.1270) * i / 23.0;
+    const double drive = 2.1260 + (2.1508 - 2.1260) * i / 23.0;
     const FannoChannelFlow c = flow(kIssue, drive);
     EXPECT_FALSE(c.choked) << drive;
     EXPECT_LT(c.G, 0.0162 * Gc) << drive;  // below the peak's flux

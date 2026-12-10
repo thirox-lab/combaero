@@ -221,14 +221,29 @@ TEST(InnerSolveCap868, FannoInletMachIsLinearAtVanishingFlux) {
 // An unphysical exit stagnation T (2.1e5 K, a solver probe in the C3X vane
 // example) left the choke search with no sign change down to e^-61 of the
 // sonic flux; Brent then returned a point of that interval as the choked
-// flux (G = 6.3e-5, choked = true). The same duct at a physical exit T solves.
-TEST(InnerSolveCap868, RayleighChokeSearchWithoutASignChangeThrows) {
+// flux (G = 6.3e-5, choked = true), and after #868 the search threw. The
+// cause was the march: at 132x heating its w collapsed (P_exit = 6830 G at
+// any G). Carrying the zero-flow trajectory exactly (#1348) resolves it: the
+// duct chokes at G* 17.22, LSODA (rtol 1e-11) 17.80 on the same extrapolated
+// thermo, and at 5e4 K the root is 36.588 against LSODA's 36.592 (the old
+// march 22.4). Heating to 1e8 K solves too, so this duct no longer reaches
+// the throw; Brent's own no-sign-change throw is pinned in
+// test_fanno_mach_bracket_1242. G* is pinned at the kernel's own value: the
+// 3.2 % gap to LSODA at this unphysical heating is not investigated (noted
+// on #1381), so a band around LSODA wide enough to hold it would test
+// nothing.
+TEST(InnerSolveCap868, RayleighChokeSearchOnAnExtremeHeatingSolves) {
   const std::vector<double> X = dry_air();
   auto flow = [&](double Tt_exit) {
     return fanno_rayleigh_channel_flow(266266.38, 1603.23, Tt_exit, X, 136765.9, false, 0.0142,
                                        0.0897, 0.0, "haaland", 1.0, 0.0636, {}, false);
   };
-  EXPECT_THROW(flow(211975.1), std::runtime_error);
+  const FannoChannelFlow hot = flow(211975.1);
+  EXPECT_TRUE(hot.choked);
+  EXPECT_NEAR(hot.G / 17.2223, 1.0, 1e-4);
+  const FannoChannelFlow warm = flow(5e4);
+  EXPECT_FALSE(warm.choked);
+  EXPECT_NEAR(warm.G / 36.592, 1.0, 1e-3);
   const FannoChannelFlow ok = flow(2000.0);
   EXPECT_GT(ok.G, 0.0);
   EXPECT_FALSE(ok.choked);
