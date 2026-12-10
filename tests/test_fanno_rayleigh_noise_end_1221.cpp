@@ -33,7 +33,8 @@ struct Case {
 };
 
 // From the #1206 fold sweep's ducts (rsweep (seed, k)), regenerated on the
-// march that carries the zero-flow trajectory exactly (#1348): dense needed-
+// march that carries the zero-flow trajectory exactly (#1348) and its
+// temperature-equidistributing grid away from the choke (#1381): dense needed-
 // drive grid, the fold's peak and valley golden-refined, the first fall and
 // the excess's rising crossing just past the peak bisected to machine
 // precision against the kernel's own march; no kernel bracket logic. Drives
@@ -43,22 +44,22 @@ struct Case {
 // the old march, its zero-flow offset (#1348).
 const Case kR1008{{105787.80410853265, 1036.195206507452, 931.3523221535137, 0.08684772270785689,
                    0.020196137042498154, 0.0, 1.045051934528771, true, "haaland"},
-                  1.15532551603957,
-                  2.9285723067644454,
-                  2.931596458306364 * 1.001};
+                  1.15532551093181,
+                  2.9285732445226214,
+                  2.9315953449830494 * 1.001};
 const Case kR3092{{1926908.6296252967, 1923.1165135646884, 1364.7275630384754, 0.11627250252396268,
                    0.009383313294004455, 0.0, 1.0, true, "haaland"},
-                  2.294961064020379,
-                  7.466366203125084,
-                  7.485608877324245 * 1.001};
+                  2.294961032821215,
+                  7.466319871307967,
+                  7.485680115722511 * 1.001};
 // A deeper dip (0.7 mPa, 0.99 of the band; rsweep (4, 823), static exit):
 // the guess puts the last widening's upper end (1.064x the guess) on the
 // rising crossing. Before #1221, main returned that crossing.
 const Case kR4823{{376443.11135940684, 1336.1805388982839, 434.1327334181294, 0.30493706715635316,
                    0.016752827082123504, 1.9024691672720516e-07, 1.0, false, "haaland"},
-                  1.3347154156946874,
-                  2.7956906371877066,
-                  2.800288922142996 / 1.064};
+                  1.3347342232715043,
+                  2.7957429373125957,
+                  2.8003386221393356 / 1.064};
 
 // The cold roots land within 4e-6 of the references (root rounding near the
 // fold's peak, where the excess is flat); the misses were 1e-3 to 5e-2 off.
