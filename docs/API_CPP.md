@@ -227,6 +227,8 @@ double dh_dT(double T, const std::vector<double>& X);
 double ds_dT(double T, const std::vector<double>& X);
 double dcp_dT(double T, const std::vector<double>& X);
 double d2cp_dT2(double T, const std::vector<double>& X);
+// cp, dcp/dT and h [J/mol] (0 without with_h) in one read, equal to the three calls.
+CpSlopeEnthalpy cp_dcp_h(double T, const std::vector<double>& X, bool with_h = true);
 double dg_over_RT_dT(double T, const std::vector<double>& X);
 ```
 

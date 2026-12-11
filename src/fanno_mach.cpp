@@ -58,20 +58,43 @@ double sound_speed_sq_d2T(double T, const std::vector<double>& X) {
   return specific_gas_constant(X) * (2.0 * dgamma + T * d2gamma);
 }
 
+// The mixture's constants, read once where several properties are.
+struct GasConstants {
+  double mw;  // molar mass [kg/mol]
+  double R;   // specific gas constant [J/(kg K)]
+};
+
+GasConstants gas_constants(const std::vector<double>& X) {
+  return {mwmix(X) / 1000.0, specific_gas_constant(X)};
+}
+
+// a^2 and d(a^2)/dT from the molar cp and its slope at T: sound_speed_sq and
+// sound_speed_sq_dT to the bit, without reading cp again.
+double sound_speed_sq(double T, double cp_mol, const GasConstants& g) {
+  return cp_mol / (cp_mol - thermo::R_GAS) * g.R * T;
+}
+
+double sound_speed_sq_dT(double T, double cp_mol, double dcp_mol, const GasConstants& g) {
+  const double cv_mol = cp_mol - thermo::R_GAS;
+  const double gamma = cp_mol / cv_mol;
+  const double dgamma = -thermo::R_GAS * dcp_mol / (cv_mol * cv_mol);
+  return g.R * (gamma + T * dgamma);
+}
+
 // Static temperature at Mach M from the stagnation temperature:
 // h(T) + M^2 a(T)^2 / 2 = h(Tt). F(T) rises with T, F(Tt) >= 0, so a
 // safeguarded Newton on a bracket [T_lo, Tt] with F(T_lo) < 0 cannot leave
-// the physical branch.
-double static_T(double Tt, double M, const std::vector<double>& X, double T_guess = -1.0) {
-  const double h0 = h_mass(Tt, X);
-  const double R = specific_gas_constant(X);
-  auto F = [&](double T) {
-    const double a2 = isentropic_expansion_coefficient(T, X) * R * T;
-    return h_mass(T, X) + 0.5 * M * M * a2 - h0;
-  };
+// the physical branch. h0 = h(Tt) [J/kg].
+double static_T(double Tt, double M, const std::vector<double>& X, double T_guess,
+                const GasConstants& g, double h0) {
   if (M <= 0.0) {
     return Tt;
   }
+  auto F_at = [&](double T, const CpSlopeEnthalpy& m) {
+    const double a2 = sound_speed_sq(T, m.cp, g);
+    return m.h / g.mw + 0.5 * M * M * a2 - h0;
+  };
+  auto F = [&](double T) { return F_at(T, cp_dcp_h(T, X)); };
   // The bracket must hold the root: F(lo) < 0 <= F(hi). The usual floor,
   // max(20 K, 0.05 Tt), does not wherever the static T lies below it: a
   // stagnation T of 20 K or less (the floor at or above Tt), Tt up to ~24 K
@@ -84,35 +107,64 @@ double static_T(double Tt, double M, const std::vector<double>& X, double T_gues
   constexpr double kFloorT = 20.0;       // [K]
   constexpr double kFloorFraction = 0.05;  // of Tt; also the lowering factor
   constexpr int kMaxLower = 20;          // 0.05^20 Tt ~ 1e-26 Tt
-  double lo = std::max(kFloorT, kFloorFraction * Tt);
-  double hi = Tt;
-  for (int k = 0; !(F(lo) < 0.0); ++k) {
-    if (k == kMaxLower) {
-      inner_solve::throw_no_convergence("fanno static_T bracket", kMaxLower, "h residual [J/kg]",
-                                        F(lo));
-    }
-    hi = std::min(hi, lo);
-    lo *= kFloorFraction;
-  }
+  constexpr int kMaxIter = 100;
+  const double floor_T = std::max(kFloorT, kFloorFraction * Tt);
   // Ideal-gas guess at constant gamma (or the caller's, from a neighbouring
   // station), then Newton with the bracket. The root does not depend on the
   // start, to the 1e-14 the loop converges to.
-  double T = T_guess;
-  if (!(T > lo && T < hi)) {
-    const double g = isentropic_expansion_coefficient(Tt, X);
-    T = Tt / (1.0 + 0.5 * (g - 1.0) * M * M);
+  auto start = [&](double lo, double hi) {
+    if (T_guess > lo && T_guess < hi) {
+      return T_guess;
+    }
+    const double gamma = isentropic_expansion_coefficient(Tt, X);
+    return Tt / (1.0 + 0.5 * (gamma - 1.0) * M * M);
+  };
+  // F(floor) is read only once an iterate needs it (the cost of an evaluation
+  // per call, and the march makes ~10^5): an iterate above the floor with F <=
+  // 0 proves the floor, since F rises. Where the floor does not hold the root,
+  // the floor is lowered first and Newton starts over.
+  double lo = floor_T;
+  double hi = Tt;
+  bool floor_holds = false;
+  auto check_floor = [&] {
+    for (int k = 0; !(F(lo) < 0.0); ++k) {
+      if (k == kMaxLower) {
+        inner_solve::throw_no_convergence("fanno static_T bracket", kMaxLower,
+                                          "h residual [J/kg]", F(lo));
+      }
+      hi = std::min(hi, lo);
+      lo *= kFloorFraction;
+    }
+    floor_holds = true;
+  };
+  double T = start(lo, hi);
+  if (!(T > lo)) {
+    check_floor();
+    T = start(lo, hi);
   }
-  constexpr int kMaxIter = 100;
   for (int it = 0; it < kMaxIter; ++it) {
-    const double f = F(T);
+    const CpSlopeEnthalpy m = cp_dcp_h(T, X);
+    const double f = F_at(T, m);
     if (f > 0.0) {
       hi = T;
     } else {
+      floor_holds = floor_holds || f <= 0.0;
       lo = T;
     }
-    const double fp = cp_mass(T, X) + 0.5 * M * M * sound_speed_sq_dT(T, X);
-    double T_new = (fp > 0.0) ? T - f / fp : 0.5 * (lo + hi);
+    const double fp =
+        m.cp / g.mw + 0.5 * M * M * sound_speed_sq_dT(T, m.cp, m.dcp, g);
+    // Without a positive slope (or with a NaN) no step: bisected below.
+    double T_new = (fp > 0.0) ? T - f / fp : std::numeric_limits<double>::quiet_NaN();
     if (!(T_new > lo && T_new < hi)) {
+      if (!floor_holds) {
+        lo = floor_T;
+        check_floor();
+        if (lo < floor_T) {
+          T = start(lo, hi);
+          it = -1;
+          continue;
+        }
+      }
       T_new = 0.5 * (lo + hi);
     }
     if (std::abs(T_new - T) <= 1e-14 * T) {
@@ -125,6 +177,11 @@ double static_T(double Tt, double M, const std::vector<double>& X, double T_gues
     return T;
   }
   inner_solve::throw_no_convergence("fanno static_T", kMaxIter, "h residual [J/kg]", F(T));
+}
+
+double static_T(double Tt, double M, const std::vector<double>& X, double T_guess = -1.0) {
+  const GasConstants g = gas_constants(X);
+  return static_T(Tt, M, X, T_guess, g, h(Tt, X) / g.mw);
 }
 
 double friction(double Re, double e_D, const std::string& model, double f_mult) {
@@ -2875,19 +2932,23 @@ Scalar rayleigh_dw_dx_m2(const Scalar& M2, const Scalar& inv_M2, const Scalar& T
   };
 
   const Scalar M = sqrt_of(M2);
-  const double T_v = static_T(val_of(Tt), val_of(M), X, d.T_hint);
+  const GasConstants gas = gas_constants(X);
+  const double T_v =
+      static_T(val_of(Tt), val_of(M), X, d.T_hint, gas, h(val_of(Tt), X) / gas.mw);
   d.T_hint = T_v;
 
-  const double R = specific_gas_constant(X);
-  const double cpT_v = cp_mass(T_v, X);
-  const double cpTt_v = cp_mass(val_of(Tt), X);
-  const double a2_v = sound_speed_sq(T_v, X);
-  const double da2_v = sound_speed_sq_dT(T_v, X);
+  const double R = gas.R;
+  const auto [cp_mol, dcp_mol, h_unread] = cp_dcp_h(T_v, X, false);
+  (void)h_unread;
+  const double cpT_v = cp_mol / gas.mw;
+  const double cpTt_v = cp(val_of(Tt), X) / gas.mw;
+  const double a2_v = sound_speed_sq(T_v, cp_mol, gas);
+  const double da2_v = sound_speed_sq_dT(T_v, cp_mol, dcp_mol, gas);
 
   Scalar T, a2, da2, cpT, cpTt;
   if constexpr (kIsDual) {
     const double inv_mw = 1000.0 / mwmix(X);
-    const double dcpT_v = dcp_dT(T_v, X) * inv_mw;
+    const double dcpT_v = dcp_mol * inv_mw;
     const double dcpTt_v = dcp_dT(Tt.v, X) * inv_mw;
     const double d2a2_v = sound_speed_sq_d2T(T_v, X);
     // Implicit derivative of h(T) + 0.5 * M^2 * a^2(T) - h(Tt) = 0.

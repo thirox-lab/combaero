@@ -4621,3 +4621,25 @@ TEST(PressureLossHookTest, PipeFlowRoughKLossFunction) {
         }));
     EXPECT_GT(sol_k.dP, sol_base.dP);
 }
+
+// The viscosity alone reads only the species present (#1379): the value the
+// full transport read gives, with absent species anywhere in the mixture.
+TEST(TransportReadTest, ViscosityAloneIsTheFullReadsViscosity) {
+    const std::size_t N = num_species();
+    std::vector<std::vector<double>> mixes = {combaero::dry_air(),
+                                              std::vector<double>(N, 1.0 / static_cast<double>(N))};
+    for (std::size_t i = 0; i < N; ++i) {
+        std::vector<double> X(N, 0.0);
+        X[i] = 0.25;
+        X[(i + 3) % N] = 0.75;
+        mixes.push_back(X);
+    }
+    for (const auto& X : mixes) {
+        for (double T = 5.0; T < 8000.0; T *= 1.07) {
+            const double mu = viscosity(T, 101325.0, X);
+            ASSERT_GT(mu, 0.0);
+            ASSERT_NEAR(transport_and_dT(T, 101325.0, X).mu, mu, 1e-14 * mu) << T;
+            ASSERT_NEAR(transport_and_dX(T, 101325.0, X).mu, mu, 1e-14 * mu) << T;
+        }
+    }
+}

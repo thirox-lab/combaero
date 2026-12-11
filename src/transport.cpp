@@ -184,6 +184,55 @@ double compute_delta_star(double well_depth_K, double diameter_A, double dipole_
     return K_E * mu_SI * mu_SI / (2.0 * eps_SI * sig_m * sig_m * sig_m);
 }
 
+// The kinetic-theory constants of one species, fixed by its transport data.
+struct SpeciesKinetic {
+    double diam;    // collision diameter [m]
+    double m_mol;   // molecule mass [kg]
+    double d_star;  // reduced dipole moment
+};
+
+const std::vector<SpeciesKinetic>& species_kinetic() {
+    static const std::vector<SpeciesKinetic> t = [] {
+        std::vector<SpeciesKinetic> r;
+        r.reserve(transport_props.size());
+        for (std::size_t i = 0; i < transport_props.size(); ++i) {
+            const double mw_kg = molar_masses[i] / 1000.0;  // kg/mol
+            r.push_back({transport_props[i].diameter * 1.0e-10, mw_kg / thermo::AVOGADRO,
+                         compute_delta_star(transport_props[i].well_depth,
+                                            transport_props[i].diameter,
+                                            transport_props[i].dipole_moment)});
+        }
+        return r;
+    }();
+    return t;
+}
+
+// Kinetic theory viscosity of species i at T [K]:
+// mu = (5/16) sqrt(pi*m*k_B*T) / (pi*sigma^2*Omega), with its collision
+// integral for the derivative.
+double species_viscosity(std::size_t i, double T, Omega22Result& om) {
+    const SpeciesKinetic& sk = species_kinetic()[i];
+    om = omega22_and_derivative(T / transport_props[i].well_depth, sk.d_star);
+    return (5.0 / 16.0) * std::sqrt(M_PI * sk.m_mol * thermo::BOLTZMANN * T) /
+           (M_PI * sk.diam * sk.diam * om.omega);
+}
+
+// Below this the state is held (and so is everything derived from it) [K].
+constexpr double kTransportTMin = 10.0;
+
+// Viscosities of the species present; the mixing rule reads no others (0 there).
+std::vector<double> present_viscosities(double T_in, const std::vector<double>& X) {
+    const double T = std::max(T_in, kTransportTMin);
+    std::vector<double> mu(X.size(), 0.0);
+    Omega22Result om;
+    for (std::size_t i = 0; i < X.size(); ++i) {
+        if (X[i] > 0.0) {
+            mu[i] = species_viscosity(i, T, om);
+        }
+    }
+    return mu;
+}
+
 struct PureSpeciesTransport {
     std::vector<double> mu;      // pure-species dynamic viscosity [Pa*s]
     std::vector<double> k;       // pure-species thermal conductivity [W/(m*K)]
@@ -220,11 +269,13 @@ double parker_fz_dts(double ts) {
            (M_PI * M_PI / 4.0 + 2.0) / (ts * ts);
 }
 
-PureSpeciesTransport pure_species_transport(double T_in, const std::vector<double>& X)
+// all: every species, for the derivatives in X, which read the absent ones too;
+// otherwise only those present, the rest left at 0.
+PureSpeciesTransport pure_species_transport(double T_in, const std::vector<double>& X,
+                                            bool all = false)
 {
-    // Below 10 K the state is held (and so is everything derived from it).
-    const double T = std::max(T_in, 10.0);
-    const double dT_dTin = (T_in > 10.0) ? 1.0 : 0.0;
+    const double T = std::max(T_in, kTransportTMin);
+    const double dT_dTin = (T_in > kTransportTMin) ? 1.0 : 0.0;
 
     const std::size_t N = X.size();
     PureSpeciesTransport out;
@@ -234,19 +285,14 @@ PureSpeciesTransport pure_species_transport(double T_in, const std::vector<doubl
     out.dk_dT.resize(N);
 
     for (std::size_t i = 0; i < N; ++i) {
+        if (!all && !(X[i] > 0.0)) {
+            continue;
+        }
         const double eps    = transport_props[i].well_depth;
         const double mw_kg  = molar_masses[i] / 1000.0;              // kg/mol
-        const double diam   = transport_props[i].diameter * 1.0e-10; // m
         const double T_star = T / eps;
-        const double d_star = compute_delta_star(transport_props[i].well_depth,
-                                                 transport_props[i].diameter,
-                                                 transport_props[i].dipole_moment);
-        const Omega22Result om = omega22_and_derivative(T_star, d_star);
-        const double m_mol  = mw_kg / thermo::AVOGADRO;              // kg/molecule
-
-        // Kinetic theory viscosity: mu = (5/16) sqrt(pi*m*k_B*T) / (pi*sigma^2*Omega)
-        out.mu[i] = (5.0 / 16.0) * std::sqrt(M_PI * m_mol * thermo::BOLTZMANN * T) /
-                    (M_PI * diam * diam * om.omega);
+        Omega22Result om;
+        out.mu[i] = species_viscosity(i, T, om);
         // d ln mu / dT = 1/(2T) - (dOmega/dT*) / (Omega eps)
         const double dlnmu = 0.5 / T - om.domega_dTstar / (om.omega * eps);
         out.dmu_dT[i] = out.mu[i] * dlnmu * dT_dTin;
@@ -304,6 +350,31 @@ PureSpeciesTransport pure_species_transport(double T_in, const std::vector<doubl
     return out;
 }
 
+// Wilke's phi_ij = a_ij (1 + sqrt(mu_i / mu_j) b_ij)^2: the two factors the
+// molar masses fix, by i * N + j.
+struct WilkePair {
+    double a;
+    double b;
+};
+
+const std::vector<WilkePair>& wilke_pairs() {
+    static const std::vector<WilkePair> t = [] {
+        std::vector<WilkePair> r;
+        const std::size_t N = molar_masses.size();
+        r.reserve(N * N);
+        for (std::size_t i = 0; i < N; ++i) {
+            for (std::size_t j = 0; j < N; ++j) {
+                const double M_i = molar_masses[i];
+                const double M_j = molar_masses[j];
+                r.push_back({1.0 / std::sqrt(8.0) / std::sqrt(1.0 + M_i / M_j),
+                             std::pow(M_j / M_i, 0.25)});
+            }
+        }
+        return r;
+    }();
+    return t;
+}
+
 // Wilke mixing rule for viscosity given pre-computed pure-species mu_i.
 double wilke_viscosity(const std::vector<double>& X,
                        const std::vector<double>& pure_mu)
@@ -319,12 +390,9 @@ double wilke_viscosity(const std::vector<double>& X,
             if (i == j) {
                 phi_ij = 1.0;
             } else {
-                const double M_i   = molar_masses[i];
-                const double M_j   = molar_masses[j];
-                const double term1 = 1.0 / std::sqrt(8.0) / std::sqrt(1.0 + M_i / M_j);
-                const double term2 = std::pow(1.0 + std::sqrt(pure_mu[i] / pure_mu[j]) *
-                                     std::pow(M_j / M_i, 0.25), 2);
-                phi_ij = term1 * term2;
+                const WilkePair& w = wilke_pairs()[i * N + j];
+                const double g = 1.0 + std::sqrt(pure_mu[i] / pure_mu[j]) * w.b;
+                phi_ij = w.a * (g * g);
             }
             denom += X[j] * phi_ij;
         }
@@ -364,10 +432,8 @@ double wilke_viscosity_dT(const std::vector<double>& X, const std::vector<double
                 D += X[j];
                 continue;
             }
-            const double M_i = molar_masses[i];
-            const double M_j = molar_masses[j];
-            const double a_ij = 1.0 / std::sqrt(8.0) / std::sqrt(1.0 + M_i / M_j);
-            const double b_ij = std::pow(M_j / M_i, 0.25);
+            const double a_ij = wilke_pairs()[i * N + j].a;
+            const double b_ij = wilke_pairs()[i * N + j].b;
             const double r = std::sqrt(mu[i] / mu[j]);
             const double dr = 0.5 * r * (dmu[i] / mu[i] - dmu[j] / mu[j]);
             const double g = 1.0 + r * b_ij;
@@ -391,11 +457,9 @@ std::vector<double> wilke_viscosity_dX(const std::vector<double>& X,
         if (i == j) {
             return 1.0;
         }
-        const double M_i = molar_masses[i];
-        const double M_j = molar_masses[j];
-        const double a_ij = 1.0 / std::sqrt(8.0) / std::sqrt(1.0 + M_i / M_j);
-        const double g = 1.0 + std::sqrt(mu[i] / mu[j]) * std::pow(M_j / M_i, 0.25);
-        return a_ij * g * g;
+        const WilkePair& w = wilke_pairs()[i * N + j];
+        const double g = 1.0 + std::sqrt(mu[i] / mu[j]) * w.b;
+        return w.a * g * g;
     };
     std::vector<double> D(N, 0.0);
     for (std::size_t i = 0; i < N; ++i) {
@@ -459,7 +523,7 @@ TransportDerivativesX transport_and_dX(double T, double P, const std::vector<dou
     if (X.size() != species_names.size()) {
         throw std::invalid_argument("transport_and_dX: Mole fraction vector size does not match number of species");
     }
-    const auto ps = pure_species_transport(T, X);
+    const auto ps = pure_species_transport(T, X, true);
     TransportDerivativesX r;
     r.mu = wilke_viscosity(X, ps.mu);
     r.k = mixture_conductivity(X, ps.k);
@@ -474,7 +538,7 @@ std::vector<double> viscosity_dX(double T, double P, const std::vector<double>& 
     if (X.size() != species_names.size()) {
         throw std::invalid_argument("viscosity_dX: Mole fraction vector size does not match number of species");
     }
-    return wilke_viscosity_dX(X, pure_species_transport(T, X).mu);
+    return wilke_viscosity_dX(X, pure_species_transport(T, X, true).mu);
 }
 
 // Viscosity and thermal conductivity with their analytic temperature
@@ -502,8 +566,7 @@ double viscosity(double T, double P, const std::vector<double>& X)
     if (X.size() != species_names.size()) {
         throw std::invalid_argument("viscosity: Mole fraction vector size does not match number of species");
     }
-    auto ps = pure_species_transport(T, X);
-    return wilke_viscosity(X, ps.mu);
+    return wilke_viscosity(X, present_viscosities(T, X));
 }
 
 // Thermal conductivity [W/(m*K)]

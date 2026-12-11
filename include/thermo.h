@@ -208,6 +208,15 @@ double dh_dT(double T, const std::vector<double>& X);
 double ds_dT(double T, const std::vector<double>& X);
 double dcp_dT(double T, const std::vector<double>& X);
 double d2cp_dT2(double T, const std::vector<double>& X);
+
+// cp [J/(mol*K)], dcp/dT [J/(mol*K^2)] and h [J/mol] of the mixture in one
+// read: cp(), dcp_dT() and h() to the bit, finding each species' interval once.
+struct CpSlopeEnthalpy {
+  double cp;
+  double dcp;
+  double h;  // 0 without with_h
+};
+CpSlopeEnthalpy cp_dcp_h(double T, const std::vector<double>& X, bool with_h = true);
 double dg_over_RT_dT(double T, const std::vector<double>& X);
 
 // Inverse calculations (solving for temperature). h, s, u and the sv form are

@@ -262,3 +262,37 @@ TEST(ThermoTails, AnUnreachableTargetThrows) {
   const double h_unreachable = combaero::h(0.0, X) - 1.0;
   EXPECT_THROW(combaero::calc_T_from_h(h_unreachable, X, 300.0), std::runtime_error);
 }
+
+// The march's stages read cp, its slope and h together (#1379): the same values
+// as the three calls, on every branch (interval, C2 bridge, both tails).
+TEST(ThermoTails, TheCombinedReadIsTheThreeCalls) {
+  std::vector<std::vector<double>> mixes;
+  for (std::size_t i = 0; i < combaero::num_species(); ++i) {
+    mixes.push_back(pure(i));
+  }
+  mixes.emplace_back(combaero::num_species(), 1.0 / static_cast<double>(combaero::num_species()));
+  for (const ThermoModel model : kModels) {
+    const ModelGuard guard(model);
+    std::vector<double> Ts = sweep();
+    for (const double b : combaero::cp_breakpoints()) {
+      Ts.insert(Ts.end(), {b * (1.0 - 1e-9), b, b * (1.0 + 1e-9)});
+    }
+    for (const auto& X : mixes) {
+      for (const double T : Ts) {
+        const auto m = combaero::cp_dcp_h(T, X);
+        const double c = combaero::cp(T, X);
+        const double dc = combaero::dcp_dT(T, X);
+        const double h = combaero::h(T, X);
+        // Equal to the bit where the compiler fuses both alike; 1e-13 of each
+        // one's scale where it does not (h's terms cancel near 298 K).
+        ASSERT_NEAR(m.cp, c, 1e-13 * c) << T;
+        ASSERT_NEAR(m.dcp, dc, 1e-13 * (std::abs(dc) + c / T)) << T;
+        ASSERT_NEAR(m.h, h, 1e-13 * (std::abs(h) + c * T + 1e6)) << T;
+        const auto n = combaero::cp_dcp_h(T, X, false);
+        ASSERT_EQ(n.cp, m.cp);
+        ASSERT_EQ(n.dcp, m.dcp);
+        ASSERT_EQ(n.h, 0.0);
+      }
+    }
+  }
+}

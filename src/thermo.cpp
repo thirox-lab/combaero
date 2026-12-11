@@ -139,6 +139,19 @@ const NASA9_Interval& left_interval(std::size_t species_idx, double T_join) {
   return nasa_coeffs[species_idx].intervals.front();
 }
 
+// Cp/R = a1/T^2 + a2/T + a3 + a4*T + a5*T^2 + a6*T^3 + a7*T^4
+template <typename Coeffs>
+double nasa_cp_R(const Coeffs& a, double T) {
+  return a[0]/(T*T) + a[1]/T + a[2] + a[3]*T + a[4]*T*T + a[5]*T*T*T + a[6]*T*T*T*T;
+}
+
+// d(Cp/R)/dT = -2*a1/T^3 - a2/T^2 + a4 + 2*a5*T + 3*a6*T^2 + 4*a7*T^3
+template <typename Coeffs>
+double nasa_dcp_R_dT(const Coeffs& a, double T) {
+  return -2.0*a[0]/(T*T*T) - a[1]/(T*T) + a[3] + 2.0*a[4]*T +
+         3.0*a[5]*T*T + 4.0*a[6]*T*T*T;
+}
+
 // NASA-9 H/R [K] and S/R of one interval (the published closed forms).
 double nasa_H_R(const std::array<double, 10>& a, double T) {
   return -a[0] / T + a[1] * std::log(T) + a[2] * T + a[3] * T * T / 2.0 +
@@ -512,8 +525,7 @@ double cp_R(std::size_t species_idx, double T) {
     return bridge_poly(*b, (T - b->T_join) / b->half_width);
   }
   const auto& a = get_interval(species_idx, T).coeffs;
-  // Cp/R = a1/T^2 + a2/T + a3 + a4*T + a5*T^2 + a6*T^3 + a7*T^4
-  return a[0]/(T*T) + a[1]/T + a[2] + a[3]*T + a[4]*T*T + a[5]*T*T*T + a[6]*T*T*T*T;
+  return nasa_cp_R(a, T);
 }
 
 double h_RT(std::size_t species_idx, double T) {
@@ -799,9 +811,7 @@ double dcp_R_dT(std::size_t species_idx, double T) {
     return bridge_poly_dt(*b, (T - b->T_join) / b->half_width) / b->half_width;
   }
   const auto& a = get_interval(species_idx, T).coeffs;
-  // d(Cp/R)/dT = -2*a1/T^3 - a2/T^2 + a4 + 2*a5*T + 3*a6*T^2 + 4*a7*T^3
-  return -2.0*a[0]/(T*T*T) - a[1]/(T*T) + a[3] + 2.0*a[4]*T +
-         3.0*a[5]*T*T + 4.0*a[6]*T*T*T;
+  return nasa_dcp_R_dT(a, T);
 }
 
 double dcp_dT(double T, const std::vector<double> &X) {
@@ -812,6 +822,31 @@ double dcp_dT(double T, const std::vector<double> &X) {
     }
   }
   return dcp_mix;
+}
+
+CpSlopeEnthalpy cp_dcp_h(double T, const std::vector<double> &X, bool with_h) {
+  CpSlopeEnthalpy m{0.0, 0.0, 0.0};
+  for (std::size_t i = 0; i < X.size(); ++i) {
+    if (X[i] == 0.0) {
+      continue;
+    }
+    double c, dc;
+    double hR = 0.0;
+    if (active_tail(i, T) == nullptr && active_bridge(i, T) == nullptr) {
+      const auto& a = get_interval(i, T).coeffs;
+      c = nasa_cp_R(a, T);
+      dc = nasa_dcp_R_dT(a, T);
+      hR = with_h ? nasa_H_R(a, T) : 0.0;
+    } else {
+      c = cp_R(i, T);
+      dc = dcp_R_dT(i, T);
+      hR = with_h ? species_H_R(i, T) : 0.0;
+    }
+    m.cp += X[i] * (c * thermo::R_GAS);
+    m.dcp += X[i] * dc * thermo::R_GAS;
+    m.h += X[i] * (hR * thermo::R_GAS);
+  }
+  return m;
 }
 
 double d2cp_R_dT2(std::size_t species_idx, double T) {
