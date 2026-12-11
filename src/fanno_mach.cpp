@@ -3664,6 +3664,16 @@ S smootherstep(const S& u) {
   return lift_any(v, slope, u);
 }
 
+inline double log_of(double x) { return std::log(x); }
+template <int N>
+solver::DualN<N> log_of(const solver::DualN<N>& x) {
+  return solver::dlog(x);
+}
+inline double exp_of(double x) { return std::exp(x); }
+template <int N>
+solver::DualN<N> exp_of(const solver::DualN<N>& x) {
+  return solver::dexp(x);
+}
 inline double sqrt_s(double x) { return std::sqrt(x); }
 template <int N>
 solver::DualN<N> sqrt_s(const solver::DualN<N>& x) {
@@ -3806,6 +3816,16 @@ inline double tau_overshoot(const RayleighDuct& d) {
   return std::min(kRayleighTauOvershoot, 1.0 + 0.5 * d.Tt_exit / (d.Tt0 - d.Tt_exit));
 }
 
+// tau_overshoot in the caller's scalar, for the tangent of a T stopped at it.
+template <typename S>
+S tau_overshoot_t(const S& Tt0, const S& Tt_exit) {
+  if (!(val_of(Tt_exit) < val_of(Tt0))) {
+    return const_of<S>(kRayleighTauOvershoot);
+  }
+  const S u = 1.0 + 0.5 * Tt_exit / (Tt0 - Tt_exit);
+  return val_of(u) < kRayleighTauOvershoot ? u : const_of<S>(kRayleighTauOvershoot);
+}
+
 template <typename S>
 struct TauEnd {
   // The march's state is (u, sigma). s_min_inner: min sigma over the nodes
@@ -3824,6 +3844,13 @@ struct TauEnd {
   // The overshoot is sigma's crossing at u < 1: the trajectory chokes.
   bool sonic = false;
   double h_step = 0.0;  // the march's tau step
+  // Where T stops at an edge (tau_carry): a refused march records the stage
+  // that passed u_max (step i, stage k = 1..3 for the RK4 stages b, c, d), and
+  // a replay asked for that stage returns its u.
+  S u_stage{};
+  bool by_stage = false;
+  int stage_i = -1;
+  int stage_k = 0;
 };
 
 // w = sigma |sigma| / 2: C1, the sign of sigma.
@@ -3871,18 +3898,13 @@ constexpr double kRayleighTauProbe = 1.0;
 // tangents' test fails from 0.5.
 constexpr double kRayleighTauHeat = 0.3;
 
-// tau_carry's refinement factor, its step budget and its smallest step, as a
-// fraction of the march's step. Scanned on six dry-air ducts cooled from 1800 K
-// to 4-14 K at their choke (the round-2 review reproducers), wrong (unchoked,
-// or NaN tangents) of 6, and P_exit near G* on 144 ducts cooled below 0.01
-// Tt0 against LSODA:
-//   budget  0   1   2   4   8   16  64  256  1024
-//   wrong   5   5   5   0   1   0   0   0    0
-// The factor 2 .. 256 and the floor 1e-3 .. 1e-9 change neither, nor the cost;
-// they bound the work. test_fanno_tau_clock_1396 fails without the carry.
-constexpr int kRayleighTauCarry = 8;
-constexpr int kRayleighTauCarryMax = 256;
-constexpr double kRayleighTauCarryFloor = 1e-6;
+// tau_carry's RK4 steps in ln Tt. Scanned on dry-air ducts cooled from 1800 K
+// to 4, 6 and 14 K (P_exit at 0.999-0.99999 of G*, where the carry covers up to
+// 3 % of the duct, against LSODA): 1 step moves P_exit by up to 2 % of its
+// error, 4 to 64 steps agree to three digits; the error left (up to 8e-2 Pt0)
+// is the march's before the carry. The tangents match differences at any
+// count. test_fanno_tau_clock_1396 fails without the carry.
+constexpr int kRayleighTauCarry = 16;
 
 // The inputs tau's speed depends on besides the state.
 template <typename S>
@@ -3918,17 +3940,18 @@ void tau_rhs(const S& u, const S& sg, const TauClock<S>& ck, double L, const DwD
 // x) is the kernel's dw/dx at sigma and x = L u in the caller's scalar.
 template <typename S, typename DwDx>
 TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const RayleighDuct& d,
-                     const DwDx& dw_dx, bool replay = false) {
+                     const DwDx& dw_dx, bool replay = false, int edge_i = -1, int edge_k = 0) {
   const double L = d.L;
   const double u_max = tau_overshoot(d);
   const S s_in = sqrt_s(2.0 * w_in);
   TauEnd<S> e{const_of<S>(0.0), s_in, s_in, s_in, w_in, w_in};
   // A replay at a T the primal solve accepted takes the same steps without its
   // tests: in its own arithmetic a stage at the edge can round past u_max, and
-  // a march refused there left (u, sigma) at the inlet. Its stages are held at
-  // u_max instead.
+  // a march refused there left (u, sigma) at the inlet. Such a stage is used as
+  // it is (Tt there is still about half of Tt_exit): held at u_max, it lost its
+  // tangent, and at an edge T's (#1398 round 3: F_T of the wrong sign).
   auto rhs = [&](const S& u, const S& sg, S& du, S& ds) {
-    tau_rhs((replay && !(val_of(u) < u_max)) ? const_of<S>(u_max) : u, sg, ck, L, dw_dx, du, ds);
+    tau_rhs(u, sg, ck, L, dw_dx, du, ds);
   };
   const S h = T / static_cast<double>(kRayleighTauSteps);
   S u = e.u;
@@ -3936,8 +3959,11 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
   const double hv = val_of(h);
   e.h_step = hv;
   // A stage overshot in step i: u crosses 1 at about tau_i + (1 - u_i) / g_i.
-  auto cross = [&](int i, const S& ui, const S& gi) {
+  auto cross = [&](int i, int k, const S& ui, const S& gi) {
     e.overshoot = true;
+    e.by_stage = true;
+    e.stage_i = i;
+    e.stage_k = k;
     const double gap = 1.0 - val_of(ui);
     e.tau_cross = i * hv + ((gap > 0.0 && val_of(gi) > 0.0) ? std::min(gap / val_of(gi), hv) : 0.0);
     return e;
@@ -3956,7 +3982,10 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
     const S ub = u + 0.5 * h * u1;
     const S sb = sg + 0.5 * h * s1;
     if (!replay && !(val_of(ub) < u_max)) {
-      return cross(i, u, u1);
+      return cross(i, 1, u, u1);
+    }
+    if (i == edge_i && edge_k == 1) {
+      e.u_stage = ub;
     }
     if (!replay && !(val_of(sb) > -kRayleighTauProbe)) {
       return probe(i);
@@ -3965,7 +3994,10 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
     const S uc = u + 0.5 * h * u2;
     const S sc = sg + 0.5 * h * s2;
     if (!replay && !(val_of(uc) < u_max)) {
-      return cross(i, u, u1);
+      return cross(i, 2, u, u1);
+    }
+    if (i == edge_i && edge_k == 2) {
+      e.u_stage = uc;
     }
     if (!replay && !(val_of(sc) > -kRayleighTauProbe)) {
       return probe(i);
@@ -3974,7 +4006,10 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
     const S ud = u + h * u3;
     const S sd = sg + h * s3;
     if (!replay && !(val_of(ud) < u_max)) {
-      return cross(i, u, u1);
+      return cross(i, 3, u, u1);
+    }
+    if (i == edge_i && edge_k == 3) {
+      e.u_stage = ud;
     }
     if (!replay && !(val_of(sd) > -kRayleighTauProbe)) {
       return probe(i);
@@ -4011,71 +4046,75 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
   return e;
 }
 
-// Carries an unchoked march that stopped short of u = 1 on, in shorter steps,
-// to where one of them ends it; true where it did.
+// Carries an unchoked march that stopped short of u = 1 on to the exit; true
+// where it did.
 //
 // Next to a throat's choke on a duct cooled below about 0.01 Tt0, a march
 // spends most of its steps at the throat and has few left for the cold end
-// behind it. Every T past some value then has a stage beyond tau_overshoot,
-// so T's solve stops there with u_N up to 3 % short (and on the edge, where a
-// replay in other arithmetic rounded past it). From there the march goes on
-// in steps of 1/kRayleighTauCarry of its own, refined again by that factor
-// where a step would pass u_max, the exit or sonic, until the rest lies
-// within one step; tau_finish then ends it. Without this, one step closed
-// the gap, and on ducts cooled below 0.005 Tt0 the end it gave turned a
-// choke into a wrong unchoked root.
+// behind it. Every T past some value then has a stage beyond tau_overshoot, so
+// T's solve stops at that edge with u_N up to 3 % short. The rest is marched
+// in x, sigma's own ODE dsigma/dx = dw/dx / sigma (subsonic, sigma > 0), on
+// kRayleighTauCarry RK4 steps even in ln Tt (in x on a heated duct) from u_N
+// to the exit: a fixed map of (u_N, sigma_N), smooth in the inputs, that ends
+// on u = 1 exactly. A stage at sigma <= 0 means the rest chokes; the caller then
+// finishes as before. An adaptive carry in tau, which refined its steps where
+// they passed the exit, put a sawtooth into G(P) as its step count changed
+// (local dG/dP between -1.2e-5 and -6.7e-5 every few Pa about LSODA's -5e-5).
 template <typename S, typename DwDx>
 bool tau_carry(TauEnd<S>& e, const TauClock<S>& ck, const RayleighDuct& d, const DwDx& dw_dx) {
   if (!(1.0 - val_of(e.u) > kRayleighTauEndTol) || !(val_of(e.s) > 0.0)) {
     return false;
   }
-  const double u_max = tau_overshoot(d);
-  // One RK4 step of h from the current end; false where a stage or the end
-  // passes u_max, the exit or sonic.
-  auto step = [&](double h, S& u, S& sg) {
-    S u1, s1, u2, s2, u3, s3, u4, s4;
-    tau_rhs(e.u, e.s, ck, d.L, dw_dx, u1, s1);
-    const S ub = e.u + 0.5 * h * u1;
-    const S sb = e.s + 0.5 * h * s1;
-    if (!(val_of(ub) < u_max) || !(val_of(sb) > 0.0)) {
-      return false;
+  const bool cooled = val_of(ck.rho) > 0.0;
+  // u(z), z in [0, 1], and du/dz: even in ln t (t = 1 - rho u = Tt / Tt0)
+  // where cooled, else even in u.
+  const S t_N = 1.0 - ck.rho * e.u;
+  const S t_E = 1.0 - ck.rho;
+  const S ln_N = cooled ? log_of(t_N) : const_of<S>(0.0);
+  const S ln_span = cooled ? log_of(t_E) - ln_N : const_of<S>(0.0);
+  const S u_N = e.u;
+  auto u_at = [&](double z, S& du_dz) {
+    if (cooled) {
+      const S t = exp_of(ln_N + z * ln_span);
+      du_dz = -1.0 * ln_span * t / ck.rho;
+      return (1.0 - t) / ck.rho;
     }
-    tau_rhs(ub, sb, ck, d.L, dw_dx, u2, s2);
-    const S uc = e.u + 0.5 * h * u2;
-    const S sc = e.s + 0.5 * h * s2;
-    if (!(val_of(uc) < u_max) || !(val_of(sc) > 0.0)) {
-      return false;
-    }
-    tau_rhs(uc, sc, ck, d.L, dw_dx, u3, s3);
-    const S ud = e.u + h * u3;
-    const S sd = e.s + h * s3;
-    if (!(val_of(ud) < u_max) || !(val_of(sd) > 0.0)) {
-      return false;
-    }
-    tau_rhs(ud, sd, ck, d.L, dw_dx, u4, s4);
-    u = e.u + (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
-    sg = e.s + (h / 6.0) * (s1 + 2.0 * s2 + 2.0 * s3 + s4);
-    return val_of(u) < 1.0 && val_of(sg) > 0.0;
+    du_dz = 1.0 - u_N;
+    return u_N + z * (1.0 - u_N);
   };
-  double h = e.h_step / kRayleighTauCarry;
-  for (int n = 0; n < kRayleighTauCarryMax && 1.0 - val_of(e.u) > kRayleighTauEndTol;) {
-    S u, sg;
-    if (step(h, u, sg)) {
-      e.u = u;
-      e.s = sg;
-      if (val_of(sg) < val_of(e.s_min)) {
-        e.s_min = sg;
-        e.i_min = kRayleighTauSteps;
-      }
-      ++n;
-    } else if (h > e.h_step * kRayleighTauCarryFloor) {
-      h /= kRayleighTauCarry;
-    } else {
-      break;
+  auto rhs = [&](double z, const S& sg, S& ds) {
+    if (!(val_of(sg) > 0.0)) {
+      return false;
+    }
+    S du_dz;
+    const S u = u_at(z, du_dz);
+    ds = d.L * dw_dx(sg, u * d.L) / sg * du_dz;
+    return true;
+  };
+  const double h = 1.0 / kRayleighTauCarry;
+  S sg = e.s;
+  S s_min = e.s_min;
+  for (int k = 0; k < kRayleighTauCarry; ++k) {
+    const double z = k * h;
+    S k1, k2, k3, k4;
+    if (!rhs(z, sg, k1) || !rhs(z + 0.5 * h, sg + 0.5 * h * k1, k2) ||
+        !rhs(z + 0.5 * h, sg + 0.5 * h * k2, k3) || !rhs(z + h, sg + h * k3, k4)) {
+      return false;
+    }
+    sg = sg + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+    if (!(val_of(sg) > 0.0)) {
+      return false;
+    }
+    if (val_of(sg) < val_of(s_min)) {
+      s_min = sg;
     }
   }
-  // The finish's Newton steps are held within one carried step.
-  e.h_step = h;
+  if (val_of(s_min) < val_of(e.s_min)) {
+    e.s_min = s_min;
+    e.i_min = kRayleighTauSteps;
+  }
+  e.u = const_of<S>(1.0);
+  e.s = sg;
   return true;
 }
 
@@ -4200,9 +4239,14 @@ struct TauSolve {
   // w_exit's shift from the finished end at T onto the root (#1388): the
   // tangent passes re-march at T and add it to their value.
   double w_shift = 0.0;
-  // The end was carried on past T's march (tau_carry): T solves no end
-  // condition, and the tangent passes take it as fixed.
+  // The end was carried on past T's march (tau_carry). edge: T stopped where a
+  // longer march has a stage past u_max, and the tangent passes take T's
+  // tangent from that edge, max stage u = u_max(Tt0, Tt_exit), as they take it
+  // from u_N = 1 elsewhere; otherwise T is held fixed.
   bool carried = false;
+  bool edge = false;
+  int edge_i = -1;
+  int edge_k = 0;
 };
 
 // The two evaluations of one branch's residual (u_N - 1 unchoked, sigma_N
@@ -4346,6 +4390,9 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   double r_2 = r_1;
   TauNear near_u;
   TauNear near_s;
+  bool hi_by_stage = false;
+  int hi_i = -1;
+  int hi_k = 0;
   for (int it = 0; it < kRayleighTauMaxIter; ++it) {
     // |du/dtau| = |sigma q| <= 1, so a continuous u_N(T) cannot miss u = 1 by
     // more than kRayleighTauEndTol at both ends of a bracket that narrow: u_N
@@ -4357,6 +4404,9 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     }
     const TauEnd<double> e = tau_march<double>(w_in, ck, T, d, dw_dx);
     if (e.overshoot) {
+      hi_by_stage = e.by_stage;
+      hi_i = e.stage_i;
+      hi_k = e.stage_k;
       T_hi = T;
       T = (e.tau_cross > T_lo && e.tau_cross < T_hi) ? e.tau_cross : 0.5 * (T_lo + T_hi);
       T_prev = -1.0;
@@ -4509,6 +4559,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   }
   TauEnd<double> fin = best;
   bool carried = !choked_best && tau_carry(fin, ck, d, dw_dx);
+  bool edge = carried && hi_by_stage;
   const bool ok = tau_finish(fin, ck, d, dw_dx, choked_best);
   if (!ok || (choked_best ? fin.u > 1.0 : fin.s < 0.0)) {
     TauEnd<double> other = best;
@@ -4517,6 +4568,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
       choked_best = !choked_best;
       fin = other;
       carried = other_carried;
+      edge = false;
     }
   }
   TauSolve out;
@@ -4526,6 +4578,9 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   out.i_min = fin.i_min;
   out.choked = choked_best;
   out.carried = carried;
+  out.edge = edge;
+  out.edge_i = edge ? hi_i : -1;
+  out.edge_k = edge ? hi_k : 0;
   // The solve stops anywhere within kRayleighTauEndTol of the root, and the
   // finished end still moves with T through the steps' spacing (F_T), so
   // where the solve's iteration count changes the end stepped (7.3e-8 Pt0
@@ -4565,18 +4620,24 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
 // solve they belong to.
 template <typename DwDx1>
 std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, double kappa,
-                                         double T, bool choked, const DwDx1& dw_dx1) {
+                                         double T, bool choked, const DwDx1& dw_dx1,
+                                         bool edge = false, int edge_i = -1, int edge_k = 0) {
   TauCacheEntry* c = tau_cache.find(d, w_in, kappa);
-  const bool same = c != nullptr && c->ts.T == T && c->ts.choked == choked;
+  const bool same =
+      c != nullptr && c->ts.T == T && c->ts.choked == choked && c->ts.edge == edge;
   if (same && c->has_partials) {
     return {c->F_T, c->u_T};
   }
   const TauClock<DualT<1>> ck{DualT<1>::constant(kappa),
                               DualT<1>::constant(1.0 - d.Tt_exit / d.Tt0)};
   TauEnd<DualT<1>> e = tau_march<DualT<1>>(DualT<1>::constant(w_in), ck, DualT<1>::seed(T, 0), d,
-                                           dw_dx1, true);
-  // The end condition's T partial: u_N = 1, or sigma_N = 0 where choked.
-  const double u_T = choked ? e.s.d[0] : e.u.d[0];
+                                           dw_dx1, true, edge_i, edge_k);
+  // The end condition's T partial: u_N = 1, or sigma_N = 0 where choked, or
+  // at an edge the largest stage's u = u_max (the end then carried on).
+  const double u_T = edge ? e.u_stage.d[0] : (choked ? e.s.d[0] : e.u.d[0]);
+  if (edge) {
+    tau_carry(e, ck, d, dw_dx1);
+  }
   tau_finish(e, ck, d, dw_dx1, choked);
   if (same) {
     c->has_partials = true;
@@ -4976,7 +5037,8 @@ TauSolve tau_solve_primal(const RayleighDuct& d, const TauInputs& ti) {
 
 // (F_T, u_T) of tau_T_partials at the primal's inputs and T.
 std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const TauInputs& ti,
-                                                double T, bool choked) {
+                                                double T, bool choked, bool edge = false,
+                                                int edge_i = -1, int edge_k = 0) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   const MixTangent<1> m0 = mix_tangent<1>(*d.X, nullptr, 0);
   return tau_T_partials(d, ti.w_in, ti.kappa, T, choked,
@@ -4984,7 +5046,8 @@ std::pair<double, double> tau_T_partials_primal(const RayleighDuct& d, const Tau
                           const auto [M2, inv_M2] = mach2_of_sigma<DualT<1>>(sg);
                           return rayleigh_dw_dx_t_m2<1>(M2, inv_M2, d.Tt0 + dTt_dx * x, dTt_dx,
                                                         d.G, d, m0);
-                        });
+                        },
+                        edge, edge_i, edge_k);
 }
 
 // The zero-flow trajectory (#1348, #1205). As G -> 0 the flow is at rest: P
@@ -5464,18 +5527,23 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
       return rayleigh_dw_dx_m2<Dual4>(M2, inv_M2, Tt_at(x), dTt_dx, G_dual, d);
     };
     const TauClock<Dual4> ck{kappa, 1.0 - Tte_dual / Tt0_dual};
-    TauEnd<Dual4> e = tau_march<Dual4>(w_in, ck, Dual4::constant(ts.T), d, rhs_s, true);
+    TauEnd<Dual4> e =
+        tau_march<Dual4>(w_in, ck, Dual4::constant(ts.T), d, rhs_s, true, ts.edge_i, ts.edge_k);
     const Dual4 u_N = ts.choked ? e.s : e.u;
+    // At an edge T's condition is the largest stage at u_max, which moves
+    // with Tt0 and Tt_exit.
+    const Dual4 g_N = e.u_stage - tau_overshoot_t<Dual4>(Tt0_dual, Tte_dual);
     if (ts.carried) {
       tau_carry(e, ck, d, rhs_s);
     }
     tau_finish(e, ck, d, rhs_s, ts.choked);
     w_tau = e.w;
     w_tau.v += ts.w_shift;
-    if (!ts.carried) {
-      const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked);
+    if (!ts.carried || ts.edge) {
+      const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked, ts.edge, ts.edge_i, ts.edge_k);
+      const Dual4& c_N = ts.edge ? g_N : u_N;
       for (int i = 0; i < 4; ++i) {
-        w_tau.d[i] -= F_T * u_N.d[i] / u_T;
+        w_tau.d[i] -= F_T * c_N.d[i] / u_T;
       }
     }
     if (phi.v >= 1.0) {
@@ -5751,8 +5819,10 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
     };
     const TauClock<DualT<1>> ck{kappa, DualT<1>::constant(1.0 - d.Tt_exit / d.Tt0)};
     TauEnd<DualT<1>> e =
-        tau_march<DualT<1>>(w_in, ck, DualT<1>::constant(ts.T), d, rhs_x, true);
-    const double u_v = ts.choked ? e.s.d[0] : e.u.d[0];
+        tau_march<DualT<1>>(w_in, ck, DualT<1>::constant(ts.T), d, rhs_x, true, ts.edge_i,
+                            ts.edge_k);
+    // u_max does not move with composition.
+    const double u_v = ts.edge ? e.u_stage.d[0] : (ts.choked ? e.s.d[0] : e.u.d[0]);
     if (ts.carried) {
       tau_carry(e, ck, d, rhs_x);
     }
@@ -5760,8 +5830,8 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
     w_tau = e.w;
     w_tau.v += ts.w_shift;
     // T's own pass carries T in the dual slot, so no composition direction.
-    if (!ts.carried) {
-      const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked);
+    if (!ts.carried || ts.edge) {
+      const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked, ts.edge, ts.edge_i, ts.edge_k);
       w_tau.d[0] -= F_T * u_v / u_T;
     }
     if (phi.v >= 1.0) {

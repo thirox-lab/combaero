@@ -85,3 +85,28 @@ def test_a_choked_exit_below_one_percent(duct: harness.Duct, frac: float) -> Non
     assert r.choked
     assert pytest.approx(g_ref, rel=1e-6) == r.G
     assert all(math.isfinite(v) for v in (r.dG_dP_target, r.dG_dPt0, r.dG_dTt0, r.dG_dTt_exit))
+
+
+# Dry air cooled to 0.00126 Tt0: near its throat's choke the march stops at the
+# overshoot edge, 1e-5 short of the exit, and is carried on (tau_carry).
+CARRIED = harness.Duct(
+    1811046.1913630846, 1999.9632138358534, 2.51762479667067, 0.5541656370410257,
+    0.0018874293586516834, 0.0, "petukhov", 1.0, label="carried",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("P", [795000.0, 795400.0])
+def test_the_tangents_of_a_carried_root(P: float) -> None:
+    """Holding T fixed on a carried end gave dG/dP 100-1000x too small and
+    dG/dTt_exit of the wrong sign (review round 3); T's tangent comes from the
+    edge it stops at, and the replay no longer holds its stages at the edge."""
+    d = CARRIED
+    r = harness.kernel_flow(d, P, False)
+    assert not r.choked
+    checks = [
+        (r.dG_dP_target, lambda v: harness.kernel_flow(d, v, False, False).G, P),
+        (r.dG_dTt_exit, lambda v: harness.kernel_flow(d, P, False, False, Tte=v).G, d.Tte),
+    ]
+    for an, f, x in checks:
+        ref, spread = harness.resolved(f, x)
+        assert an == pytest.approx(ref, rel=1e-4 + 2 * spread / abs(ref))
