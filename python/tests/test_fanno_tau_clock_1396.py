@@ -8,6 +8,8 @@ clock now follows the temperature too.
 
 from __future__ import annotations
 
+import math
+
 import _fanno_throat_harness as harness
 import pytest
 
@@ -63,19 +65,23 @@ def test_the_tangents_follow_the_clock() -> None:
 
 
 @pytest.mark.parametrize(
-    "duct",
+    ("duct", "frac"),
     [
-        harness.Duct(1e5, 1800.0, 14.0, 0.1, 0.002, 0.0, "haaland", 1.0, label="14K"),
-        harness.Duct(3e5, 2000.0, 5.0, 0.5, 0.005, 0.0, "haaland", 1.0, label="5K"),
+        (harness.Duct(1e5, 1800.0, 14.0, 0.1, 0.002, 0.0, "haaland", 1.0, label="14K"), 0.3),
+        (harness.Duct(3e5, 2000.0, 5.0, 0.5, 0.005, 0.0, "haaland", 1.0, label="5K"), 0.1),
+        (harness.Duct(1e5, 1800.0, 4.0, 0.1, 0.002, 0.0, "haaland", 1.0, label="4K"), 0.8),
+        (harness.Duct(1e5, 1800.0, 6.0, 0.1, 0.002, 0.0, "haaland", 1.0, label="6K"), 0.9),
     ],
-    ids=["14K", "5K"],
+    ids=["14K", "5K", "4K", "6K"],
 )
-def test_a_choked_exit_below_one_percent(duct: harness.Duct) -> None:
-    """Next to the choke the march ends up to 5 % short of so cold an exit, and
-    the one step over the rest probed past Tt = 0 and raised."""
+def test_a_choked_exit_below_one_percent(duct: harness.Duct, frac: float) -> None:
+    """Next to a throat's choke the march ends up to 3 % short of so cold an
+    exit. One step over the rest probed past Tt = 0 and raised (14K, 5K); once
+    held at the overshoot limit it gave a wrong unchoked root, and its tangent
+    pass divided 0 by 0 (4K, 6K). The rest is now marched in shorter steps."""
     g_ref, _ = harness.g_star_ref(duct)
     assert harness.kernel_g_star(duct) == pytest.approx(g_ref, rel=1e-6)
-    for frac in (0.1, 0.3):
-        r = harness.kernel_flow(duct, frac * duct.Pt0, False)
-        assert r.choked
-        assert pytest.approx(g_ref, rel=1e-6) == r.G
+    r = harness.kernel_flow(duct, frac * duct.Pt0, False)
+    assert r.choked
+    assert pytest.approx(g_ref, rel=1e-6) == r.G
+    assert all(math.isfinite(v) for v in (r.dG_dP_target, r.dG_dPt0, r.dG_dTt0, r.dG_dTt_exit))
