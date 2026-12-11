@@ -60,3 +60,22 @@ def test_the_tangents_follow_the_clock() -> None:
     for an, f, x in checks:
         ref, spread = harness.resolved(f, x)
         assert an == pytest.approx(ref, rel=1e-6 + 2 * spread / abs(ref))
+
+
+@pytest.mark.parametrize(
+    "duct",
+    [
+        harness.Duct(1e5, 1800.0, 14.0, 0.1, 0.002, 0.0, "haaland", 1.0, label="14K"),
+        harness.Duct(3e5, 2000.0, 5.0, 0.5, 0.005, 0.0, "haaland", 1.0, label="5K"),
+    ],
+    ids=["14K", "5K"],
+)
+def test_a_choked_exit_below_one_percent(duct: harness.Duct) -> None:
+    """Next to the choke the march ends up to 5 % short of so cold an exit, and
+    the one step over the rest probed past Tt = 0 and raised."""
+    g_ref, _ = harness.g_star_ref(duct)
+    assert harness.kernel_g_star(duct) == pytest.approx(g_ref, rel=1e-6)
+    for frac in (0.1, 0.3):
+        r = harness.kernel_flow(duct, frac * duct.Pt0, False)
+        assert r.choked
+        assert pytest.approx(g_ref, rel=1e-6) == r.G

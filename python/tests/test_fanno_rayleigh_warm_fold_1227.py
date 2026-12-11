@@ -109,9 +109,8 @@ def _narrow(guess: float) -> cb.FannoChannelFlow:
 
 @pytest.mark.parametrize("guess", [16.614496527185256, 16.468597276815274, 17.065472879059364])
 def test_a_fold_inside_one_percent(guess: float) -> None:
-    """The first two guesses bracketed the whole fold at the first widening,
-    to 0.8 %, and returned its later fall, 16.597139; a limit below 6.4 % alone
-    does not cure it."""
+    """A bracket of 0.8 % around 16.4686 holds the whole fold and returns its
+    later fall, so a limit below 6.4 % alone does not cure it."""
     cold = _narrow(-1.0)
     assert pytest.approx(NARROW_G, rel=1e-5) == cold.G
     assert pytest.approx(cold.G, rel=1e-6) == _narrow(guess).G

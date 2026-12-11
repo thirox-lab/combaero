@@ -3859,13 +3859,16 @@ constexpr double kRayleighTauProbe = 1.0;
 //   H       < 0.05   0.05-0.08   0.08-0.12   0.12-0.2   tangents
 //   0       3e-3     2e-4        2e-5        8e-7       1e-9
 //   0.1     8e-5     1e-5        3e-6        3e-7       2e-9
-//   0.2     8e-6     2e-6        6e-7        3e-7       1e-9
-//   0.3     3e-6     6e-7        4e-7        3e-7       1e-9
-//   0.5     1e-6     5e-7        4e-7        3e-7       1e-8
-//   1       1e-6     5e-7        4e-7        3e-7       2e-7
-// Above 0.2 Tt0 and on #1361's F2-F7 nothing gets worse up to 1, and the cost
-// does not change. test_fanno_tau_clock_1396 fails at 0.1, the tangents from
-// 0.7.
+//   0.2     9e-6     2e-6        6e-7        9e-8       2e-9
+//   0.3     3e-6     6e-7        2e-7        4e-8       2e-9
+//   0.4     1e-6     3e-7        1e-7        4e-8       2e-9
+//   0.5     8e-7     2e-7        7e-8        2e-8       2e-8
+//   0.7     4e-7     1e-7        4e-8        2e-8       9e-8
+//   1       3e-7     7e-8        3e-8        2e-8       4e-7
+// P_exit keeps gaining with H, the tangents are flat up to 0.4: 0.3 lies
+// between. Above 0.2 Tt0 the largest error is 1e-7 at any H, and the cost does
+// not change. test_fanno_tau_clock_1396 fails at 0.1 and passes from 0.2, the
+// tangents' test fails from 0.5.
 constexpr double kRayleighTauHeat = 0.3;
 
 // The inputs tau's speed depends on besides the state.
@@ -4005,13 +4008,24 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
 // solve stops leaves G no step at first order (#1388). Returns false where
 // no unchoked end exists.
 template <typename S, typename DwDx>
-bool tau_finish(TauEnd<S>& e, const TauClock<S>& ck, double L, const DwDx& dw_dx, bool choked) {
+bool tau_finish(TauEnd<S>& e, const TauClock<S>& ck, const RayleighDuct& d, const DwDx& dw_dx,
+                bool choked) {
+  const double L = d.L;
+  // A stage is held at tau_overshoot, as the march's are. Next to a throat's
+  // choke on a duct cooled below ~0.01 Tt0 the march leaves up to 5 % of the
+  // duct to this step: it has few steps left for the cold end, and every longer
+  // T overshoots there. Uncapped, a stage passed Tt = 0 and static_T threw
+  // (dry air 1800 K -> 14 K, 1e5 Pa, 0.1 m, 2 mm). Covering the rest in up to
+  // 16 shorter steps instead moved 8 of 1800 exit pressures of 300 ducts cooled
+  // to 0.001-0.08 Tt0, each by less than 1 % of its error.
+  const double u_max = tau_overshoot(d);
+  auto cap = [&](const S& u) { return val_of(u) < u_max ? u : const_of<S>(u_max); };
   auto step = [&](const S& h, S& du, S& ds) {
     S u1, s1, u2, s2, u3, s3, u4, s4;
     tau_rhs(e.u, e.s, ck, L, dw_dx, u1, s1);
-    tau_rhs(e.u + 0.5 * h * u1, e.s + 0.5 * h * s1, ck, L, dw_dx, u2, s2);
-    tau_rhs(e.u + 0.5 * h * u2, e.s + 0.5 * h * s2, ck, L, dw_dx, u3, s3);
-    tau_rhs(e.u + h * u3, e.s + h * s3, ck, L, dw_dx, u4, s4);
+    tau_rhs(cap(e.u + 0.5 * h * u1), e.s + 0.5 * h * s1, ck, L, dw_dx, u2, s2);
+    tau_rhs(cap(e.u + 0.5 * h * u2), e.s + 0.5 * h * s2, ck, L, dw_dx, u3, s3);
+    tau_rhs(cap(e.u + h * u3), e.s + h * s3, ck, L, dw_dx, u4, s4);
     du = (h / 6.0) * (u1 + 2.0 * u2 + 2.0 * u3 + u4);
     ds = (h / 6.0) * (s1 + 2.0 * s2 + 2.0 * s3 + s4);
   };
@@ -4033,7 +4047,7 @@ bool tau_finish(TauEnd<S>& e, const TauClock<S>& ck, double L, const DwDx& dw_dx
     for (int k = 0; k < 3; ++k) {
       step(h, du, ds);
       S g_end, ds_end;
-      tau_rhs(e.u + du, e.s + ds, ck, L, dw_dx, g_end, ds_end);
+      tau_rhs(cap(e.u + du), e.s + ds, ck, L, dw_dx, g_end, ds_end);
       h = h - (e.s + ds) / ds_end;
       clamp_h(h);
     }
@@ -4409,10 +4423,10 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     return inlet_choke();
   }
   TauEnd<double> fin = best;
-  const bool ok = tau_finish(fin, ck, L, dw_dx, choked_best);
+  const bool ok = tau_finish(fin, ck, d, dw_dx, choked_best);
   if (!ok || (choked_best ? fin.u > 1.0 : fin.s < 0.0)) {
     TauEnd<double> other = best;
-    if (tau_finish(other, ck, L, dw_dx, !choked_best) || !ok) {
+    if (tau_finish(other, ck, d, dw_dx, !choked_best) || !ok) {
       choked_best = !choked_best;
       fin = other;
     }
@@ -4437,7 +4451,7 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   if (nr.n == 2 && nr.T[0] == T_best && nr.T[1] != T_best && nr.r[1] != r_b &&
       std::abs(r_b) <= kRayleighTauEndTol) {
     TauEnd<double> fin2 = nr.e[1];
-    const bool ok2 = tau_finish(fin2, ck, L, dw_dx, choked_best);
+    const bool ok2 = tau_finish(fin2, ck, d, dw_dx, choked_best);
     if (ok2 && (choked_best ? !(fin2.u > 1.0) : !(fin2.s < 0.0))) {
       const double shift = -r_b * (fin.w - fin2.w) / (r_b - nr.r[1]);
       out.w_exit = fin.w + shift;
@@ -4474,7 +4488,7 @@ std::pair<double, double> tau_T_partials(const RayleighDuct& d, double w_in, dou
                                            dw_dx1);
   // The end condition's T partial: u_N = 1, or sigma_N = 0 where choked.
   const double u_T = choked ? e.s.d[0] : e.u.d[0];
-  tau_finish(e, ck, d.L, dw_dx1, choked);
+  tau_finish(e, ck, d, dw_dx1, choked);
   if (same) {
     c->has_partials = true;
     c->F_T = e.w.d[0];
@@ -5363,7 +5377,7 @@ Dual4 march_w_exit_dual(const RayleighDuct& d, double Pt0) {
     const TauClock<Dual4> ck{kappa, 1.0 - Tte_dual / Tt0_dual};
     TauEnd<Dual4> e = tau_march<Dual4>(w_in, ck, Dual4::constant(ts.T), d, rhs_s);
     const Dual4 u_N = ts.choked ? e.s : e.u;
-    tau_finish(e, ck, d.L, rhs_s, ts.choked);
+    tau_finish(e, ck, d, rhs_s, ts.choked);
     w_tau = e.w;
     w_tau.v += ts.w_shift;
     const auto [F_T, u_T] = tau_T_partials_primal(d, ti, ts.T, ts.choked);
@@ -5644,7 +5658,7 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
     const TauClock<DualT<1>> ck{kappa, DualT<1>::constant(1.0 - d.Tt_exit / d.Tt0)};
     TauEnd<DualT<1>> e = tau_march<DualT<1>>(w_in, ck, DualT<1>::constant(ts.T), d, rhs_x);
     const double u_v = ts.choked ? e.s.d[0] : e.u.d[0];
-    tau_finish(e, ck, d.L, rhs_x, ts.choked);
+    tau_finish(e, ck, d, rhs_x, ts.choked);
     w_tau = e.w;
     w_tau.v += ts.w_shift;
     // T's own pass carries T in the dual slot, so no composition direction.
