@@ -350,18 +350,17 @@ def test_the_polish_root_meets_its_drive(frac: float) -> None:
 
 
 def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
-    """kRayleighGaussIters' plateau: at 0.99999 of blend-597's G*, where the
-    exit is near sonic (w 8.5e-5, the last step starting at 1.2e-4), the exit
-    pressure equals the fully iterated Gauss-Legendre step's (12 iterations)
-    to 1e-12. Off the plateau: 1 iteration 3.4e-11, 0 (explicit Euler)
-    2.6e-7, RK4 as the last step 2.1e-11; 2 iterations 3.3e-15, 3 and more
-    identical. The value pins the whole march, so a deliberate change to
-    the march re-pins it from 12 iterations. Re-pinned for #1348's v = w - w0
-    march (from 206704.48882248593, 1.8e-11): the scan there gives 0
-    iterations 2.6e-7, 1 3.4e-11, RK4 as the last step 2.1e-11, 2 and more
-    identical."""
-    d = BLEND_597
+    """kRayleighGaussIters' plateau: at 0.99999 of G* on a duct heated 3.9x
+    (M-370 of test_fanno_forward_grid_1387), where the exit is near sonic,
+    the exit pressure equals the fully iterated Gauss-Legendre step's (12
+    iterations). Off the plateau: 1 iteration 1.1e-9, 0 (explicit Euler)
+    2.7e-6, RK4 as the last step 5.5e-9; 2 iterations 3.5e-13, 3 and more
+    identical. The value pins the whole march, so a deliberate change to the
+    march re-pins it from 12 iterations. On blend-597, the pin's duct before
+    #1387's grid, 1 iteration is now 2.4e-13 off and would pass."""
     m = cb.fanno_rayleigh_march(
-        636.9072265746038, d.Pt0, d.Tt0, d.Tte, list(d.x), d.L, d.D, d.rough, d.model, d.fm
-    )
-    assert abs(m.P_exit / 206704.48881873983 - 1.0) < 1e-12
+        1631.80673, 2665378.167341897, 610.6615137009651, 2406.693318238437,
+        list(cb.species.dry_air()), 0.03070752465550934, 0.001029568385790751, 0.0,
+        "haaland", 1.0,
+    )  # fmt: skip
+    assert abs(m.P_exit / 1119412.1716075628 - 1.0) < 1e-11

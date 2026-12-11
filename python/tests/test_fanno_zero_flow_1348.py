@@ -46,7 +46,7 @@ def test_the_needed_drive_vanishes_with_the_flow(
     duct: harness.Duct, frac: float, exit_total: bool
 ) -> None:
     """The exit pressure against LSODA's (rtol 1e-11) at the same flux, as a
-    fraction of Pt0: at most 2.4e-10 now (heated), against a constant at every
+    fraction of Pt0: at most 1.1e-10 now (F1-1051), against a constant at every
     one of these fluxes before (a drive offset): F1-1051 +1.55e-7, F1-441
     -5.19e-7, the heated duct +3.72e-6. Static and total exits alike."""
     G = frac * harness.kernel_g_star(duct)
@@ -72,16 +72,14 @@ def test_a_laminar_duct_needs_a_drive_linear_in_the_flow() -> None:
 def test_the_1373_roots_meet_the_reference(drive: float, G_ref: float, g_rel: float) -> None:
     """The unchoked roots against LSODA: the reference's exit pressure at the
     kernel's root meets the drive to the march's accuracy, 1e-8 Pt0 (#1381):
-    3.1e-10 and 1.0e-9 Pt0 now. At these drives the needed drive is so flat
+    3.3e-10 and 1.1e-9 Pt0 now. At these drives the needed drive is so flat
     in G that 1e-8 Pt0 is ~5e-4 of G, so the roots are also checked against
-    LSODA's G to 1e-3: 9e-5 and 4e-5 now. The old march's 1.79 Pa offset
+    LSODA's G: 9.4e-5 and 3.8e-5 off now. The old march's 1.79 Pa offset
     left 0.0704 and 13.34 (-91 % and -8 %, #1373's 190x jump between them).
-    (#1382 bounded G at 2e-4 relative, twice its measured error, not a
-    derived bound: #1381's grids move it by up to 2.8e-4, inside 6e-9 Pt0.)
-    The 2 Pa root binds #1381's monitor grid (kRayleighGridMonitor): it is
-    0.84-1.02e-4 off over B 0.25-8 and 5.7e-4 at B = 0, the uniform away grid
-    that loses this duct's cold-exit cells; hence 3e-4 there. The 10 Pa root
-    moves -1.3e-4 .. +2.8e-4 over the same B, either sign, and keeps 1e-3."""
+    Every value of the grid's constants that #1387 scanned keeps the 2 Pa root
+    within 1.03e-4 (hence 3e-4); an away grid uniform in x, which loses this
+    duct's cold exit, is 5.7e-4 off. #1381's grids moved the 10 Pa root by
+    -1.3e-4 .. +2.8e-4, either sign; it keeps 1e-3."""
     d = COLD_1373
     P = d.Pt0 - drive
     r = harness.kernel_flow(d, P, False)
@@ -130,7 +128,9 @@ def test_low_drive_tangents_carry_the_zero_flow_trajectory(duct: harness.Duct) -
     """At a drive of 1e-4 Pt0 the march's w is ~1/M^2, almost all w0, so the
     Dual4 and composition passes' tangents of w0 carry the root's tangents.
     Against Richardson differences, allowance 1e-6 plus twice their spread
-    (the harness's TANGENT_REL)."""
+    (the harness's TANGENT_REL). The composition steps stay at or above 1e-3:
+    G's round-off at this drive is ~1e-5 of the difference at 1e-5, and the
+    tangent agrees to 1.1e-7 at 1e-2 .. 1e-3."""
     P = duct.Pt0 * (1.0 - 1e-4)
     Y = np.array(cb.mole_to_mass(duct.x))
     names = [cb.species_name(k) for k in range(cb.num_species())]
@@ -159,7 +159,7 @@ def test_low_drive_tangents_carry_the_zero_flow_trajectory(duct: harness.Duct) -
         ref, spread = harness.resolved(f, x)
         assert an == pytest.approx(ref, rel=1e-6 + 2 * spread / abs(ref))
     comp = [harness.richardson(lambda s: G(X=list(cb.mass_to_mole(list(Y + s * v)))), 0.0, h)
-            for h in (1e-4, 3e-5, 1e-5)]  # fmt: skip
+            for h in (1e-2, 3e-3, 1e-3)]  # fmt: skip
     spread = abs(comp[0] - comp[2])
     assert r.dG_ddir[0] == pytest.approx(comp[1], rel=1e-6 + 2 * spread / abs(comp[1]))
 

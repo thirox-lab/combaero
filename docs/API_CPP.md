@@ -889,7 +889,8 @@ thermally perfect gas, `P_M + G u_M = -G a cv (1 - M^2) / (k M^2)` with
 `k = cp(T) + M^2 a da/dT`, so momentum gives `dM/dx` with a heat term; heat
 moves M either way, so the march is in x, of `theta = M^2 - M^4/2`
 (`(1 - zeta)/2`, `zeta = (1 - M^2)^2`), regular at sonic and full relative
-precision at low Mach. Fixed RK4, 32 steps graded toward the exit.
+precision at low Mach. Fixed RK4, 32 steps on a grid set by the two end
+temperatures (`docs/archive/FANNO_FORWARD_GRID_1387.md`).
 
 The choked flux is set by where the duct goes sonic: at its **exit** (a
 backward march from M = 1 at L meets the isentropic inlet -- smooth), at an
