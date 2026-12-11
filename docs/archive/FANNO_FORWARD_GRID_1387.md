@@ -69,6 +69,17 @@ bound. Of F1's 1047 exit chokes, 49 are more than 2x nearer and 16 more than
 median and p95 are unchanged (3.0e-9, 3.3e-8). Throats keep theirs: their G*
 is the backward march's.
 
+**Deeply cooled exit chokes lose some** (found in review, #1395). Below about
+0.1 Tt0 at the exit, on long ducts at low Reynolds number, G* was already off
+on #1381's grid and is farther off here: below 0.05 the median goes from
+9.1e-4 to 1.2e-3 (22 ducts), and one duct at 0.076 from 1.5e-5 to 1.7e-4. The
+temperature changes fastest in the last cells, and the breakpoint term takes
+cells from them. Between 0.12 and 0.2 the new grid is nearer (3.6e-6 to
+1.2e-7). No value in the constants' scan brings the first group back.
+
+**Heated laminar exit chokes lose a little:** 119 ducts of 10-160 um bore, p95
+4.8e-8 to 9.7e-8, max 1.1e-7 to 1.7e-7.
+
 ## Tests
 
 `test_fanno_forward_grid_1387.py` replaces `test_fanno_grid_gate_1381.py`.
@@ -84,7 +95,7 @@ is how many of the 65 (with `test_fanno_zero_flow_1348.py`) then fail:
 | d 0.1 | 1 | | nodes' Tt0 slope 0 | 4 |
 | | | | nodes' Tt_exit slope 0 | 3 |
 
-Nothing fails a wider c (0.2 scores 2x worse at 0.9 G*, inside the bounds).
+Nothing fails a wider c (0.2 scores 3-4x worse at 0.9 G*, inside the bounds).
 
 `test_the_grid_last_step_is_the_converged_gauss_step` pins the count of
 Gauss iterations in the last step. On the new grid its old duct no longer

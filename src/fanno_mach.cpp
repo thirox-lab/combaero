@@ -2242,9 +2242,8 @@ FannoChannelFlow fanno_channel_flow(double Pt0, double Tt0, const std::vector<do
 
 namespace {
 
-// Fixed RK4 march on a smooth mesh, its step count FIXED, so the march is
-// smooth in all arguments and Dual4 differentiates the grid and ODE stages
-// exactly.
+// Fixed RK4 march on a smooth mesh, its step count FIXED, so Dual4
+// differentiates the grid and ODE stages exactly.
 //   - Backward sonic march (back_w_inlet), graded toward the exit (#1337):
 //       x_i = L (1 - t_i^p * exp(-alpha * (1 - t_i)^p)),  t_i = 1 - i / N,
 //       alpha = ln(1 + lam),  lam = f_ref L / D.
@@ -2308,8 +2307,10 @@ constexpr double kRayleighGrading = 3.0;
 //   a 0.5     2.8e-8 / 6.5e-8     2.3e-7 / 6.6e-7     1.9e-7   7.0e-9
 //   a 8       4.5e-8 / 7.5e-8     1.9e-7 / 2.8e-7     1.5e-7   5.9e-9
 //   a 64      5.4e-8 / 1.3e-7     4.6e-7 / 6.5e-7     4.2e-7   3.7e-9
-// E trades the choke against mid flux (the cells each gets); the others are
-// flat about their values. d is flat 1e-5 .. 1e-2; 0.1 takes the first pair to
+// E and J trade the choke against mid flux (the cells each gets); the others
+// are flat about their values. Exit chokes cooled below about 0.1 Tt0 want
+// more cells at the cold exit than any row gives them: G* is off by 1e-5 to
+// 2e-3 there, up to 12x more than on #1381's grid (#1395). d is flat 1e-5 .. 1e-2; 0.1 takes the first pair to
 // 7.4e-8 / 3.4e-7. Every row keeps #1373's 2 Pa root within 1.03e-4 of
 // LSODA's G. test_fanno_forward_grid_1387 fails at H 0 and 8, E 1 and 16,
 // J 0 and 4, c 0.0125, a 64 and d 0.1.
@@ -3232,7 +3233,9 @@ solver::DualN<N> sqrt_s(const solver::DualN<N>& x) {
 // M(t_k) = (k / N) M(1) has one root, found by Newton from the node before it
 // inside its bracket. Slopes by implicit differentiation. The grid depends on
 // the two temperatures alone, so one solve serves every march of a call:
-// cached per thread on them and on the thermo model (its T_b).
+// cached per thread on them and on the thermo model (its T_b). At Tt_exit = Tt0
+// beside a breakpoint the nodes' slopes change sign (|S_b - S_b(Tt0)| has a
+// corner there); G and its tangents do not show it.
 struct FwdGrid {
   double Tt0 = std::numeric_limits<double>::quiet_NaN();
   double Tte = 0.0;
@@ -3291,18 +3294,20 @@ const FwdGrid& fwd_grid(double Tt0, double Tte) {
   g.u[0] = 0.0;
   g.u[kRayleighSteps] = 1.0;
   double t = 1.0;
+  Eval m = eval(t);
   for (int k = 1; k < kRayleighSteps; ++k) {
     const double frac = static_cast<double>(k) / kRayleighSteps;
     double lo = 0.0, hi = t;
-    Eval m = eval(t);
     for (int it = 0; it < 60; ++it) {
       const double f = m.m - frac * end.m;
       (f < 0.0 ? hi : lo) = t;
       double next = t - f / m.m_t;
-      if (!(next > lo && next < hi)) {
+      // Read before the bracket guard: t is itself an end of the bracket, so
+      // a converged step would be thrown to the middle and start over.
+      const bool done = std::abs(next - t) <= 1e-15;
+      if (!done && !(next > lo && next < hi)) {
         next = 0.5 * (lo + hi);
       }
-      const bool done = std::abs(next - t) <= 1e-15;
       t = next;
       m = eval(t);
       if (done) {

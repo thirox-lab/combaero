@@ -12,6 +12,8 @@ choke fluxes up to 7.4e-6 off.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import _fanno_throat_harness as harness
 import pytest
 
@@ -113,3 +115,24 @@ def test_tangents_meet_differences(duct: harness.Duct, frac: float) -> None:
     ).items():
         assert err <= 1.0, (name, _an, _ref)
         assert spread <= 1.0, (name, _spread)
+
+
+def test_the_cached_grid_follows_the_thermo_model() -> None:
+    """The nodes are cached per thread, and each thermo model has its own
+    breakpoints: after a switch, the same temperatures need another grid. The
+    reference is a new thread, whose cache is empty."""
+
+    def root() -> float:
+        return harness.kernel_flow(M_370, 2.2e6, False, derivs=False).G
+
+    def root_in_a_new_thread() -> float:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(root).result()
+
+    before = cb.thermo_model()
+    try:
+        for model in ("nasa9_c2", "nasa9", "nasa9_c2"):
+            cb.set_thermo_model(model)
+            assert root() == pytest.approx(root_in_a_new_thread(), rel=1e-12), model
+    finally:
+        cb.set_thermo_model(before)
