@@ -975,29 +975,33 @@ the peak and then jumps to the next branch or to the choked flux (#1161,
   the first half that holds a fall (#1190). A both-positive bracket whose
   test shows no turn is walked in the same two halves wherever the needed
   drive at one of its ends reaches a quarter of the drive (#1206): a dip
-  narrower than the bracket near one end hides from its ends' slopes. Not
-  seen: two turns between the ends of a half whose values and slopes show
-  none (near the choke, within one gap of the 4^-j grid, up to a factor of 8
-  for the first gap).
-- G_guess warm-starts the root. On a cooled duct the warm root is checked by
-  the same scan, run from low flux up to the warm bracket's lower end
-  (#1191): a fall below it is the first fall and is returned instead, so a
-  guess within 6.4 % above a later fall (wherever the needed drive rises
-  again after a fold's valley) no longer keeps the later crossing. Heated
-  and adiabatic ducts cannot turn and skip the check. The check costs about
-  22 marches per cooled warm call (12 -> 35 on the stress families, against
-  53 for a cold call). The two scans place their brackets differently (from
-  the choke, from the warm bracket); with both walking their brackets in
-  halves (#1206), warm and cold agree on all 149k scored cooled warm calls of
+  narrower than the bracket near one end hides from its ends' slopes. The
+  scan reads the cubic's error at each bracket's middle, in value and slope,
+  and halves again wherever a fold could hide within 32 times it (#1392). Not
+  seen: a fold the cubic's two leading error terms do not show (none in 23360
+  calls in fold bands, dips down to 4e-5 of the drive), and near the choke two
+  turns within one gap of the 4^-j grid (up to a factor of 8 for the first
+  gap). Within ~1e-7 Pt0 of a fold's peak the last solve can still land on the
+  later fall (#1397).
+- G_guess warm-starts the root. On a cooled duct only a root within 0.1 % of
+  the guess is taken warm; any other guess goes the cold way (#1227), since a
+  wider bracket could hold a whole fold and the solve took its later fall. The
+  warm root is checked by the same scan, run from low flux up to the warm
+  bracket's lower end (#1191): a fall below it is the first fall and is
+  returned instead, so a guess near a later fall does not keep it. With the
+  check a cooled warm call costs 85 to 90 % of a cold one. Heated and adiabatic
+  ducts cannot turn: they widen the bracket and skip the check. The two scans
+  place their brackets differently (from the choke, from the warm bracket); with
+  both walking their brackets in halves (#1206), warm and cold agree on all 149k scored cooled warm calls of
   four random 1500-duct sweeps. Within ~1e-5 of a fold's peak drive the excess is
   flat and the two can still land up to 1e-3 apart on the same dip. A cooled
   warm bracket whose end has an excess within 1e-13 Pt0 of zero (the march's
   rounding noise, which grows toward the choke) goes the cold way: its sign
   there is noise, and a bracket ending on a dip's rising crossing returned
   that crossing, up to the dip's width (5 %) above the first fall (#1221).
-  A fold shallower than about 1e-5 of the drive
-  and narrower than half a bracket can still give a warm call a later fall
-  than the cold one (#1227; one held-out duct, 1.03x). Below about 1 Pa of drive a fixed warm root
+  A fold that lies
+  whole inside the 0.2 % wide warm bracket is not seen; its falls are that
+  close together. Below about 1 Pa of drive a fixed warm root
   matches the cold one only to the root's derivative noise (up to 4e-4).
 
 ### Rocket Nozzle Thrust

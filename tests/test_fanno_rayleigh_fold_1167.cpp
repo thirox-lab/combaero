@@ -200,8 +200,8 @@ TEST(FannoRayleighFold1167, LaminarFoldColdScanFindsTheFirstFall) {
     EXPECT_FALSE(c.choked) << k.exit_total << " " << k.drive;
     EXPECT_NEAR(c.G / b, 1.0, 1e-8) << k.exit_total << " " << k.drive;
     // Warm starts agree, from either side of the first fall and from the
-    // rise after it: a cooled duct's warm bracket widens to at most 6.4% of
-    // its guess, and the cold scan decides the rest.
+    // rise after it: a cooled duct takes a warm root only within 0.1% of its
+    // guess, and the cold scan decides the rest.
     for (const double s : {0.05, 0.2, 0.5, 0.9, 0.99, 1.0, 1.01, 1.1, 1.3, 1.5}) {
       const FannoChannelFlow w =
           flow(kInterior, k.drive, s * c.G, false, 0.0, 0.0, 0.0, k.exit_total);
