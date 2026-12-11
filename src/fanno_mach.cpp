@@ -119,8 +119,8 @@ double static_T(double Tt, double M, const std::vector<double>& X, double T_gues
     const double gamma = isentropic_expansion_coefficient(Tt, X);
     return Tt / (1.0 + 0.5 * (gamma - 1.0) * M * M);
   };
-  // F(floor) is read only once an iterate needs it (the cost of an evaluation
-  // per call, and the march makes ~10^5): an iterate above the floor with F <=
+  // F(floor) is read only once an iterate needs it (a duct solve makes ~10^4 of
+  // these, and it costs an evaluation each): an iterate above the floor with F <=
   // 0 proves the floor, since F rises. Where the floor does not hold the root,
   // the floor is lowered first and Newton starts over.
   double lo = floor_T;

@@ -830,6 +830,9 @@ CpSlopeEnthalpy cp_dcp_h(double T, const std::vector<double> &X, bool with_h) {
     if (X[i] == 0.0) {
       continue;
     }
+    if (i >= species_names.size()) {
+      throw std::out_of_range("cp_dcp_h: species index out of bounds");
+    }
     double c, dc;
     double hR = 0.0;
     if (active_tail(i, T) == nullptr && active_bridge(i, T) == nullptr) {

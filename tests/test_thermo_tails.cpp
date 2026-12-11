@@ -295,4 +295,8 @@ TEST(ThermoTails, TheCombinedReadIsTheThreeCalls) {
       }
     }
   }
+  std::vector<double> too_long(combaero::num_species() + 1, 0.0);
+  too_long.back() = 1.0;
+  EXPECT_THROW(combaero::cp(300.0, too_long), std::out_of_range);
+  EXPECT_THROW(combaero::cp_dcp_h(300.0, too_long), std::out_of_range);
 }
