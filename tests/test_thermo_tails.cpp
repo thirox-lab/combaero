@@ -298,5 +298,12 @@ TEST(ThermoTails, TheCombinedReadIsTheThreeCalls) {
   std::vector<double> too_long(combaero::num_species() + 1, 0.0);
   too_long.back() = 1.0;
   EXPECT_THROW(combaero::cp(300.0, too_long), std::out_of_range);
-  EXPECT_THROW(combaero::cp_dcp_h(300.0, too_long), std::out_of_range);
+  // By its message: without its own check it read out of bounds first and then
+  // threw cp_R's error.
+  try {
+    combaero::cp_dcp_h(300.0, too_long);
+    FAIL() << "no throw";
+  } catch (const std::out_of_range& e) {
+    EXPECT_EQ(std::string(e.what()).rfind("cp_dcp_h", 0), 0U) << e.what();
+  }
 }
