@@ -937,9 +937,8 @@ say whether the network has a choked solution (#1338). It costs one choke
 solve and one march, so it is for reporting a solution, never a residual. On Pt0 1e5 Pa, Tt0 400 K, L = D = 1 cm
 the fold sits at drives of a few Pa (a 7.9x jump in G at 1.5 Pa, 2.5x at
 10 Pa). Choosing between the states from the network's stability is out of
-scope. Known limits of the same scan: a strongly cooled duct's needed drive at
-zero flow is up to ~2e-6 Pt0, not 0 (#1205), and a fold below the cold scan's
-starting flux, e^-7 Gc, is not seen (#1207).
+scope. Known limit of the same scan: a fold below the cold scan's starting
+flux, e^-7 Gc, is not seen (#1207).
 
 ```cpp
 FannoRayleighMarch fanno_rayleigh_march(double G, double Pt0, double Tt0, double Tt_exit,

@@ -67,8 +67,25 @@ def test_every_warm_start_returns_the_first_fall(drive: float) -> None:
 
 
 # A duct whose whole fold is 0.6 % wide in flux: total-pressure exit, dry air.
-NARROW_PT0, NARROW_DRIVE = 108108.2622239683, 242.52174320374735
+# The fold is 2e-5 Pa deep, so a change of 2e-11 Pt0 in the march moves its
+# roots by 2e-4. The drive is therefore the march's own at the first fall.
+NARROW_PT0, NARROW_G = 108108.2622239683, 16.498373
 NARROW_X = _composition(N2=0.7809, O2=0.2095, AR=0.0096)
+
+
+def _narrow_target() -> float:
+    return cb.fanno_rayleigh_march(
+        NARROW_G,
+        NARROW_PT0,
+        1624.5061458253354,
+        810.0291237109203,
+        NARROW_X,
+        0.04992529717773429,
+        0.004447312105807553,
+        0.0,
+        "serghides",
+        2.4697960593158785,
+    ).Pt_exit
 
 
 def _narrow(guess: float) -> cb.FannoChannelFlow:
@@ -77,7 +94,7 @@ def _narrow(guess: float) -> cb.FannoChannelFlow:
         1624.5061458253354,
         810.0291237109203,
         NARROW_X,
-        NARROW_PT0 - NARROW_DRIVE,
+        _narrow_target(),
         True,
         0.04992529717773429,
         0.004447312105807553,
@@ -96,6 +113,5 @@ def test_a_fold_inside_one_percent(guess: float) -> None:
     to 0.8 %, and returned its later fall, 16.597139; a limit below 6.4 % alone
     does not cure it."""
     cold = _narrow(-1.0)
-    # 16.498373 is the first fall of the march's own needed drive.
-    assert pytest.approx(16.498373, rel=1e-5) == cold.G
+    assert pytest.approx(NARROW_G, rel=1e-5) == cold.G
     assert pytest.approx(cold.G, rel=1e-6) == _narrow(guess).G

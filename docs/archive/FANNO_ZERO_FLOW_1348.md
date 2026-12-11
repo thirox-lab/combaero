@@ -32,6 +32,8 @@ F1-1051 and F1-441 to -1.3e-8 and +3.5e-9 Pt0 (12x and 150x).
 
 ## Formulation
 
+*The difference below was replaced by a ratio in #1395; see the last section.*
+
 The forward marches (the primal march_zeta, the Dual4 tangent pass and the
 composition pass) carry v = w - w0(x), with w0 = q - 1 - ln q the
 zero-flow trajectory:
@@ -171,3 +173,39 @@ truncation of the O(M^2) part, #1381.
 - test_fanno_sonic_throat_1334's onset jump pins the polish fix at a throat
   (3.9e-9 without it); test_fanno_rayleigh_cold_scan_1161's choke-edge tests
   pin it at a static exit on GCC.
+
+## The ratio that replaced the difference (#1395)
+
+**What was wrong.** On a duct cooled to a few per cent of Tt0, w0 grows by
+Tt0 / Tt_exit toward the exit while w falls to 0 at the choke. v = w - w0 is
+then a difference of two large numbers: 4e5 against a w of order 1 on the
+duct below cooled to 35 K. RK4's relative error on w0 landed on w. Exit
+chokes below 0.12 Tt0 had G* up to 1.6e-3 off, and the gate scan above could not
+show it: none of its ducts was cooled that far, and an additive fade only moves
+the error between flux ranges.
+
+**The change.** The marches carry y = (w + c) / (w0 + c), c = 1:
+
+    dy/dx = (dw/dx - y dw0/dx) / (w0 + c)
+
+y is 1 at zero flow, so the offset this record is about stays exact. Near the
+choke dw0/dx is weighted by y and leaves with w. The scan of c is in the
+comment of `kZeroFlowOffset`: flat from 0 to 1e3, and the difference's error
+returns from 1e4, since the ratio tends to the difference as c grows.
+
+**How it was found.** Refining one of the 32 cells at a time on the two
+reproducers put the error in the cells between 180 and 40 K, where w is small
+and w0 is not. No choice of grid constants reaches it.
+
+Choke flux against LSODA, 103 exit chokes of 240 random cooled ducts (p95):
+
+| Tt_exit / Tt0 | difference | ratio |
+|---|---|---|
+| < 0.05 | 1.4e-3 | 1.6e-6 |
+| 0.05-0.12 | 1.7e-4 | 6.2e-7 |
+| 0.12-0.3 | 3.0e-6 | 1.8e-7 |
+| 0.3-1 | 6.6e-8 | 6.9e-8 |
+
+The tau march had its own error on such ducts: its steps were too long at the
+cold end. #1396 slows its clock there; the scan is in the comment of
+`kRayleighTauHeat`.

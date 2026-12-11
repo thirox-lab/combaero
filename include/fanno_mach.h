@@ -347,10 +347,9 @@ FannoChannelFlow fanno_channel_flow(double Pt0, double Tt0, const std::vector<do
 // (Pt0 1e5 Pa, Tt0 400 K, L = D = 1 cm, exit total) the fold is at drives of
 // a few Pa, the order of the cooling's Pt gain: 7.9x in G at 1.5 Pa, 2.5x at
 // 10 Pa. Below the 1 Pa drive floor the closure blends from the floor's state
-// (#1216) and inherits its jump. Two known limits of the scan: on a strongly
-// cooled duct the needed drive at zero flow is not zero but up to ~2e-6 Pt0
-// (#1205), and a fold below the cold scan's start (e^-7 Gc) is not seen
-// (#1207; one drive in 23020 of a random sweep).
+// (#1216) and inherits its jump. Known limit of the scan: a fold below the cold
+// scan's start (e^-7 Gc) is not seen (#1207; one drive in 23020 of a random
+// sweep).
 // The cold scan (G_guess <= 0) searches a cooled duct's flux brackets for that
 // first fall, those whose ends are both positive (#1167, walked in halves
 // near the drive, #1206) and those whose ends straddle zero (#1190), halving
