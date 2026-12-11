@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -2359,9 +2360,19 @@ constexpr double kRayleighSlopeStep = 1e-3;
 constexpr double kRayleighDipTol = 1e-10;
 constexpr int kRayleighEndGridFirst = 2;
 constexpr int kRayleighEndGridLast = 16;
-// A cooled duct's warm bracket widens (by 8x, from 1e-3) only while it spans
-// less than this fraction of the guess: so at most to 6.4%.
-constexpr double kRayleighWarmTurnSpan = 0.05;
+// The polish's bracket (kRayleighPolishBracket) widens only while its half-width
+// in log G is below this: a wider one could hold a cooled duct's later fall.
+constexpr double kRayleighPolishTurnSpan = 0.05;
+// Half-width of a warm bracket, as a fraction of the guess. On a cooled duct it
+// is the only one tried (#1227): a fold that fits inside the bracket is seen by
+// no scan, and widening it 8x to 0.8 % and 6.4 % let Brent take the later fall.
+// Every cooled warm call scans all fluxes below its bracket anyway, so the cold
+// scan costs little more. Scan of the widest bracket allowed (0.1, 0.8, 6.4 %)
+// on 814 drives in fold bands, guesses up to 4 % off: 0, 0, 9 wrong of 6512.
+// Ducts tuned to it break 0.8 % as well (128 of 280 calls). Cost on 218 random
+// cooled ducts: the same for a guess within 0.1 %, 54 against 46-50 ms per call
+// beyond.
+constexpr double kRayleighWarmBracket = 1e-3;
 // Half-width in log G of the first polish bracket around main's root
 // (rayleigh_raw_flow), widened 8x while it does not hold tau's; main's root is
 // within 1e-5 of tau's on #1361's harness. Scan (margin 0.2): G, tangents and
@@ -2420,18 +2431,32 @@ constexpr double kRayleighHermiteDegenerate = 1e-14;
 constexpr double kRayleighDipStartMargin = 0.05;
 // Iteration cap of the minimiser (it converges in ~20-40).
 constexpr int kRayleighDipMaxIter = 200;
-// A cooled bracket whose ends straddle zero is walked in this many equal
-// parts of log G, each given the Hermite test (#1190). The rise of a laminar
-// fold spans 0.18-0.21 of log G on the measured ducts, against the bracket's
-// ln 2. In the kernel, over 23020 random cooled cold calls (seeds 7, 23, 41)
-// and the #1190 review's 23k (random, phase-swept and small-diameter ducts),
-// the ends' slopes alone (one part) left 14 + 20 straddling folds on a later
-// crossing; two parts found the first fall on all of them. Three, four and
-// twelve parts found no more (only root rounding differs), at +0.6, +1.1-1.3
-// and +5-6 marches per cold call over two.
-constexpr int kRayleighStraddleSplit = 2;
+// A cooled bracket that can hold a fall and rise of the excess is halved, and
+// each half given the Hermite test (#1190, #1206). A half is halved again where
+// its cubic cannot rule such a fold out (#1392): the parent's cubic misses the
+// excess at its middle by err, a half's by about err / 16 (fourth order), and
+// within kRayleighFoldSafety times that the cubic reaches zero without clearly
+// falling. Halving once and trusting the cubics stepped over folds shallower
+// than their error, and more equal parts only moved which ones (3 and 4 parts
+// missed as many, 8 cost +37 % per cold call).
+// Scan: 799 drives in the fold bands of 312 cooled ducts (folds from 4e-5 of
+// the drive deep), below 0.99 of the choke flux, with the bracket grid shifted
+// to twenty phases; first falls missed, of 7990 calls on each ten, against a
+// reference that uses the march alone:
+//   safety    0        2        4      8     32    256
+//   missed    35, 48   20, 18   2, 0   0, 0  0, 0  0, 0
+//   ms/call   50.5     50.4     50.5   50.6  51.0  52.4
+// Depth 2 misses 7 and 3, 4 and 8 none: the error falls 16x a level, so the
+// depth is only a stop.
+constexpr double kRayleighFoldSafety = 32.0;
+constexpr int kRayleighFoldDepth = 8;
+// Points at which a half's cubic is read for that test.
+constexpr int kRayleighFoldSamples = 32;
+// The slope of the error's form 16 t^2 (1 - t)^2 is at most this (16 / (3
+// sqrt 3)).
+constexpr double kRayleighFoldErrorSlope = 3.0792014356780038;
 // A cooled interior bracket whose ends are both positive and whose Hermite
-// test shows no turn is walked in the same equal parts (#1206): a dip of the
+// test shows no turn is walked in the same halves (#1206): a dip of the
 // excess below zero narrower than the bracket, near one end of it, leaves the
 // ends' values and slopes looking monotone. The gate is a cost filter, not a
 // bound: the walk is skipped while |N| (N = drive - F, the needed drive)
@@ -5986,13 +6011,13 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   // flux) at fluxes 4^-j of that end below it. Brent's minimiser looks for
   // a point at or below zero near each minimum, and the first fall is then
   // bracketed below that point. A cooled bracket whose ends straddle zero
-  // is walked in kRayleighStraddleSplit parts with the same test (#1190),
+  // is walked in halves with the same test (#1190),
   // and solved in the first part that holds a fall. An interior cooled
   // bracket with both ends positive and no minimum is walked the same way
   // where the needed drive at an end reaches kRayleighBothGate of the drive
   // (#1206). Heated and adiabatic ducts, and a cooled bracket with no
-  // minimum below that gate, scan exactly as before. Not seen: two turns of
-  // the excess between the ends of a part whose values and slopes show none.
+  // minimum below that gate, scan exactly as before. A half whose
+  // cubic is not accurate enough to rule out a fold is halved again (#1392).
   // first_fall(top) scans log G up to top, in ln-2 brackets from top - 7, and
   // returns the bracket of the first fall below top (or the root, where a
   // straddle split already solved it). The cold call scans up to the choke;
@@ -6096,6 +6121,71 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
                                  H;
       return dip_in(lo, b, x0);
     };
+    // Whether F can fall to zero and turn back inside [a, b] where its cubic
+    // Hermite interpolant is off by at most eps (a quartic's error, 16 eps
+    // t^2 (1 - t)^2, of slope kRayleighFoldErrorSlope eps): somewhere between the
+    // first point where the cubic is within eps of zero or below and the last
+    // where it is within eps of zero or above, it does not clearly fall.
+    auto may_fold = [&](double a, double fa, double sa, double b, double fb, double sb,
+                        double eps) {
+      const double H = b - a;
+      const double d2 = 3.0 * (fb - fa) - H * (2.0 * sa + sb);
+      const double d3 = 2.0 * (fa - fb) + H * (sa + sb);
+      constexpr int n = kRayleighFoldSamples;
+      int first = n + 1, last = -1;
+      std::array<double, n + 1> ds{};
+      for (int k = 0; k <= n; ++k) {
+        const double t = static_cast<double>(k) / n;
+        const double h = fa + t * (H * sa + t * (d2 + t * d3));
+        ds[k] = H * sa + t * (2.0 * d2 + 3.0 * t * d3);
+        if (h <= eps) {
+          first = std::min(first, k);
+        }
+        if (h >= -eps) {
+          last = k;
+        }
+      }
+      for (int k = first; k <= last; ++k) {
+        if (ds[k] >= -kRayleighFoldErrorSlope * eps) {
+          return true;
+        }
+      }
+      return false;
+    };
+    // The walk of a cooled bracket [a, b], F(a) > 0: halved, and each half
+    // given the Hermite test; a half whose cubic cannot rule out a fold
+    // (may_fold, with the error the parent's shows at its middle, / 16 for the
+    // half) is halved again (#1392). Returns whether the first fall was
+    // bracketed, in lo .. f_hi.
+    std::function<bool(double, double, double, double, double, double, int)> walk_part;
+    walk_part = [&](double a, double fa, double sa, double b, double fb, double sb, int depth) {
+      const double m = 0.5 * (a + b);
+      const double fm = F(m);
+      const double sm = slope(m, fm);
+      const double err = std::abs(fm - (0.5 * (fa + fb) + 0.125 * (b - a) * (sa - sb)));
+      const double eps = kRayleighFoldSafety * err / 16.0;
+      auto half = [&](double x0, double f0, double s0, double x1, double f1, double s1) {
+        lo = x0;
+        f_lo = f0;
+        s_lo = s0;
+        hi = x1;
+        f_hi = f1;
+        double s = s1;
+        const double x = hermite_dip(s, true);
+        if (std::isfinite(x)) {
+          // The point found can lie past a first fall and a rise: it ends a
+          // bracket that is tested like any other.
+          x1 = hi = x;
+          f1 = f_hi = F(x);
+          s1 = slope(x1, f1);
+        }
+        if (depth < kRayleighFoldDepth && may_fold(x0, f0, s0, x1, f1, s1, eps)) {
+          return walk_part(x0, f0, s0, x1, f1, s1, depth + 1);
+        }
+        return f1 <= 0.0;
+      };
+      return half(a, fa, sa, m, fm, sm) || half(m, fm, sm, b, fb, sb);
+    };
     while (hi < top) {
       x_prev = (hi > lo) ? lo : std::nan("");
       f_prev = f_lo;
@@ -6113,10 +6203,10 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           // A cooled bracket whose ends straddle zero can still hold a
           // fall, a rise and a later fall, and Brent may take the later
           // one (#1190). Its ends' slopes alone miss such a turn wherever
-          // the fold sits near an end, so the bracket is walked in
-          // kRayleighStraddleSplit equal parts with the same Hermite test
-          // on each: the first part that straddles zero, or a point at or
-          // below zero at a part's minimum, ends the bracket. On the last
+          // the fold sits near an end, so the bracket is walked in halves
+          // (walk_part) with the same Hermite test on each: the first part
+          // that straddles zero, or a point at or below zero at a part's
+          // minimum, ends the bracket. On the last
           // bracket (cut == true), a near-choke fold sits 1e-4 to 1e-2 below
           // hi, so also walk the 4^-j end grid if the root lands in the final
           // part. Its first fall is the bracket's (F(lo) > 0), with fewer
@@ -6124,33 +6214,13 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           // part holds it, so a bracket with no turn returns the same root.
           const double whole = brent(F, lo, hi, f_lo, f_hi, 0.0);
           const double end = hi, f_end = f_hi;
-          const double part = (end - lo) / kRayleighStraddleSplit;
           const double lo0 = lo;
-          bool split_hit = false;
-          for (int i = 1; i <= kRayleighStraddleSplit; ++i) {
-            if (i < kRayleighStraddleSplit) {
-              hi = lo0 + i * part;
-              f_hi = F(hi);
-            } else {
-              hi = end;
-              f_hi = f_end;
-            }
-            double s_hi = 0.0;
-            const double x = hermite_dip(s_hi);
-            if (std::isfinite(x)) {
-              hi = x;
-              f_hi = F(x);
-              split_hit = true;
-              break;
-            }
-            if (f_hi <= 0.0) {
-              split_hit = (i < kRayleighStraddleSplit);
-              break;
-            }
-            lo = hi;
-            f_lo = f_hi;
-            s_lo = s_hi;
+          if (std::isnan(s_lo)) {
+            s_lo = slope(lo, f_lo);
           }
+          const double s_a = s_lo;
+          walk_part(lo0, f_lo, s_a, end, f_end, slope(end, f_end), 1);
+          const bool split_hit = hi < end;
           if (cut && !split_hit) {
             const double G_end = std::exp(end);
             auto x_of_u = [&](double u) { return std::log(G_end - std::exp(u)); };
@@ -6272,44 +6342,20 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
       if (std::isfinite(x)) {
         hi = x;
         f_hi = F(x);
-        found = true;
+        found = walk_part(lo, f_lo, s_lo, hi, f_hi, slope(hi, f_hi), 1);
         break;
       }
       if (walk_both(f_lo, f_hi)) {
         // The cubic of the whole bracket shows no turn, but a dip narrower
         // than it near one end can hide from its ends' slopes (#1206): walk
-        // it in kRayleighStraddleSplit equal parts with the same test. A part
+        // it in halves with the same test (walk_part). A part
         // end at or below zero, or a point at or below zero at a part's
         // minimum, ends the bracket below it; otherwise the scan goes on from
         // the whole bracket's end as before, so a bracket with no dip is
         // scanned to the same root.
         const double lo0 = lo, f_lo0 = f_lo;
         const double end = hi, f_end = f_hi, s_end = s_hi;
-        const double part = (end - lo0) / kRayleighStraddleSplit;
-        for (int i = 1; i <= kRayleighStraddleSplit && !found; ++i) {
-          double s_i = s_end;
-          if (i < kRayleighStraddleSplit) {
-            hi = lo0 + i * part;
-            f_hi = F(hi);
-          } else {
-            hi = end;
-            f_hi = f_end;
-          }
-          if (f_hi <= 0.0) {
-            found = true;
-            break;
-          }
-          const double xi = hermite_dip(s_i, i == kRayleighStraddleSplit);
-          if (std::isfinite(xi)) {
-            hi = xi;
-            f_hi = F(xi);
-            found = true;
-            break;
-          }
-          lo = hi;
-          f_lo = f_hi;
-          s_lo = s_i;
-        }
+        found = walk_part(lo0, f_lo0, s_lo, end, f_end, s_end, 1);
         if (found) {
           break;
         }
@@ -6349,17 +6395,16 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     f_top = std::nan("");
     // A warm start: a tight bracket around the previous flux, widened. A
     // Newton iterate's flux is usually within 0.1% of the last one. On a
-    // cooled duct, whose excess can turn, the bracket stops widening at 6.4% of
-    // the guess (kRayleighWarmTurnSpan): a wider one could hold a fall, a rise
-    // and a later fall, and Brent could take the later one (#1167); the cold
-    // scan, which looks for the first, decides those.
+    // cooled duct, whose excess can turn, the bracket is not widened
+    // (kRayleighWarmBracket): a wider one could hold a fall, a rise and a later
+    // fall, and Brent could take the later one (#1167, #1227); the cold scan,
+    // which looks for the first, decides those.
     if (pb.G_guess > 0.0 && pb.G_guess < G_max && pb.P > 0.0) {
-      const double w_max = may_turn ? kRayleighWarmTurnSpan : 1.0;
-      double w = 1e-3;
+      double w = kRayleighWarmBracket;
       double lo = std::log(pb.G_guess * (1.0 - w));
       double hi = std::log(std::min(G_max * (1.0 - 1e-12), pb.G_guess * (1.0 + w)));
       double f_lo = F(lo), f_hi = F(hi);
-      while ((f_lo <= 0.0 || f_hi > 0.0) && w < w_max) {
+      while (!may_turn && (f_lo <= 0.0 || f_hi > 0.0) && w < 1.0) {
         w *= 8.0;
         if (f_lo <= 0.0) {
           hi = lo;
@@ -6434,8 +6479,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     }
   };
   // The polish: tau's root in [lg0 - h, lg0 + h] around main's (h from
-  // kRayleighPolishBracket, widened 8x up to kRayleighWarmTurnSpan, as the warm
-  // bracket: a wider one could hold a later fall of a cooled duct), the top
+  // kRayleighPolishBracket, widened 8x up to kRayleighPolishTurnSpan: a
+  // wider one could hold a later fall of a cooled duct), the top
   // cut back to tau's subsonic end where tau's march chokes there, as
   // first_fall cuts. No fall below a cut top: choked, at tau's G*. Main's
   // choke with a clear excess (f_top_main above kRayleighChokedMargin Pt0)
@@ -6547,7 +6592,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           return tau_choke();
         }
       }
-      if (h >= kRayleighWarmTurnSpan) {
+      if (h >= kRayleighPolishTurnSpan) {
         return false;
       }
     }

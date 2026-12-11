@@ -66,7 +66,9 @@ TEST(FannoRayleighWarmRoot1191, IssueWarmStartsReturnTheFirstFall) {
   ASSERT_FALSE(c.choked);
   EXPECT_NEAR(c.G / Gc, 0.666323, 1e-6);
   // 0.95, 0.99 and 0.999 Gc returned 0.957556 Gc (the later fall) before.
-  for (const double s : {0.05, 0.5, 0.9, 0.95, 0.99, 0.999}) {
+  // 0.9571 and 0.958 bracket it within 0.1 %, the only warm bracket since
+  // #1227: only those two need the check below the bracket.
+  for (const double s : {0.05, 0.5, 0.9, 0.95, 0.9571, 0.958, 0.99, 0.999}) {
     const FannoChannelFlow w = flow(kIssue, kIssueDrive, s * Gc);
     EXPECT_FALSE(w.choked) << s;
     EXPECT_NEAR(w.G / c.G, 1.0, kIssueBand) << s;
@@ -78,14 +80,15 @@ TEST(FannoRayleighWarmRoot1191, IssueWarmStartsReturnTheFirstFall) {
 }
 
 TEST(FannoRayleighWarmRoot1191, LaminarFoldWarmStartAboveTheLaterFall) {
-  // A guess at 0.02 Gc, 5.6% below the later fall at 0.021177 Gc, returned
-  // that fall before.
+  // A guess at 0.02 Gc, 5.6% below the later fall at 0.021218 Gc, returned
+  // that fall before. 0.02121 is within 0.1 % of it, the only warm bracket
+  // since #1227.
   const double Gc = choked_flux(kLaminar);
   const FannoChannelFlow c = flow(kLaminar, kLaminarDrive, -1.0);
   ASSERT_FALSE(c.choked);
   // 0.0150297 before #1348 (the zero-flow offset); LSODA 0.0151089.
   EXPECT_NEAR(c.G / Gc, 0.0151077, 1e-6);
-  for (const double s : {0.0145, 0.017, 0.02, 0.0215}) {
+  for (const double s : {0.0145, 0.017, 0.02, 0.02121, 0.0215}) {
     const FannoChannelFlow w = flow(kLaminar, kLaminarDrive, s * Gc);
     EXPECT_FALSE(w.choked) << s;
     EXPECT_NEAR(w.G / c.G, 1.0, kLaminarBand) << s;

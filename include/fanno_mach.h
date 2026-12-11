@@ -287,15 +287,15 @@ FannoChannelFlow fanno_channel_flow(double Pt0, double Tt0, const std::vector<do
 // (#1207; one drive in 23020 of a random sweep).
 // The cold scan (G_guess <= 0) searches a cooled duct's flux brackets for that
 // first fall, those whose ends are both positive (#1167, walked in halves
-// near the drive, #1206) and those whose ends straddle zero (#1190). G_guess
-// warm-starts the root. On a cooled duct the
-// warm root is checked by the same scan run up to the warm bracket's lower
-// end (#1191), so a guess just above a LATER fall (the needed drive rising
+// near the drive, #1206) and those whose ends straddle zero (#1190), halving
+// again where its cubic cannot rule out a fold (#1392). G_guess warm-starts the
+// root. On a cooled duct only a root within 0.1 % of the guess is taken warm
+// (#1227), and it is checked by the same scan run up to the warm bracket's
+// lower end (#1191), so a guess near a LATER fall (the needed drive rising
 // again after a fold's valley) returns the first fall. The two scans place
-// their brackets differently (from the choke, from the warm bracket); both
-// walk them in halves, and they agree on random cooled-duct sweeps except
-// within ~1e-5 of a fold's peak drive (the root's rounding) and a fold
-// shallower than ~1e-5 of the drive inside one half (#1227). A cooled warm
+// their brackets differently (from the choke, from the warm bracket); they
+// agree on random cooled-duct sweeps except within ~1e-5 of a fold's peak
+// drive (the root's rounding). A cooled warm
 // bracket with an end whose excess is within the march's rounding noise of
 // zero (1e-13 Pt0) has no sign there and goes the cold way (#1221).
 

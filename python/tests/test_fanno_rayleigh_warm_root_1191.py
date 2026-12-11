@@ -35,14 +35,16 @@ def _gc(tte: float = TTE) -> float:
     return cb.fanno_rayleigh_choked_mass_flux(PT0, TT0, tte, X, L, D, 0.0, "haaland", 1.0)
 
 
-@pytest.mark.parametrize("s", [0.9, 0.95, 0.99, 0.999])
+@pytest.mark.parametrize("s", [0.9, 0.95, 0.9571, 0.958, 0.99, 0.999])
 def test_warm_start_returns_the_first_fall(s: float) -> None:
     gc = _gc()
     cold = _flow(-1.0)
     assert cold.G / gc == pytest.approx(0.666323, abs=1e-6)
     warm = _flow(s * gc)
     assert not warm.choked
-    # 0.95, 0.99 and 0.999 Gc returned 0.957556 Gc before.
+    # 0.95, 0.99 and 0.999 Gc returned 0.957556 Gc before. 0.9571 and 0.958
+    # bracket it within 0.1 %, the only warm bracket since #1227: only those
+    # two need the check below the bracket.
     assert pytest.approx(cold.G, rel=ROOT_BAND) == warm.G
 
 
