@@ -62,6 +62,7 @@ inline constexpr Entry function_units[] = {
     {"ds_dT", "T: K, X: mol/mol", "J/(mol*K^2)"},
     {"dcp_dT", "T: K, X: mol/mol", "J/(mol*K^2)"},
     {"d2cp_dT2", "T: K, X: mol/mol", "J/(mol*K^3)"},
+    {"cp_dcp_h", "T: K, X: mol/mol, with_h: -", "cp: J/(mol*K), dcp: J/(mol*K^2), h: J/mol"},
     {"dcp_R_dT", "species_idx: -, T: K", "1/K"},
     {"d2cp_R_dT2", "species_idx: -, T: K", "1/K^2"},
     {"set_thermo_model", "name: -", "-"},
