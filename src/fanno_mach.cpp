@@ -2433,25 +2433,41 @@ constexpr double kRayleighDipStartMargin = 0.05;
 constexpr int kRayleighDipMaxIter = 200;
 // A cooled bracket that can hold a fall and rise of the excess is halved, and
 // each half given the Hermite test (#1190, #1206). A half is halved again where
-// its cubic cannot rule such a fold out (#1392): the parent's cubic misses the
-// excess at its middle by err, a half's by about err / 16 (fourth order), and
-// within kRayleighFoldSafety times that the cubic reaches zero without clearly
-// falling. Halving once and trusting the cubics stepped over folds shallower
-// than their error, and more equal parts only moved which ones (3 and 4 parts
-// missed as many, 8 cost +37 % per cold call).
-// Scan: 799 drives in the fold bands of 312 cooled ducts (folds from 4e-5 of
-// the drive deep), below 0.99 of the choke flux, with the bracket grid shifted
-// to twenty phases; first falls missed, of 7990 calls on each ten, against a
-// reference that uses the march alone:
-//   safety    0        2        4      8     32    256
-//   missed    35, 48   20, 18   2, 0   0, 0  0, 0  0, 0
-//   ms/call   50.5     50.4     50.5   50.6  51.0  52.4
-// Depth 2 misses 7 and 3, 4 and 8 none: the error falls 16x a level, so the
-// depth is only a stop.
+// its cubic cannot rule such a fold out (#1392). Halving once and trusting the
+// cubics stepped over folds shallower than their error, and more equal parts
+// only moved which ones (3 and 4 parts missed as many, 8 cost +37 % per cold
+// call).
+//
+// The error is read at the parent's middle. On [0, 1] the parent's cubic is off
+// by t^2 (1 - t)^2 (c0 + c1 (t - 1/2) + ...): the excess there gives the even
+// part, its largest value c0 / 16, and the slope there the odd part, whose
+// largest value is kRayleighFoldOdd c1 / 16. Both are needed: where the error
+// changes sign at the middle, the even part alone put a half's error at 0.01 Pa
+// that was 6.2 Pa, and its fold was skipped. The sum of the two bounds the parent; a half's
+// error is 1/16 of it (fourth order), and within kRayleighFoldSafety times
+// that the half's cubic must not reach zero without clearly falling.
+//
+// Scan: first falls missed against a reference that uses the march alone, over
+// 2336 drives in the fold bands of cooled ducts (folds from 4e-5 of the drive
+// deep, seven gases, four friction models), each with the bracket grid
+// shifted to ten phases:
+//   safety            0     4    8   16   32   128
+//   sum             1331   167   21    0    0    0
+//   even part only                   75
+//   ms per call           54.2 54.3 54.6 54.8  55.7
+// Safety 0, halving once, costs 3 % less than 32.
+// (two more drives, within 1e-7 Pt0 of their fold's peak, miss at every value:
+// the polish, #1397.) Depth: 4 misses 26 drives of 73 on the worst ducts, 5 to
+// 20 none; it is only a stop. test_fanno_rayleigh_shallow_fold_1392 fails at a
+// safety of 4, a depth of 4 and without the odd part.
 constexpr double kRayleighFoldSafety = 32.0;
 constexpr int kRayleighFoldDepth = 8;
-// Points at which a half's cubic is read for that test.
-constexpr int kRayleighFoldSamples = 32;
+// max of 16 t^2 (1 - t)^2 (t - 1/2) on [0, 1]: 0.16 sqrt(0.8) at t = 1/2 +
+// sqrt(0.05).
+constexpr double kRayleighFoldOdd = 0.14310835055998652;
+// Intervals at whose ends a half's cubic is read for that test. 2 to 64 give the
+// same results and cost on the scan above, so no test pins it.
+constexpr int kRayleighFoldSamples = 8;
 // The slope of the error's form 16 t^2 (1 - t)^2 is at most this (16 / (3
 // sqrt 3)).
 constexpr double kRayleighFoldErrorSlope = 3.0792014356780038;
@@ -6154,16 +6170,19 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     };
     // The walk of a cooled bracket [a, b], F(a) > 0: halved, and each half
     // given the Hermite test; a half whose cubic cannot rule out a fold
-    // (may_fold, with the error the parent's shows at its middle, / 16 for the
-    // half) is halved again (#1392). Returns whether the first fall was
+    // (may_fold, with the error the parent's shows at its middle in value and
+    // slope, / 16 for the half) is halved again (#1392). Returns whether the first fall was
     // bracketed, in lo .. f_hi.
     std::function<bool(double, double, double, double, double, double, int)> walk_part;
     walk_part = [&](double a, double fa, double sa, double b, double fb, double sb, int depth) {
       const double m = 0.5 * (a + b);
       const double fm = F(m);
       const double sm = slope(m, fm);
-      const double err = std::abs(fm - (0.5 * (fa + fb) + 0.125 * (b - a) * (sa - sb)));
-      const double eps = kRayleighFoldSafety * err / 16.0;
+      const double H = b - a;
+      const double even = std::abs(fm - (0.5 * (fa + fb) + 0.125 * H * (sa - sb)));
+      const double odd =
+          kRayleighFoldOdd * std::abs(H * sm - (1.5 * (fb - fa) - 0.25 * H * (sa + sb)));
+      const double eps = kRayleighFoldSafety * (even + odd) / 16.0;
       auto half = [&](double x0, double f0, double s0, double x1, double f1, double s1) {
         lo = x0;
         f_lo = f0;
@@ -6174,7 +6193,9 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         const double x = hermite_dip(s, true);
         if (std::isfinite(x)) {
           // The point found can lie past a first fall and a rise: it ends a
-          // bracket that is tested like any other.
+          // bracket that is tested like any other. Without this 68 of the 23360
+          // calls of kRayleighFoldSafety's scan miss, all on shifted grids; no
+          // duct was found that needs it on this one, so no test pins it.
           x1 = hi = x;
           f1 = f_hi = F(x);
           s1 = slope(x1, f1);
