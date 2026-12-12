@@ -2759,6 +2759,14 @@ constexpr double kRayleighSettleZeta = 1e-2;
 // sampled at fluxes 4^-j of that end below it, j = First..Last (6% down to
 // 2e-10 of the flux).
 constexpr double kRayleighSlopeStep = 1e-3;
+// A scan of a narrow range (the polish's, 2e-4 to 0.1 wide in log G) takes its
+// slopes over 1 / kRayleighSlopeParts of it instead: over 1e-3 they reach past
+// the range, and its halving ran on to the last level (#1397). Scan on 1085
+// cooled ducts, mean ms per call and the slowest: 53.7 and 2.1 s at 1e-3; 52.5,
+// 51.5, 50.6, 49.9, 49.9, 49.7 at 2, 4, 16, 64, 256, 1024 parts, 0.9 s at 16
+// and 0.3 s from 64; 49.2 without a scan. The roots are the same to 5e-11 at
+// all of them, so no test pins it.
+constexpr double kRayleighSlopeParts = 64.0;
 constexpr double kRayleighDipTol = 1e-10;
 constexpr int kRayleighEndGridFirst = 2;
 constexpr int kRayleighEndGridLast = 16;
@@ -2845,9 +2853,10 @@ constexpr int kRayleighDipMaxIter = 200;
 // part, its largest value c0 / 16, and the slope there the odd part, whose
 // largest value is kRayleighFoldOdd c1 / 16. Both are needed: where the error
 // changes sign at the middle, the even part alone put a half's error at 0.01 Pa
-// that was 6.2 Pa, and its fold was skipped. The sum of the two bounds the parent; a half's
-// error is 1/16 of it (fourth order), and within kRayleighFoldSafety times
-// that the half's cubic must not reach zero without clearly falling.
+// that was 6.2 Pa, and its fold was skipped. The sum of the two bounds these two
+// terms, not the higher ones; a half's error is 1/16 of it (fourth order), and
+// within kRayleighFoldSafety times that the half's cubic must not reach zero
+// without clearly falling.
 //
 // Scan: first falls missed against a reference that uses the march alone, over
 // 2336 drives in the fold bands of cooled ducts (folds from 4e-5 of the drive
@@ -2858,8 +2867,8 @@ constexpr int kRayleighDipMaxIter = 200;
 //   even part only                   75
 //   ms per call           54.2 54.3 54.6 54.8  55.7
 // Safety 0, halving once, costs 3 % less than 32.
-// (two more drives, within 1e-7 Pt0 of their fold's peak, miss at every value:
-// the polish, #1397.) Depth: 4 misses 26 drives of 73 on the worst ducts, 5 to
+// (two more drives, within 1e-7 Pt0 of their fold's peak, missed at every value:
+// the polish, fixed in #1397.) Depth: 4 misses 26 drives of 73 on the worst ducts, 5 to
 // 20 none; it is only a stop. test_fanno_rayleigh_shallow_fold_1392 fails at a
 // safety of 4, a depth of 4 and without the odd part.
 constexpr double kRayleighFoldSafety = 32.0;
@@ -2870,8 +2879,9 @@ constexpr double kRayleighFoldOdd = 0.14310835055998652;
 // Intervals at whose ends a half's cubic is read for that test. 2 to 64 give the
 // same results and cost on the scan above, so no test pins it.
 constexpr int kRayleighFoldSamples = 8;
-// The slope of the error's form 16 t^2 (1 - t)^2 is at most this (16 / (3
-// sqrt 3)).
+// The slope of the even error's form 16 t^2 (1 - t)^2 is at most this (16 / (3
+// sqrt 3)) times its largest value; the odd form's reaches 7.0 times its own
+// (1 / kRayleighFoldOdd, at the middle), which kRayleighFoldSafety covers.
 constexpr double kRayleighFoldErrorSlope = 3.0792014356780038;
 // A cooled interior bracket whose ends are both positive and whose Hermite
 // test shows no turn is walked in the same halves (#1206): a dip of the
@@ -6738,8 +6748,11 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     double root = std::nan("");  // log G of the root, where already solved
     bool past_subsonic = false;
     // Slopes are dF/dlog G.
+    const double slope_step = std::isfinite(start)
+                          ? std::min(kRayleighSlopeStep, (top - start) / kRayleighSlopeParts)
+                          : kRayleighSlopeStep;
     auto slope = [&](double x, double fx) {
-      return (fx - F(x - kRayleighSlopeStep)) / kRayleighSlopeStep;
+      return (fx - F(x - slope_step)) / slope_step;
     };
     // A point at or below zero, by minimising F over [a, b] of log G from
     // x0 inside it, or NaN: the first fall then lies between a and it.
@@ -7233,8 +7246,22 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
           hi = subsonic_end(lo, hi);
         }
         const double f_hi = F(hi);
-        if (f_hi <= 0.0) {
+        // Near a fold's peak tau's first fall lies further from main's root than
+        // the first bracket, and a widened one can hold the fold's rise and its
+        // later fall: solved as it stood, it returned the later one (#1397, up
+        // to 1.9 % too much flux, as #1227's warm brackets), so it is scanned.
+        // Main's own peak bounds this: a drive between it and tau's (within
+        // 3.2e-8 Pt0 on 619 ducts, 1.4e-7 on #1402's) has no first fall on
+        // main, and the later one is returned.
+        const bool widened = h > kRayleighPolishBracket && !main_choked;
+        if (f_hi <= 0.0 && !widened) {
           return settle(lo, f_lo, brent(F, lo, hi, f_lo, f_hi, 1e-13, true));
+        }
+        if (widened && !cut) {
+          const FirstFall ff = first_fall(top, lo);
+          if (ff.found) {
+            return settle(ff.lo, ff.f_lo, std::log(solve_fall(ff)));
+          }
         }
         if (cut) {
           // Both ends positive up to tau's sonic flux: a fold's root pair can

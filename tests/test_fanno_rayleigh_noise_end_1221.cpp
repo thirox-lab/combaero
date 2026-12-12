@@ -19,9 +19,9 @@ using namespace combaero;
 // The peak, the first fall and the rising crossing are located here with the
 // public march, so no value is tied to one version of it, and the guesses put
 // the upper end of the warm bracket (0.1 % above the guess, the only bracket
-// a cooled duct takes since #1227) on the crossing. Without the noise check a
-// fifth to two thirds of each row's guesses return the crossing, 6e-4 to 1e-3
-// high.
+// a cooled duct takes since #1227) on the crossing. Without the noise check
+// part of each row's guesses (15 to 85 % on one build: it depends on rounding)
+// return the crossing, 6e-4 to 1.2e-3 high.
 // ---------------------------------------------------------------------------
 
 namespace {
