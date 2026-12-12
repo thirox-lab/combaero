@@ -990,8 +990,9 @@ the peak and then jumps to the next branch or to the choked flux (#1161,
   seen: a fold the cubic's two leading error terms do not show (none in 23360
   calls in fold bands, dips down to 4e-5 of the drive), and near the choke two
   turns within one gap of the 4^-j grid (up to a factor of 8 for the first
-  gap). The search's grid places a fold's peak up to ~3e-8 Pt0 from the final
-  march's; a drive between the two returns the later fall (#1397).
+  gap). The search's grid places a fold's peak up to 3.2e-8 Pt0 from the final
+  march's on 619 ducts, 1.4e-7 on #1402's; a drive between the two returns the
+  later fall (#1397, #1402).
 - G_guess warm-starts the root. On a cooled duct only a root within 0.1 % of
   the guess is taken warm; any other guess goes the cold way (#1227), since a
   wider bracket could hold a whole fold and the solve took its later fall. The

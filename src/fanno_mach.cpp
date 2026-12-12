@@ -7251,8 +7251,8 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         // later fall: solved as it stood, it returned the later one (#1397, up
         // to 1.9 % too much flux, as #1227's warm brackets), so it is scanned.
         // Main's own peak bounds this: a drive between it and tau's (within
-        // 3.2e-8 Pt0 on 619 ducts) has no first fall on main, and the later
-        // one is returned.
+        // 3.2e-8 Pt0 on 619 ducts, 1.4e-7 on #1402's) has no first fall on
+        // main, and the later one is returned.
         const bool widened = h > kRayleighPolishBracket && !main_choked;
         if (f_hi <= 0.0 && !widened) {
           return settle(lo, f_lo, brent(F, lo, hi, f_lo, f_hi, 1e-13, true));
