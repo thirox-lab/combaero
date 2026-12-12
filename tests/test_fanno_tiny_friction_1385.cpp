@@ -411,7 +411,7 @@ TEST(FannoTinyFriction1385, RayleighSubFloorMatchesZeroAtTinyFmultAndMainOnShort
   //      Rayleigh analytic partials match central differences.
   //   3. On a short Rayleigh duct (L = 1e-5, D = 0.01, fm = 1.0, drive = 0.05
   //      Pa) and on a tuner (fm = 1e-3), Rayleigh is bit-identical to main
-  //      (2badef32).
+  //      (b0c81d15).
   const std::vector<double> X = air_X();
   const std::vector<double> Y = mole_to_mass(X);
   const std::vector<double> v_swap = dir_o2_n2();
@@ -465,28 +465,28 @@ TEST(FannoTinyFriction1385, RayleighSubFloorMatchesZeroAtTinyFmultAndMainOnShort
   }
 
   // Short Rayleigh ducts (L = 1e-5, D = 0.01, fm = 1.0, drive = 0.05 Pa):
-  // bit-identical to main (2badef32) on the same platform (1e-7 rel tol for
+  // bit-identical to main (b0c81d15) on the same platform (1e-7 rel tol for
   // <= 6.6e-9 cross-platform libm/FMA differences at the 1 Pa floor). Under the
   // old chi_F gate these dropped by -6.1%.
   const FannoChannelFlow r_short_400 = fanno_rayleigh_channel_flow(
       Pt0, Tt0, 400.0, X, P, false, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
-  EXPECT_NEAR(r_short_400.G, 0.4172872503873824, 1.0e-7 * 0.4172872503873824);
-  EXPECT_NEAR(r_short_400.dG_dP_target, -4.173609238454643, 1.0e-7 * 4.173609238454643);
-  EXPECT_NEAR(r_short_400.dG_dPt0, 4.173610281859353, 1.0e-7 * 4.173610281859353);
-  EXPECT_NEAR(r_short_400.dG_dTt0, 0.0005213584822189097, 1.0e-7 * 0.0005213584822189097);
-  EXPECT_NEAR(r_short_400.dG_dTt_exit, -0.0010431925204585377, 1.0e-7 * 0.0010431925204585377);
+  EXPECT_NEAR(r_short_400.G, 0.41728725038958187, 1.0e-7 * 0.41728725038958187);
+  EXPECT_NEAR(r_short_400.dG_dP_target, -4.1736092385143015, 1.0e-7 * 4.1736092385143015);
+  EXPECT_NEAR(r_short_400.dG_dPt0, 4.173610281919011, 1.0e-7 * 4.173610281919011);
+  EXPECT_NEAR(r_short_400.dG_dTt0, 0.0005213584822724647, 1.0e-7 * 0.0005213584822724647);
+  EXPECT_NEAR(r_short_400.dG_dTt_exit, -0.0010431925199244439, 1.0e-7 * 0.0010431925199244439);
 
   const FannoChannelFlow r_short_500 = fanno_rayleigh_channel_flow(
       Pt0, Tt0, 500.0, X, P, true, 1.0e-5, 0.01, 0.0, "haaland", 1.0);
-  EXPECT_NEAR(r_short_500.G, 0.8343552285567232, 1.0e-7 * 0.8343552285567232);
-  EXPECT_NEAR(r_short_500.dG_dP_target, -8.347139699153928, 1.0e-7 * 8.347139699153928);
-  EXPECT_NEAR(r_short_500.dG_dPt0, 8.347141785975932, 1.0e-7 * 8.347141785975932);
-  EXPECT_NEAR(r_short_500.dG_dTt0, 0.004169233986794645, 1.0e-7 * 0.004169233986794645);
-  EXPECT_NEAR(r_short_500.dG_dTt_exit, -0.004170613325629913, 1.0e-7 * 0.004170613325629913);
+  EXPECT_NEAR(r_short_500.G, 0.8343551264147929, 1.0e-7 * 0.8343551264147929);
+  EXPECT_NEAR(r_short_500.dG_dP_target, -8.347137644792305, 1.0e-7 * 8.347137644792305);
+  EXPECT_NEAR(r_short_500.dG_dPt0, 8.347139731613575, 1.0e-7 * 8.347139731613575);
+  EXPECT_NEAR(r_short_500.dG_dTt0, 0.004169238708288766, 1.0e-7 * 0.004169238708288766);
+  EXPECT_NEAR(r_short_500.dG_dTt_exit, -0.004170618081534295, 1.0e-7 * 0.004170618081534295);
 
-  // Tuned Rayleigh duct (fm = 1e-3): bit-identical to main (2badef32).
+  // Tuned Rayleigh duct (fm = 1e-3): bit-identical to main (b0c81d15).
   const FannoChannelFlow r_tuner_400 =
       fanno_rayleigh_channel_flow(Pt0, Tt0, 400.0, X, P, false, 0.5, 0.01, 0.0, "haaland", 1e-3);
-  EXPECT_NEAR(r_tuner_400.G, 0.4136812291169963, 1.0e-7 * 0.4136812291169963);
-  EXPECT_NEAR(r_tuner_400.dG_dP_target, -4.173445924975051, 1.0e-7 * 4.173445924975051);
+  EXPECT_NEAR(r_tuner_400.G, 0.41368122897133325, 1.0e-7 * 0.41368122897133325);
+  EXPECT_NEAR(r_tuner_400.dG_dP_target, -4.17344592202545, 1.0e-7 * 4.17344592202545);
 }

@@ -154,19 +154,19 @@ def test_rayleigh_subfloor_tiny_fmult_matches_zero(tt_exit: float, exit_total: b
 
 
 def test_rayleigh_short_duct_bit_identical_to_main() -> None:
-    """Short Rayleigh ducts (fm = 1.0, L = 1e-5, D = 0.01) stay bit-identical to main."""
+    """Short Rayleigh ducts (fm = 1.0, L = 1e-5, D = 0.01) stay bit-identical to main (b0c81d15)."""
     p_target = PT0 - 0.05
     r_400 = cb.fanno_rayleigh_channel_flow(
         PT0, TT0, 400.0, X_AIR, p_target, False, 1.0e-5, 0.01, 0.0, "haaland", 1.0, -1.0, [], True
     )
-    assert pytest.approx(0.4172872503873824, rel=1e-7) == r_400.G
-    assert r_400.dG_dP_target == pytest.approx(-4.173609238454643, rel=1e-7)
+    assert pytest.approx(0.41728725038958187, rel=1e-7) == r_400.G
+    assert r_400.dG_dP_target == pytest.approx(-4.1736092385143015, rel=1e-7)
 
     r_500 = cb.fanno_rayleigh_channel_flow(
         PT0, TT0, 500.0, X_AIR, p_target, True, 1.0e-5, 0.01, 0.0, "haaland", 1.0, -1.0, [], True
     )
-    assert pytest.approx(0.8343552285567232, rel=1e-7) == r_500.G
-    assert r_500.dG_dP_target == pytest.approx(-8.347139699153928, rel=1e-7)
+    assert pytest.approx(0.8343551264147929, rel=1e-7) == r_500.G
+    assert r_500.dG_dP_target == pytest.approx(-8.347137644792305, rel=1e-7)
 
 
 @pytest.mark.parametrize(
