@@ -69,7 +69,9 @@ bound. Of F1's 1047 exit chokes, 49 are more than 2x nearer and 16 more than
 median and p95 are unchanged (3.0e-9, 3.3e-8). Throats keep theirs: their G*
 is the backward march's.
 
-**Deeply cooled exit chokes lose some** (found in review, #1395). Below about
+**Deeply cooled exit chokes lose some** (found in review; fixed in #1395,
+whose cause was not the grid but the march's variable, see
+`FANNO_ZERO_FLOW_1348.md`). As #1387 left it: Below about
 0.1 Tt0 at the exit, on long ducts at low Reynolds number, G* was already off
 on #1381's grid and is farther off here: below 0.05 the median goes from
 9.1e-4 to 1.2e-3 (22 ducts), and one duct at 0.076 from 1.5e-5 to 1.7e-4. The

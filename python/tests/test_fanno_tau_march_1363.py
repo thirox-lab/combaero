@@ -363,4 +363,4 @@ def test_the_grid_last_step_is_the_converged_gauss_step() -> None:
         list(cb.species.dry_air()), 0.03070752465550934, 0.001029568385790751, 0.0,
         "haaland", 1.0,
     )  # fmt: skip
-    assert abs(m.P_exit / 1119412.1716075628 - 1.0) < 1e-11
+    assert abs(m.P_exit / 1119398.2673889664 - 1.0) < 1e-11
