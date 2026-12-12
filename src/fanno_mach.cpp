@@ -6748,11 +6748,11 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     double root = std::nan("");  // log G of the root, where already solved
     bool past_subsonic = false;
     // Slopes are dF/dlog G.
-    const double ds = std::isfinite(start)
+    const double slope_step = std::isfinite(start)
                           ? std::min(kRayleighSlopeStep, (top - start) / kRayleighSlopeParts)
                           : kRayleighSlopeStep;
     auto slope = [&](double x, double fx) {
-      return (fx - F(x - ds)) / ds;
+      return (fx - F(x - slope_step)) / slope_step;
     };
     // A point at or below zero, by minimising F over [a, b] of log G from
     // x0 inside it, or NaN: the first fall then lies between a and it.
