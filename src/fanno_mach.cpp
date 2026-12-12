@@ -6873,7 +6873,25 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
       const double x0 = lo + std::clamp(t_min, kRayleighDipStartMargin * t_max,
                                         (1.0 - kRayleighDipStartMargin) * t_max) *
                                  H;
-      return dip_in(lo, b, x0);
+      double x = dip_in(lo, b, x0);
+      // s_lo is a backward difference over slope_step, so a minimum inside
+      // that step just behind lo reads as a fall at lo, and the window above
+      // starts past it (#1404). Where F is back above f_lo a step above lo,
+      // [lo - slope_step, lo + slope_step] holds a turn and is searched too.
+      // F(lo - slope_step) = f_lo - slope_step s_lo > f_lo > 0, so a point
+      // found there is bracketed from lo - slope_step.
+      if (std::isnan(x) && s_lo < 0.0) {
+        const double r = std::min(lo + slope_step, hi);
+        if (F(r) > f_lo) {
+          x = dip_in(lo - slope_step, r, lo);
+          if (std::isfinite(x)) {
+            lo -= slope_step;
+            f_lo = F(lo);
+            s_lo = slope(lo, f_lo);
+          }
+        }
+      }
+      return x;
     };
     // Whether F can fall to zero and turn back inside [a, b] where its cubic
     // Hermite interpolant is off by at most eps (a quartic's error, 16 eps
@@ -6930,6 +6948,10 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         double s = s1;
         const double x = hermite_dip(s, true);
         if (std::isfinite(x)) {
+          // hermite_dip may have moved lo behind x0 (a turn inside s0's step).
+          x0 = lo;
+          f0 = f_lo;
+          s0 = s_lo;
           // The point found can lie past a first fall and a rise: it ends a
           // bracket that is tested like any other. Without this 68 of the 23360
           // calls of kRayleighFoldSafety's scan miss, all on shifted grids; no
