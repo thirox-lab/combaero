@@ -143,9 +143,26 @@ double fanno_choked_mass_flux(double Pt, double Tt,
 //     a C2 quintic smoothstep blends smoothly into the odd cubic of
 //     flow_drive_floor.h so sub-floor choked ducts do not compress their entire
 //     ramp into a stiff boundary layer and L -> 0 / f_multiplier -> 0 stay regular.
+//     On viscous models, when friction is switched off by the user
+//     (f_multiplier -> 0+), the laminar boundary-layer width collapses below
+//     float64 resolution and the zero-drive slope diverges as 1 / f_multiplier.
+//     A second C2 quintic smoothstep gated on f_multiplier alone across
+//     [kFannoLowMachFmultLo, kFannoLowMachFmultHi] blends viscous ducts smoothly
+//     onto the same 1 Pa odd cubic so f_multiplier -> 0+ stays regular and
+//     agrees with f_multiplier = 0 below the floor (#1385). Because the gate is
+//     on f_multiplier alone (not geometry), physical short ducts and ordinary
+//     tuners (f_multiplier >= kFannoLowMachFmultHi) stay on the #1216 low-Mach
+//     closure bit-for-bit. apply_sub_floor_blend is shared with
+//     fanno_rayleigh_channel_flow, which therefore has the same f_multiplier
+//     gate below the 1 Pa floor and is unchanged for f_multiplier >=
+//     kFannoLowMachFmultHi.
 //   - For fixed/frictionless ducts (model == "fixed" or f_multiplier <= 0,
 //     where the laminar slope is infinite at zero drive), the flux is blended
 //     C1 into the odd cubic of flow_drive_floor.h.
+//     Note: pure isentropic flow down to drive = 0 has infinite zero-drive slope
+//     and cannot satisfy the #1209/#1216 single-floor finite-slope contract at
+//     kFannoFlowDriveFloor = 1 Pa, so f = 0 and viscous f -> 0+ meet on the
+//     1 Pa odd cubic below the floor.
 // At or below zero drive the flux is 0 (the caller reverses the duct for
 // reversed flow), and at exactly zero drive its partials are the branch's
 // finite slope there (#1209). M_in and M_exit are the flow's at G there too
@@ -190,6 +207,55 @@ constexpr double kFannoFlowDriveFloor = 1.0;
 //     cubic, preventing a stiff sub-floor choking boundary layer).
 constexpr double kFannoLowMachDropLo = 0.125;
 constexpr double kFannoLowMachDropHi = 0.25;
+
+// C2 smoothstep window on f_multiplier alone below kFannoFlowDriveFloor (#1385):
+//   - Gating on f_multiplier alone (a user switch, never geometry) separates
+//     "friction switched off" (f_multiplier -> 0+) from physical short ducts
+//     (L/D = 1e-4 .. 1e-2) and ordinary friction tuners (f_multiplier = 1e-3 .. 1).
+//   - Shared by fanno_channel_flow and fanno_rayleigh_channel_flow through
+//     apply_sub_floor_blend: for f_multiplier >= kFannoLowMachFmultHi the
+//     sub-floor weight is identically 1.0 (bit-identical to main's #1216
+//     closure); for f_multiplier <= kFannoLowMachFmultLo it is 0.0 (pure 1 Pa
+//     odd cubic, agreeing with f_multiplier = 0).
+//   - Scan of 1-decade windows [Lo, 10*Lo] across [1e-10, 1e-2]:
+//       * Metric (a), f = 0 vs f -> 0+ at f_multiplier = 1e-8 across haaland,
+//         serghides, colebrook, petukhov (adiabatic drive = 0..0.9 Pa) and
+//         Rayleigh (drive = 0.05 Pa, static and heated total exit):
+//           - [1e-10, 1e-9] and [1e-9, 1e-8] fail (+48.7% G adiabatic, +258% G
+//             Rayleigh, 2.02e7x zero-drive slope).
+//           - Lo >= 1e-8 agrees with f = 0 to <= 2.0e-8 (adiabatic) and
+//             <= 4.9e-8 (Rayleigh) in G and dG/dP.
+//       * Metric (b), bit-identity with main on short ducts (L/D = 1e-4..1e-2)
+//         and tuners (f_multiplier = 1e-3..1):
+//           - Hi <= 1e-3 is bit-identical to main on all sampled tuners and
+//             short ducts (away from the independent small-friction delta band).
+//           - [1e-3, 1e-2] fails (-33% G at f_multiplier = 1e-3, drive = 0.3 Pa).
+//     Valid plateau: f_multiplier in [1e-8, 1e-3] (1-decade windows [1e-8, 1e-7]
+//     through [1e-4, 1e-3]). Shipped [1e-7, 1e-6] sits 10x above the 1e-8 limit
+//     and 1000x below realistic tuners (1e-3).
+constexpr double kFannoLowMachFmultLo = 1.0e-7;
+constexpr double kFannoLowMachFmultHi = 1.0e-6;
+
+// C2 smoothstep window on delta_est, the dimensionless friction entropy rise
+// proxy ln(Pt0 / Pt_exit) ~ (dh / (R T)) * f * (L / D), blending the adiabatic
+// small-friction entropy solver into the Mach-quadrature Fanno solver (#1385):
+//   - Scan across delta_est in [1e-16, 1e-5] over Pt0 = 2e5..1e8 Pa, drive =
+//     1..1.5e5 Pa (including P* + 0.001 Pa and choked), L/D = 1e-2..1e4, both
+//     exits, and fixed/viscous models:
+//       * [1e-16, 1e-15]: raw_flow_fanno throws fanno_length_between (4/5 tests
+//         fail; Mi > Me by round-off at P* + 100 Pa: 1.95e-14).
+//       * [1e-14, 1e-13]: fanno_choked_mass_flux clamps to G_max.
+//       * [1e-13, 1e-12] and [1e-12, 1e-11]: in-window FD noise exceeds 5e-5
+//         (direction FD up to 1.2e-4).
+//       * [1e-11, 1e-10] through [1e-8, 1e-7]: both solvers agree cleanly
+//         (<= 3e-12 in G at 300 Pa..choked, <= 3e-10 at 2 Pa, <= 1.9e-8 at
+//         Pt0 = 1e7, L/D = 0.01, drive = 1..1.5 Pa within ~10 ULP of P).
+//       * [1e-6, 1e-5]: small_friction_flow O(lam * delta) truncation fails
+//         forward fanno_duct consistency near sonic (exit.P off 1.26 Pa,
+//         dG/dP * dP/dG_fwd = 0.53).
+//     Shipped [1e-11, 1e-10] sits at the conservative lower end of the plateau.
+constexpr double kFannoSmallFricLo = 1.0e-11;
+constexpr double kFannoSmallFricHi = 1.0e-10;
 
 // Internal finite-difference steps for floor log-slope derivatives
 // d(sigma)/dtheta at drive = kFannoFlowDriveFloor (owner-approved exception in
