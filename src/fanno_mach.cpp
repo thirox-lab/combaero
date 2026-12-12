@@ -6696,9 +6696,10 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   // Grid dips whose minimum stayed positive but within kRayleighNearMiss Pt0
   // of zero (#1402): the minimiser's window [a, b] and its minimum x0, in log
   // G, or in u = log(G_end - G) where G_end > 0 (the last bracket, next to the
-  // march's sonic flux); lg is the minimum's log G.
+  // march's sonic flux); lg is the minimum's log G, f its value, and [lo, hi]
+  // the window in log G.
   struct NearMiss {
-    double lg, a, b, x0, G_end;
+    double lg, a, b, x0, G_end, f, lo, hi;
   };
   std::array<NearMiss, 8> near{};
   std::size_t near_n = 0;
@@ -6796,9 +6797,25 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         return v;
       };
       const double t = brent_min_to_zero(ft, a, b, x0, kRayleighDipTol);
-      if (std::isnan(t) && f_min < kRayleighNearMiss * pb.Pt0 && near_n < near.size()) {
-        const double lg = G_end > 0.0 ? std::log(G_end - std::exp(t_min)) : t_min;
-        near[near_n++] = {lg, a, b, t_min, G_end};
+      if (std::isnan(t) && f_min < kRayleighNearMiss * pb.Pt0) {
+        const bool in_u = G_end > 0.0;
+        auto lg_of = [&](double v) { return in_u ? std::log(G_end - std::exp(v)) : v; };
+        const NearMiss n{lg_of(t_min), a, b, t_min, G_end, f_min,
+                         in_u ? lg_of(b) : a, in_u ? lg_of(a) : b};
+        // A dip the walk's halves minimise again is one near-miss, kept at its
+        // lowest value: a minimum inside another's window is the same dip.
+        std::size_t k = 0;
+        while (k < near_n && !((n.lg >= near[k].lo && n.lg <= near[k].hi) ||
+                               (near[k].lg >= n.lo && near[k].lg <= n.hi))) {
+          ++k;
+        }
+        if (k < near_n) {
+          if (n.f < near[k].f) {
+            near[k] = n;
+          }
+        } else if (near_n < near.size()) {
+          near[near_n++] = n;
+        }
       }
       return t;
     };
