@@ -12,6 +12,8 @@ into G(P) where a root stopped being carried. The clock's H now rises below
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import _fanno_throat_harness as harness
 import pytest
 
@@ -87,3 +89,21 @@ def test_no_kink_where_a_root_stops_being_carried() -> None:
         assert r.dG_dP_target == pytest.approx(KINK_SLOPE, rel=1e-2)
     for a, b, Pa, Pb in zip(rs, rs[1:], Ps, Ps[1:], strict=False):
         assert (b.G - a.G) / (Pb - Pa) == pytest.approx(KINK_SLOPE, rel=1e-2)
+
+
+@pytest.mark.parametrize("delta", [1e-3, 1e-4])
+def test_tangents_where_the_clock_moves_with_tt_exit(delta: float) -> None:
+    """Inside the gate (0.1-0.2 Tt0) H depends on Tt_exit, and its slope must
+    reach the tangents: the argon duct at Tt_exit = 0.1414 Tt0, where H's slope
+    is largest, delta below the kernel's G*. All four tangents against
+    Richardson differences within the harness bounds."""
+    d = replace(ARGON, Tte=0.1414 * ARGON.Tt0)
+    G = harness.kernel_g_star(d) * (1.0 - delta)
+    P = cb.fanno_rayleigh_march(
+        G, d.Pt0, d.Tt0, d.Tte, d.x, d.L, d.D, d.rough, d.model, d.fm
+    ).P_exit
+    for name, (an, ref, spread, excess, spread_excess) in harness._unchoked_tangents(
+        d, P, False
+    ).items():
+        assert excess <= 1.0, (name, an, ref, spread)
+        assert spread_excess <= 1.0, (name, ref, spread)

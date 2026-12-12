@@ -3949,9 +3949,10 @@ constexpr double kRayleighTauHeat = 0.3;
 // below 0.05 Tt0, 1.1e-5 becomes 1.0e-6. The tangents against differences
 // (48 of those ducts 1e-3 below G*, 42 at 0.1-0.25 Tt0 at 0.99 G*) exceed 2
 // spreads by at most 1.1e-7 of themselves (4.0e-7 with H 0.3); the troughs'
-// at 0.15-0.3 Tt0 stay within their spread at H_deep 1 and 2. test_fanno_tau_deep_clock_1400 fails at 0.6 (argon P_exit 1e-5 below
-// G*, bound 0.1 Pa: 0.12) and passes from 0.7 (0.09; 0.05 at 1); no test
-// pins the upper side. The edges: any Lo in 0.1-0.15 and Hi in 0.15-0.5
+// at 0.15-0.3 Tt0 stay within their spread at H_deep 1 and 2.
+// test_fanno_tau_deep_clock_1400 fails at 0.6 (argon P_exit 1e-5 below G*,
+// bound 0.1 Pa: 0.12) and passes from 0.7 (0.09; 0.05 at 1); no test pins
+// the upper side. The edges: any Lo in 0.1-0.15 and Hi in 0.15-0.5
 // give the same results within 6e-8 Pt0; at Hi 0.6 the trough's band tangent
 // is 1.5e-8 off (1e-8 allowed), at Lo 0.03 the argon test fails (0.19 Pa),
 // at 0.05 it passes (0.095). Heated ducts and the C3X replay (no duct below
@@ -3971,7 +3972,9 @@ constexpr double kRayleighTauDeepLo = 0.1;
 // fails a test.
 constexpr int kRayleighTauCarry = 16;
 
-// The inputs tau's speed depends on besides the state. Built by tau_clock.
+// The inputs tau's speed depends on besides the state. Build it only by
+// tau_clock: TauClock{kappa, rho} would compile with a = 0, a clock with no
+// heat term.
 template <typename S>
 struct TauClock {
   S kappa;
