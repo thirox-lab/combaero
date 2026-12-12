@@ -3901,9 +3901,12 @@ constexpr double kRayleighTauHeat = 0.3;
 // tau_carry's RK4 steps in ln Tt. Scanned on dry-air ducts cooled from 1800 K
 // to 4, 6 and 14 K (P_exit at 0.999-0.99999 of G*, where the carry covers up to
 // 3 % of the duct, against LSODA): 1 step moves P_exit by up to 2 % of its
-// error, 4 to 64 steps agree to three digits; the error left (up to 8e-2 Pt0)
-// is the march's before the carry. The tangents match differences at any
-// count. test_fanno_tau_clock_1396 fails without the carry.
+// error, 2 to 64 steps agree to three or four digits; the error left (up to
+// 8e-2 Pt0) is the march's before the carry. The tangents match differences
+// at any count. The plateau thus starts at 1 step and the scan does not pick
+// 16; it is a margin, run only on a carried root (below about 0.005 Tt0).
+// test_fanno_tau_clock_1396 fails without the carry; no count from 1 to 64
+// fails a test.
 constexpr int kRayleighTauCarry = 16;
 
 // The inputs tau's speed depends on besides the state.
