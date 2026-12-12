@@ -7388,9 +7388,16 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     // may fall on tau (#1402): each one, from the lowest flux, is minimised
     // again on tau in its own coordinate, and a fall sends the whole search to
     // tau. Where tau's weight is 0 its march is the grid's, and the dip is
-    // skipped.
-    std::sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(near_n),
-              [](const NearMiss& p, const NearMiss& q) { return p.lg < q.lg; });
+    // skipped. An insertion sort: at most near.size() entries, and GCC's -O3
+    // -Warray-bounds misreads std::sort's introsort on a fixed array's prefix.
+    for (std::size_t i = 1; i < near_n; ++i) {
+      const NearMiss key = near[i];
+      std::size_t j = i;
+      for (; j > 0 && key.lg < near[j - 1].lg; --j) {
+        near[j] = near[j - 1];
+      }
+      near[j] = key;
+    }
     bool tau_falls = false;
     for (std::size_t i = 0; i < near_n && !tau_falls && near[i].lg < std::log(G); ++i) {
       const NearMiss& n = near[i];
