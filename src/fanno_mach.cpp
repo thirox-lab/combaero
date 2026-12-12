@@ -2768,6 +2768,20 @@ constexpr double kRayleighSlopeStep = 1e-3;
 // all of them, so no test pins it.
 constexpr double kRayleighSlopeParts = 64.0;
 constexpr double kRayleighDipTol = 1e-10;
+// A dip of the search's grid whose minimum stays above zero by less than this
+// (times Pt0) is minimised again on the tau march after the search, and a fall
+// there sends the search to tau (#1402): the grid's peak of a fold in the
+// needed drive can lie up to 1.4e-7 Pt0 below tau's, and for a drive between
+// the two the grid sees no first fall. Dips in log G and in the last bracket's
+// u are both kept. Scan on the 2824 drives of #1397's fold set and the tests'
+// drives 1e-8 to 1e-10 Pt0 below tau's own peak: the set's 4 later-fall
+// results move to the first fall, 2 of them at 1e-8, 3 at 3e-8, all from 1e-7;
+// the tests' last-bracket and syngas ducts pass from 1e-7, the H2/N2 duct from
+// 1.5e-7; no other result changes, up to 1e-4. Mean ms per call on the set's
+// fold drives 16.47 without, 16.68, 16.67, 16.84 and 17.30 at 1e-7, 1e-6, 1e-5
+// and 1e-4; its ordinary cooled ducts unchanged (15.6-15.7). A hit costs a tau
+// search (75 against 31 ms on #1402's duct).
+constexpr double kRayleighNearMiss = 1e-6;
 constexpr int kRayleighEndGridFirst = 2;
 constexpr int kRayleighEndGridLast = 16;
 // The polish's bracket (kRayleighPolishBracket) widens only while its half-width
@@ -6679,6 +6693,16 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   double lg_onset_choked = std::nan("");  // Choke::lg_onset_choked
   double G = 0.0;
   bool done = false;
+  // Grid dips whose minimum stayed positive but within kRayleighNearMiss Pt0
+  // of zero (#1402): the minimiser's window [a, b] and its minimum x0, in log
+  // G, or in u = log(G_end - G) where G_end > 0 (the last bracket, next to the
+  // march's sonic flux); lg is the minimum's log G, f its value, and [lo, hi]
+  // the window in log G.
+  struct NearMiss {
+    double lg, a, b, x0, G_end, f, lo, hi;
+  };
+  std::array<NearMiss, 8> near{};
+  std::size_t near_n = 0;
   // The fold search of a cooled duct (#1167, #1190, #1191).
   const bool may_turn = pb.Tt_exit < pb.Tt0;
   // The root on the branch continuous from zero flow: the FIRST fall of
@@ -6756,9 +6780,46 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     };
     // A point at or below zero, by minimising F over [a, b] of log G from
     // x0 inside it, or NaN: the first fall then lies between a and it.
-    auto dip_in = [&](double a, double b, double x0) {
-      return brent_min_to_zero(F, a, b, x0, kRayleighDipTol);
+    // brent_min_to_zero of f (F in log G, or in u where G_end > 0); on the
+    // grid a minimum that stays within kRayleighNearMiss Pt0 above zero is
+    // kept for the check on tau after the search (#1402).
+    auto min_to_zero = [&](const auto& f, double a, double b, double x0, double G_end) {
+      if (!single_only) {
+        return brent_min_to_zero(f, a, b, x0, kRayleighDipTol);
+      }
+      double t_min = std::nan(""), f_min = std::numeric_limits<double>::infinity();
+      auto ft = [&](double t) {
+        const double v = f(t);
+        if (v < f_min) {
+          f_min = v;
+          t_min = t;
+        }
+        return v;
+      };
+      const double t = brent_min_to_zero(ft, a, b, x0, kRayleighDipTol);
+      if (std::isnan(t) && f_min < kRayleighNearMiss * pb.Pt0) {
+        const bool in_u = G_end > 0.0;
+        auto lg_of = [&](double v) { return in_u ? std::log(G_end - std::exp(v)) : v; };
+        const NearMiss n{lg_of(t_min), a, b, t_min, G_end, f_min,
+                         in_u ? lg_of(b) : a, in_u ? lg_of(a) : b};
+        // A dip the walk's halves minimise again is one near-miss, kept at its
+        // lowest value: a minimum inside another's window is the same dip.
+        std::size_t k = 0;
+        while (k < near_n && !((n.lg >= near[k].lo && n.lg <= near[k].hi) ||
+                               (near[k].lg >= n.lo && near[k].lg <= n.hi))) {
+          ++k;
+        }
+        if (k < near_n) {
+          if (n.f < near[k].f) {
+            near[k] = n;
+          }
+        } else if (near_n < near.size()) {
+          near[near_n++] = n;
+        }
+      }
+      return t;
     };
+    auto dip_in = [&](double a, double b, double x0) { return min_to_zero(F, a, b, x0, 0.0); };
     // Whether a both-positive bracket is walked (kRayleighBothGate, #1206).
     const double drive = pb.Pt0 - pb.P;
     auto walk_both = [&](double fa, double fb) {
@@ -6946,7 +7007,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
                                       ? std::log(G_end) - (kRayleighEndGridLast + 1) * std::log(4.0)
                                       : std::log(G_end - std::exp(xc));
                 const double ub = std::log(G_end - std::exp(xb));
-                const double u = brent_min_to_zero(Fu, uc, ua, ub, kRayleighDipTol);
+                const double u = min_to_zero(Fu, uc, ua, ub, G_end);
                 if (std::isfinite(u)) {
                   lo = xa;
                   f_lo = fa;
@@ -7011,7 +7072,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
                                   ? std::log(G_end) - (kRayleighEndGridLast + 1) * std::log(4.0)
                                   : std::log(G_end - std::exp(xc));
             const double ub = std::log(G_end - std::exp(xb));
-            const double u = brent_min_to_zero(Fu, uc, ua, ub, kRayleighDipTol);
+            const double u = min_to_zero(Fu, uc, ua, ub, G_end);
             if (std::isfinite(u)) {
               lo = xa;
               f_lo = fa;
@@ -7250,9 +7311,9 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
         // the first bracket, and a widened one can hold the fold's rise and its
         // later fall: solved as it stood, it returned the later one (#1397, up
         // to 1.9 % too much flux, as #1227's warm brackets), so it is scanned.
-        // Main's own peak bounds this: a drive between it and tau's (within
-        // 3.2e-8 Pt0 on 619 ducts, 1.4e-7 on #1402's) has no first fall on
-        // main, and the later one is returned.
+        // A drive between main's own peak and tau's (within 3.2e-8 Pt0 on 619
+        // ducts, 1.4e-7 on #1402's) has no first fall on main: its dip is
+        // checked on tau before the polish (kRayleighNearMiss).
         const bool widened = h > kRayleighPolishBracket && !main_choked;
         if (f_hi <= 0.0 && !widened) {
           return settle(lo, f_lo, brent(F, lo, hi, f_lo, f_hi, 1e-13, true));
@@ -7318,11 +7379,35 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   // inside that bracket the duct chokes, at tau's own G*. On #1361's named
   // ducts G is full tau's to 1e-13 and its tangents to 5e-11.
   single_only = pb.Tt_exit < pb.Tt0;
+  near_n = 0;
   search();
   if (single_only) {
     single_only = false;
     memo_n = 0;
-    if (tau_inputs(pb.duct(G, pb.Tt0, pb.Tt_exit, &X), pb.Pt0).phi > 0.0 && !polish(f_top)) {
+    // A grid dip that came within the grid's error of zero below the root
+    // may fall on tau (#1402): each one, from the lowest flux, is minimised
+    // again on tau in its own coordinate, and a fall sends the whole search to
+    // tau. Where tau's weight is 0 its march is the grid's, and the dip is
+    // skipped.
+    std::sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(near_n),
+              [](const NearMiss& p, const NearMiss& q) { return p.lg < q.lg; });
+    bool tau_falls = false;
+    for (std::size_t i = 0; i < near_n && !tau_falls && near[i].lg < std::log(G); ++i) {
+      const NearMiss& n = near[i];
+      if (!(tau_inputs(pb.duct(std::exp(n.lg), pb.Tt0, pb.Tt_exit, &X), pb.Pt0).phi > 0.0)) {
+        continue;
+      }
+      if (n.G_end > 0.0) {
+        auto Fu = [&](double u) { return F(std::log(n.G_end - std::exp(u))); };
+        tau_falls = std::isfinite(brent_min_to_zero(Fu, n.a, n.b, n.x0, kRayleighDipTol));
+      } else {
+        tau_falls = std::isfinite(brent_min_to_zero(F, n.a, n.b, n.x0, kRayleighDipTol));
+      }
+    }
+    near_n = 0;
+    if (tau_falls) {
+      search();
+    } else if (tau_inputs(pb.duct(G, pb.Tt0, pb.Tt_exit, &X), pb.Pt0).phi > 0.0 && !polish(f_top)) {
       search();
     }
   }
