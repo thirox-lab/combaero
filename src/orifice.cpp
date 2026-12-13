@@ -9,6 +9,7 @@
 #include "../include/thermo.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -1377,7 +1378,13 @@ double pipe_equivalent_c(double beta, double z0) {
         } else {
             hi = c;
         }
-        double next = (dg < 0.0) ? c - f / dg : 0.5 * (lo + hi);
+        double next = (dg < 0.0) ? c - f / dg : std::numeric_limits<double>::quiet_NaN();
+        // A converged step is taken before the bracket test: at the root itself
+        // lo or hi has just moved onto c, so a step to c (or a rounding past
+        // it) fails next > lo && next < hi and would bisect to tolerance.
+        if (std::abs(next - c) <= 1e-14 * c && next > 0.0) {
+            return next;
+        }
         if (!(next > lo && next < hi)) {
             next = 0.5 * (lo + hi);
         }
@@ -1902,13 +1909,20 @@ double jobson_expansibility(double r, double beta, double Ci, double n) {
             hi = g;
         }
         const bool newton_ok = std::isfinite(dh) && dh < 0.0;
-        const double step = newton_ok ? -h / dh : 0.0;
+        const double step = newton_ok ? -h / dh : std::numeric_limits<double>::quiet_NaN();
+        const double g_newton = g + step;
+        // Take a converged Newton step before the bracket test (see pipe_equivalent_c).
+        if (newton_ok && g_newton > 0.0 &&
+            std::abs(g_newton - g) <= kJobsonExpansibilityRelTol * std::abs(g_newton)) {
+            g = g_newton;
+            break;
+        }
         double g_new = 0.0;
-        if (newton_ok && g + step > lo && g + step < hi &&
+        if (newton_ok && g_newton > lo && g_newton < hi &&
             std::abs(2.0 * step) <= std::abs(dx_old)) {
             dx_old = dx;
             dx = step;
-            g_new = g + step;
+            g_new = g_newton;
         } else {
             dx_old = dx;
             dx = 0.5 * (hi - lo);
