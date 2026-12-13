@@ -5376,13 +5376,8 @@ struct RayleighProblem {
 // at a reachable sonic exit), smoothly and linearly in x for Fanno friction
 // across arbitrary f L / D (#1337), so no stage ever leaves the subsonic
 // branch or overshoots M = 0.
-// The backward RK4 march from a sonic start (w = 0) at xs to the inlet, over
-// double or DualN: one code path for the primal, the Dual4 tangent and the
-// composition tangent (design v2 B). xs = L is the exit choke on
-// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < xs < L is a throat on
-// the two-ended grid, whose first stage takes k1 = 0 exactly: N(x*) = 0, and
-// along x*(p) so is its tangent (dx*/dp = -N_p / N_x), which keeps stage 2's
-// 1 / sqrt(w) out of the tangent.
+// The backward march from a sonic start (w = 0) at xs to the inlet (see
+// back_march): RK4 from the exit, Radau IIA from a throat (#1365).
 // crosses_sonic: the trajectory crosses the sonic line before the inlet, so
 // the start is not a choke an inlet flow can reach (design v2 A.5). Marching
 // upstream, w can fall toward zero only where N = dw/dx(w = 0) > 0: where
@@ -5438,8 +5433,8 @@ DualT<N> rayleigh_dw_dx_t_m2(const DualT<N>& M2, const DualT<N>& inv_M2, const D
 // c / (2 sqrt(2 w)), unbounded as w -> 0, and on the two-ended grid's first
 // steps h lambda reached -390 (RK4 is stable to -2.78). RK4's stages then
 // alternated across w = 0 with growing amplitude, each crossing taking the
-// sqrt corner, which bent dG*/dp in sub-mK windows. The march takes two-stage
-// Radau IIA (order 3, L-stable) instead: no stage sits at the cell's start,
+// sqrt corner, which bent dG*/dp in sub-mK windows. The march takes Radau
+// IIA (L-stable) instead: no stage sits at the cell's start,
 // so none samples the saddle itself, and the stage equations are solved in
 // the signed sonic coordinate sigma (w = sigma |sigma| / 2), in which dw/dx
 // is smooth through M = 1, so no stage meets a corner either. The tangent of
@@ -5473,12 +5468,18 @@ inline const RadauTableau& radau_tableau() {
 //   NewtonTol 1e-8 .. 1e-16: G* and its tangents within 2.4e-14, residue
 //     unchanged (2.6e-6); iterations 78.6k (1e-8), 86.1k (1e-10), 111k
 //     (1e-14), 131k (1e-16): flat, so the cheaper end of the plateau.
-//   StallTol 1 .. 1e-6: identical; 1e-8: 225 cells fail, slope off 1e-2 (the
-//     floor sits near 1e-6 of sigma in the first cells).
-//   NewtonMax: at most 15 iterations used across the plateau.
+//   StallTol: on the trough at 298.6985 K, Pt0 120018-120019.7 Pa at 0.01 Pa
+//     plus a 25 x 9 grid around it, 1 .. 1e-2: no cell fails, G within
+//     1.5e-14; 1e-3: 3 cells fail (non-binding candidates); 1e-4: 521 fail
+//     and G* is off by up to 9.5e-6 (PR #1418 review: a near-double zero of
+//     N puts the first cell's stages at ~1e-13, where dw/dx is at its
+//     rounding quantum and Newton cycles at 1.5e-4 .. 7.4e-4 of their size);
+//     1e-8: the reproducer's slope is off by 1e-2. 1e-1: inside the plateau.
+//   NewtonMax: at most 15 iterations used where Newton converges; a cycle
+//     never ends, which the stall test, not the cap, must catch.
 constexpr double kRadauNewtonTol = 1e-10;
 constexpr int kRadauNewtonMax = 40;
-constexpr double kRadauStallTol = 1e-4;
+constexpr double kRadauStallTol = 1e-1;
 using RadauVec = std::array<double, kRadauStages>;
 using RadauMat = std::array<RadauVec, kRadauStages>;
 
@@ -5653,13 +5654,12 @@ S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h,
   }
 }
 
-// The backward RK4 march from a sonic start (w = 0) at b to the inlet, over
+// The backward march from a sonic start (w = 0) at b to the inlet, over
 // double or DualN: one code path for the primal, the Dual4 tangent and the
-// composition tangent (design v2 B). b = L is the exit choke on
-// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < b < L is a throat on
-// the two-ended grid, whose first stage takes k1 = 0 exactly: N(x*) = 0, and
-// along x*(p) so is its tangent (dx*/dp = -N_p / N_x), which keeps stage 2's
-// 1 / sqrt(w) out of the tangent. A near-sonic stretch splits it at x_sp:
+// composition tangent (design v2 B). b = L is the exit choke, by RK4 on
+// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < b < L is a throat,
+// by Radau IIA (radau_throat_cell) on the two-ended grid, its start moving
+// with x*(p) (dx*/dp = -N_p / N_x). A near-sonic stretch splits it at x_sp:
 // the base map on [0, x_sp], a two-ended segment on [x_sp, b].
 // The caller's scalar supplies: rhs(w, Tt) and Tt_at(x); lam_b and lam_L, the
 // friction lengths at the start and at Tt_exit; lam_T(Tt), the friction
@@ -5779,6 +5779,11 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
   }
   bool crosses = false;
   if constexpr (std::is_same_v<S, double>) {
+    // A Radau cell whose Newton failed (NaN) gives no trajectory from this
+    // start: never a valid choke candidate.
+    if (std::isnan(w)) {
+      return {w, true};
+    }
     if (!validity) {
       return {w, crosses};
     }

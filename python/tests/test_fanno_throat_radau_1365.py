@@ -43,3 +43,21 @@ def test_the_throat_slope_is_smooth_through_the_old_corner() -> None:
     # step here; main jumped 9e-4).
     for a, b in zip(rows, rows[1:], strict=False):
         assert abs(b.dG_dTt_exit / a.dG_dTt_exit - 1.0) < 2e-5
+
+
+@pytest.mark.parametrize(
+    ("Pt0", "G_lsoda"), [(120019.62, 151.1548808015), (120019.63, 151.154893229)]
+)
+def test_a_degenerate_saddle_does_not_lose_the_choke(Pt0: float, G_lsoda: float) -> None:
+    """PR #1418 review: a non-binding candidate's first cell sits on a
+    near-double zero of N, its stages at ~1e-13, where dw/dx is at its
+    rounding quantum. Newton cycled there at 1.5e-4 .. 7.4e-4 of the stage
+    size; with kRadauStallTol 1e-4 the cell returned NaN, which the root solve
+    absorbed, and G* came out 8.8e-6 low and 4.6e-6 high. LSODA (the
+    harness's g_star_ref) gives the reference."""
+    r = cb.fanno_rayleigh_channel_flow(
+        Pt0, 1000.0, 298.6985, AIR, 0.2 * Pt0, False, TROUGH["L"], TROUGH["D"], TROUGH["rough"],
+        "haaland", 1.0, -1.0, [], True,
+    )  # fmt: skip
+    assert r.choked
+    assert abs(r.G / G_lsoda - 1.0) < 1e-8
