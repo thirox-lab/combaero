@@ -127,6 +127,40 @@ void column_ln_omega(int c, double lx, double& ln_om, double& dln) {
           h;
 }
 
+// ln Omega* alone: column_ln_omega's value, to the bit, without its slope.
+double column_ln_omega_value(int c, double lx) {
+    const LogTable& t = log_table();
+    constexpr int nT = collision::kNumTStar;
+    constexpr int nD = collision::kNumDelta;
+    if (lx <= t.lx[0] || lx >= t.lx[nT - 1]) {
+        const int k = (lx <= t.lx[0]) ? 0 : nT - 1;
+        const double dln = collision::kDlnOmega22DlnT[k * nD + c];
+        return t.ly[k * nD + c] + dln * (lx - t.lx[k]);
+    }
+    int i = nT - 2;
+    for (int k = 0; k < nT - 1; ++k) {
+        if (lx <= t.lx[k + 1]) {
+            i = k;
+            break;
+        }
+    }
+    const double h = t.lx[i + 1] - t.lx[i];
+    const double u = (lx - t.lx[i]) / h;
+    const double y0 = t.ly[i * nD + c];
+    const double y1 = t.ly[(i + 1) * nD + c];
+    const double m0 = collision::kDlnOmega22DlnT[i * nD + c] * h;
+    const double m1 = collision::kDlnOmega22DlnT[(i + 1) * nD + c] * h;
+    const double c0 = collision::kD2lnOmega22DlnT2[i * nD + c] * h * h;
+    const double c1 = collision::kD2lnOmega22DlnT2[(i + 1) * nD + c] * h * h;
+    const double u2 = u * u;
+    const double u3 = u2 * u;
+    const double u4 = u3 * u;
+    const double u5 = u4 * u;
+    return (1 - 10 * u3 + 15 * u4 - 6 * u5) * y0 + (u - 6 * u3 + 8 * u4 - 3 * u5) * m0 +
+           0.5 * (u2 - 3 * u3 + 3 * u4 - u5) * c0 + (10 * u3 - 15 * u4 + 6 * u5) * y1 +
+           (-4 * u3 + 7 * u4 - 3 * u5) * m1 + 0.5 * (u3 - 2 * u4 + u5) * c1;
+}
+
 }  // namespace
 
 Omega22Result omega22_and_derivative(double T_star, double delta_star)
@@ -162,7 +196,28 @@ Omega22Result omega22_and_derivative(double T_star, double delta_star)
 
 double omega22(double T_star, double delta_star)
 {
-    return omega22_and_derivative(T_star, delta_star).omega;
+    // omega22_and_derivative's Omega, to the bit, without the slopes: a
+    // non-polar species (delta* = 0, fD = 0) reads one column, as the second's
+    // weight is exactly 0 (fD * om1 = 0 for any finite om1). The value path
+    // of every viscosity call (#1379: a third of a cooled duct's march).
+    if (!validation::is_finite(delta_star)) {
+        throw std::invalid_argument("omega22_and_derivative: delta_star must be finite");
+    }
+    constexpr int nD = collision::kNumDelta;
+    const double ts = std::max(T_star, 1e-6);
+    const double ds = std::max(0.0, std::min(delta_star, collision::kDelta[nD - 1]));
+    int iD = nD - 2;
+    for (int k = 0; k < nD - 1; ++k) {
+        if (ds <= collision::kDelta[k + 1]) {
+            iD = k;
+            break;
+        }
+    }
+    const double fD = (ds - collision::kDelta[iD]) / (collision::kDelta[iD + 1] - collision::kDelta[iD]);
+    const double lx = std::log(ts);
+    const double om0 = std::exp(column_ln_omega_value(iD, lx));
+    const double om1 = (fD == 0.0) ? 0.0 : std::exp(column_ln_omega_value(iD + 1, lx));
+    return (1.0 - fD) * om0 + fD * om1;
 }
 
 // -------------------------------------------------------------
@@ -217,6 +272,14 @@ double species_viscosity(std::size_t i, double T, Omega22Result& om) {
            (M_PI * sk.diam * sk.diam * om.omega);
 }
 
+// species_viscosity's value alone, to the bit (omega22's value path).
+double species_viscosity_value(std::size_t i, double T) {
+    const SpeciesKinetic& sk = species_kinetic()[i];
+    const double om = omega22(T / transport_props[i].well_depth, sk.d_star);
+    return (5.0 / 16.0) * std::sqrt(M_PI * sk.m_mol * thermo::BOLTZMANN * T) /
+           (M_PI * sk.diam * sk.diam * om);
+}
+
 // Below this the state is held (and so is everything derived from it) [K].
 constexpr double kTransportTMin = 10.0;
 
@@ -224,10 +287,9 @@ constexpr double kTransportTMin = 10.0;
 std::vector<double> present_viscosities(double T_in, const std::vector<double>& X) {
     const double T = std::max(T_in, kTransportTMin);
     std::vector<double> mu(X.size(), 0.0);
-    Omega22Result om;
     for (std::size_t i = 0; i < X.size(); ++i) {
         if (X[i] > 0.0) {
-            mu[i] = species_viscosity(i, T, om);
+            mu[i] = species_viscosity_value(i, T);
         }
     }
     return mu;

@@ -1,0 +1,1 @@
+- **Viscosity is faster on its value path (#1379).** `viscosity` and `omega22` no longer evaluate the collision integral's temperature slopes, nor, for a non-polar species, the second dipole column whose weight is zero. Results are bit for bit unchanged. This is about 7 % of a cooled channel solve.
