@@ -155,6 +155,14 @@ double static_T(double Tt, double M, const std::vector<double>& X, double T_gues
         m.cp / g.mw + 0.5 * M * M * sound_speed_sq_dT(T, m.cp, m.dcp, g);
     // Without a positive slope (or with a NaN) no step: bisected below.
     double T_new = (fp > 0.0) ? T - f / fp : std::numeric_limits<double>::quiet_NaN();
+    // A converged step is taken before the bracket test: at the root itself f
+    // is 0 or rounds to either sign, the bracket's end has just moved onto T,
+    // and the step (to T or a rounding past it) fails T_new > lo or < hi. It
+    // was then bisected from the far end down to the tolerance, 30-50
+    // iterations instead of none: 70 % of the iterations on #1379's C3X sample.
+    if (std::abs(T_new - T) <= 1e-14 * T) {
+      return T_new;
+    }
     if (!(T_new > lo && T_new < hi)) {
       if (!floor_holds) {
         lo = floor_T;
@@ -459,6 +467,11 @@ double fanno_inlet_mach(double Pt, double Tt, double G, const std::vector<double
     // M = 0, read half the slope, and Newton 2-cycled.
     const double fp = isentropic_flux_slopes(Pt, Tt, M, X).dM;
     double M_new = (fp > 0.0) ? M - f / fp : 0.5 * (lo + hi);
+    // A converged step is taken before the bracket test, as in static_T: at
+    // the root the bracket's end has just moved onto M and the step fails it.
+    if (std::abs(M_new - M) <= 1e-15 * M + 1e-300) {
+      return M_new;
+    }
     if (!(M_new > lo && M_new < hi)) {
       M_new = 0.5 * (lo + hi);
     }
