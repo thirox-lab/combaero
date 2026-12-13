@@ -68,3 +68,25 @@ def test_a_drive_just_below_a_fold_peak_finds_the_first_fall(fm: float, below: f
     assert not r.choked
     # The first fall lies just below the peak; G* is 137.8.
     assert G_peak * (1.0 - 1e-3) < r.G < G_peak
+
+
+# Dry air, total exit (found by #1407's review): the peak (G 69.0831, needed
+# drive 1754.868520224234 Pa) sits 4.5e-4 in log G behind the midpoint of the
+# bracket from log Gc - 7 + 7 ln 2, a point only walk_part's second half starts
+# from. Main took a later root there (95.64) from 3e-10 Pt0 below the peak;
+# without walk_part's read-back of the moved bracket start, the root past
+# the peak (69.10 at 1e-10, 69.089 at 1e-11).
+MID = (478750.1923415871, 2018.488283467515, 421.84871152671695)
+MID_DUCT = (0.036354972520789036, 0.0009773267799011922, 0.0, "serghides", 1.2170534640807784)
+MID_PEAK_G, MID_PEAK_DRIVE = 69.0831, 1754.868520224234
+
+
+@pytest.mark.parametrize("below", [3e-10, 1e-10, 1e-11])
+def test_a_turn_behind_a_walk_midpoint_is_found(below: float) -> None:
+    Pt0 = MID[0]
+    r = cb.fanno_rayleigh_channel_flow(
+        *MID, list(cb.species.dry_air()), Pt0 - (MID_PEAK_DRIVE - below * Pt0), True, *MID_DUCT,
+        -1.0, [], False,
+    )  # fmt: skip
+    assert not r.choked
+    assert MID_PEAK_G * (1.0 - 1e-3) < r.G < MID_PEAK_G * (1.0 + 1e-5)
