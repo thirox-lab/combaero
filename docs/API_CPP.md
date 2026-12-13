@@ -931,7 +931,13 @@ the start-up one. `fanno_rayleigh_choked_alternative` says whether choked flow
 also holds against `P_target` (`admissible`: the exit pressure at the choked
 flux, total if `exit_total`, is at or above it; `exit_margin` is that pressure
 minus `P_target`; with no forward drive, not admissible, `G` 0 and
-`exit_margin` NaN). The verdict is exact for the boundary values given, with
+`exit_margin` NaN). With no forward drive, `pressure_gain` says whether a
+forward flow reaches `P_target` all the same (#1406): with `Tt_exit` held
+below `Tt0` cooling raises the total pressure, and on a strongly cooled duct
+the exit pressure at a forward flux can end above `Pt0` (up to 1.25 `Pt0`).
+The channel flow returns no flow there by decision: that branch has
+dG/dP_target > 0, a negative resistance, statically unstable between two
+plenums. The verdict is exact for the boundary values given, with
 `Tt_exit` held. In a network the end states move with the flow, so it does not
 say whether the network has a choked solution (#1338). It costs one choke
 solve and one march, so it is for reporting a solution, never a residual. On Pt0 1e5 Pa, Tt0 400 K, L = D = 1 cm
@@ -947,7 +953,8 @@ FannoRayleighMarch fanno_rayleigh_march(double G, double Pt0, double Tt0, double
                                         double f_multiplier = 1.0);
 // {M_in, M_exit, zeta_min (<= 0: choked), zeta_peak, P_exit, Pt_exit, T_exit}
 double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit, ...);
-// {admissible, G (choked flux), exit_margin [Pa]}: whether choked flow also holds (#1307).
+// {admissible, G (choked flux), exit_margin [Pa], pressure_gain}: whether choked flow also
+// holds (#1307); with no forward drive, whether a forward flow reaches P_target (#1406).
 FannoChokedAlternative fanno_rayleigh_choked_alternative(double Pt0, double Tt0, double Tt_exit,
                                                          const std::vector<double>& X,
                                                          double P_target, bool exit_total,
