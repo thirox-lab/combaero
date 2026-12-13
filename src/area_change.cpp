@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -542,7 +543,13 @@ double solve_exit_mach(double phi_target, double g, double M_guess) {
             lo = M;
         }
         const double fp = base * (1.0 - M * M) / (1.0 + x);
-        double M_new = (fp > 0.0) ? M - f / fp : 0.5 * (lo + hi);
+        double M_new = (fp > 0.0) ? M - f / fp : std::numeric_limits<double>::quiet_NaN();
+        // A converged step is taken before the bracket test: at the root itself
+        // the bracket end has just moved onto M, so a step to M (or a rounding
+        // past it) fails M_new > lo && M_new < hi and would bisect to tolerance.
+        if (std::abs(M_new - M) <= 1e-15 * std::max(1.0, M) && M_new >= 0.0 && M_new < 1.0) {
+            return M_new;
+        }
         if (!(M_new > lo && M_new < hi)) {
             M_new = 0.5 * (lo + hi);
         }
@@ -688,7 +695,11 @@ double solve_exit_choke_mach(double Pt0, double Tt0, const Branch& b, const Gas&
             u_hi = u;
         }
         const double fp = e.exit_margin.d[0] * M;
-        double u_new = (fp < 0.0) ? u - f / fp : 0.5 * (u_lo + u_hi);
+        double u_new = (fp < 0.0) ? u - f / fp : std::numeric_limits<double>::quiet_NaN();
+        // Take a converged Newton step before the bracket test (see solve_exit_mach).
+        if (std::abs(u_new - u) <= 1e-15 * std::max(1.0, std::abs(u)) && u_new <= 0.0) {
+            return std::exp(u_new);
+        }
         if (!(u_new > u_lo && u_new < u_hi)) {
             u_new = 0.5 * (u_lo + u_hi);
         }
@@ -724,6 +735,7 @@ double solve_param(bool inc, double drive, double hi, double guess, double Pt0, 
         p_hi = p_lo;
         p_lo *= 0.1;
     }
+    const double u_max = std::log(hi);
     double u_lo = std::log(p_lo);
     double u_hi = std::log(p_hi);
     double u = std::log(std::clamp(guess, p_lo, p_hi));
@@ -737,7 +749,11 @@ double solve_param(bool inc, double drive, double hi, double guess, double Pt0, 
             u_lo = u;
         }
         const double fp = log_slope(inc, p, Pt0, Tt0, b, gas);
-        double u_new = (fp > 0.0) ? u - f / fp : 0.5 * (u_lo + u_hi);
+        double u_new = (fp > 0.0) ? u - f / fp : std::numeric_limits<double>::quiet_NaN();
+        // Take a converged Newton step before the bracket test (see solve_exit_mach).
+        if (std::abs(u_new - u) <= 1e-15 * std::max(1.0, std::abs(u)) && u_new < u_max) {
+            return std::exp(u_new);
+        }
         if (!(u_new > u_lo && u_new < u_hi)) {
             u_new = 0.5 * (u_lo + u_hi);
         }
@@ -951,7 +967,12 @@ AreaChangeLoss area_change_loss(double m_dot_abs, double Pt0, double Tt0,
                     lo = M;
                 }
                 const double fp = e.G_small.d[0] / scale;
-                double M_new = (fp > 0.0) ? M - f / fp : 0.5 * (lo + hi);
+                double M_new = (fp > 0.0) ? M - f / fp : std::numeric_limits<double>::quiet_NaN();
+                // Take a converged Newton step before the bracket test (see solve_exit_mach).
+                if (std::abs(M_new - M) <= 1e-15 * M && M_new > 0.0 && M_new < 1.0) {
+                    M = M_new;
+                    break;
+                }
                 if (!(M_new > lo && M_new < hi)) {
                     M_new = 0.5 * (lo + hi);
                 }
