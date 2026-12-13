@@ -2741,6 +2741,21 @@ constexpr double kFwdGridJoinWidth = 0.05;   // c, the bridges' half width
 // between the march's own sonic point and the choke relation's flux (~3e-7
 // on main's 32-step grid, a few 1e-9 on tau's, #1374).
 constexpr double kRayleighSubsonicEndTol = 1e-12;
+// subsonic_end bisects for good once this many steps in a row have not halved
+// its bracket (#1379). zeta_min is a step at the subsonic edge next to a
+// throat's choke (+2.7e-5 below, -6.4e-3 above on #1379's duct A), where
+// Illinois gains nothing and alternating it with bisection took 62-87 marches
+// per search, ~40 % of a near-throat call; next to an exit choke it is smooth
+// and Illinois's first steps often do not halve either. Scanned 2, 3, 4, 5, 6,
+// 8 and never (main), CPU time on one core: #1379's ducts A-C 0.31-0.38 s per
+// call at 2-5 (0.75, 0.68, 0.79 on main), 0.35-0.51 at 6, 0.39-0.46 at 8;
+// #1396/#1398's 2528 cooled near-choke points 118, 123, 124, 126, 145, 148 s
+// (184); the C3X replay sample 35.5 s at 2, 26.8 at 3, 25.8-26.2 from 4 (26.0),
+// bit for bit main's from 5 on. 5 is the end of the plateau that keeps the
+// replay unchanged. Roots are the same to 1.3e-14 at every count (one cooled
+// to 0.0014 Tt0 changed root class at 4 inside its own onset band); no test
+// pins the count, which changes only the cost.
+constexpr int kRayleighSubsonicEndPoor = 5;
 // A flux counts as carried subsonically while the march's zeta_min exceeds
 // this (rayleigh_raw_flow, #1161). On a static-pressure exit the fluxes this
 // excludes (within ~1e-10 of the march's sonic flux) span 0.1-8 Pa of drive
@@ -6724,9 +6739,14 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
     // marches per call on #1361's lobe-at-Ge under tau's march. Where two
     // steps have not halved the bracket, the next one bisects.
     double width_2 = std::numeric_limits<double>::infinity(), width_1 = width_2;
+    // At a step (kRayleighSubsonicEndPoor) the search bisects for good.
+    int poor = 0;
+    bool bisect = false;
     for (int it = 0; it < 100 && b - a > kRayleighSubsonicEndTol; ++it) {
       double c = b - zb * (b - a) / (zb - za);
-      if (!(c > a && c < b) || b - a > 0.5 * width_2) {
+      poor = (b - a > 0.5 * width_1) ? poor + 1 : 0;
+      bisect = bisect || poor >= kRayleighSubsonicEndPoor;
+      if (bisect || !(c > a && c < b) || b - a > 0.5 * width_2) {
         c = 0.5 * (a + b);
       }
       width_2 = width_1;
