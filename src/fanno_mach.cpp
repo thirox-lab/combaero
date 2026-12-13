@@ -5376,13 +5376,8 @@ struct RayleighProblem {
 // at a reachable sonic exit), smoothly and linearly in x for Fanno friction
 // across arbitrary f L / D (#1337), so no stage ever leaves the subsonic
 // branch or overshoots M = 0.
-// The backward RK4 march from a sonic start (w = 0) at xs to the inlet, over
-// double or DualN: one code path for the primal, the Dual4 tangent and the
-// composition tangent (design v2 B). xs = L is the exit choke on
-// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < xs < L is a throat on
-// the two-ended grid, whose first stage takes k1 = 0 exactly: N(x*) = 0, and
-// along x*(p) so is its tangent (dx*/dp = -N_p / N_x), which keeps stage 2's
-// 1 / sqrt(w) out of the tangent.
+// The backward march from a sonic start (w = 0) at xs to the inlet (see
+// back_march): RK4 from the exit, Radau IIA from a throat (#1365).
 // crosses_sonic: the trajectory crosses the sonic line before the inlet, so
 // the start is not a choke an inlet flow can reach (design v2 A.5). Marching
 // upstream, w can fall toward zero only where N = dw/dx(w = 0) > 0: where
@@ -5428,13 +5423,243 @@ struct BackMarch {
   bool crosses_sonic;
 };
 
-// The backward RK4 march from a sonic start (w = 0) at b to the inlet, over
+template <int N>
+DualT<N> rayleigh_dw_dx_t_m2(const DualT<N>& M2, const DualT<N>& inv_M2, const DualT<N>& Tt,
+                             double dTt_dx, double G, const RayleighDuct& d,
+                             const MixTangent<N>& m);
+
+// A throat's backward march is stiff next to the sonic line (#1365): near
+// the saddle dw/dx ~ N_x (x - x*) + c sqrt(2 w), so its eigenvalue in w is
+// c / (2 sqrt(2 w)), unbounded as w -> 0, and on the two-ended grid's first
+// steps h lambda reached -390 (RK4 is stable to -2.78). RK4's stages then
+// alternated across w = 0 with growing amplitude, each crossing taking the
+// sqrt corner, which bent dG*/dp in sub-mK windows. The march takes Radau
+// IIA (L-stable) instead: no stage sits at the cell's start,
+// so none samples the saddle itself, and the stage equations are solved in
+// the signed sonic coordinate sigma (w = sigma |sigma| / 2), in which dw/dx
+// is smooth through M = 1, so no stage meets a corner either. The tangent of
+// a cell is the implicit function theorem's: the stage residuals' partials
+// at the converged sigma, through the stage Jacobian, first derivatives only.
+// Three-stage Radau IIA (order 5, as RK4 needs: two stages, order 3, left
+// G* 1.2e-9 above the forward march's onset on #1334's hotcold throats).
+constexpr int kRadauStages = 3;
+struct RadauTableau {
+  std::array<double, kRadauStages> c;
+  std::array<std::array<double, kRadauStages>, kRadauStages> a;
+};
+inline const RadauTableau& radau_tableau() {
+  static const RadauTableau t = [] {
+    const double r6 = std::sqrt(6.0);
+    RadauTableau u{};
+    u.c = {(4.0 - r6) / 10.0, (4.0 + r6) / 10.0, 1.0};
+    u.a[0] = {(88.0 - 7.0 * r6) / 360.0, (296.0 - 169.0 * r6) / 1800.0, (-2.0 + 3.0 * r6) / 225.0};
+    u.a[1] = {(296.0 + 169.0 * r6) / 1800.0, (88.0 + 7.0 * r6) / 360.0, (-2.0 - 3.0 * r6) / 225.0};
+    u.a[2] = {(16.0 - r6) / 36.0, (16.0 + r6) / 36.0, 1.0 / 9.0};
+    return u;
+  }();
+  return t;
+}
+// Newton on the stage sigmas stops once its step is below kRadauNewtonTol of
+// the largest stage |sigma|, or once the step stops halving (the residual's
+// rounding floor: next to the saddle dw/dx is a cancellation of terms far
+// larger than itself) while below kRadauStallTol of it. Scanned on #1365's
+// reproducer (0.1 mK sweep through 298.698-298.6995 K) and #1334's hotcold
+// and long throats, against 1e-14:
+//   NewtonTol 1e-8 .. 1e-16: G* and its tangents within 2.4e-14, residue
+//     unchanged (2.6e-6); iterations 78.6k (1e-8), 86.1k (1e-10), 111k
+//     (1e-14), 131k (1e-16): flat, so the cheaper end of the plateau.
+//   StallTol: on the trough at 298.6985 K, Pt0 120018-120019.7 Pa at 0.01 Pa
+//     plus a 25 x 9 grid around it, 1 .. 1e-2: no cell fails, G within
+//     1.5e-14; 1e-3: 3 cells fail (non-binding candidates); 1e-4: 521 fail
+//     and G* is off by up to 9.5e-6 (PR #1418 review: a near-double zero of
+//     N puts the first cell's stages at ~1e-13, where dw/dx is at its
+//     rounding quantum and Newton cycles at 1.5e-4 .. 7.4e-4 of their size);
+//     1e-8: the reproducer's slope is off by 1e-2. 1e-1: inside the plateau.
+//   NewtonMax: at most 15 iterations used where Newton converges; a cycle
+//     never ends, which the stall test, not the cap, must catch.
+constexpr double kRadauNewtonTol = 1e-10;
+constexpr int kRadauNewtonMax = 40;
+constexpr double kRadauStallTol = 1e-1;
+using RadauVec = std::array<double, kRadauStages>;
+using RadauMat = std::array<RadauVec, kRadauStages>;
+
+// x = M^-1 b by Gaussian elimination with partial pivoting (small, dense).
+inline RadauVec radau_solve(RadauMat M, RadauVec b) {
+  for (int k = 0; k < kRadauStages; ++k) {
+    int p = k;
+    for (int i = k + 1; i < kRadauStages; ++i) {
+      if (std::abs(M[i][k]) > std::abs(M[p][k])) {
+        p = i;
+      }
+    }
+    std::swap(M[k], M[p]);
+    std::swap(b[k], b[p]);
+    for (int i = k + 1; i < kRadauStages; ++i) {
+      const double f = M[i][k] / M[k][k];
+      for (int j = k; j < kRadauStages; ++j) {
+        M[i][j] -= f * M[k][j];
+      }
+      b[i] -= f * b[k];
+    }
+  }
+  RadauVec x{};
+  for (int k = kRadauStages - 1; k >= 0; --k) {
+    double s = b[k];
+    for (int j = k + 1; j < kRadauStages; ++j) {
+      s -= M[k][j] * x[j];
+    }
+    x[k] = s / M[k][k];
+  }
+  return x;
+}
+
+struct RadauThroat {
+  const RayleighDuct& d;
+  MixTangent<1> m;
+  double dTt_dx;
+
+  explicit RadauThroat(const RayleighDuct& duct)
+      : d(duct), m(mix_tangent<1>(*duct.X, nullptr, 0)),
+        dTt_dx((duct.Tt_exit - duct.Tt0) / duct.L) {}
+
+  double Tt(double x) const { return d.Tt0 + dTt_dx * x; }
+  static double sigma_of(double w) {
+    return (w >= 0.0) ? std::sqrt(2.0 * w) : -std::sqrt(-2.0 * w);
+  }
+  // dw/dx at (sigma, x) and its slope in sigma.
+  std::pair<double, double> F(double sg, double x) const {
+    DualT<1> s = DualT<1>::constant(sg);
+    s.d[0] = 1.0;
+    const auto [M2, inv_M2] = mach2_of_sigma<DualT<1>>(s);
+    const DualT<1> f =
+        rayleigh_dw_dx_t_m2<1>(M2, inv_M2, DualT<1>::constant(Tt(x)), dTt_dx, d.G, d, m);
+    return {f.v, f.d[0]};
+  }
+  // N_x = dN/dx at the sonic line.
+  double N_x(double x) const {
+    DualT<1> t = DualT<1>::constant(Tt(x));
+    t.d[0] = dTt_dx;
+    const auto [M2, inv_M2] = mach2_of_sigma<DualT<1>>(DualT<1>::constant(0.0));
+    return rayleigh_dw_dx_t_m2<1>(M2, inv_M2, t, dTt_dx, d.G, d, m).d[0];
+  }
+  // The separatrix's slope at the saddle: with sigma = m (x* - x),
+  // sigma dsigma/dx = N_x (x - x*) + F_sigma sigma gives
+  // m^2 + F_sigma m - N_x = 0; the subsonic branch upstream is its positive
+  // root. Newton's start in the first cell only: the stage equations fix it.
+  double saddle_slope(double xs) const {
+    const double c = F(0.0, xs).second;
+    const double disc = c * c + 4.0 * N_x(xs);
+    return (disc > 0.0) ? 0.5 * (-c + std::sqrt(disc)) : 0.0;
+  }
+};
+
+// One Radau IIA cell from (x0, w0) over h; sg: Newton's start for the
+// stage sigmas. Returns w at x0 + h (the last stage: stiffly accurate).
+template <typename S, typename RhsSig, typename TtAt>
+S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h, RadauVec sg,
+                    const RhsSig& rhs_sig, const TtAt& Tt_at) {
+  const RadauTableau& tb = radau_tableau();
+  const double w0v = val_of(w0);
+  const double x0v = val_of(x0);
+  const double hv = val_of(h);
+  RadauVec xs{};
+  for (int i = 0; i < kRadauStages; ++i) {
+    xs[i] = x0v + tb.c[i] * hv;
+  }
+  RadauMat J{};
+  auto jacobian = [&](const RadauVec& fs) {
+    for (int i = 0; i < kRadauStages; ++i) {
+      for (int j = 0; j < kRadauStages; ++j) {
+        J[i][j] = -hv * tb.a[i][j] * fs[j];
+      }
+      J[i][i] += std::abs(sg[i]);
+    }
+  };
+  bool converged = false;
+  double step_prev = std::numeric_limits<double>::infinity();
+  for (int it = 0; it < kRadauNewtonMax; ++it) {
+    RadauVec f{}, fs{}, R{};
+    for (int j = 0; j < kRadauStages; ++j) {
+      std::tie(f[j], fs[j]) = rt.F(sg[j], xs[j]);
+    }
+    for (int i = 0; i < kRadauStages; ++i) {
+      double acc = 0.0;
+      for (int j = 0; j < kRadauStages; ++j) {
+        acc += tb.a[i][j] * f[j];
+      }
+      R[i] = 0.5 * sg[i] * std::abs(sg[i]) - w0v - hv * acc;
+    }
+    jacobian(fs);
+    const RadauVec dl = radau_solve(J, R);
+    double step = 0.0;
+    double size = 0.0;
+    for (int i = 0; i < kRadauStages; ++i) {
+      step = std::max(step, std::abs(dl[i]));
+      size = std::max(size, std::abs(sg[i]));
+    }
+    // Stalled on the residual's rounding floor (next to the saddle dw/dx is
+    // a cancellation of terms far larger than itself): the step stops
+    // halving; keep the iterate before it.
+    if (step > 0.5 * step_prev && step <= kRadauStallTol * size) {
+      converged = true;
+      break;
+    }
+    for (int i = 0; i < kRadauStages; ++i) {
+      sg[i] -= dl[i];
+    }
+    if (step <= kRadauNewtonTol * size) {
+      converged = true;
+      break;
+    }
+    step_prev = step;
+  }
+  if (!converged) {
+    return const_of<S>(std::numeric_limits<double>::quiet_NaN());
+  }
+  constexpr int kLast = kRadauStages - 1;
+  const double w1v = 0.5 * sg[kLast] * std::abs(sg[kLast]);
+  if constexpr (std::is_same_v<S, double>) {
+    return w1v;
+  } else {
+    // dsigma = -J^-1 R_p at the converged stages: row kLast of J^-1, from
+    // J^T y = e_kLast.
+    RadauVec fs{};
+    for (int j = 0; j < kRadauStages; ++j) {
+      fs[j] = rt.F(sg[j], xs[j]).second;
+    }
+    jacobian(fs);
+    RadauMat JT{};
+    for (int i = 0; i < kRadauStages; ++i) {
+      for (int j = 0; j < kRadauStages; ++j) {
+        JT[i][j] = J[j][i];
+      }
+    }
+    RadauVec e{};
+    e[kLast] = 1.0;
+    const RadauVec y = radau_solve(JT, e);
+    std::array<S, kRadauStages> fS;
+    for (int j = 0; j < kRadauStages; ++j) {
+      fS[j] = rhs_sig(const_of<S>(sg[j]), Tt_at(x0 + tb.c[j] * h));
+    }
+    S dsg = const_of<S>(0.0);
+    for (int i = 0; i < kRadauStages; ++i) {
+      S acc = const_of<S>(0.0);
+      for (int j = 0; j < kRadauStages; ++j) {
+        acc = acc + tb.a[i][j] * fS[j];
+      }
+      const S Ri = -1.0 * w0 - h * acc;
+      dsg = dsg - y[i] * (Ri - val_of(Ri));
+    }
+    return w1v + std::abs(sg[kLast]) * dsg;
+  }
+}
+
+// The backward march from a sonic start (w = 0) at b to the inlet, over
 // double or DualN: one code path for the primal, the Dual4 tangent and the
-// composition tangent (design v2 B). b = L is the exit choke on
-// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < b < L is a throat on
-// the two-ended grid, whose first stage takes k1 = 0 exactly: N(x*) = 0, and
-// along x*(p) so is its tangent (dx*/dp = -N_p / N_x), which keeps stage 2's
-// 1 / sqrt(w) out of the tangent. A near-sonic stretch splits it at x_sp:
+// composition tangent (design v2 B). b = L is the exit choke, by RK4 on
+// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < b < L is a throat,
+// by Radau IIA (radau_throat_cell) on the two-ended grid, its start moving
+// with x*(p) (dx*/dp = -N_p / N_x). A near-sonic stretch splits it at x_sp:
 // the base map on [0, x_sp], a two-ended segment on [x_sp, b].
 // The caller's scalar supplies: rhs(w, Tt) and Tt_at(x); lam_b and lam_L, the
 // friction lengths at the start and at Tt_exit; lam_T(Tt), the friction
@@ -5454,10 +5679,10 @@ struct BackMarch {
 //   - the laminar trough's throat (L 0.01624-0.01625 m): nodes to -1.3e-4 at
 //     x/L 0.114, where N = -0.21, with G* 5e-7 from the reference.
 // Only computed in double (the choke rule); the tangent marches skip it.
-template <typename S, typename Rhs, typename TtAt, typename LamT, typename NFixed>
+template <typename S, typename Rhs, typename RhsSig, typename TtAt, typename LamT, typename NFixed>
 BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool throat, const S& lam_b,
-                        const S& lam_L, const Rhs& rhs, const TtAt& Tt_at, const LamT& lam_T,
-                        const NFixed& N_fixed, bool validity = true) {
+                        const S& lam_L, const Rhs& rhs, const RhsSig& rhs_sig, const TtAt& Tt_at,
+                        const LamT& lam_T, const NFixed& N_fixed, bool validity = true) {
   const double L = d.L;
   const S alpha_b = throat ? lift_any(std::log1p(val_of(lam_b) * val_of(b) / L),
                                       1.0 / (1.0 + val_of(lam_b) * val_of(b) / L), lam_b * b / L)
@@ -5495,22 +5720,70 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
       xn[kRayleighSteps + i] = two_ended_node<S>(i, x_sp, b, alpha_2);
     }
   }
-  S w = const_of<S>(0.0);
   std::array<double, kRayleighMaxNodes> wv{};
   wv[n] = 1.0;  // the start itself is sonic by construction
-  for (int i = n; i > 0; --i) {
-    const S& x0 = xn[i];
-    const S& x1 = xn[i - 1];
-    const S h = x1 - x0;
-    const S k1 = (throat && i == n) ? const_of<S>(0.0) : rhs(w, Tt_at(x0));
-    const S k2 = rhs(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h));
-    const S k3 = rhs(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h));
-    const S k4 = rhs(w + h * k3, Tt_at(x1));
-    w = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-    wv[i - 1] = val_of(w);
+  // A throat marches by Radau IIA; the exit by RK4, main's march bit for bit.
+  // Across the fade cell, where a throat's grid becomes the exit's, so does
+  // its march: w_in = psi RK4 + (1 - psi) Radau, nodes alike, so G* does not
+  // step where the exit takes over.
+  S w_radau = const_of<S>(0.0);
+  std::array<double, kRayleighMaxNodes> wv_radau{};
+  if (throat) {
+    RadauThroat rt(d);
+    const RadauTableau& tb = radau_tableau();
+    double sg_prev = 0.0;
+    double h_prev = 0.0;
+    for (int i = n; i > 0; --i) {
+      const S& x0 = xn[i];
+      const S h = xn[i - 1] - x0;
+      const double sg0 = rt.sigma_of(val_of(w_radau));
+      const double slope =
+          (i == n) ? -rt.saddle_slope(val_of(x0)) : (sg0 - sg_prev) / h_prev;
+      RadauVec sg{};
+      for (int j = 0; j < kRadauStages; ++j) {
+        sg[j] = sg0 + slope * tb.c[j] * val_of(h);
+      }
+      w_radau = radau_throat_cell<S>(rt, w_radau, x0, h, sg, rhs_sig, Tt_at);
+      sg_prev = sg0;
+      h_prev = val_of(h);
+      wv_radau[i - 1] = val_of(w_radau);
+    }
+  }
+  S w = const_of<S>(0.0);
+  if (!throat || fade) {
+    for (int i = n; i > 0; --i) {
+      const S& x0 = xn[i];
+      const S& x1 = xn[i - 1];
+      const S h = x1 - x0;
+      const S k1 = (throat && i == n) ? const_of<S>(0.0) : rhs(w, Tt_at(x0));
+      const S k2 = rhs(w + 0.5 * h * k1, Tt_at(x0 + 0.5 * h));
+      const S k3 = rhs(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h));
+      const S k4 = rhs(w + h * k3, Tt_at(x1));
+      w = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+      wv[i - 1] = val_of(w);
+    }
+  }
+  if (throat) {
+    if (fade) {
+      const double pv = val_of(psi);
+      w = psi * w + (1.0 - psi) * w_radau;
+      for (int i = 0; i < n; ++i) {
+        wv[i] = pv * wv[i] + (1.0 - pv) * wv_radau[i];
+      }
+    } else {
+      w = w_radau;
+      for (int i = 0; i < n; ++i) {
+        wv[i] = wv_radau[i];
+      }
+    }
   }
   bool crosses = false;
   if constexpr (std::is_same_v<S, double>) {
+    // A Radau cell whose Newton failed (NaN) gives no trajectory from this
+    // start: never a valid choke candidate.
+    if (std::isnan(w)) {
+      return {w, true};
+    }
     if (!validity) {
       return {w, crosses};
     }
@@ -5539,6 +5812,10 @@ BackMarch<double> back_exit(const RayleighDuct& d, double Pt0, bool validity = t
   return back_march<double>(
       d, Pt0, d.L, false, lam_L, lam_L,
       [&](double w, double Tt) { return rayleigh_dw_dx(w, Tt, dTt_dx, d); },
+      [&](double sg, double Tt) {
+        const auto [M2, inv_M2] = mach2_of_sigma<double>(sg);
+        return rayleigh_dw_dx_m2<double>(M2, inv_M2, Tt, dTt_dx, d.G, d);
+      },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
       [&](double x) { return sonic_slope(d, x); }, validity);
@@ -5703,6 +5980,10 @@ Dual4 back_w_inlet_dual(const RayleighDuct& d, double Pt0) {
              d, Pt0, Dual4::constant(d.L), false, lam_L, lam_L,
              [&](const Dual4& w, const Dual4& Tt) {
                return rayleigh_dw_dx_dual(w, Tt, dTt_dx, G_dual, d);
+             },
+             [&](const Dual4& sg, const Dual4& Tt) {
+               const auto [M2, inv_M2] = mach2_of_sigma<Dual4>(sg);
+               return rayleigh_dw_dx_m2<Dual4>(M2, inv_M2, Tt, dTt_dx, G_dual, d);
              },
              [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; },
              [&](const Dual4& Tt) { return rayleigh_friction_length<Dual4>(d, G_dual, Tt, Pt0); },
@@ -5901,7 +6182,12 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
   const DualT<1> lam_L = rayleigh_friction_length_comp(d, Pt0, m);
   if (backward) {
     return back_march<DualT<1>>(
-               d, Pt0, DualT<1>::constant(d.L), false, lam_L, lam_L, rhs, Tt_at,
+               d, Pt0, DualT<1>::constant(d.L), false, lam_L, lam_L, rhs,
+               [&](const DualT<1>& sg, const DualT<1>& Tt) {
+                 const auto [M2, inv_M2] = mach2_of_sigma<DualT<1>>(sg);
+                 return rayleigh_dw_dx_t_m2<1>(M2, inv_M2, Tt, dTt_dx, d.G, d, m);
+               },
+               Tt_at,
                [&](const DualT<1>& Tt) { return friction_length_at_comp(d, Pt0, m, Tt); },
                [&](double x) {
                  return rhs(DualT<1>::constant(0.0), DualT<1>::constant(d.Tt0 + dTt_dx * x));
@@ -6025,6 +6311,10 @@ BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs, bool v
       d, Pt0, xs, true, rayleigh_friction_length<double>(d, d.G, Tt_s, Pt0),
       rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0),
       [&](double w, double Tt) { return rayleigh_dw_dx(w, Tt, dTt_dx, d); },
+      [&](double sg, double Tt) {
+        const auto [M2, inv_M2] = mach2_of_sigma<double>(sg);
+        return rayleigh_dw_dx_m2<double>(M2, inv_M2, Tt, dTt_dx, d.G, d);
+      },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
       [&](double x) { return sonic_slope(d, x); }, validity);
@@ -6046,6 +6336,10 @@ Dual4 back_w_from_dual(const RayleighDuct& d, double Pt0, const Dual4& xs) {
              d, Pt0, xs, throat, rayleigh_friction_length<Dual4>(d, G_dual, Tt_s, Pt0), lam_L,
              [&](const Dual4& w, const Dual4& Tt) {
                return rayleigh_dw_dx_dual(w, Tt, dTt_dx, G_dual, d);
+             },
+             [&](const Dual4& sg, const Dual4& Tt) {
+               const auto [M2, inv_M2] = mach2_of_sigma<Dual4>(sg);
+               return rayleigh_dw_dx_m2<Dual4>(M2, inv_M2, Tt, dTt_dx, G_dual, d);
              },
              [&](const Dual4& x) { return Tt0_dual + dTt_dx * x; },
              [&](const Dual4& Tt) { return rayleigh_friction_length<Dual4>(d, G_dual, Tt, Pt0); },
@@ -6077,6 +6371,10 @@ double throat_relation_ddir(const RayleighDuct& d, double Pt0, double xs,
           rayleigh_friction_length_comp(d, Pt0, m),
           [&](const DualT<1>& wv, const DualT<1>& Tt) {
             return rayleigh_dw_dx_t(wv, Tt, dTt_dx, d.G, d, m);
+          },
+          [&](const DualT<1>& sg, const DualT<1>& Tt) {
+            const auto [M2, inv_M2] = mach2_of_sigma<DualT<1>>(sg);
+            return rayleigh_dw_dx_t_m2<1>(M2, inv_M2, Tt, dTt_dx, d.G, d, m);
           },
           [&](const DualT<1>& x) { return d.Tt0 + dTt_dx * x; },
           [&](const DualT<1>& Tt) { return friction_length_at_comp(d, Pt0, m, Tt); },
