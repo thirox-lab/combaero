@@ -544,6 +544,13 @@ static double solve_reforming_isothermal(const std::vector<double> &n0,
   double hi = xi_hi;
   double xi = 0.5 * (xi_lo + xi_hi);
   double F = 0.0;
+  // Shared relative span tolerance for both the converged-step exit before the
+  // bracket guard and the bracket-width exit (#1409). Scan over 1e-16..1.0 on
+  // an 837-case equilibrium sweep (wgs/reforming/combustion/Jacobian): max
+  // relative delta_T stays on the bottom plateau 1.6e-14..3.9e-14 for
+  // tol <= 1e-14 (3.3e-14 at 1e-15; T 1.1e-15, X 1.4e-13) and steps up to
+  // 3.6e-13..7.2e-13 for tol >= 1e-13.
+  constexpr double kReformingExtentSpanTol = 1e-15;
   for (int it = 0; it < inner_solve::kReformingExtentMaxIter; ++it) {
     double dF = 0.0;
     F = eval(xi, dF);
@@ -559,12 +566,20 @@ static double solve_reforming_isothermal(const std::vector<double> &n0,
     } else {
       lo = xi;
     }
-    double xi_new =
-        (std::isfinite(F) && dF > 0.0 && std::isfinite(dF)) ? xi - F / dF : 0.5 * (lo + hi);
+    const bool newton_ok = std::isfinite(F) && dF > 0.0 && std::isfinite(dF);
+    double xi_new = newton_ok ? xi - F / dF : std::numeric_limits<double>::quiet_NaN();
+    // Take a converged Newton step before the bracket test (#1409): at the root
+    // lo or hi has just moved onto xi, so a step to xi (or a rounding past it)
+    // fails xi_new > lo && xi_new < hi and would bisect down to the bracket tol.
+    // Keep the returned extent strictly inside (xi_lo, xi_hi) so no species
+    // amount rounds to zero.
+    if (newton_ok && std::abs(xi_new - xi) <= kReformingExtentSpanTol * span) {
+      return (xi_new > xi_lo && xi_new < xi_hi) ? xi_new : xi;
+    }
     if (!(xi_new > lo && xi_new < hi)) {
       xi_new = 0.5 * (lo + hi);
     }
-    if (hi - lo <= 1e-15 * span) {
+    if (hi - lo <= kReformingExtentSpanTol * span) {
       return xi_new;
     }
     xi = xi_new;
