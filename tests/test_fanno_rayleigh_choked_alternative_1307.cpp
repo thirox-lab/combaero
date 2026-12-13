@@ -103,3 +103,35 @@ TEST(FannoRayleighChokedAlternative1307, RefusesInvalidInput) {
                                                  0.0, kModel),
                std::invalid_argument);
 }
+
+// #1406: on a strongly cooled duct the exit pressure at a forward flux can
+// end above Pt0 (cooling raises Pt). The channel flow returns no flow for
+// P_target >= Pt0 by decision; pressure_gain names the regime. The issue's
+// duct (Tt_exit 0.0089 Tt0, static exit) reaches 1.2518 Pt0 at 0.999 G*
+// (LSODA); heated, nothing reaches Pt0; with a forward drive it is false.
+TEST(FannoRayleighChokedAlternative1307, PressureGainNamesForwardFlowAbovePt0) {
+  const double Pt0 = 1059942.1003827627;
+  const double Tt0 = 682.1108743771011;
+  const double L = 0.17385079032869755;
+  const double D = 0.025449964660201312;
+  const std::vector<double> X = dry_air();
+  auto at = [&](double Te, double ratio) {
+    return fanno_rayleigh_choked_alternative(Pt0, Tt0, Te, X, ratio * Pt0, false, L, D, 0.0,
+                                             "petukhov");
+  };
+  const double Te = 6.074217273443608;
+  for (const double ratio : {1.0, 1.1, 1.2518}) {
+    const FannoChokedAlternative a = at(Te, ratio);
+    EXPECT_TRUE(a.pressure_gain) << ratio;
+    EXPECT_FALSE(a.admissible) << ratio;
+    EXPECT_TRUE(std::isnan(a.exit_margin)) << ratio;
+    EXPECT_EQ(fanno_rayleigh_channel_flow(Pt0, Tt0, Te, X, ratio * Pt0, false, L, D, 0.0,
+                                          "petukhov", 1.0, -1.0, {}, false)
+                  .G,
+              0.0)
+        << ratio;
+  }
+  EXPECT_FALSE(at(Te, 1.3).pressure_gain);
+  EXPECT_FALSE(at(Te, 0.9).pressure_gain);
+  EXPECT_FALSE(at(1.2 * Tt0, 1.0).pressure_gain);
+}

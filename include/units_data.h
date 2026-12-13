@@ -1943,6 +1943,7 @@ inline constexpr Entry function_units[] = {
     {"FannoChokedAlternative::admissible", "-", "-"},
     {"FannoChokedAlternative::G", "-", "kg/(m^2*s)"},
     {"FannoChokedAlternative::exit_margin", "-", "Pa"},
+    {"FannoChokedAlternative::pressure_gain", "-", "-"},
     {"FannoRayleighMarch::M_in", "-", "-"},
     {"FannoRayleighMarch::M_exit", "-", "-"},
     {"FannoRayleighMarch::zeta_min", "-", "-"},

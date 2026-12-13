@@ -7998,6 +7998,126 @@ double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit,
   return choked_flux(pb, Pt0, Tt0, Tt_exit, X).G;
 }
 
+namespace {
+
+// The three constants below were scanned on the 350 regime cases (duct and
+// exit kind) of #1398's and #1396's LSODA duct sets whose exit pressure
+// reaches Pt0. The truth was the largest reading of the march on a q = k/1000
+// grid plus 1 - 4^-j to j = 20; the metric, flags missed at P_target = that
+// peak (1 - delta), delta 1e-3 .. 1e-9.
+//
+// Forward fluxes q G*, q = k / kRayleighPressureGainScan, at which
+// rayleigh_pressure_gain reads the exit pressure, before it closes in on G*
+// and refines the largest reading. P_exit(G) is smooth; on these ducts it has
+// at most one interior maximum (19 of 350), and most rise into G*. Scan: 2
+// misses an interior peak at 0.68 G* (#1396's C106); 4 .. 128 miss none.
+constexpr int kRayleighPressureGainScan = 16;
+// Readings at q = 1 - 4^-j, j = 3 .. kRayleighPressureGainApproach, below G*.
+// At a sonic inlet the exit pressure rises to its supremum as G -> G*, while
+// the reading at G* itself is the choked state: 0.047 Pt0 on #1398's V73,
+// whose forward roots reach 1.108 Pt0 at 0.9999 G*. Scan: 3 misses 2 cases
+// at 1e-3 and 64 at 1e-9, 5 misses C49 (LSODA's 1.0445 Pt0); 6 .. 16 miss none.
+constexpr int kRayleighPressureGainApproach = 13;
+// Golden-section steps between the largest reading's neighbours: the bracket
+// shrinks by 0.618^40 = 4e-9. Scan: 10 misses 2 cases at 1e-7 and 98 at
+// 1e-9; 20 .. 60 miss none.
+constexpr int kRayleighPressureGainRefine = 40;
+
+// Whether some forward flux 0 < G <= G* has an exit pressure at or above
+// pb.P (#1406), for P_target >= Pt0. Cooling raises the total pressure
+// (Rayleigh: dPt/Pt = -gamma M^2 / 2 dTt/Tt), so with Tt_exit < Tt0 the exit
+// pressure can end above Pt0; friction and heat only lower it, so it cannot
+// with Tt_exit >= Tt0. As G -> 0 the exit pressure tends to Pt0 (every term
+// goes as G^2), so a forward flux reaching P_target >= Pt0 is a root of the
+// forward relation: the regime exists exactly where the readings reach it.
+template <typename ExitPressure>
+bool rayleigh_pressure_gain(const RayleighProblem& pb, double Pt0, double Tt0, double Tt_exit,
+                            const std::vector<double>& X, const ExitPressure& exit_pressure_at) {
+  if (!(Tt_exit < Tt0)) {
+    return false;
+  }
+  const double G_star = choked_flux(pb, Pt0, Tt0, Tt_exit, X).G;
+  const double P_target = pb.P;
+  constexpr double kChoked = -std::numeric_limits<double>::infinity();
+  // Below G*, a flux counts only where tau's march carries it subsonically,
+  // as the channel flow counts it (kRayleighZetaFloor). Reading main's grid
+  // past tau's floor as well (next to a sonic inlet) steered the refinement:
+  // of #1406's 350 regime cases, 72 missed a P_target 1e-9 below the peak of
+  // tau's readings and 4 flagged one 1e-6 above it.
+  auto subsonic_exit_pressure = [&](double G) {
+    const RayleighDuct d = pb.duct(G, Tt0, Tt_exit, &X);
+    const MarchEnd tau = march_zeta(d, Pt0);
+    return tau.zeta_min > kRayleighZetaFloor ? rayleigh_exit_pressure(d, tau, pb.exit_total)
+                                             : kChoked;
+  };
+  // (q, exit pressure), q ascending; the last is G* itself.
+  std::vector<std::pair<double, double>> qp;
+  qp.reserve(kRayleighPressureGainScan + kRayleighPressureGainApproach);
+  auto read = [&](double q) {
+    const double p = q < 1.0 ? subsonic_exit_pressure(q * G_star) : exit_pressure_at(G_star);
+    qp.emplace_back(q, p);
+    return p >= P_target;
+  };
+  for (int k = 1; k < kRayleighPressureGainScan; ++k) {
+    if (read(static_cast<double>(k) / kRayleighPressureGainScan)) {
+      return true;
+    }
+  }
+  double gap = 1.0 / 64.0;  // 4^-3
+  for (int j = 3; j <= kRayleighPressureGainApproach; ++j, gap *= 0.25) {
+    // Ascending and distinct: a repeated q left the largest reading's upper
+    // neighbour equal to itself, and the refinement searched below it only.
+    if (1.0 - gap <= qp.back().first) {
+      continue;
+    }
+    if (read(1.0 - gap)) {
+      return true;
+    }
+  }
+  if (read(1.0)) {
+    return true;
+  }
+  std::size_t i = 0;
+  for (std::size_t k = 1; k < qp.size(); ++k) {
+    if (qp[k].second > qp[i].second) {
+      i = k;
+    }
+  }
+  if (i == 0 || i + 1 == qp.size()) {
+    return false;  // the largest reading at an end: no interior maximum
+  }
+  // Golden section between the largest reading's neighbours.
+  const double r = 0.5 * (std::sqrt(5.0) - 1.0);
+  double a = qp[i - 1].first;
+  double b = qp[i + 1].first;
+  double c = b - r * (b - a);
+  double e = a + r * (b - a);
+  double pc = subsonic_exit_pressure(c * G_star);
+  double pe = subsonic_exit_pressure(e * G_star);
+  for (int it = 0; it < kRayleighPressureGainRefine; ++it) {
+    if (pc >= P_target || pe >= P_target) {
+      return true;
+    }
+    // A choked reading lies above every subsonic flux: search below it.
+    if (pc > pe || pe == kChoked) {
+      b = e;
+      e = c;
+      pe = pc;
+      c = b - r * (b - a);
+      pc = subsonic_exit_pressure(c * G_star);
+    } else {
+      a = c;
+      c = e;
+      pc = pe;
+      e = a + r * (b - a);
+      pe = subsonic_exit_pressure(e * G_star);
+    }
+  }
+  return pc >= P_target || pe >= P_target;
+}
+
+}  // namespace
+
 FannoChokedAlternative fanno_rayleigh_choked_alternative(
     double Pt0, double Tt0, double Tt_exit, const std::vector<double>& X, double P_target,
     bool exit_total, double L, double D, double roughness, const std::string& friction_model,
@@ -8011,15 +8131,26 @@ FannoChokedAlternative fanno_rayleigh_choked_alternative(
         "finite");
   }
   FannoChokedAlternative out;
-  if (!(Pt0 > P_target)) {
-    // No forward drive: fanno_rayleigh_channel_flow returns no flow, and no
-    // forward choked state exists to compare against (nothing evaluated).
-    out.exit_margin = std::numeric_limits<double>::quiet_NaN();
-    return out;
-  }
   static const std::vector<std::vector<double>> kNone;
   const RayleighProblem pb{Pt0, Tt0, Tt_exit, P_target, L, D, roughness, f_multiplier, &X,
                            &friction_model, exit_total, -1.0, &kNone, false};
+  // The exit pressure a forward flux G reaches, read as the polish reads it
+  // (see below): tau's march, or main's grid where tau is choked.
+  auto exit_pressure_at = [&](double G) {
+    const RayleighDuct d = pb.duct(G, Tt0, Tt_exit, &X);
+    const MarchEnd tau = march_zeta(d, Pt0);
+    return rayleigh_exit_pressure(
+        d, tau.zeta_min > kRayleighZetaFloor ? tau : march_zeta(d, Pt0, true), exit_total);
+  };
+  if (!(Pt0 > P_target)) {
+    // No forward drive: fanno_rayleigh_channel_flow returns no flow, and no
+    // forward choked state is compared against (admissible, G, exit_margin
+    // not evaluated). pressure_gain (#1406): does a forward flux reach
+    // P_target all the same?
+    out.exit_margin = std::numeric_limits<double>::quiet_NaN();
+    out.pressure_gain = rayleigh_pressure_gain(pb, Pt0, Tt0, Tt_exit, X, exit_pressure_at);
+    return out;
+  }
   // The exit pressure at the choke that rayleigh_raw_flow's polish reads (its
   // settle rule), so "admissible" is the kernel's own verdict: tau's march at
   // G* where tau is still subsonic there (a throat, whose G* lies below tau's
@@ -8031,12 +8162,7 @@ FannoChokedAlternative fanno_rayleigh_choked_alternative(
   // choked at G* (a sonic inlet) its exit is the sonic line, and main's
   // grid, which the cold path's choke test (Fc) reads, decides.
   out.G = choked_flux(pb, Pt0, Tt0, Tt_exit, X).G;
-  const RayleighDuct d = pb.duct(out.G, Tt0, Tt_exit, &X);
-  const MarchEnd tau = march_zeta(d, Pt0);
-  const bool tau_subsonic = tau.zeta_min > kRayleighZetaFloor;
-  out.exit_margin =
-      rayleigh_exit_pressure(d, tau_subsonic ? tau : march_zeta(d, Pt0, true), exit_total) -
-      P_target;
+  out.exit_margin = exit_pressure_at(out.G) - P_target;
   out.admissible = out.exit_margin >= 0.0;
   return out;
 }

@@ -408,10 +408,22 @@ double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit,
 // (Pt0 <= P_target) it is not admissible, G 0 and exit_margin NaN. Below
 // kFannoFlowDriveFloor the channel flow's G is the low-Mach blend, not a
 // root, so a subsonic G compared with this one is only a root above it.
+//
+// pressure_gain (#1406): with no forward drive, whether forward flow exists
+// all the same. With Tt_exit held below Tt0, cooling raises the total
+// pressure (Rayleigh), and on a strongly cooled duct the exit pressure at a
+// forward flux can rise above Pt0 (up to 1.25 Pt0 on #1406's ducts). The
+// channel flow returns no flow there, by decision: that branch has
+// dG/dP_target > 0, a negative resistance, statically unstable between two
+// plenums. This flag names the regime: true where P_target >= Pt0 and some
+// forward flux up to G* has an exit pressure (total if exit_total, else
+// static) at or above P_target. Always false with a forward drive, and for
+// Tt_exit >= Tt0 (heat and friction only lower the total pressure).
 struct FannoChokedAlternative {
   bool admissible = false;   // exit pressure at the choked flux >= P_target
   double G = 0.0;            // choked mass flux [kg/(m^2 s)]
   double exit_margin = 0.0;  // that exit pressure minus P_target [Pa]; NaN if not evaluated
+  bool pressure_gain = false;  // no forward drive, yet a forward flow reaches P_target (#1406)
 };
 
 FannoChokedAlternative fanno_rayleigh_choked_alternative(
