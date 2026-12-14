@@ -4588,6 +4588,26 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
       slope = g;
     }
     double T_next = (slope > 0.0 && !creeping) ? T - r / slope : -1.0;
+    // Near a sonic exit u_N(T) meets 1 almost tangentially: sigma falls nearly
+    // linearly in tau, so 1 - u ~ sigma^2 / (2 |dsigma/dtau| / q) and a secant
+    // (or the continuum slope) only halves the gap each march (5-9 marches on
+    // the C3X example's exit chokes, 46 % of its tau steps in solves of 10 or
+    // more). The march is autonomous in tau, so its end carries the next two
+    // Taylor terms of u: du/dtau = g = sigma q and d2u/dtau2 ~ q dsigma/dtau
+    // (q varies slowly against sigma there). The step solves
+    // u + g D + a D^2 = 1, a = q dsigma/dtau / 2 < 0, for the root nearest
+    // D = 0, written to cancel nothing as r -> 0. Where it has no real root
+    // (the end lingers at a saddle, sigma turning back up) the secant stands,
+    // as it does while the solve creeps, and the bracket guard below applies.
+    if (!creeping && e.s > 0.0) {
+      double g, ds;
+      tau_rhs(e.u, e.s, ck, L, dw_dx, g, ds);
+      const double a = 0.5 * (g / e.s) * ds;
+      const double disc = g * g - 4.0 * a * r;
+      if (g > 0.0 && a < 0.0 && disc >= 0.0) {
+        T_next = T - 2.0 * r / (g + std::sqrt(disc));
+      }
+    }
     if (!(T_next > T_lo && T_next < T_hi)) {
       T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : 2.0 * std::max(T_lo, T);
     }
@@ -4727,14 +4747,45 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   // trace at second order (r_b r_2) with no extra march. Its tangent is
   // the one the passes already take, F_p - F_T u_p / u_T: the derivative of
   // the first-order correction at fixed T.
+  //
+  // The second evaluation must lie within one of its own march steps of the
+  // best: its finish moves at most h_step (clamp_h), and from further away it
+  // ends short of the exit, so the secant carries a first-order error instead
+  // (#1428 review: a solve that converged in one jump from r = -7e-3 shifted
+  // P_exit by 5e-9 Pt0). Where it does not, one more march at the best end's
+  // Newton point T_b - r_b / (dr/dtau) gives a second evaluation next to the
+  // root.
   const TauNear& nr = choked_best ? near_s : near_u;
   const double r_b = choked_best ? best.s : best.u - 1.0;
-  if (!carried && nr.n == 2 && nr.T[0] == T_best && nr.T[1] != T_best && nr.r[1] != r_b &&
-      std::abs(r_b) <= kRayleighTauEndTol) {
-    TauEnd<double> fin2 = nr.e[1];
+  TauEnd<double> e2{};
+  double r2 = 0.0;
+  bool have2 = false;
+  if (!carried && r_b != 0.0 && std::abs(r_b) <= kRayleighTauEndTol) {
+    if (nr.n == 2 && nr.T[0] == T_best && nr.T[1] != T_best && nr.r[1] != r_b &&
+        std::abs(nr.T[1] - T_best) <= nr.e[1].h_step) {
+      e2 = nr.e[1];
+      r2 = nr.r[1];
+      have2 = true;
+    } else {
+      double g, ds;
+      tau_rhs(best.u, best.s, ck, L, dw_dx, g, ds);
+      const double slope = choked_best ? ds : g;
+      const double T2 = T_best - r_b / slope;
+      // The same one-step rule: a slope too flat for Newton to land next to
+      // the root (a choked end at a throat's saddle) gets no shift.
+      if (std::isfinite(T2) && T2 > 0.0 && T2 != T_best &&
+          std::abs(T2 - T_best) <= best.h_step) {
+        e2 = tau_march<double>(w_in, ck, T2, d, dw_dx);
+        r2 = choked_best ? e2.s : e2.u - 1.0;
+        have2 = !e2.overshoot && r2 != r_b;
+      }
+    }
+  }
+  if (have2) {
+    TauEnd<double> fin2 = e2;
     const bool ok2 = tau_finish(fin2, ck, d, dw_dx, choked_best);
     if (ok2 && (choked_best ? !(fin2.u > 1.0) : !(fin2.s < 0.0))) {
-      const double shift = -r_b * (fin.w - fin2.w) / (r_b - nr.r[1]);
+      const double shift = -r_b * (fin.w - fin2.w) / (r_b - r2);
       out.w_exit = fin.w + shift;
       out.w_shift = shift;
       if (fin.i_min == kRayleighTauSteps) {
