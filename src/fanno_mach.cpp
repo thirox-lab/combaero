@@ -4588,6 +4588,26 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
       slope = g;
     }
     double T_next = (slope > 0.0 && !creeping) ? T - r / slope : -1.0;
+    // Near a sonic exit u_N(T) meets 1 almost tangentially: sigma falls nearly
+    // linearly in tau, so 1 - u ~ sigma^2 / (2 |dsigma/dtau| / q) and a secant
+    // (or the continuum slope) only halves the gap each march (5-9 marches on
+    // the C3X example's exit chokes, 46 % of its tau steps in solves of 10 or
+    // more). The march is autonomous in tau, so its end carries the next two
+    // Taylor terms of u: du/dtau = g = sigma q and d2u/dtau2 ~ q dsigma/dtau
+    // (q varies slowly against sigma there). The step solves
+    // u + g D + a D^2 = 1, a = q dsigma/dtau / 2 < 0, for the root nearest
+    // D = 0, written to cancel nothing as r -> 0. Where it has no real root
+    // (the end lingers at a saddle, sigma turning back up) the secant stands,
+    // as it does while the solve creeps, and the bracket guard below applies.
+    if (!creeping && e.s > 0.0) {
+      double g, ds;
+      tau_rhs(e.u, e.s, ck, L, dw_dx, g, ds);
+      const double a = 0.5 * (g / e.s) * ds;
+      const double disc = g * g - 4.0 * a * r;
+      if (g > 0.0 && a < 0.0 && disc >= 0.0) {
+        T_next = T - 2.0 * r / (g + std::sqrt(disc));
+      }
+    }
     if (!(T_next > T_lo && T_next < T_hi)) {
       T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : 2.0 * std::max(T_lo, T);
     }
