@@ -236,16 +236,37 @@ def _classify_solver_message(message: str) -> SolveOutcome:
     pass
 
 
+#: Relative step (scaled unknowns, 2-norm, against the best iterate) at or
+#: below which an evaluation, once the best iterate has |F| <= _EXACT_ROOT_TOL,
+#: counts as hybr probing round-off rather than still converging (#1425).
+#: sqrt(machine eps), MINPACK's own default xtol. On a singular root (a
+#: fraction loss with m_ref in parallel with a lossless link at 1-2 kPa,
+#: whose flow the residual sees only quadratically) each step still moves the
+#: unknowns by >= 7e-7 after |F| has reached 1e-12; on the C3X example the
+#: steps there are 1e-14 .. 8e-11. Scan: C3X primary-phase evaluations saved
+#: (of 115), and the singular roots' loss-element flow against main's (which
+#: returned the best point of the whole run): 1e-14 saves 0, 1e-13 .. 1e-11
+#: save 20-21, 1e-10 .. 1e-6 save 24 with the flows main's (1e-6: 1.07x on
+#: one root), 3e-6 1.9x, 1e-5 2.7x; without the step test (|F| alone) 7-21x.
+#: On the 640-solve stress sweep the stop saves 9-12 of 18,028 evaluations at
+#: any value from 1e-14 to 1e-5, with no final norm worse than main's. Bound
+#: by test_solver_exact_root_stop_1425: the singular root from above (fails
+#: at 3e-6), the C3X run 158 solve from below (fails at 1e-14).
+_EXACT_ROOT_STEP = 1.4901161193847656e-08
+
+
 class _ExactRootReached(Exception):  # noqa: N818 (a signal, not an error)
-    """Internal: the primary root phase reached the exact-root tolerance (#1425).
+    """Internal: the primary root phase is probing round-off at a root (#1425).
 
     MINPACK's hybr stops when its trust radius shrinks below xtol |x| or F is
     exactly 0. At a root whose residual sits at round-off (|F| ~ 1e-13) its
     steps succeed or fail on noise, so it can go on for many evaluations: on
-    the C3X example 28 of 140. The solve's verdict there is already decided
-    (``|F| <= _EXACT_ROOT_TOL`` makes any such best iterate a success), so the
-    residual wrapper raises this to end the phase at the first iterate that
-    meets it.
+    the C3X example 28 of 140. The residual wrapper raises this once the best
+    iterate meets the verdict's exact-root rule (|F| <= _EXACT_ROOT_TOL) and
+    an evaluation lies within _EXACT_ROOT_STEP of it: hybr is then probing
+    round-off. A small |F| alone is not enough: where the residual sees an
+    unknown only quadratically (a singular root) hybr is still converging
+    there with steps of 1e-6 and more.
     """
 
 
@@ -7088,6 +7109,13 @@ class NetworkSolver:
                 if not np.all(np.isfinite(res)):
                     raise FloatingPointError("non-finite residual at a solver iterate")
 
+                # Distance from the best iterate so far, relative, in the
+                # scaled unknowns hybr steps in (the exact-root stop below).
+                _best_s = best_x * inv_D_x
+                _step_rel = float(np.linalg.norm(x_scaled - _best_s)) / max(
+                    float(np.linalg.norm(_best_s)), 1e-300
+                )
+
                 # Track best iterate (in real space, unscaled residual)
                 res_norm = np.linalg.norm(res)
                 _improved = res_norm < best_res_norm
@@ -7149,12 +7177,17 @@ class NetworkSolver:
                 # Scale residuals
                 res_scaled = res * inv_D_f
                 last_ok[0] = res_scaled
-                # The verdict's exact-root rule (see after root()), at the
-                # iterate itself (#1425). Only its strict half: the other,
-                # a scaled norm at 1e-12 while |F| may still be up to
-                # _RESIDUAL_TOL, rescues a hybr that failed; as a stop it cut
-                # a lossless loop's solve short at 1.3e-5 of its flow.
-                if _stop_at_exact[0] and res_norm <= _EXACT_ROOT_TOL:
+                # The verdict's exact-root rule (see after root()) met by the
+                # best iterate, and hybr probing within round-off of it
+                # (#1425). Only the rule's strict half: the other, a scaled
+                # norm at 1e-12 while |F| may still be up to _RESIDUAL_TOL,
+                # rescues a hybr that failed; as a stop it cut a lossless
+                # loop's solve short at 1.3e-5 of its flow.
+                if (
+                    _stop_at_exact[0]
+                    and best_res_norm <= _EXACT_ROOT_TOL
+                    and _step_rel <= _EXACT_ROOT_STEP
+                ):
                     raise _ExactRootReached
                 return res_scaled
             except (SolverTimeoutError, _ExactRootReached):
