@@ -4771,7 +4771,10 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
       tau_rhs(best.u, best.s, ck, L, dw_dx, g, ds);
       const double slope = choked_best ? ds : g;
       const double T2 = T_best - r_b / slope;
-      if (std::isfinite(T2) && T2 > 0.0 && T2 != T_best) {
+      // The same one-step rule: a slope too flat for Newton to land next to
+      // the root (a choked end at a throat's saddle) gets no shift.
+      if (std::isfinite(T2) && T2 > 0.0 && T2 != T_best &&
+          std::abs(T2 - T_best) <= best.h_step) {
         e2 = tau_march<double>(w_in, ck, T2, d, dw_dx);
         r2 = choked_best ? e2.s : e2.u - 1.0;
         have2 = !e2.overshoot && r2 != r_b;
