@@ -7077,9 +7077,14 @@ class NetworkSolver:
             return flushed_jacobian_wrapper
 
         n_rejected = [0]
-        # True only while the primary root() call runs: its fallbacks (hybr
-        # after another method, LM after hybr) evaluate through the same
-        # wrapper and keep their own stopping rules.
+        # True only while the primary root() call runs, and only when it gets
+        # the analytic Jacobian: its fallbacks (hybr after another method, LM
+        # after hybr) evaluate through the same wrapper and keep their own
+        # stopping rules, and a finite-difference Jacobian (use_jac=False, or
+        # a method without one) probes every column within sqrt(eps) of the
+        # iterate, inside _EXACT_ROOT_STEP, so the step test cannot tell
+        # those probes from round-off (#1426 review round 2: a singular root
+        # stopped at 1.9e-3 of its through flow, main 7.7e-8).
         _stop_at_exact: list[bool] = [False]
 
         # The last (x_scaled, F_scaled) answered: scipy evaluates F at x0
@@ -7307,7 +7312,7 @@ class NetworkSolver:
         solve_start_time = time.time()
         outcome: SolveOutcome = SolveOutcome.NOT_CONVERGED
         try:
-            _stop_at_exact[0] = True
+            _stop_at_exact[0] = _jac_for(method) is not False
             try:
                 sol = root(
                     residuals_wrapper,

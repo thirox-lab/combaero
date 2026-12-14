@@ -93,3 +93,22 @@ def test_the_c3x_run_158_solve_stops_at_round_off(monkeypatch: pytest.MonkeyPatc
     (sol, _), n_eval = _solve_counting(lambda: mod.solve(158), monkeypatch)
     assert sol["__success__"]
     assert n_eval <= 60
+
+
+def test_a_finite_difference_jacobian_keeps_its_own_stop() -> None:
+    """Without the analytic Jacobian hybr probes each column within sqrt(eps)
+    of the iterate, inside the step bound, so the stop is not armed there.
+    With it armed, this singular root (1 kPa, xi 0.001, m_ref 0.5) stopped at
+    a loss-element flow of 1.9e-3 of the through flow; main 7.7e-8 (#1426
+    review round 2)."""
+    g = _between(("l", "p1", "p2"))
+    g.add_element(
+        PressureLossElement("pl", "p1", "p2", correlation=ConstantFractionLoss(xi=0.001, m_ref=0.5))
+    )
+    g.nodes["out"].Pt = 1e3
+    g.nodes["in"].Pt = 2e3
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        sol = NetworkSolver(g).solve(use_jac=False)
+    assert sol["__success__"]
+    assert abs(sol["pl.m_dot"]) < 1e-5 * sol["l.m_dot"]
