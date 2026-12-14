@@ -2682,17 +2682,20 @@ constexpr int kRayleighSteps = 32;
 // 950-1050 K window, the friction blend at Re 2300 +- 400), and the forward
 // onset, which converges onto LSODA, then lay below G*: G stepped as P_target
 // crossed the onset. Scan, G* against LSODA on #1396's and #1398's 540 ducts
-// (throats: median / all: 95th percentile) and the onset jumps on #1418's 39
-// cold throats whose G* lay above the forward onset (max / median):
-//   32: 2.0e-8 / 7.2e-7; 2.2e-7 / 8.8e-9
-//   48: 8.0e-9 / 2.9e-7; 2.2e-7 / 2.5e-9
-//   64: 2.8e-9 / 1.0e-7; 9.0e-8 / 1.5e-9
-//   96: 1.1e-9 / 4.4e-8; 8.9e-8 / 2.2e-9
-//  128: 5.5e-10 / 4.4e-8; 8.9e-8 / 2.5e-9
+// (230 throats: median / 95th percentile; all: 95th percentile) and the onset
+// jumps on #1418's 39 cold throats whose G* lay above the forward onset
+// (max / median):
+//   32: 1.8e-8 / 9.3e-7; 7.1e-7; 2.2e-7 / 8.8e-9
+//   48: 3.2e-9 / 3.5e-7; 2.9e-7; 2.2e-7 / 2.5e-9
+//   64: 9.9e-10 / 1.0e-7; 1.0e-7; 9.0e-8 / 1.5e-9
+//   96: 2.9e-10 / 1.6e-8; 4.4e-8; 8.9e-8 / 2.2e-9
+//  128: 1.1e-10 / 5.0e-9; 4.4e-8; 8.9e-8 / 2.5e-9
 // The jumps level off from 64 (what remains is the forward tau march's own
 // onset error, about +-4e-8 at kRayleighTauSteps), and the 95th percentile
-// of G* reaches its floor at 96 (the largest errors are not the backward
-// march's: they do not move with the count). Smart node placement at 32 cells
+// over all ducts reaches its floor at 96 (the exit chokes', which do not move
+// with the count); the throats' keeps falling as a fourth-order march's
+// should. 96 is the first count with the throats' 95th percentile below the
+// jumps' floor. Smart node placement at 32 cells
 // was tried and dropped: no placement reached 1e-8 even when it knew the
 // features exactly, and mixed placements were erratic (up to 5e-6). Cost on
 // one thread, two repeats within 0.3 %: the hylton1983 C3X example 83.0 s at
@@ -4836,11 +4839,11 @@ S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& r
 // it. dw/dx rises steeply with w (on the blend duct at 626 K from -1.15 at
 // w = 0 to +3.9 at w = 1e-4), so the trajectories either side of it part
 // within a fraction of the duct; the reference's w_min jumps from 7e-6 to 0
-// across 2e-11 of G on the trough. Neither the exit's 32 steps nor a
-// throat's two-ended ones resolve that stretch: G* ripples there (the blend
-// duct's exit chokes at 625.6-628.7 K: trapezoid residues to 1e-2 of a
-// 0.1 K step; the trough's throat: G* to 2.4e-6 and dG/dTt_exit of the wrong
-// sign). Splitting the march next to the maximum and clustering both
+// across 2e-11 of G on the trough. At 32 cells per segment neither the
+// exit's march nor a throat's two-ended one resolved that stretch: G*
+// rippled (the blend duct's exit chokes at 625.6-628.7 K: trapezoid residues
+// to 1e-2 of a 0.1 K step; the trough's throat: G* to 2.4e-6 and dG/dTt_exit
+// of the wrong sign). Splitting the march next to the maximum and clustering both
 // segments there takes those to 1.7e-7 and 2.6e-7 of the step at the same
 // 32 steps per segment (a 32-step prototype against LSODA, #1361's F5 and F3
 // sweeps). The split sits on the level set N(x_L) = N_max - c lam_L / L just
@@ -4848,6 +4851,12 @@ S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& r
 // (by the envelope theorem dN_max/dp = N_p(x_m)), where the maximum's own
 // needs N's second; as c -> 0 it tends to dx_m/dp. c from 1e-4 to 1e-6 all
 // leave 1.7-2.8e-7 on both sweeps, 1e-2 leaves 2 on the trough: 1e-5.
+// With the backward marches at 96 cells (#1365) the stretch is resolved
+// further from the maximum: worst trapezoid residue on F5's near-sonic sweep
+// 2.2e-7 for every c from 1e-6 to 1e-2, 2.4e-7 at 3e-2, 8.4e-6 at 0.1 and
+// 4.9e-4 at 0.3 (the trough's sweeps 1.6e-7 throughout). Bound by
+// test_fanno_throat_harness_1334's F5 near-sonic sweep, which fails at 0.1
+// (at 1e-2 on the 32-cell march).
 // The split engages by g = -N_max L / lam_L, the share of friction's pull at
 // M = 1 that cooling leaves (about k/cv = 1.5 for friction alone): fully for
 // g <= Lo, not at all for g >= Hi, C1 in log g between. The near-sonic ducts
@@ -6474,7 +6483,14 @@ struct Choke {
 // against Richardson): 3e-3 8.2e-7, 1e-2 1.8e-7, 2e-2 2.2e-7, 1e-1 2.3e-7;
 // the 2e-7 sit at the handover itself, as main's backward (2.4e-7 at L
 // 0.0282268). Only 3 of F1's 501 cooled exits have g_L below 2e-2 (13 below
-// 0.1; heated >= 1.5).
+// 0.1; heated >= 1.5). The scan above ran on the 32-cell backward march; at
+// kRayleighBackSteps = 96 (#1365) the backward tangent no longer limits it,
+// and the same metric (worst / at the handover, L 0.028227) reads: off
+// 1.6e-4 / 1.6e-4, 1e-4 1.8e-6 / 1.3e-5, 1e-3 6.4e-8 / 9.0e-8, 3e-3
+// 6.3e-9 / 1.2e-8, 1e-2 3.7e-9 / 3.8e-9, 2e-2 4.0e-9 / 3.1e-9, 1e-1
+// 4.1e-9 / 2.7e-9: flat from 1e-2. Bound by test_fanno_forward_gstar_1374's
+// handover (1e-8, fails at 3e-3) and the F3 trough's takeover step (fails
+// with the gate off).
 constexpr double kRayleighExitGate = 2e-2;
 // Width in log G at which exit_onset's Illinois hands over to bisection,
 // which then closes G*'s bracket to adjacent doubles. G* must be the floor
@@ -7887,7 +7903,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   if (!pb.with_derivatives) {
     return out;
   }
-  // Exact discrete tangents through the fixed 32-step RK4 march (#1276) via
+  // Exact discrete tangents through the fixed-step marches (#1276) via
   // DualN<4> seeded in (G, Pt0, Tt0, Tt_exit), replacing the internal
   // Richardson/central finite differences:
   //   unchoked  E(G; Pt0, Tt0, Tt_exit, Y) - P_target = 0 (one forward dual march)
