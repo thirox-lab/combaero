@@ -7301,7 +7301,7 @@ class NetworkSolver:
                     # own verdict, as before the finish, on the best point
                     # (never worse than the method's). A timeout here must
                     # not fail a solve the method alone would have passed.
-                    message = f"{message} (hybr finish cut short by the timeout)"
+                    message = f"{method}: {message} (hybr finish cut short by the timeout)"
             solve_end_time = time.time()
             self._wall_time = solve_end_time - solve_start_time
             final_x = best_x

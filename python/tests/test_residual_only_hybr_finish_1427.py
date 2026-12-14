@@ -71,14 +71,15 @@ def test_a_timeout_inside_the_finish_keeps_the_methods_own_verdict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The budget running out in the finish must not fail a solve the method
-    alone passed (it did, before the finish existed): the first hybr call
-    after krylov's success raises the solver's own timeout."""
+    alone passed (it did, before the finish existed): after krylov's success
+    every later root call raises the solver's own timeout, as a spent budget
+    does, so no fallback can rescue the verdict either."""
     real_root = solver_mod.root
     seen: list[str] = []
 
     def root(fun, x0, method, **kw):  # noqa: ANN001, ANN202
         seen.append(method)
-        if method == "hybr" and seen[:1] == ["krylov"] and seen.count("hybr") == 1:
+        if seen[:1] == ["krylov"] and len(seen) > 1:
             raise SolverTimeoutError("budget spent in the finish")
         return real_root(fun, x0, method=method, **kw)
 
@@ -86,4 +87,5 @@ def test_a_timeout_inside_the_finish_keeps_the_methods_own_verdict(
     r = _solve(_parallel_fraction_loss(), "krylov")
     assert seen[:2] == ["krylov", "hybr"], seen
     assert r["__success__"], r["__message__"]
+    assert r["__message__"].startswith("krylov: ")
     assert "cut short by the timeout" in r["__message__"]
