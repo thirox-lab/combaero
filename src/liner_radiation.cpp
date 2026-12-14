@@ -428,6 +428,16 @@ WallAdiabaticFace wall_adiabatic_face(double T_aw, double h, int kind,
     }
     const double fT = f.d[0];
     double T_new = (fT < 0.0) ? T - f.v / fT : 0.5 * (lo + hi);
+    // A converged Newton step is taken before the bracket test: at the root
+    // lo or hi has just moved onto T, so a step to T (or a rounding past it)
+    // fails T_new > lo && T_new < hi and would bisect to tolerance (#1409).
+    if (fT < 0.0 && T_new > 0.0 &&
+        std::abs(T_new - T) <= kWallRadRelTol * std::max(1.0, std::abs(T_new))) {
+      T = T_new;
+      converged = true;
+      ++it;
+      break;
+    }
     if (!(T_new > lo && T_new < hi)) {
       T_new = 0.5 * (lo + hi); // Newton left the bracket: bisect
     }
