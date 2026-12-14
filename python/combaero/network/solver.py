@@ -7282,17 +7282,26 @@ class NetworkSolver:
                 # for hybr, whose verdict (and the rules below) decide. From
                 # a regular root it costs a few evaluations and moves nothing
                 # it already had; on #1427 it took the loss element from
-                # 15 % of the through flow to 5.5e-4 (hybr alone: 1.9e-4, lm
-                # 7.3e-4; the root is singular, so that is its floor).
-                sol = root(
-                    residuals_wrapper,
-                    best_x * inv_D_x,
-                    method="hybr",
-                    options={"maxfev": _default_iters, "factor": 10},
-                    jac=_jac_for("hybr"),
-                )
-                success = sol.success
-                message = f"{method} converged; hybr finish: {sol.message}"
+                # 15 % of the through flow to 5.5e-4 (hybr alone: 1.9e-4,
+                # lm 7.3e-4: where the analytic Jacobian's column for that
+                # flow, which vanishes with it, stops them; hybr by finite
+                # differences reaches 1.6e-9).
+                try:
+                    sol = root(
+                        residuals_wrapper,
+                        best_x * inv_D_x,
+                        method="hybr",
+                        options={"maxfev": _default_iters, "factor": 10},
+                        jac=_jac_for("hybr"),
+                    )
+                    success = sol.success
+                    message = f"{method} stopped on |F|; hybr finish: {sol.message}"
+                except SolverTimeoutError:
+                    # The budget ran out inside the finish: keep the method's
+                    # own verdict, as before the finish, on the best point
+                    # (never worse than the method's). A timeout here must
+                    # not fail a solve the method alone would have passed.
+                    message = f"{message} (hybr finish cut short by the timeout)"
             solve_end_time = time.time()
             self._wall_time = solve_end_time - solve_start_time
             final_x = best_x
