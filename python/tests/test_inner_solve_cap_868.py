@@ -237,18 +237,22 @@ def test_rayleigh_choke_search_on_an_extreme_heating_solves() -> None:
     choke search unbracketed; main returned G = 6.3e-5, choked, as its root,
     and after #868 the search threw. The cause was the march: at 132x heating
     its w collapsed (P_exit = 6830 G at any G). With the zero-flow trajectory
-    carried exactly (#1348) the duct chokes at G* 17.22, LSODA (rtol 1e-11)
-    17.80 on the same extrapolated thermo; at 5e4 K the root is 36.588 against
+    carried exactly (#1348) the march is sound. Its choked flux sat 3.2 %
+    below LSODA's (17.22 against 17.80, rtol 1e-11, on the same extrapolated
+    thermo), so this drive read choked; the backward march at 96 cells
+    (#1365) gives G* 17.8019 against LSODA's 17.80174, and the drive has an
+    unchoked root, 17.70357 in LSODA. At 5e4 K the root is 36.588 against
     LSODA's 36.592 (the old march 22.4). Brent's own no-sign-change throw is
-    pinned in test_fanno_mach_bracket_1242. G* is pinned at the kernel's own
-    value: the 3.2 % gap to LSODA at this unphysical heating is not
-    investigated (noted on #1381), so a band around LSODA wide enough to hold
-    it would test nothing."""
+    pinned in test_fanno_mach_bracket_1242."""
     args = (266266.38, 1603.23)
     tail = (X_AIR, 136765.9, False, 0.0142, 0.0897, 0.0, "haaland", 1.0, 0.0636, [], False)
     hot = cb.fanno_rayleigh_channel_flow(*args, 211975.1, *tail)
-    assert hot.choked
-    assert pytest.approx(17.2223, rel=1e-4) == hot.G
+    assert not hot.choked
+    assert pytest.approx(17.70357, rel=1e-5) == hot.G
+    G_star = cb.fanno_rayleigh_choked_mass_flux(
+        *args, 211975.1, X_AIR, 0.0142, 0.0897, 0.0, "haaland", 1.0
+    )
+    assert pytest.approx(17.80174, rel=2e-5) == G_star
     warm = cb.fanno_rayleigh_channel_flow(*args, 5e4, *tail)
     assert not warm.choked
     assert pytest.approx(36.592, rel=1e-3) == warm.G

@@ -223,15 +223,14 @@ TEST(InnerSolveCap868, FannoInletMachIsLinearAtVanishingFlux) {
 // sonic flux; Brent then returned a point of that interval as the choked
 // flux (G = 6.3e-5, choked = true), and after #868 the search threw. The
 // cause was the march: at 132x heating its w collapsed (P_exit = 6830 G at
-// any G). Carrying the zero-flow trajectory exactly (#1348) resolves it: the
-// duct chokes at G* 17.22, LSODA (rtol 1e-11) 17.80 on the same extrapolated
-// thermo, and at 5e4 K the root is 36.588 against LSODA's 36.592 (the old
-// march 22.4). Heating to 1e8 K solves too, so this duct no longer reaches
-// the throw; Brent's own no-sign-change throw is pinned in
-// test_fanno_mach_bracket_1242. G* is pinned at the kernel's own value: the
-// 3.2 % gap to LSODA at this unphysical heating is not investigated (noted
-// on #1381), so a band around LSODA wide enough to hold it would test
-// nothing.
+// any G). Carrying the zero-flow trajectory exactly (#1348) resolves it. Its
+// choked flux then sat 3.2 % below LSODA's (17.22 against 17.80, rtol 1e-11,
+// on the same extrapolated thermo), so this drive read choked; the backward
+// march at 96 cells (#1365) gives G* 17.8019 against LSODA's 17.80174, and
+// the drive has an unchoked root, 17.70357 in LSODA. At 5e4 K the root is
+// 36.588 against LSODA's 36.592 (the old march 22.4). Heating to 1e8 K
+// solves too, so this duct no longer reaches the throw; Brent's own
+// no-sign-change throw is pinned in test_fanno_mach_bracket_1242.
 TEST(InnerSolveCap868, RayleighChokeSearchOnAnExtremeHeatingSolves) {
   const std::vector<double> X = dry_air();
   auto flow = [&](double Tt_exit) {
@@ -239,8 +238,11 @@ TEST(InnerSolveCap868, RayleighChokeSearchOnAnExtremeHeatingSolves) {
                                        0.0897, 0.0, "haaland", 1.0, 0.0636, {}, false);
   };
   const FannoChannelFlow hot = flow(211975.1);
-  EXPECT_TRUE(hot.choked);
-  EXPECT_NEAR(hot.G / 17.2223, 1.0, 1e-4);
+  EXPECT_FALSE(hot.choked);
+  EXPECT_NEAR(hot.G / 17.70357, 1.0, 1e-5);
+  const double G_star = fanno_rayleigh_choked_mass_flux(266266.38, 1603.23, 211975.1, X, 0.0142,
+                                                        0.0897, 0.0, "haaland", 1.0);
+  EXPECT_NEAR(G_star / 17.80174, 1.0, 2e-5);
   const FannoChannelFlow warm = flow(5e4);
   EXPECT_FALSE(warm.choked);
   EXPECT_NEAR(warm.G / 36.592, 1.0, 1e-3);

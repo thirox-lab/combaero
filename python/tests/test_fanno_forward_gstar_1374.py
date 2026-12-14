@@ -82,7 +82,10 @@ def test_the_exit_takes_over_from_the_throat_without_a_step() -> None:
     the backward march's, the exit's the forward onset, 4.2e-8 of G above the
     exit's backward root here. Without kRayleighExitGate G* stepped by that
     where the exit took over: the second difference over the step was 1.8e-3
-    at L 0.028225 (2.98e-5 elsewhere, and with the gate)."""
+    at L 0.028225 (2.98e-5 elsewhere, and with the gate). With the backward
+    marches at 96 cells (#1365) the roots' offset shrinks and the gate-off
+    step reads 4.9e-5 (2.9e-5 with it), inside this bound; the gate is bound
+    by the handover tangent below and the F3 trough's takeover step."""
     Ls = np.linspace(0.02820, 0.02826, 25)
     G = np.array([harness.kernel_g_star(_trough(float(L))) for L in Ls])
     d2 = np.diff(G, 2) / np.abs(np.diff(G)[:-1])
@@ -90,14 +93,16 @@ def test_the_exit_takes_over_from_the_throat_without_a_step() -> None:
 
 
 @pytest.mark.parametrize(
-    ("L", "bound"), [(0.028227, 5e-7), (0.0283, 1e-8)], ids=["handover", "band"]
+    ("L", "bound"), [(0.028227, 1e-8), (0.0283, 1e-8)], ids=["handover", "band"]
 )
 def test_tangents_inside_the_exit_gate(L: float, bound: float) -> None:
     """The choked tangents against Richardson differences of G*, relative,
     worst of Pt0, Tt0 and Tt_exit. At L 0.028227 (g_L 1e-4) the forward
-    onset's own tangent is poor (8e-7) and the gate keeps it out: by gate
-    width 3e-3 8.2e-7, 1e-2 1.5e-7, 2e-2 1.0e-7, 1e-1 8.9e-8 (main's
-    backward 8.8e-8). At 0.0283 (gate 0.12) the gate's slope carries the
+    onset's own tangent is poor (8e-7) and the gate keeps it out. With the
+    backward marches at 96 cells (#1365), by gate width: off 1.6e-4, 1e-4
+    1.3e-5, 1e-3 9.0e-8, 3e-3 1.2e-8, 1e-2 3.8e-9, 2e-2 3.1e-9, 1e-1 2.7e-9
+    (at 32 cells 3e-3 8.2e-7, 1e-2 1.5e-7, 2e-2 1.0e-7, 1e-1 8.9e-8, the
+    backward march's own 8.8e-8). At 0.0283 (gate 0.12) the gate's slope carries the
     roots' offset: without that term dG/dTt0 is 4e-6 of itself off, with W
     taken at G* rather than at its own root 4e-6 as well."""
     t = harness._choked_tangents(_trough(L))

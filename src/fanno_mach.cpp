@@ -2662,6 +2662,7 @@ namespace {
 // differentiates the grid and ODE stages exactly.
 //   - Backward sonic march (back_w_inlet), graded toward the exit (#1337):
 //       x_i = L (1 - t_i^p * exp(-alpha * (1 - t_i)^p)),  t_i = 1 - i / N,
+//       N = kRayleighBackSteps,
 //       alpha = ln(1 + lam),  lam = f_ref L / D.
 //     The exit is sonic (w_exit = 0), so alpha scales exit steps as
 //     (D / f) / N^p to resolve the O(D / f) sonic acceleration layer on
@@ -2673,6 +2674,36 @@ namespace {
 // w ~ 1/M^2, linear in x for Fanno friction across arbitrary f L / D, carrying
 // full relative precision at low Mach and removing the theta Riccati blow-up.
 constexpr int kRayleighSteps = 32;
+// Cells per segment of the backward marches (back_march: the exit's RK4 and a
+// throat's Radau IIA), which set G* where a throat binds (#1365). At 32 (the
+// forward grid's count, which it shared before) the throat root ran 0.8e-7 ..
+// 1.7e-7 above LSODA on cold throats: the march's error collects where the
+// trajectory crosses narrow, smooth features of dw/dx (the thermo bridge's
+// 950-1050 K window, the friction blend at Re 2300 +- 400), and the forward
+// onset, which converges onto LSODA, then lay below G*: G stepped as P_target
+// crossed the onset. Scan, G* against LSODA on #1396's and #1398's 540 ducts
+// (230 throats: median / 95th percentile; all: 95th percentile) and the onset
+// jumps on #1418's 39 cold throats whose G* lay above the forward onset
+// (max / median):
+//   32: 1.8e-8 / 9.3e-7; 7.1e-7; 2.2e-7 / 8.8e-9
+//   48: 3.2e-9 / 3.5e-7; 2.9e-7; 2.2e-7 / 2.5e-9
+//   64: 9.9e-10 / 1.0e-7; 1.0e-7; 9.0e-8 / 1.5e-9
+//   96: 2.9e-10 / 1.6e-8; 4.4e-8; 8.9e-8 / 2.2e-9
+//  128: 1.1e-10 / 5.0e-9; 4.4e-8; 8.9e-8 / 2.5e-9
+// The jumps level off from 64 (what remains is the forward tau march's own
+// onset error, about +-4e-8 at kRayleighTauSteps), and the 95th percentile
+// over all ducts reaches its floor at 96 (the exit chokes', which do not move
+// with the count); the throats' keeps falling as a fourth-order march's
+// should. 96 is the first count with the throats' 95th percentile below the
+// jumps' floor. Smart node placement at 32 cells
+// was tried and dropped: no placement reached 1e-8 even when it knew the
+// features exactly, and mixed placements were erratic (up to 5e-6). Cost on
+// one thread, two repeats within 0.3 %: the hylton1983 C3X example 83.0 s at
+// 32, 86.3 s at 64, 94.3 s at 96 (same output); G* and the unchoked G on
+// #1396/#1398's 540 ducts 78.7 s, 79.6 s, 81.7 s. Bound by
+// test_fanno_back_cells_1365 (C-83's G*: 1.1e-8 off LSODA at 96, 3.9e-8 at 64,
+// 1.7e-7 at 32).
+constexpr int kRayleighBackSteps = 96;
 constexpr double kRayleighGrading = 3.0;
 // The forward grid (#1387, after #1381 and #1357) depends on the duct's two
 // end temperatures only. In t = (1 - x / L)^(1/3) its nodes divide equally
@@ -3261,7 +3292,7 @@ Scalar rayleigh_grid_alpha_back(const RayleighDuct& d, const Scalar& G_val, cons
 template <typename Scalar>
 Scalar rayleigh_node_x(int i, double L, const Scalar& alpha) {
   constexpr bool kIsDual = !std::is_same_v<Scalar, double>;
-  const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
+  const double t = 1.0 - static_cast<double>(i) / kRayleighBackSteps;
   const double s = 1.0 - t;
   const double tp = std::pow(t, kRayleighGrading);
   const double sp = std::pow(s, kRayleighGrading);
@@ -3282,7 +3313,7 @@ Scalar rayleigh_node_x(int i, double L, const Scalar& alpha) {
 // and G* sawtoothed by up to 1e-4 against LSODA (#1360, Gemini's bug 4).
 template <typename S>
 S two_ended_node(int i, const S& a, const S& b, const S& alpha) {
-  const double u = static_cast<double>(i) / kRayleighSteps;
+  const double u = static_cast<double>(i) / kRayleighBackSteps;
   const double s = 0.5 * (1.0 - std::cos(M_PI * u));
   const double q = (1.0 - s) * (1.0 - s);
   const double s2 = s * s;
@@ -3293,7 +3324,7 @@ S two_ended_node(int i, const S& a, const S& b, const S& alpha) {
 // rayleigh_node_x on [0, len] with len in the caller's scalar.
 template <typename S>
 S one_ended_node(int i, const S& len, const S& alpha) {
-  const double t = 1.0 - static_cast<double>(i) / kRayleighSteps;
+  const double t = 1.0 - static_cast<double>(i) / kRayleighBackSteps;
   const double s = 1.0 - t;
   const double tp = std::pow(t, kRayleighGrading);
   const double sp = std::pow(s, kRayleighGrading);
@@ -3516,7 +3547,7 @@ struct MarchEnd {
 
 // Node storage for one march: the backward march's two segments at most (the
 // near-sonic split below); the forward march uses one.
-constexpr int kRayleighMaxNodes = 2 * kRayleighSteps + 1;
+constexpr int kRayleighMaxNodes = 2 * std::max(kRayleighSteps, kRayleighBackSteps) + 1;
 
 // How near sonic the forward march can come, for tau's weight below.
 // r = w_in / (gamma lam), with lam the friction length at Tt_exit and gamma
@@ -4808,11 +4839,11 @@ S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& r
 // it. dw/dx rises steeply with w (on the blend duct at 626 K from -1.15 at
 // w = 0 to +3.9 at w = 1e-4), so the trajectories either side of it part
 // within a fraction of the duct; the reference's w_min jumps from 7e-6 to 0
-// across 2e-11 of G on the trough. Neither the exit's 32 steps nor a
-// throat's two-ended ones resolve that stretch: G* ripples there (the blend
-// duct's exit chokes at 625.6-628.7 K: trapezoid residues to 1e-2 of a
-// 0.1 K step; the trough's throat: G* to 2.4e-6 and dG/dTt_exit of the wrong
-// sign). Splitting the march next to the maximum and clustering both
+// across 2e-11 of G on the trough. At 32 cells per segment neither the
+// exit's march nor a throat's two-ended one resolved that stretch: G*
+// rippled (the blend duct's exit chokes at 625.6-628.7 K: trapezoid residues
+// to 1e-2 of a 0.1 K step; the trough's throat: G* to 2.4e-6 and dG/dTt_exit
+// of the wrong sign). Splitting the march next to the maximum and clustering both
 // segments there takes those to 1.7e-7 and 2.6e-7 of the step at the same
 // 32 steps per segment (a 32-step prototype against LSODA, #1361's F5 and F3
 // sweeps). The split sits on the level set N(x_L) = N_max - c lam_L / L just
@@ -4820,6 +4851,12 @@ S gauss_last_step(const S& w, const S& x0, const S& h, const S& k1, const Rhs& r
 // (by the envelope theorem dN_max/dp = N_p(x_m)), where the maximum's own
 // needs N's second; as c -> 0 it tends to dx_m/dp. c from 1e-4 to 1e-6 all
 // leave 1.7-2.8e-7 on both sweeps, 1e-2 leaves 2 on the trough: 1e-5.
+// With the backward marches at 96 cells (#1365) the stretch is resolved
+// further from the maximum: worst trapezoid residue on F5's near-sonic sweep
+// 2.2e-7 for every c from 1e-6 to 1e-2, 2.4e-7 at 3e-2, 8.4e-6 at 0.1 and
+// 4.9e-4 at 0.3 (the trough's sweeps 1.6e-7 throughout). Bound by
+// test_fanno_throat_harness_1334's F5 near-sonic sweep, which fails at 0.1
+// (at 1e-2 on the 32-cell march).
 // The split engages by g = -N_max L / lam_L, the share of friction's pull at
 // M = 1 that cooling leaves (about k/cv = 1.5 for friction alone): fully for
 // g <= Lo, not at all for g >= Hi, C1 in log g between. The near-sonic ducts
@@ -5657,7 +5694,7 @@ S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h,
 // The backward march from a sonic start (w = 0) at b to the inlet, over
 // double or DualN: one code path for the primal, the Dual4 tangent and the
 // composition tangent (design v2 B). b = L is the exit choke, by RK4 on
-// rayleigh_node_x, main's back_w_inlet bit for bit; 0 < b < L is a throat,
+// rayleigh_node_x (back_w_inlet); 0 < b < L is a throat,
 // by Radau IIA (radau_throat_cell) on the two-ended grid, its start moving
 // with x*(p) (dx*/dp = -N_p / N_x). A near-sonic stretch splits it at x_sp:
 // the base map on [0, x_sp], a two-ended segment on [x_sp, b].
@@ -5679,6 +5716,25 @@ S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h,
 //   - the laminar trough's throat (L 0.01624-0.01625 m): nodes to -1.3e-4 at
 //     x/L 0.114, where N = -0.21, with G* 5e-7 from the reference.
 // Only computed in double (the choke rule); the tangent marches skip it.
+// Depth in w a backward march's dip must pass below the sonic line to count
+// as crossing it (back_march's validity test). Where two throats bind at the
+// same flux, the trajectory from one meets the other's saddle at w = 0; at
+// 96 cells the march then dips to -1.3e-11 (the trough, P 76 kPa, Tt_exit
+// 298.8702 K) and read as a crossing, the choke search fell back to the
+// forward edge and returned choked at 5e-7 from LSODA's unchoked root. Scan of
+// this value (the Fanno throat tests and the 540 ducts of #1396/#1398, G* and
+// unchoked G): 0 .. 1e-11 fail that point; 1e-10 .. 1e-1 pass and move no
+// result. With the test turned off (1e30) the whole Python suite passes, and
+// G* through that binding switch (298.80 .. 298.95 K) stays within 4.6e-13 of
+// LSODA at every value: at 96 cells no case found needs the test. Dips
+// logged over the Fanno, Rayleigh and channel tests: on that trough, whose
+// probes near the co-binding flux dip continuously, 6e-14 .. 7e-4; on every
+// other duct 4.8e-7 .. 7.4e-3 (1629 of 1642 deeper than 1e-4). 1e-8 sits three
+// decades above the touch and well under any other duct's dip. Bound from
+// below by test_fanno_tau_march_1363 (binding-switch-76kPa); nothing measured
+// binds it from above.
+constexpr double kRayleighSonicTouch = 1e-8;
+
 template <typename S, typename Rhs, typename RhsSig, typename TtAt, typename LamT, typename NFixed>
 BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool throat, const S& lam_b,
                         const S& lam_L, const Rhs& rhs, const RhsSig& rhs_sig, const TtAt& Tt_at,
@@ -5689,7 +5745,7 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
                            : lift_any(std::log1p(val_of(lam_b)), 1.0 / (1.0 + val_of(lam_b)), lam_b);
   const S x_sp = manifold_split_point(d, Pt0, b, lam_L, N_fixed);
   const bool split = val_of(x_sp) < val_of(b);
-  const int n = split ? 2 * kRayleighSteps : kRayleighSteps;
+  const int n = split ? 2 * kRayleighBackSteps : kRayleighBackSteps;
   std::array<S, kRayleighMaxNodes> xn{};
   // A throat near the exit fades toward the exit's one-ended map (psi = 1 at
   // x* = L, where one_ended_node is rayleigh_node_x).
@@ -5711,18 +5767,19 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
     const S alpha_a = lift_any(std::log1p(val_of(lam_sp)), 1.0 / (1.0 + val_of(lam_sp)), lam_sp);
     const S lam_2 = lam_b * (b - x_sp) / L;
     const S alpha_2 = lift_any(std::log1p(val_of(lam_2)), 1.0 / (1.0 + val_of(lam_2)), lam_2);
-    for (int i = 0; i <= kRayleighSteps; ++i) {
+    for (int i = 0; i <= kRayleighBackSteps; ++i) {
       xn[i] = throat ? two_ended_node<S>(i, const_of<S>(0.0), x_sp, alpha_a)
                      : one_ended_node<S>(i, x_sp, alpha_a);
       if (fade) {
         xn[i] = xn[i] + (one_ended_node<S>(i, x_sp, alpha_a) - xn[i]) * psi;
       }
-      xn[kRayleighSteps + i] = two_ended_node<S>(i, x_sp, b, alpha_2);
+      xn[kRayleighBackSteps + i] = two_ended_node<S>(i, x_sp, b, alpha_2);
     }
   }
   std::array<double, kRayleighMaxNodes> wv{};
   wv[n] = 1.0;  // the start itself is sonic by construction
-  // A throat marches by Radau IIA; the exit by RK4, main's march bit for bit.
+  // A throat marches by Radau IIA; the exit by RK4 (kRayleighBackSteps cells
+  // per segment for both).
   // Across the fade cell, where a throat's grid becomes the exit's, so does
   // its march: w_in = psi RK4 + (1 - psi) Radau, nodes alike, so G* does not
   // step where the exit takes over.
@@ -5796,8 +5853,16 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
       while (j > 0 && wv[j - 1] <= 0.0) {
         --j;
       }
+      // A touch is not a crossing: where two throats bind at the same flux,
+      // the trajectory from one meets the other's saddle at w = 0, and the
+      // march's own error puts nodes a hair below it.
+      double w_lo = 0.0;
+      for (int k = j; k <= i; ++k) {
+        w_lo = std::min(w_lo, wv[k]);
+      }
       // The start itself (N = 0 at a throat) is not part of the stretch.
-      crosses = n_reaches_zero(N, xn[std::max(j - 1, 0)], xn[std::min(i + 1, n - 1)]);
+      crosses = w_lo < -kRayleighSonicTouch &&
+                n_reaches_zero(N, xn[std::max(j - 1, 0)], xn[std::min(i + 1, n - 1)]);
       i = j;
     }
   }
@@ -6418,7 +6483,14 @@ struct Choke {
 // against Richardson): 3e-3 8.2e-7, 1e-2 1.8e-7, 2e-2 2.2e-7, 1e-1 2.3e-7;
 // the 2e-7 sit at the handover itself, as main's backward (2.4e-7 at L
 // 0.0282268). Only 3 of F1's 501 cooled exits have g_L below 2e-2 (13 below
-// 0.1; heated >= 1.5).
+// 0.1; heated >= 1.5). The scan above ran on the 32-cell backward march; at
+// kRayleighBackSteps = 96 (#1365) the backward tangent no longer limits it,
+// and the same metric (worst / at the handover, L 0.028227) reads: off
+// 1.6e-4 / 1.6e-4, 1e-4 1.8e-6 / 1.3e-5, 1e-3 6.4e-8 / 9.0e-8, 3e-3
+// 6.3e-9 / 1.2e-8, 1e-2 3.7e-9 / 3.8e-9, 2e-2 4.0e-9 / 3.1e-9, 1e-1
+// 4.1e-9 / 2.7e-9: flat from 1e-2. Bound by test_fanno_forward_gstar_1374's
+// handover (1e-8, fails at 3e-3) and the F3 trough's takeover step (fails
+// with the gate off).
 constexpr double kRayleighExitGate = 2e-2;
 // Width in log G at which exit_onset's Illinois hands over to bisection,
 // which then closes G*'s bracket to adjacent doubles. G* must be the floor
@@ -7831,7 +7903,7 @@ FannoChannelFlow rayleigh_raw_flow(const RayleighProblem& pb) {
   if (!pb.with_derivatives) {
     return out;
   }
-  // Exact discrete tangents through the fixed 32-step RK4 march (#1276) via
+  // Exact discrete tangents through the fixed-step marches (#1276) via
   // DualN<4> seeded in (G, Pt0, Tt0, Tt_exit), replacing the internal
   // Richardson/central finite differences:
   //   unchoked  E(G; Pt0, Tt0, Tt_exit, Y) - P_target = 0 (one forward dual march)
