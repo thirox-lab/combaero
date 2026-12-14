@@ -236,6 +236,19 @@ def _classify_solver_message(message: str) -> SolveOutcome:
     pass
 
 
+class _ExactRootReached(Exception):  # noqa: N818 (a signal, not an error)
+    """Internal: the primary root phase reached the exact-root tolerance (#1425).
+
+    MINPACK's hybr stops when its trust radius shrinks below xtol |x| or F is
+    exactly 0. At a root whose residual sits at round-off (|F| ~ 1e-13) its
+    steps succeed or fail on noise, so it can go on for many evaluations: on
+    the C3X example 28 of 140. The solve's verdict there is already decided
+    (``|F| <= _EXACT_ROOT_TOL`` makes any such best iterate a success), so the
+    residual wrapper raises this to end the phase at the first iterate that
+    meets it.
+    """
+
+
 class SolverStallError(SolverTimeoutError):
     """Raised when a solve phase's best residual plateaus far from the root.
 
@@ -7043,6 +7056,10 @@ class NetworkSolver:
             return flushed_jacobian_wrapper
 
         n_rejected = [0]
+        # True only while the primary root() call runs: its fallbacks (hybr
+        # after another method, LM after hybr) evaluate through the same
+        # wrapper and keep their own stopping rules.
+        _stop_at_exact: list[bool] = [False]
 
         # The last (x_scaled, F_scaled) answered: scipy evaluates F at x0
         # once to check its shape and the root finder again to start.
@@ -7132,8 +7149,15 @@ class NetworkSolver:
                 # Scale residuals
                 res_scaled = res * inv_D_f
                 last_ok[0] = res_scaled
+                # The verdict's exact-root rule (see after root()), at the
+                # iterate itself (#1425). Only its strict half: the other,
+                # a scaled norm at 1e-12 while |F| may still be up to
+                # _RESIDUAL_TOL, rescues a hybr that failed; as a stop it cut
+                # a lossless loop's solve short at 1.3e-5 of its flow.
+                if _stop_at_exact[0] and res_norm <= _EXACT_ROOT_TOL:
+                    raise _ExactRootReached
                 return res_scaled
-            except SolverTimeoutError:
+            except (SolverTimeoutError, _ExactRootReached):
                 raise
             except Exception as e:
                 last_exception = e
@@ -7250,9 +7274,17 @@ class NetworkSolver:
         solve_start_time = time.time()
         outcome: SolveOutcome = SolveOutcome.NOT_CONVERGED
         try:
-            sol = root(
-                residuals_wrapper, x0_scaled, method=method, options=options, jac=_jac_for(method)
-            )
+            _stop_at_exact[0] = True
+            try:
+                sol = root(
+                    residuals_wrapper,
+                    x0_scaled,
+                    method=method,
+                    options=options,
+                    jac=_jac_for(method),
+                )
+            finally:
+                _stop_at_exact[0] = False
             solve_end_time = time.time()
             self._wall_time = solve_end_time - solve_start_time
             final_x = best_x
@@ -7297,6 +7329,14 @@ class NetworkSolver:
                     f"{message} [{n_rejected[0]} unphysical probe(s) rejected; "
                     f"last: {type(last_exception).__name__}: {str(last_exception)[:160]}]"
                 )
+        except _ExactRootReached:
+            self._wall_time = time.time() - solve_start_time
+            final_x = best_x
+            final_norm = float(best_res_norm)
+            success = True
+            outcome = SolveOutcome.CONVERGED
+            # scipy's own success message: consumers match on it.
+            message = "The solution converged."
         except SolverTimeoutError as e:
             final_x = best_x
             success = False
