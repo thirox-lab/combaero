@@ -220,6 +220,27 @@ _MAX_CAUGHT_RECORDS = 50
 #: 0.5k on the suite).
 _ROW_KIND_UNIT_TOL = 1e-3
 
+#: Methods whose own success test is on |F| alone (scipy's nonlin family,
+#: f_tol 6e-6 on the scaled residual, and df-sane). |F| does not bound the
+#: error in an unknown the residual sees only weakly: with a fraction loss
+#: (m_ref) in parallel with a lossless link, its flow enters its own row as
+#: m^2, and krylov stopped at |F| = 4.9e-6 with that element carrying 15 % of
+#: the through flow where the root has none (#1427). hybr and lm test the step
+#: as well (xtol), so their answer is the one these methods' success hands on:
+#: see the hybr finish in ``_solve_impl``.
+_RESIDUAL_ONLY_METHODS = frozenset(
+    {
+        "broyden1",
+        "broyden2",
+        "anderson",
+        "linearmixing",
+        "diagbroyden",
+        "excitingmixing",
+        "krylov",
+        "df-sane",
+    }
+)
+
 
 class RowKindMismatchError(TypeError):
     """A residual row's declared units disagree with its Jacobian
@@ -7253,11 +7274,37 @@ class NetworkSolver:
             sol = root(
                 residuals_wrapper, x0_scaled, method=method, options=options, jac=_jac_for(method)
             )
+            success = sol.success
+            message = sol.message
+            if success and method in _RESIDUAL_ONLY_METHODS:
+                # The hybr finish (#1427): the method's |F| test says nothing
+                # about a weakly determined unknown, so its point is a start
+                # for hybr, whose verdict (and the rules below) decide. From
+                # a regular root it costs a few evaluations and moves nothing
+                # it already had; on #1427 it took the loss element from
+                # 15 % of the through flow to 5.5e-4 (hybr alone: 1.9e-4,
+                # lm 7.3e-4: where the analytic Jacobian's column for that
+                # flow, which vanishes with it, stops them; hybr by finite
+                # differences reaches 1.6e-9).
+                try:
+                    sol = root(
+                        residuals_wrapper,
+                        best_x * inv_D_x,
+                        method="hybr",
+                        options={"maxfev": _default_iters, "factor": 10},
+                        jac=_jac_for("hybr"),
+                    )
+                    success = sol.success
+                    message = f"{method} stopped on |F|; hybr finish: {sol.message}"
+                except SolverTimeoutError:
+                    # The budget ran out inside the finish: keep the method's
+                    # own verdict, as before the finish, on the best point
+                    # (never worse than the method's). A timeout here must
+                    # not fail a solve the method alone would have passed.
+                    message = f"{method}: {message} (hybr finish cut short by the timeout)"
             solve_end_time = time.time()
             self._wall_time = solve_end_time - solve_start_time
             final_x = best_x
-            success = sol.success
-            message = sol.message
             outcome = SolveOutcome.CONVERGED if success else _classify_solver_message(message)
             # Efficiently use tracked norm instead of re-evaluating
             final_norm = float(best_res_norm)
