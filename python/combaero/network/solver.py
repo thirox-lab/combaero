@@ -258,6 +258,32 @@ _ROW_KIND_UNIT_TOL = 1e-3
 _ROOT_REACH_TOL = 1e-4
 _ROOT_REACH_ROW_FLOOR = 1e-6
 
+#: A probe whose fuel flow is below this fraction of its combustor's
+#: throughput (the summed |m_dot| unknowns of the elements at the combustor),
+#: or above its inverse, is refused as unphysical (#1115).
+#: - No root is excluded. Above: at a root the fuel is part of the flow
+#:   through its combustor. Below: a fuel fraction f raises Tt by about
+#:   f LHV / cp, a few hundred f times Tt, so a root below 1e-16 would need a
+#:   target within ~1e-13 Tt of the Tt with no injected fuel: inside the
+#:   round-off of Tt itself, next to the targets at or below it that are
+#:   refused ("no combustion operating point exists").
+#: - Without it the ln(m_dot) column (m dTt/dm) vanishes far below: on stress
+#:   fuel_controller 8 a step onto the flat rich side sent hybr to
+#:   m = 1e-75 kg/s, then to ln(m_dot) = 1e3 (exp overflows) and NaN, and
+#:   the solve converged only through the incompressible warm-start retry.
+#: Scan (stress fuel_controller seeds 0-299; "direct" = converged without a
+#: retry; 201 converge at every value up to 1e-4):
+#: - off: direct 198, 175 overflow probes, seed 22 refused for the wrong
+#:   reason. Both bounds: 1e-50 direct 200, 1e-16 and 1e-4 direct 201, all
+#:   with 0 overflow probes.
+#: - Lower bound only: 1e-300 and 1e-200 leave seeds 8 and 22 as off; 1e-100
+#:   frees 22 but not 8; 1e-50 to 1e-4 are flat (direct 200). 1e-3 refuses
+#:   genuine lean H2 roots (fuel ~1e-3 of the throughput): three
+#:   rich_no_root seeds no longer find the lean root they report; 1e-2 loses
+#:   54 of the 201 converged solves.
+#: test_fuel_flow_floor_1115.py binds both edges (1e-100 and 1e-3 fail).
+_FUEL_FLOW_FLOOR_REL = 1e-16
+
 #: Methods whose own success test is on |F| alone (scipy's nonlin family,
 #: f_tol 6e-6 on the scaled residual, and df-sane). |F| does not bound the
 #: error in an unknown the residual sees only weakly: with a fraction loss
@@ -3407,7 +3433,9 @@ class NetworkSolver:
         # estimate never reads it (``_given_m_dot``, #1163).
         for node in self.network.nodes.values():
             if isinstance(node, FuelBoundary):
-                node.m_dot = math.exp(float(x[self._name_to_index[node.m_dot_unknown]]))
+                ln_m = float(x[self._name_to_index[node.m_dot_unknown]])
+                self._refuse_vanishing_fuel(node, ln_m, x)
+                node.m_dot = math.exp(ln_m)
         self._prev_derived_states = getattr(self, "_derived_states", {})
         self._prev_film_inf_states = self._film_inf_states
         reversed_ids = self._reversed_elements(x)
@@ -4770,6 +4798,42 @@ class NetworkSolver:
             raise ValueError(
                 f"node {node_id!r}: pressure {P:.6g} Pa is below the kernels' floor "
                 f"P_FLOOR = {cb.P_FLOOR:g} Pa (#1431)"
+            )
+
+    def _refuse_vanishing_fuel(self, fnode: "FuelBoundary", ln_m: float, x: np.ndarray) -> None:
+        """Refuse a probe whose fuel flow is outside ``_FUEL_FLOW_FLOOR_REL``
+        of its combustor's throughput (either way), or whose ln(m_dot) is not
+        finite (#1115).
+
+        The unknown is ln(m_dot), so the fuel row's column is m dTt/dm and
+        vanishes with the flow: at 1e-75 kg/s the step along it is unbounded,
+        and hybr's next probes went to ln(m_dot) = 1e3 (overflow) and then to
+        NaN. No controller root lies out there (see the constant), so such a
+        probe is refused like any other unphysical one and the trust region
+        shrinks. With no flow counted at the combustor (a zero-flow seed)
+        there is no reference and nothing is refused but a non-finite value.
+        """
+        if not math.isfinite(ln_m):
+            self._eval_where = f"node '{fnode.id}'"
+            raise ValueError(f"FuelBoundary {fnode.id!r}: ln(m_dot) = {ln_m} (#1115)")
+        through = 0.0
+        for e in self.network.elements.values():
+            if fnode.combustor in (e.from_node, e.to_node):
+                k = self._name_to_index.get(f"{e.id}.m_dot")
+                if k is not None:
+                    through += abs(float(x[k]))
+        if through > 0.0 and ln_m < math.log(_FUEL_FLOW_FLOOR_REL * through):
+            self._eval_where = f"node '{fnode.id}'"
+            raise ValueError(
+                f"FuelBoundary {fnode.id!r}: fuel flow exp({ln_m:.6g}) kg/s is below "
+                f"{_FUEL_FLOW_FLOOR_REL:g} of its combustor's throughput {through:.6g} kg/s (#1115)"
+            )
+        if through > 0.0 and ln_m > math.log(through / _FUEL_FLOW_FLOOR_REL):
+            self._eval_where = f"node '{fnode.id}'"
+            raise ValueError(
+                f"FuelBoundary {fnode.id!r}: fuel flow exp({ln_m:.6g}) kg/s is above "
+                f"1/{_FUEL_FLOW_FLOOR_REL:g} times its combustor's throughput {through:.6g} kg/s "
+                "(#1115)"
             )
 
     def _get_node_state(self, node: NetworkNode, x: np.ndarray) -> NetworkMixtureState:
