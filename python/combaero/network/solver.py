@@ -259,7 +259,7 @@ _ROOT_REACH_TOL = 1e-4
 _ROOT_REACH_ROW_FLOOR = 1e-6
 
 #: A probe whose fuel flow is below this fraction of its combustor's
-#: throughput (the summed |m_dot| unknowns of the elements at the combustor),
+#: throughput (the summed |flow| of the combustor's own mass row),
 #: or above its inverse, is refused as unphysical (#1115).
 #: - No root is excluded. Above: at a root the fuel is part of the flow
 #:   through its combustor. Below: a fuel fraction f raises Tt by about
@@ -4816,12 +4816,16 @@ class NetworkSolver:
         if not math.isfinite(ln_m):
             self._eval_where = f"node '{fnode.id}'"
             raise ValueError(f"FuelBoundary {fnode.id!r}: ln(m_dot) = {ln_m} (#1115)")
+        # The flows of the combustor's own mass row (a tee's by its port).
         through = 0.0
-        for e in self.network.elements.values():
-            if fnode.combustor in (e.from_node, e.to_node):
-                k = self._name_to_index.get(f"{e.id}.m_dot")
-                if k is not None:
-                    through += abs(float(x[k]))
+        cid = fnode.combustor
+        for e in (
+            *self.network.get_upstream_elements(cid),
+            *self.network.get_downstream_elements(cid),
+        ):
+            indices = self._unknown_indices.get(e.id)
+            if indices:
+                through += abs(float(e.flow_at_node(cid, x, indices)))
         if through > 0.0 and ln_m < math.log(_FUEL_FLOW_FLOOR_REL * through):
             self._eval_where = f"node '{fnode.id}'"
             raise ValueError(
