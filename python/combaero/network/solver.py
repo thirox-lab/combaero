@@ -220,6 +220,25 @@ _MAX_CAUGHT_RECORDS = 50
 #: 0.5k on the suite).
 _ROW_KIND_UNIT_TOL = 1e-3
 
+#: A success must have a root within one Gauss-Newton step (#1432): at the
+#: returned x, with F and J in the solve's scaled variables (rows / D_f,
+#: columns * D_x), max |F + J dx| over the least-squares step dx must be at
+#: most this. At a root, even a singular one, F lies in J's range and the
+#: model reaches it; at a minimum of |F| that is no root (J^T F = 0, F != 0)
+#: it does not. Neither |F| nor the step separates the two: an orifice row
+#: off by 1.7 times its own flow sat 4e-8 (step) from its root (stress
+#: jet_chain 15), and an imposed flow past choking "converged" with a 4e-16
+#: step and the orifice passing 0.83 of it. Scan of the accepted solves on
+#: main: 30,387 suite and 1,220 stress (16 families x seeds 0-39) roots at
+#: most 1.1e-6 (an inner solve; top-level results and the singular roots of
+#: the #1427 network below 3e-12). The false side has no gap of its own: an
+#: orifice into a MassFlowBoundary at k times its choked flow reads
+#: (k - 1) / 2, its own mass imbalance (5e-4 at k = 1.001, 0.2 at 1.5), so
+#: the tolerance is the imbalance a point with no root may carry and still
+#: pass. 1e-4 keeps two decades above the largest genuine value; the tests
+#: in test_root_reach_1432.py fail above 5e-4.
+_ROOT_REACH_TOL = 1e-4
+
 #: Methods whose own success test is on |F| alone (scipy's nonlin family,
 #: f_tol 6e-6 on the scaled residual, and df-sane). |F| does not bound the
 #: error in an unknown the residual sees only weakly: with a fraction loss
@@ -7265,6 +7284,22 @@ class NetworkSolver:
                 jac = np.where(trace, 0.0, jac)
             return jac
 
+        def _root_unreached(x_real: np.ndarray) -> float:
+            """max |F + J dx| (scaled) over the Gauss-Newton step from x_real:
+            0 at a root, about |F| at a minimum of |F| that is none
+            (_ROOT_REACH_TOL, #1432). A point the model cannot evaluate is
+            not judged here (0.0): it was evaluated once already."""
+            try:
+                res, jac = self._residuals_and_jacobian(x_real, compute_jacobian=True)
+                jac = jac.toarray() if hasattr(jac, "toarray") else np.asarray(jac)
+                f_s = np.asarray(res, dtype=float) * inv_D_f
+                j_s = (inv_D_f[:, None] * jac) * D_x[None, :]
+                dx_s = np.linalg.lstsq(j_s, -f_s, rcond=None)[0]
+                return float(np.max(np.abs(f_s + j_s @ dx_s))) if len(f_s) else 0.0
+            except Exception as exc:  # noqa: BLE001 -- the check never fails a solve
+                self._record_exception(exc, "probe")
+                return 0.0
+
         # Solve with timing
         _RESIDUAL_TOL = 1e-3
         _EXACT_ROOT_TOL = 1e-12
@@ -7333,6 +7368,14 @@ class NetworkSolver:
                     f"Solver reported success but |F|={final_norm:.3e} "
                     f"exceeds residual tolerance ({_RESIDUAL_TOL})."
                 )
+            if success and (_unreached := _root_unreached(final_x)) > _ROOT_REACH_TOL:
+                success = False
+                outcome = SolveOutcome.RESIDUAL_TOO_LARGE
+                message = (
+                    f"Solver reported success at |F|={final_norm:.3e}, but no root "
+                    f"is within one Newton step (scaled |F + J dx| = {_unreached:.1e} "
+                    f"> {_ROOT_REACH_TOL:g}): a minimum of |F|, not a solution."
+                )
             if not success and last_exception is not None and _eval_count[0] == 0:
                 # Not one physical evaluation since the start: that is a
                 # failing model, not a search that strayed.
@@ -7366,7 +7409,11 @@ class NetworkSolver:
                 sol2 = root(residuals_wrapper, x0_scaled, method="hybr", jac=_jac_for("hybr"))
                 fallback_x = best_x
                 fallback_norm = float(best_res_norm)
-                if sol2.success and fallback_norm < _RESIDUAL_TOL:
+                if (
+                    sol2.success
+                    and fallback_norm < _RESIDUAL_TOL
+                    and _root_unreached(fallback_x) <= _ROOT_REACH_TOL
+                ):
                     final_x = fallback_x
                     success = True
                     outcome = SolveOutcome.CONVERGED
@@ -7417,7 +7464,7 @@ class NetworkSolver:
                         options={"maxiter": _default_iters},
                     )
                     _lm_norm = float(best_res_norm)
-                    if _lm_norm < _RESIDUAL_TOL:
+                    if _lm_norm < _RESIDUAL_TOL and _root_unreached(best_x) <= _ROOT_REACH_TOL:
                         final_x = best_x
                         success = True
                         outcome = SolveOutcome.CONVERGED
