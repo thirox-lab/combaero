@@ -13,9 +13,15 @@ from __future__ import annotations
 import warnings
 
 import pytest
-from test_lossless_loop_988 import _between, _orifice, _pb
+from test_lossless_loop_988 import Y_AIR, _between, _orifice, _pb
 
-from combaero.network import FlowNetwork, NetworkSolver, PlenumNode, PressureLossElement
+from combaero.network import (
+    FlowNetwork,
+    MassFlowBoundary,
+    NetworkSolver,
+    PlenumNode,
+    PressureLossElement,
+)
 from combaero.network.pressure_loss import ConstantFractionLoss
 
 
@@ -119,10 +125,39 @@ def test_below_the_kernels_floor_the_solve_refuses_instead_of_converging(
     assert "below the kernels' floor P_FLOOR" in r["__warnings__"], r["__warnings__"]
 
 
-def test_a_guess_at_zero_pressure_is_refused_naming_its_node() -> None:
-    """A user guess at 0 Pa ends the attempt naming the guessed node, not the
-    node whose upstream states were being read when it was refused."""
+@pytest.mark.parametrize("guess", [0.0, 0.5])
+def test_a_guess_below_the_floor_is_refused_naming_its_node(guess: float) -> None:
+    """A user guess below P_FLOOR, positive or not, ends the attempt naming
+    the guessed node, not the node whose upstream states were being read
+    when it was refused. The 0.5 Pa guess binds the interior threshold: a
+    refusal only at P <= 0 solves from it."""
     g = _two_orifices(1e5)
-    g.nodes["p1"].initial_guess = {"p1.P": 0.0, "p1.Pt": 0.0}
+    g.nodes["p1"].initial_guess = {"p1.P": guess, "p1.Pt": guess}
     r = _lenient(g)
+    assert not r["__success__"]
     assert "at node 'p1'" in r["__warnings__"], r["__warnings__"]
+
+
+def _into_a_flow_sink(p_in: float, m: float) -> FlowNetwork:
+    """in (p_in) -> orifice -> p -> orifice -> MassFlowBoundary(m)."""
+    g = FlowNetwork()
+    g.add_node(_pb("in", p_in))
+    g.add_node(PlenumNode("p"))
+    g.add_node(MassFlowBoundary("exit", m_dot=m, Tt=300.0, Y=Y_AIR))
+    g.add_element(_orifice("e1", "in", "p"))
+    g.add_element(_orifice("e2", "p", "exit"))
+    return g
+
+
+def test_a_network_above_the_floor_is_not_refused_for_its_seed() -> None:
+    """A 1.5 Pa inlet into a flow sink: every pressure of the root lies above
+    1 Pa, but the resistance seed (floored at half the lowest fixed
+    pressure) started the plenum at 0.75 Pa, and every attempt ended at its
+    start. Seeds start at P_FLOOR at least; the root is the 1.5 bar one
+    scaled by 1e-5."""
+    ref = _solve(_into_a_flow_sink(1.5e5, 0.03))
+    assert ref["__success__"], ref["__message__"]
+    r = _solve(_into_a_flow_sink(1.5, 0.03e-5))
+    assert r["__success__"], r["__message__"]
+    assert r["p.P"] == pytest.approx(1e-5 * ref["p.P"], rel=1e-9)
+    assert r["exit.P"] == pytest.approx(1e-5 * ref["exit.P"], rel=1e-9)

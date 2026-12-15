@@ -2529,7 +2529,14 @@ class NetworkSolver:
                         elif unk in self._init_overrides:
                             x0_list.append(self._init_overrides[unk])
                         elif unk.endswith(".P") or unk.endswith(".Pt"):
-                            x0_list.append(p_guess.get(node_id, R["P"]))
+                            # A seed is a start, never a state the solve
+                            # refuses (#1427): the resistance seed floors at
+                            # half the lowest fixed pressure and the walk can
+                            # step below 1 Pa, so with a 1.5 Pa inlet a
+                            # plenum whose root is 1.4 Pa was seeded at
+                            # 0.75 Pa and every attempt ended at its start.
+                            # A user guess is kept as given.
+                            x0_list.append(max(p_guess.get(node_id, R["P"]), cb.P_FLOOR))
                         elif unk.endswith(".T") or unk.endswith(".Tt"):
                             x0_list.append(R["T"])
                         elif ".Y[" in unk:
