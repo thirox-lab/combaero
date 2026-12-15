@@ -1,0 +1,1 @@
+- **`cb.P_FLOOR` (#1427).** The kernels' pressure floor (1 Pa, `thermo::P_FLOOR`), below which the network solver refuses a node state.

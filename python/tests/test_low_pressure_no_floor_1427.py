@@ -83,3 +83,46 @@ def test_a_compressor_net_seeds_every_pressure_as_a_gas_state() -> None:
     x0 = dict(zip(s.unknown_names, seed, strict=True))
     assert x0["a.P"] == pytest.approx(1e5 * (1.0 - 1.0 / 3.0), rel=1e-12)
     assert all(v > 0.0 for k, v in x0.items() if k.endswith((".P", ".Pt")))
+
+
+def _lenient(g: FlowNetwork) -> dict:
+    s = NetworkSolver(g)
+    s.raise_internal_errors = False
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = s.solve()
+    r["__warnings__"] = " ".join(str(x.message) for x in w)
+    return r
+
+
+def _one_orifice(p0: float) -> FlowNetwork:
+    g = FlowNetwork()
+    g.add_node(_pb("in", 2.0 * p0))
+    g.add_node(_pb("out", p0))
+    g.add_element(_orifice("o", "in", "out"))
+    return g
+
+
+@pytest.mark.parametrize("build", [_two_orifices, _one_orifice])
+@pytest.mark.parametrize("p0", [0.5, 1e-3])
+def test_below_the_kernels_floor_the_solve_refuses_instead_of_converging(
+    p0: float, build: object
+) -> None:
+    """The compressible kernels answer for P_FLOOR (1 Pa) below it (#1431):
+    without a refusal two orifices at a 0.5 Pa outlet "converged" at |F| = 0
+    with no flow (4.1e-7 kg/s expected), and so did one orifice between the
+    two boundaries. The first node below the floor is refused at the start
+    (the plenum, or with none the outlet boundary) and the solve fails."""
+    r = _lenient(build(p0))  # type: ignore[operator]
+    assert not r["__success__"]
+    assert r["__outcome__"] == "error"
+    assert "below the kernels' floor P_FLOOR" in r["__warnings__"], r["__warnings__"]
+
+
+def test_a_guess_at_zero_pressure_is_refused_naming_its_node() -> None:
+    """A user guess at 0 Pa ends the attempt naming the guessed node, not the
+    node whose upstream states were being read when it was refused."""
+    g = _two_orifices(1e5)
+    g.nodes["p1"].initial_guess = {"p1.P": 0.0, "p1.Pt": 0.0}
+    r = _lenient(g)
+    assert "at node 'p1'" in r["__warnings__"], r["__warnings__"]

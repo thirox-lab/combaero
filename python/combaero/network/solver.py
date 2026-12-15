@@ -1180,8 +1180,10 @@ class NetworkSolver:
             # lossy element) seeded its inlet plenum at exactly 0 Pa, which
             # only the former 1 kPa state floor let the solve start from
             # (#1427). There the same drop is taken as a fraction of the top
-            # boundary pressure, p (1 - dp_est / p_top), which stays positive;
-            # every seed that was positive is unchanged.
+            # boundary pressure, p (1 - dp_est / p_top), which stays positive.
+            # That node's seed changes, and with it those walked from it (the
+            # #554 range clamp below had made some of them positive before);
+            # across the stress families every seed is as before.
             p_next = p - hop(elem)
             if p_next > 0.0 or not 0.0 < dp_est < p_top:
                 return p_next
@@ -4739,6 +4741,30 @@ class NetworkSolver:
             "Pt_sonic": float(c.Pt_sonic),
         }, ""
 
+    def _refuse_below_p_floor(self, node_id: str, P: float) -> None:
+        """Refuse a node pressure below the kernels' floor (#1427).
+
+        The static pressure is the iterate's own. A 1 kPa floor in
+        ``_get_node_state`` (#154, against NaN near P = 0) made every node
+        below it read 1 kPa while the Jacobian saw the unknown: two orifices
+        in series failed for any outlet below 500 Pa. The kernels floor their
+        own inputs at ``thermo::P_FLOOR`` (1 Pa) and answer for it below, so
+        a state under it is refused rather than converged on (with the
+        compressible kernels answering for 1 Pa, two orifices at a 0.5 Pa
+        outlet "converged" with no flow; removing those floors is #1431). A
+        P at or below zero falls under the same refusal: the kernels do not
+        all refuse it (the #788 junction net probed at -6e7 Pa evaluated to
+        finite residuals and stalled). In a solve the refusal is a rejected
+        probe, so the trust region shrinks; at the start it ends the attempt
+        with outcome ERROR, naming the node.
+        """
+        if not P >= cb.P_FLOOR:
+            self._eval_where = f"node '{node_id}'"
+            raise ValueError(
+                f"node {node_id!r}: pressure {P:.6g} Pa is below the kernels' floor "
+                f"P_FLOOR = {cb.P_FLOOR:g} Pa (#1431)"
+            )
+
     def _get_node_state(self, node: NetworkNode, x: np.ndarray) -> NetworkMixtureState:
         """Constructs a NetworkMixtureState for a given node based on the current solver vector x."""
         default_Y = self._default_Y
@@ -4752,6 +4778,8 @@ class NetworkSolver:
             Y = getattr(node, "Y", None)
             if Y is None:
                 Y = default_Y
+            self._refuse_below_p_floor(node.id, float(P_stat))
+            self._refuse_below_p_floor(node.id, float(P_tot))
             return NetworkMixtureState(P=float(P_stat), Pt=float(P_tot), Tt=float(T_tot), Y=Y)
 
         if isinstance(node, MassFlowBoundary):
@@ -4822,18 +4850,8 @@ class NetworkSolver:
         if y_sum > 0:
             Y_safe = [yi / y_sum for yi in Y_safe]
 
-        # The static pressure is the iterate's own (#1427). A 1 kPa floor here
-        # (#154, against NaN near P = 0) made every node below it read 1 kPa
-        # while the Jacobian saw the unknown: two orifices in series failed
-        # for any outlet below 500 Pa. A P at or below zero is no gas state,
-        # and the kernels do not all refuse it (a 50 bar junction net probed
-        # at -6e7 Pa evaluated to finite residuals and stalled, where the
-        # floor had bounded it): refused here, it is a rejected probe and the
-        # trust region shrinks.
         P = float(state_dict["P"])
-        if not P > 0.0:
-            raise ValueError(f"node {node.id!r}: static pressure {P:.6g} Pa is not a gas state")
-
+        self._refuse_below_p_floor(node.id, P)
         return NetworkMixtureState(
             P=P,
             Pt=float(state_dict["Pt"]),

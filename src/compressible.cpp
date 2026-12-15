@@ -157,8 +157,8 @@ CompressibleFlowSolution nozzle_flow(
     double tol, std::size_t max_iter) {
 
     Tt = std::max(Tt, thermo::T_FLOOR);  // a probe's input floor
-    Pt = std::max(Pt, 1.0);
-    P_back = std::max(P_back, 1.0);
+    Pt = std::max(Pt, thermo::P_FLOOR);
+    P_back = std::max(P_back, thermo::P_FLOOR);
     if (!validation::is_finite_positive(A_eff)) {
         throw std::invalid_argument("nozzle_flow: A_eff must be positive");
     }
@@ -472,7 +472,7 @@ double solve_T_from_energy(
     double F = 0.0;
     for (std::size_t iter = 0; iter < max_iter; ++iter) {
         // Density from ideal gas: rho = P * mw / (R * T), mw in kg/mol
-        double rho = std::max(P, 1.0) * mw_kg / (R_GAS * T);
+        double rho = std::max(P, thermo::P_FLOOR) * mw_kg / (R_GAS * T);
 
         // Velocity from mass conservation: u = mdot / (rho * A)
         double u = mdot / (rho * A);
@@ -519,7 +519,7 @@ double solve_T_from_energy(
     }
 
     // Final values
-    rho_out = std::max(P, 1.0) * mw_kg / (R_GAS * T);
+    rho_out = std::max(P, thermo::P_FLOOR) * mw_kg / (R_GAS * T);
     u_out = mdot / (rho_out * A);
 
     return T;
@@ -565,7 +565,7 @@ FannoSolution fanno_channel(
     // Validate inputs
     // Robustness clamping
     T_in = std::max(T_in, thermo::T_FLOOR);  // a probe's input floor
-    P_in = std::max(P_in, 1.0);
+    P_in = std::max(P_in, thermo::P_FLOOR);
 
     if (!validation::is_finite_positive(L)) {
         throw std::invalid_argument("fanno_channel: L must be positive");
@@ -813,7 +813,7 @@ FannoSolution fanno_channel_rough(
 {
     // Robustness clamping
     T_in = std::max(T_in, thermo::T_FLOOR);  // a probe's input floor
-    P_in = std::max(P_in, 1.0);
+    P_in = std::max(P_in, thermo::P_FLOOR);
 
     if (!validation::is_finite_positive(L))
         throw std::invalid_argument("fanno_channel_rough: L must be positive");
@@ -1375,7 +1375,7 @@ NozzleSolution nozzle_quasi1d(
         double gamma_local = cp_mol / cv_mol;
         double a = std::sqrt(gamma_local * R_GAS * T / mw_kg);
         double u = M_guess * a;
-        double rho = std::max(P, 1.0) * mw_kg / (R_GAS * T);
+        double rho = std::max(P, thermo::P_FLOOR) * mw_kg / (R_GAS * T);
 
         // Store state and compute final Mach
         State st;
