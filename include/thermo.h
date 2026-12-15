@@ -58,8 +58,11 @@ constexpr double S_R_T_MIN = 1e-300;
 // it the steps (and so the results) are those of the T Newton (#935). Equal
 // to the former floor, so no iterate that stayed above it changes.
 constexpr double T_LOG_STEP = 10.0;
-// Pressure floor of the duct-state kernels [Pa]: an unphysical solver
-// iterate (P <= 0) is evaluated there, finite, instead of returning NaN.
+// Pressure floor of the duct-state and compressible kernels [Pa]: an
+// unphysical solver iterate (P <= 0) is evaluated there, finite, instead of
+// returning NaN. Below it a kernel answers for P_FLOOR, so the network solver
+// refuses a node state under it (#1427) rather than converge on that
+// answer; removing the compressible kernels' floors is #1431.
 constexpr double P_FLOOR = 1.0;
 // calc_T_from_cp searches [CP_INVERSE_T_MIN, CP_INVERSE_T_MAX] K. It scans
 // outward from T_guess, each step on the side whose next node is nearer it,

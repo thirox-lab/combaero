@@ -587,6 +587,7 @@ inline constexpr Entry function_units[] = {
     {"STATION_KAPPA_MERGE_NORMAL", "-", "-"},
     {"STATION_KAPPA_BLEED_BASSETT", "-", "-"},
     {"WALL_HTC_KNEE", "-", "W/(m^2*K)"},
+    {"P_FLOOR", "-", "Pa"},
     {"MIXER_HEAT_MDOT_FLOOR", "-", "kg/s"},
     {"mixer_heat_per_unit_flow", "mdot_tot: kg/s", "phi: s/kg, dphi_dmdot: s^2/kg^2"},
     {"SENSIBLE_ENTHALPY_REF_T", "-", "K"},

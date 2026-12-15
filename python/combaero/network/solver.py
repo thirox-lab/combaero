@@ -1172,6 +1172,23 @@ class NetworkSolver:
         def hop(elem: Any) -> float:
             return 0.0 if isinstance(elem, LosslessConnectionElement) else dp_est
 
+        p_top = max(seed_pressures, default=ref["P"])
+
+        def below(p: float, elem: Any) -> float:
+            # A drop as large as the pressure it leaves seeds no gas state: a
+            # compressor between 1 and 3 bar boundaries (dp_est 1 bar per
+            # lossy element) seeded its inlet plenum at exactly 0 Pa, which
+            # only the former 1 kPa state floor let the solve start from
+            # (#1427). There the same drop is taken as a fraction of the top
+            # boundary pressure, p (1 - dp_est / p_top), which stays positive.
+            # That node's seed changes, and with it those walked from it (the
+            # #554 range clamp below had made some of them positive before);
+            # across the stress families every seed is as before.
+            p_next = p - hop(elem)
+            if p_next > 0.0 or not 0.0 < dp_est < p_top:
+                return p_next
+            return p * (1.0 - dp_est / p_top)
+
         # BFS propagation from known nodes.
         # Seed the queue from the dict, NOT from `visited`: iterating a set of
         # node-ID strings follows hash(str), which Python randomises per
@@ -1193,7 +1210,7 @@ class NetworkSolver:
                     p_guess[to_id] = (
                         p_guess[nid] * elem.pt_factor
                         if isinstance(elem, TurbomachineElement)
-                        else p_guess[nid] - hop(elem)
+                        else below(p_guess[nid], elem)
                     )
                     visited.add(to_id)
                     queue.append(to_id)
@@ -2512,7 +2529,14 @@ class NetworkSolver:
                         elif unk in self._init_overrides:
                             x0_list.append(self._init_overrides[unk])
                         elif unk.endswith(".P") or unk.endswith(".Pt"):
-                            x0_list.append(p_guess.get(node_id, R["P"]))
+                            # A seed is a start, never a state the solve
+                            # refuses (#1427): the resistance seed floors at
+                            # half the lowest fixed pressure and the walk can
+                            # step below 1 Pa, so with a 1.5 Pa inlet a
+                            # plenum whose root is 1.4 Pa was seeded at
+                            # 0.75 Pa and every attempt ended at its start.
+                            # A user guess is kept as given.
+                            x0_list.append(max(p_guess.get(node_id, R["P"]), cb.P_FLOOR))
                         elif unk.endswith(".T") or unk.endswith(".Tt"):
                             x0_list.append(R["T"])
                         elif ".Y[" in unk:
@@ -4724,6 +4748,30 @@ class NetworkSolver:
             "Pt_sonic": float(c.Pt_sonic),
         }, ""
 
+    def _refuse_below_p_floor(self, node_id: str, P: float) -> None:
+        """Refuse a node pressure below the kernels' floor (#1427).
+
+        The static pressure is the iterate's own. A 1 kPa floor in
+        ``_get_node_state`` (#154, against NaN near P = 0) made every node
+        below it read 1 kPa while the Jacobian saw the unknown: two orifices
+        in series failed for any outlet below 500 Pa. The kernels floor their
+        own inputs at ``thermo::P_FLOOR`` (1 Pa) and answer for it below, so
+        a state under it is refused rather than converged on (with the
+        compressible kernels answering for 1 Pa, two orifices at a 0.5 Pa
+        outlet "converged" with no flow; removing those floors is #1431). A
+        P at or below zero falls under the same refusal: the kernels do not
+        all refuse it (the #788 junction net probed at -6e7 Pa evaluated to
+        finite residuals and stalled). In a solve the refusal is a rejected
+        probe, so the trust region shrinks; at the start it ends the attempt
+        with outcome ERROR, naming the node.
+        """
+        if not P >= cb.P_FLOOR:
+            self._eval_where = f"node '{node_id}'"
+            raise ValueError(
+                f"node {node_id!r}: pressure {P:.6g} Pa is below the kernels' floor "
+                f"P_FLOOR = {cb.P_FLOOR:g} Pa (#1431)"
+            )
+
     def _get_node_state(self, node: NetworkNode, x: np.ndarray) -> NetworkMixtureState:
         """Constructs a NetworkMixtureState for a given node based on the current solver vector x."""
         default_Y = self._default_Y
@@ -4737,6 +4785,8 @@ class NetworkSolver:
             Y = getattr(node, "Y", None)
             if Y is None:
                 Y = default_Y
+            self._refuse_below_p_floor(node.id, float(P_stat))
+            self._refuse_below_p_floor(node.id, float(P_tot))
             return NetworkMixtureState(P=float(P_stat), Pt=float(P_tot), Tt=float(T_tot), Y=Y)
 
         if isinstance(node, MassFlowBoundary):
@@ -4764,6 +4814,16 @@ class NetworkSolver:
                     p_val = x[i]
                 elif unk.endswith(".Pt"):
                     ptot_val = x[i]
+
+            # Between zero and the kernels' floor a flow sink's pressure is
+            # refused like any node's (#1427): an orifice into it is
+            # evaluated at 1 Pa there, and a 1.2 Pa inlet "converged" with
+            # the sink at 0.68 Pa, its orifice passing 1.84 times the imposed
+            # flow, where the root lies wholly above 1 Pa. At or below zero
+            # it is let through to the root, which ``__P_nonpositive__``
+            # demotes with its own diagnosis (#810).
+            if 0.0 < float(p_val) < cb.P_FLOOR:
+                self._refuse_below_p_floor(node.id, float(p_val))
 
             return NetworkMixtureState(
                 P=float(p_val), Pt=float(ptot_val), Tt=float(T_tot), m_dot=float(m), Y=Y
@@ -4807,11 +4867,10 @@ class NetworkSolver:
         if y_sum > 0:
             Y_safe = [yi / y_sum for yi in Y_safe]
 
-        # P5: Floor on static pressure to prevent NaN in thermo calls at near-zero P.
-        P_safe = max(float(state_dict["P"]), 1000.0)
-
+        P = float(state_dict["P"])
+        self._refuse_below_p_floor(node.id, P)
         return NetworkMixtureState(
-            P=P_safe,
+            P=P,
             Pt=float(state_dict["Pt"]),
             Tt=float(state_dict["Tt"]),
             m_dot=float(state_dict["m_dot"]),
@@ -7303,6 +7362,15 @@ class NetworkSolver:
                 jac = np.where(trace, 0.0, jac)
             return jac
 
+        _node_pressure_columns = np.array(
+            [
+                i
+                for i, name in enumerate(self.unknown_names)
+                if name.endswith((".P", ".Pt")) and name.rsplit(".", 1)[0] in self.network.nodes
+            ],
+            dtype=int,
+        )
+
         def _root_unreached(x_real: np.ndarray, scaled_norm: float) -> float:
             """The largest row leftover |F + J dx|_i over the Gauss-Newton step
             from x_real, each against its own terms (_ROOT_REACH_TOL, #1432):
@@ -7321,6 +7389,18 @@ class NetworkSolver:
                 f_s = np.asarray(res, dtype=float) * inv_D_f
                 j_s = (inv_D_f[:, None] * jac) * D_x[None, :]
                 dx_s = np.linalg.lstsq(j_s, -f_s, rcond=None)[0]
+                # The root the model reaches must be a state the solve can
+                # hold (#1427): a sink whose root lies below P_FLOOR sat at
+                # the floor, its refused probes leaving |F| ~ 1e-7 kg/s on a
+                # 3e-7 kg/s flow, and the step from there crosses the floor.
+                # A column already at or below zero (a flow sink, let
+                # through to the root) is left to the __P_nonpositive__
+                # demotion, whose diagnosis says more (review of #1430).
+                x_now = np.asarray(x_real, dtype=float)
+                x_next = x_now + dx_s * D_x
+                held = _node_pressure_columns[x_now[_node_pressure_columns] > 0.0]
+                if np.any(x_next[held] < cb.P_FLOOR):
+                    return math.inf
                 left = np.abs(f_s + j_s @ dx_s)
                 own = (np.abs(jac) @ np.abs(np.asarray(x_real, dtype=float))) * inv_D_f
                 scale = np.maximum(own, _ROOT_REACH_ROW_FLOOR)
