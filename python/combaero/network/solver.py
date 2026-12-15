@@ -7284,11 +7284,17 @@ class NetworkSolver:
                 jac = np.where(trace, 0.0, jac)
             return jac
 
-        def _root_unreached(x_real: np.ndarray) -> float:
+        def _root_unreached(x_real: np.ndarray, scaled_norm: float) -> float:
             """max |F + J dx| (scaled) over the Gauss-Newton step from x_real:
             0 at a root, about |F| at a minimum of |F| that is none
-            (_ROOT_REACH_TOL, #1432). A point the model cannot evaluate is
-            not judged here (0.0): it was evaluated once already."""
+            (_ROOT_REACH_TOL, #1432). It never exceeds the scaled |F| at
+            x_real itself (the step dx = 0 leaves exactly that), so below the
+            tolerance that norm, tracked with best_x, answers without a
+            Jacobian: every check paid one cost the C3X example 13.7 %, and
+            genuine roots lie below 1e-8. A point the model cannot evaluate
+            is not judged here (0.0): it was evaluated once already."""
+            if scaled_norm <= _ROOT_REACH_TOL:
+                return scaled_norm
             try:
                 res, jac = self._residuals_and_jacobian(x_real, compute_jacobian=True)
                 jac = jac.toarray() if hasattr(jac, "toarray") else np.asarray(jac)
@@ -7368,7 +7374,10 @@ class NetworkSolver:
                     f"Solver reported success but |F|={final_norm:.3e} "
                     f"exceeds residual tolerance ({_RESIDUAL_TOL})."
                 )
-            if success and (_unreached := _root_unreached(final_x)) > _ROOT_REACH_TOL:
+            if (
+                success
+                and (_unreached := _root_unreached(final_x, best_scaled_norm)) > _ROOT_REACH_TOL
+            ):
                 success = False
                 outcome = SolveOutcome.RESIDUAL_TOO_LARGE
                 message = (
@@ -7412,7 +7421,7 @@ class NetworkSolver:
                 if (
                     sol2.success
                     and fallback_norm < _RESIDUAL_TOL
-                    and _root_unreached(fallback_x) <= _ROOT_REACH_TOL
+                    and _root_unreached(fallback_x, best_scaled_norm) <= _ROOT_REACH_TOL
                 ):
                     final_x = fallback_x
                     success = True
@@ -7464,7 +7473,10 @@ class NetworkSolver:
                         options={"maxiter": _default_iters},
                     )
                     _lm_norm = float(best_res_norm)
-                    if _lm_norm < _RESIDUAL_TOL and _root_unreached(best_x) <= _ROOT_REACH_TOL:
+                    if (
+                        _lm_norm < _RESIDUAL_TOL
+                        and _root_unreached(best_x, best_scaled_norm) <= _ROOT_REACH_TOL
+                    ):
                         final_x = best_x
                         success = True
                         outcome = SolveOutcome.CONVERGED
