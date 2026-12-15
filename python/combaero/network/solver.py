@@ -220,24 +220,36 @@ _MAX_CAUGHT_RECORDS = 50
 #: 0.5k on the suite).
 _ROW_KIND_UNIT_TOL = 1e-3
 
-#: A success must have a root within one Gauss-Newton step (#1432): at the
-#: returned x, with F and J in the solve's scaled variables (rows / D_f,
-#: columns * D_x), max |F + J dx| over the least-squares step dx must be at
-#: most this. At a root, even a singular one, F lies in J's range and the
-#: model reaches it; at a minimum of |F| that is no root (J^T F = 0, F != 0)
-#: it does not. Neither |F| nor the step separates the two: an orifice row
-#: off by 1.7 times its own flow sat 4e-8 (step) from its root (stress
-#: jet_chain 15), and an imposed flow past choking "converged" with a 4e-16
-#: step and the orifice passing 0.83 of it. Scan of the accepted solves on
-#: main: 30,387 suite and 1,220 stress (16 families x seeds 0-39) roots at
-#: most 1.1e-6 (an inner solve; top-level results and the singular roots of
-#: the #1427 network below 3e-12). The false side has no gap of its own: an
-#: orifice into a MassFlowBoundary at k times its choked flow reads
-#: (k - 1) / 2, its own mass imbalance (5e-4 at k = 1.001, 0.2 at 1.5), so
-#: the tolerance is the imbalance a point with no root may carry and still
-#: pass. 1e-4 keeps two decades above the largest genuine value; the tests
-#: in test_root_reach_1432.py fail above 5e-4.
+#: A success must have a root within one Gauss-Newton step (#1432). At the
+#: returned x, dx the least-squares step in the solve's scaled variables
+#: (rows / D_f, columns * D_x), each row's leftover |F + J dx|_i is measured
+#: against that row's own terms, sum_j |J_ij x_j| (an orifice's flows, a
+#: node's through-flow), floored at _ROOT_REACH_ROW_FLOOR of its global
+#: scale D_f; the largest of these must be at most _ROOT_REACH_TOL.
+#: - At a root, even a singular one, F lies in J's range and the leftover is
+#:   0; at a minimum of |F| that is no root (J^T F = 0, F != 0) it is the
+#:   imbalance. An orifice into a MassFlowBoundary at k times its choked flow
+#:   has none and reads (k - 1) / 2: 5e-4 at k = 1.001, 0.2 at 1.5.
+#: - Neither |F| nor the step separates them: an orifice row off by 1.7 times
+#:   its own flow sat 4e-8 (step) from its root (stress jet_chain 15), and
+#:   the past-choking points have steps of 4e-16.
+#: - Row-local, not global: with D_f alone a mass row is judged against the
+#:   network's median flow, and a 0.5 mm orifice past choking beside a 20 mm
+#:   main path read 4e-6 at 17 % imbalance (review of #1433). Locally it
+#:   reads (k - 1) / 2 like any other.
+#: Scan (suite 30,503 and stress 3,664 checks, families x seeds 0-119, and 17
+#: false successes; every accepted solve logged):
+#: - floor 1e-6: genuine roots at most 4.1e-6 (an effusion liner at zero
+#:   flow); false at least 5e-4. 1e-7 / 1e-8 lift that liner to 4.1e-5 /
+#:   4.1e-4; above 1.6e-5 the 0.5 mm branch (1.65e-5 of the global scale) is
+#:   judged globally and missed.
+#: - tolerance 1e-4: between 4.1e-6 and 5e-4. It is the imbalance a point
+#:   with no root may carry and pass.
+#: One inner solve at scaled |F| = 16 (stress random 68, rank 27 of 31) reads
+#: 1.1e-4 and is rejected; its top-level solve fails on main as well.
+#: test_root_reach_1432.py binds both edges of each constant.
 _ROOT_REACH_TOL = 1e-4
+_ROOT_REACH_ROW_FLOOR = 1e-6
 
 #: Methods whose own success test is on |F| alone (scipy's nonlin family,
 #: f_tol 6e-6 on the scaled residual, and df-sane). |F| does not bound the
@@ -7285,23 +7297,27 @@ class NetworkSolver:
             return jac
 
         def _root_unreached(x_real: np.ndarray, scaled_norm: float) -> float:
-            """max |F + J dx| (scaled) over the Gauss-Newton step from x_real:
-            0 at a root, about |F| at a minimum of |F| that is none
-            (_ROOT_REACH_TOL, #1432). It never exceeds the scaled |F| at
-            x_real itself (the step dx = 0 leaves exactly that), so below the
-            tolerance that norm, tracked with best_x, answers without a
-            Jacobian: every check paid one cost the C3X example 13.7 %, and
-            genuine roots lie below 1e-8. A point the model cannot evaluate
-            is not judged here (0.0): it was evaluated once already."""
-            if scaled_norm <= _ROOT_REACH_TOL:
-                return scaled_norm
+            """The largest row leftover |F + J dx|_i over the Gauss-Newton step
+            from x_real, each against its own terms (_ROOT_REACH_TOL, #1432):
+            0 at a root, the imbalance at a minimum of |F| that is none. A
+            leftover never exceeds the scaled |F| at x_real (the step dx = 0
+            leaves exactly that) and a row's scale is at least
+            _ROOT_REACH_ROW_FLOOR, so a tracked scaled norm at or below their
+            product answers without a Jacobian. A point the model cannot
+            evaluate is not judged here (0.0): it was evaluated once
+            already."""
+            if scaled_norm <= _ROOT_REACH_TOL * _ROOT_REACH_ROW_FLOOR:
+                return scaled_norm / _ROOT_REACH_ROW_FLOOR
             try:
                 res, jac = self._residuals_and_jacobian(x_real, compute_jacobian=True)
                 jac = jac.toarray() if hasattr(jac, "toarray") else np.asarray(jac)
                 f_s = np.asarray(res, dtype=float) * inv_D_f
                 j_s = (inv_D_f[:, None] * jac) * D_x[None, :]
                 dx_s = np.linalg.lstsq(j_s, -f_s, rcond=None)[0]
-                return float(np.max(np.abs(f_s + j_s @ dx_s))) if len(f_s) else 0.0
+                left = np.abs(f_s + j_s @ dx_s)
+                own = (np.abs(jac) @ np.abs(np.asarray(x_real, dtype=float))) * inv_D_f
+                scale = np.maximum(own, _ROOT_REACH_ROW_FLOOR)
+                return float(np.max(left / scale)) if len(f_s) else 0.0
             except Exception as exc:  # noqa: BLE001 -- the check never fails a solve
                 self._record_exception(exc, "probe")
                 return 0.0

@@ -69,3 +69,50 @@ def test_a_flow_below_choking_still_solves_exactly(p_in: float) -> None:
     r = _solve(_into_a_flow_sink(p_in, m))
     assert r["__success__"], r["__message__"]
     assert r["e.m_dot"] == pytest.approx(m, rel=1e-9)
+
+
+def _branch_beside_a_main_flow(p_in2: float, d: float, m: float) -> FlowNetwork:
+    """2 bar -> three 20 mm orifices -> 1 bar, and beside it in2 (p_in2) ->
+    one orifice of bore d -> MassFlowBoundary(m)."""
+    from combaero.network import OrificeElement
+
+    g = FlowNetwork()
+    g.add_node(_pb("in", 2e5))
+    g.add_node(_pb("out", 1e5))
+    for i in range(3):
+        g.add_element(_orifice(f"b{i}", "in", "out"))
+    g.add_node(_pb("in2", p_in2))
+    g.add_node(MassFlowBoundary("exit", m_dot=m, Tt=300.0, Y=Y_AIR))
+    g.add_element(OrificeElement("s", "in2", "exit", Cd=0.7, diameter=d, correlation="fixed"))
+    return g
+
+
+def _choked_bore(p: float, d: float) -> float:
+    from combaero.network import OrificeElement
+
+    g = FlowNetwork()
+    g.add_node(_pb("a", p))
+    g.add_node(_pb("b", 0.01 * p))
+    g.add_element(OrificeElement("s", "a", "b", Cd=0.7, diameter=d, correlation="fixed"))
+    r = _solve(g)
+    assert r["__success__"], r["__message__"]
+    return r["s.m_dot"]
+
+
+@pytest.mark.parametrize("k", [1.001, 1.5])
+def test_a_small_branch_past_choking_is_judged_by_its_own_flow(k: float) -> None:
+    """A 0.5 mm orifice at 1500 Pa past choking beside a 2 bar main path. Its
+    rows are 1.65e-5 of the network's flow scale: judged globally its
+    imbalance read 4e-6 at k = 1.5 and passed (review of #1433). Judged
+    against its own flow it reads (k - 1) / 2. Binds the row floor below
+    1.65e-5 and the tolerance below 5e-4."""
+    m = k * _choked_bore(1500.0, 5e-4)
+    r = _solve(_branch_beside_a_main_flow(1500.0, 5e-4, m))
+    assert not r["__success__"], (r["__message__"], r["s.m_dot"] / m)
+
+
+def test_the_small_branch_below_choking_solves_exactly() -> None:
+    m = 0.99 * _choked_bore(1500.0, 5e-4)
+    r = _solve(_branch_beside_a_main_flow(1500.0, 5e-4, m))
+    assert r["__success__"], r["__message__"]
+    assert r["s.m_dot"] == pytest.approx(m, rel=1e-9)
