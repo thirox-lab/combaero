@@ -1172,6 +1172,21 @@ class NetworkSolver:
         def hop(elem: Any) -> float:
             return 0.0 if isinstance(elem, LosslessConnectionElement) else dp_est
 
+        p_top = max(seed_pressures, default=ref["P"])
+
+        def below(p: float, elem: Any) -> float:
+            # A drop as large as the pressure it leaves seeds no gas state: a
+            # compressor between 1 and 3 bar boundaries (dp_est 1 bar per
+            # lossy element) seeded its inlet plenum at exactly 0 Pa, which
+            # only the former 1 kPa state floor let the solve start from
+            # (#1427). There the same drop is taken as a fraction of the top
+            # boundary pressure, p (1 - dp_est / p_top), which stays positive;
+            # every seed that was positive is unchanged.
+            p_next = p - hop(elem)
+            if p_next > 0.0 or not 0.0 < dp_est < p_top:
+                return p_next
+            return p * (1.0 - dp_est / p_top)
+
         # BFS propagation from known nodes.
         # Seed the queue from the dict, NOT from `visited`: iterating a set of
         # node-ID strings follows hash(str), which Python randomises per
@@ -1193,7 +1208,7 @@ class NetworkSolver:
                     p_guess[to_id] = (
                         p_guess[nid] * elem.pt_factor
                         if isinstance(elem, TurbomachineElement)
-                        else p_guess[nid] - hop(elem)
+                        else below(p_guess[nid], elem)
                     )
                     visited.add(to_id)
                     queue.append(to_id)
@@ -4807,11 +4822,20 @@ class NetworkSolver:
         if y_sum > 0:
             Y_safe = [yi / y_sum for yi in Y_safe]
 
-        # P5: Floor on static pressure to prevent NaN in thermo calls at near-zero P.
-        P_safe = max(float(state_dict["P"]), 1000.0)
+        # The static pressure is the iterate's own (#1427). A 1 kPa floor here
+        # (#154, against NaN near P = 0) made every node below it read 1 kPa
+        # while the Jacobian saw the unknown: two orifices in series failed
+        # for any outlet below 500 Pa. A P at or below zero is no gas state,
+        # and the kernels do not all refuse it (a 50 bar junction net probed
+        # at -6e7 Pa evaluated to finite residuals and stalled, where the
+        # floor had bounded it): refused here, it is a rejected probe and the
+        # trust region shrinks.
+        P = float(state_dict["P"])
+        if not P > 0.0:
+            raise ValueError(f"node {node.id!r}: static pressure {P:.6g} Pa is not a gas state")
 
         return NetworkMixtureState(
-            P=P_safe,
+            P=P,
             Pt=float(state_dict["Pt"]),
             Tt=float(state_dict["Tt"]),
             m_dot=float(state_dict["m_dot"]),

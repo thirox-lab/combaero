@@ -1,0 +1,4 @@
+- **Networks below 1 kPa solve (#1427).** The solver gave every node a static pressure of at least 1 kPa, whatever its iterate said.
+  - **Before:** two orifices in series failed for any outlet below 500 Pa: the residual was flat below 1 kPa while the Jacobian followed the unknown.
+  - **Now:** a node's static pressure is its iterate's own. A probe at or below zero is refused as no gas state, so the trust region shrinks. The same network solves down to a 1 Pa outlet, its flow exactly proportional to the pressure level.
+  - **Seed:** a compressor between 1 and 3 bar boundaries was seeded with its inlet plenum at exactly 0 Pa, which only the floor let the solve start from. Where the seed's per-element drop would reach zero, it is now taken as a fraction of the top boundary pressure; every other seed is unchanged.
