@@ -241,13 +241,20 @@ _ROW_KIND_UNIT_TOL = 1e-3
 #: false successes; every accepted solve logged):
 #: - floor 1e-6: genuine roots at most 4.1e-6 (an effusion liner at zero
 #:   flow); false at least 5e-4. 1e-7 / 1e-8 lift that liner to 4.1e-5 /
-#:   4.1e-4; above 1.6e-5 the 0.5 mm branch (1.65e-5 of the global scale) is
-#:   judged globally and missed.
+#:   4.1e-4. A branch whose own terms lie below the floor is judged against
+#:   the floor: from 3e-5 the 0.5 mm branch at k = 1.001 (own scale 1.65e-5)
+#:   passes, and a branch below about 1e-10 of the main flow is missed at any
+#:   k (review of #1433).
 #: - tolerance 1e-4: between 4.1e-6 and 5e-4. It is the imbalance a point
 #:   with no root may carry and pass.
 #: One inner solve at scaled |F| = 16 (stress random 68, rank 27 of 31) reads
 #: 1.1e-4 and is rejected; its top-level solve fails on main as well.
-#: test_root_reach_1432.py binds both edges of each constant.
+#: test_root_reach_1432.py binds the upper edges (floor 3e-5, tolerance
+#: 1e-3 fail); the lower edges (1e-8, 1e-6) change no suite verdict.
+#: Not caught: a point just past a choke's kink with a full-rank J. The
+#: linear model reaches zero across the kink where the flow goes flat
+#: (#1434: an orifice chain into a MassFlowBoundary at 1.001 times choked,
+#: its row off by 1.4e-3 of its flow).
 _ROOT_REACH_TOL = 1e-4
 _ROOT_REACH_ROW_FLOOR = 1e-6
 

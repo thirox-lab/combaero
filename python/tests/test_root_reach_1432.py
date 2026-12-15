@@ -105,7 +105,8 @@ def test_a_small_branch_past_choking_is_judged_by_its_own_flow(k: float) -> None
     rows are 1.65e-5 of the network's flow scale: judged globally its
     imbalance read 4e-6 at k = 1.5 and passed (review of #1433). Judged
     against its own flow it reads (k - 1) / 2. Binds the row floor below
-    1.65e-5 and the tolerance below 5e-4."""
+    3e-5 (at k = 1.001; k = 1.5 holds to a floor of 1e-2) and the tolerance
+    below 5e-4."""
     m = k * _choked_bore(1500.0, 5e-4)
     r = _solve(_branch_beside_a_main_flow(1500.0, 5e-4, m))
     assert not r["__success__"], (r["__message__"], r["s.m_dot"] / m)
