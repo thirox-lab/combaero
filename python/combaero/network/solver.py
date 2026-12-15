@@ -4815,6 +4815,16 @@ class NetworkSolver:
                 elif unk.endswith(".Pt"):
                     ptot_val = x[i]
 
+            # Between zero and the kernels' floor a flow sink's pressure is
+            # refused like any node's (#1427): an orifice into it is
+            # evaluated at 1 Pa there, and a 1.2 Pa inlet "converged" with
+            # the sink at 0.68 Pa, its orifice passing 1.84 times the imposed
+            # flow, where the root lies wholly above 1 Pa. At or below zero
+            # it is let through to the root, which ``__P_nonpositive__``
+            # demotes with its own diagnosis (#810).
+            if 0.0 < float(p_val) < cb.P_FLOOR:
+                self._refuse_below_p_floor(node.id, float(p_val))
+
             return NetworkMixtureState(
                 P=float(p_val), Pt=float(ptot_val), Tt=float(T_tot), m_dot=float(m), Y=Y
             )

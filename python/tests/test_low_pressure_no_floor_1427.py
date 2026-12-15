@@ -149,15 +149,21 @@ def _into_a_flow_sink(p_in: float, m: float) -> FlowNetwork:
     return g
 
 
-def test_a_network_above_the_floor_is_not_refused_for_its_seed() -> None:
-    """A 1.5 Pa inlet into a flow sink: every pressure of the root lies above
-    1 Pa, but the resistance seed (floored at half the lowest fixed
-    pressure) started the plenum at 0.75 Pa, and every attempt ended at its
-    start. Seeds start at P_FLOOR at least; the root is the 1.5 bar one
-    scaled by 1e-5."""
-    ref = _solve(_into_a_flow_sink(1.5e5, 0.03))
+@pytest.mark.parametrize(("p_in", "m"), [(1.5, 0.03), (1.2, 0.0308)])
+def test_a_network_above_the_floor_solves_to_its_own_root(p_in: float, m: float) -> None:
+    """An inlet of 1.5 or 1.2 Pa into a flow sink (m given at 1e5 times the
+    pressure level): every pressure of the root lies above 1 Pa.
+    - 1.5 Pa: the resistance seed (floored at half the lowest fixed pressure)
+      started the plenum at 0.75 Pa, and every attempt ended at its start;
+      seeds now start at P_FLOOR at least.
+    - 1.2 Pa (about half the choked flow): from that seed the sink was let
+      to 0.68 Pa, where its orifice is evaluated at 1 Pa, and the solve
+      "converged" with the orifice passing 1.84 times the imposed flow; a
+      sink between 0 and P_FLOOR is now refused.
+    The root is the 1e5-times one scaled back."""
+    ref = _solve(_into_a_flow_sink(1e5 * p_in, m))
     assert ref["__success__"], ref["__message__"]
-    r = _solve(_into_a_flow_sink(1.5, 0.03e-5))
+    r = _solve(_into_a_flow_sink(p_in, 1e-5 * m))
     assert r["__success__"], r["__message__"]
     assert r["p.P"] == pytest.approx(1e-5 * ref["p.P"], rel=1e-9)
     assert r["exit.P"] == pytest.approx(1e-5 * ref["exit.P"], rel=1e-9)
