@@ -7362,6 +7362,15 @@ class NetworkSolver:
                 jac = np.where(trace, 0.0, jac)
             return jac
 
+        _node_pressure_columns = np.array(
+            [
+                i
+                for i, name in enumerate(self.unknown_names)
+                if name.endswith((".P", ".Pt")) and name.rsplit(".", 1)[0] in self.network.nodes
+            ],
+            dtype=int,
+        )
+
         def _root_unreached(x_real: np.ndarray, scaled_norm: float) -> float:
             """The largest row leftover |F + J dx|_i over the Gauss-Newton step
             from x_real, each against its own terms (_ROOT_REACH_TOL, #1432):
@@ -7380,6 +7389,13 @@ class NetworkSolver:
                 f_s = np.asarray(res, dtype=float) * inv_D_f
                 j_s = (inv_D_f[:, None] * jac) * D_x[None, :]
                 dx_s = np.linalg.lstsq(j_s, -f_s, rcond=None)[0]
+                # The root the model reaches must be a state the solve can
+                # hold (#1427): a sink whose root lies below P_FLOOR sat at
+                # the floor, its refused probes leaving |F| ~ 1e-7 kg/s on a
+                # 3e-7 kg/s flow, and the step from there crosses the floor.
+                x_next = np.asarray(x_real, dtype=float) + dx_s * D_x
+                if np.any(x_next[_node_pressure_columns] < cb.P_FLOOR):
+                    return math.inf
                 left = np.abs(f_s + j_s @ dx_s)
                 own = (np.abs(jac) @ np.abs(np.asarray(x_real, dtype=float))) * inv_D_f
                 scale = np.maximum(own, _ROOT_REACH_ROW_FLOOR)

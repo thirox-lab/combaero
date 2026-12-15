@@ -30,10 +30,11 @@ def _solve(g: FlowNetwork, **kw: object) -> dict:
 
 
 def _choked_flow(p_in: float) -> float:
-    """The orifice's flow at p_in into 1 % of it: choked."""
+    """The orifice's flow at p_in into 10 % of it: choked (any ratio below
+    0.528), and above P_FLOOR at a 15 Pa inlet."""
     g = FlowNetwork()
     g.add_node(_pb("in", p_in))
-    g.add_node(_pb("out", 0.01 * p_in))
+    g.add_node(_pb("out", 0.1 * p_in))
     g.add_element(_orifice("e", "in", "out"))
     r = _solve(g)
     assert r["__success__"], r["__message__"]
@@ -92,7 +93,7 @@ def _choked_bore(p: float, d: float) -> float:
 
     g = FlowNetwork()
     g.add_node(_pb("a", p))
-    g.add_node(_pb("b", 0.01 * p))
+    g.add_node(_pb("b", 0.1 * p))
     g.add_element(OrificeElement("s", "a", "b", Cd=0.7, diameter=d, correlation="fixed"))
     r = _solve(g)
     assert r["__success__"], r["__message__"]

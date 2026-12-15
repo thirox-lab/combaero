@@ -167,3 +167,23 @@ def test_a_network_above_the_floor_solves_to_its_own_root(p_in: float, m: float)
     assert r["__success__"], r["__message__"]
     assert r["p.P"] == pytest.approx(1e-5 * ref["p.P"], rel=1e-9)
     assert r["exit.P"] == pytest.approx(1e-5 * ref["exit.P"], rel=1e-9)
+
+
+@pytest.mark.parametrize("p_in", [1.05, 1.1])
+def test_a_flow_sink_whose_root_lies_below_the_floor_does_not_converge(p_in: float) -> None:
+    """The 1.2 Pa network scaled down: the sink's root lies below P_FLOOR
+    (0.956 Pa at a 1.1 Pa inlet). The solve could only sit at the floor,
+    its refused probes leaving |F| ~ 1e-7 kg/s on a 3e-7 kg/s flow, which
+    the raw 1e-3 tolerance once accepted (review round 3). The Newton step
+    from there crosses the floor, so no root the solve can hold is within
+    reach (#1432's check)."""
+    r = _solve_lenient(_into_a_flow_sink(p_in, 1e-5 * 0.0308 * p_in / 1.2))
+    assert not r["__success__"], (r["__message__"], r.get("exit.P"))
+
+
+def _solve_lenient(g: FlowNetwork) -> dict:
+    s = NetworkSolver(g)
+    s.raise_internal_errors = False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return s.solve()
