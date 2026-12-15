@@ -7393,8 +7393,13 @@ class NetworkSolver:
                 # hold (#1427): a sink whose root lies below P_FLOOR sat at
                 # the floor, its refused probes leaving |F| ~ 1e-7 kg/s on a
                 # 3e-7 kg/s flow, and the step from there crosses the floor.
-                x_next = np.asarray(x_real, dtype=float) + dx_s * D_x
-                if np.any(x_next[_node_pressure_columns] < cb.P_FLOOR):
+                # A column already at or below zero (a flow sink, let
+                # through to the root) is left to the __P_nonpositive__
+                # demotion, whose diagnosis says more (review of #1430).
+                x_now = np.asarray(x_real, dtype=float)
+                x_next = x_now + dx_s * D_x
+                held = _node_pressure_columns[x_now[_node_pressure_columns] > 0.0]
+                if np.any(x_next[held] < cb.P_FLOOR):
                     return math.inf
                 left = np.abs(f_s + j_s @ dx_s)
                 own = (np.abs(jac) @ np.abs(np.asarray(x_real, dtype=float))) * inv_D_f
