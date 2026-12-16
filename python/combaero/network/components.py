@@ -4937,12 +4937,14 @@ class FuelBoundary(MassFlowBoundary):
                     f"passing {self.combustor!r}; all of it must reach the combustor it controls."
                 )
             for e in downstream:
-                if e.to_node == self.combustor:
-                    reaches = True
-                    continue
-                if e.to_node not in seen:
-                    seen.add(e.to_node)
-                    stack.append(e.to_node)
+                # Every sink, so a tee's branch leg is followed too (#1436).
+                for to in e.all_sink_nodes():
+                    if to == self.combustor:
+                        reaches = True
+                        continue
+                    if to not in seen:
+                        seen.add(to)
+                        stack.append(to)
         if not reaches:
             raise ValueError(
                 f"FuelBoundary '{self.id}': no flow path from it to {self.combustor!r}"

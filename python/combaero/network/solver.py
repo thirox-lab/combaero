@@ -1887,42 +1887,44 @@ class NetworkSolver:
             m_map[e.id] = sign * (out - into)
         return p_map, m_map
 
-    def _fuel_out(self, fnode: "FuelBoundary", sol_dict: dict[str, Any]) -> float:
+    def _fuel_out(self, fnode: "FuelBoundary", x: np.ndarray) -> float:
         """The fuel flowing out of the boundary [kg/s]: its unknown at a root,
-        and what actually left it where the mass rows do not close."""
-        return sum(
-            max(float(sol_dict.get(f"{e.id}.m_dot", 0.0)), 0.0)
-            for e in self.network.get_downstream_elements(fnode.id)
-        )
+        and what actually left it where the mass rows do not close. Read by
+        port (``flow_at_node``), as the boundary's mass row reads it, so a
+        fuel line that is a tee's leg counts too (#1436)."""
+        out = 0.0
+        for e in self.network.get_downstream_elements(fnode.id):
+            ind = self._unknown_indices.get(e.id)
+            if ind:
+                out += max(float(e.flow_at_node(fnode.id, x, ind)), 0.0)
+        return out
 
     def _fuel_inflows(
-        self, fnode: "FuelBoundary", x: np.ndarray, sol_dict: dict[str, Any]
+        self, fnode: "FuelBoundary", x: np.ndarray
     ) -> tuple[list[tuple[float, float, list[float]]], list[float]]:
         """The oxidizer the fuel's combustor burns it with, as one stream
         [(m_dot, Tt, Y)] (empty when none flows), and the fuel's Y.
 
-        From the combustor's whole forward inflow less the injected fuel's mass
-        and enthalpy, so it holds for any route the fuel takes to the
-        combustor -- a direct injector, a fuel line, a premix plenum the air
-        also enters -- as long as all of the fuel reaches it, which
-        FuelBoundary.resolve_topology checks."""
+        From the combustor's whole inflow less the injected fuel's mass and
+        enthalpy, so it holds for any route the fuel takes to the combustor --
+        a direct injector, a fuel line, a premix plenum the air also enters --
+        as long as all of the fuel reaches it, which
+        FuelBoundary.resolve_topology checks. The inflow is the propagation's
+        (``_node_inflows``), so a tee's legs count by port (#1436): summing
+        ``<id>.m_dot`` of the elements ending at the combustor found no
+        oxidizer behind a merging tee."""
         Y_f = list(fnode.Y if fnode.Y is not None else cb.mole_to_mass(cb.species.dry_air()))
         n = len(Y_f)
         m_u, H_u, mY_u = 0.0, 0.0, [0.0] * n
-        for e in self.network.elements.values():
-            if e.to_node != fnode.combustor:
-                continue
-            m = float(sol_dict.get(f"{e.id}.m_dot", 0.0))
+        for m, Tt, Y in self._node_inflows(fnode.combustor, x):
             if m <= 0.0:
                 continue
-            st = self._report_state(self.network.nodes[e.from_node], x)
-            Y = list(st.Y)
             m_u += m
-            H_u += m * float(cb.h_mass(float(st.Tt), list(cb.mass_to_mole(Y))))
+            H_u += m * float(cb.h_mass(float(Tt), list(cb.mass_to_mole(Y))))
             mY_u = [a_ + m * y for a_, y in zip(mY_u, Y, strict=True)]
         # The fuel that flows out of the boundary: its unknown at a root, and
         # what actually left it at a point where the mass rows do not close.
-        m_f = self._fuel_out(fnode, sol_dict)
+        m_f = self._fuel_out(fnode, x)
         m_ox = m_u - m_f
         if m_ox <= max(1e-12, 1e-9 * m_u):
             return [], Y_f
@@ -1953,7 +1955,7 @@ class NetworkSolver:
         """The combustor's Tt with exactly the stoichiometric injected fuel:
         the peak of the reachable window (complete combustion). ``streams``
         replaces the oxidizer at the point."""
-        at_point, Y_f = self._fuel_inflows(fnode, x, sol_dict)
+        at_point, Y_f = self._fuel_inflows(fnode, x)
         return self._fuel_stoich_T(fnode, at_point if streams is None else streams, Y_f)
 
     def _fuel_stoich_T(
@@ -1991,13 +1993,13 @@ class NetworkSolver:
         elemental phi would count the H of water vapour in humid air as fuel
         (0.026 at 60% RH). The Tt with no injected fuel is the oxidizer
         inflows burnt alone -- above their mixing T when they carry fuel."""
-        streams, Y_f = self._fuel_inflows(fnode, x, sol_dict)
+        streams, Y_f = self._fuel_inflows(fnode, x)
         if not streams:
             return float("nan"), float("nan")
         try:
             names = list(cb.species.names)
             i_o2 = names.index("O2")
-            m_f = self._fuel_out(fnode, sol_dict)
+            m_f = self._fuel_out(fnode, x)
             m_tot = sum(m for m, _, _ in streams) + m_f
             Y_u = [
                 (sum(m * Y[k] for m, _, Y in streams) + m_f * Y_f[k]) / m_tot
@@ -2067,9 +2069,7 @@ class NetworkSolver:
         complete combustion. An explicit ``m_dot_guess`` wins."""
         comb = node.combustor
         fuel_path = node._fuel_path_elements(self.network)
-        inflow = [
-            e for e in self.network.elements.values() if e.to_node == comb and e.id not in fuel_path
-        ]
+        inflow = [e for e in self.network.get_upstream_elements(comb) if e.id not in fuel_path]
         m_air_guessed = sum(abs(mdot_guess.get(e.id, ref["m_dot"])) for e in inflow)
         m_air = m_air_guessed or ref["m_dot"]
         sources = self._fuel_oxidizer_sources(node)
@@ -2130,15 +2130,16 @@ class NetworkSolver:
         while stack:
             nid = stack.pop()
             for e in self.network.get_upstream_elements(nid):
-                up = e.from_node
-                if up in seen or up == node.id:
-                    continue
-                seen.add(up)
-                upn = self.network.nodes[up]
-                if isinstance(upn, (PressureBoundary, MassFlowBoundary)):
-                    sources.append(upn)
-                else:
-                    stack.append(up)
+                # Every source, so a merging tee's branch leg counts (#1436).
+                for up in e.all_source_nodes():
+                    if up in seen or up == node.id:
+                        continue
+                    seen.add(up)
+                    upn = self.network.nodes[up]
+                    if isinstance(upn, (PressureBoundary, MassFlowBoundary)):
+                        sources.append(upn)
+                    else:
+                        stack.append(up)
         return sources
 
     def _fuel_flow_for(
@@ -5887,7 +5888,7 @@ class NetworkSolver:
         # The node states at the seed, for the oxidizer each fuel burns with.
         self._residuals_and_jacobian(x, compute_jacobian=False)
         for f in fuels:
-            streams, Y_f = self._fuel_inflows(f, x, seed)
+            streams, Y_f = self._fuel_inflows(f, x)
             if not streams:
                 return None
             m_ox, T_ox, Y_ox = streams[0]
@@ -8465,7 +8466,7 @@ class NetworkSolver:
                 fnode.branch == "rich" and phi < 1.0 - 1e-6
             )
             if success and not other:
-                streams, _ = self._fuel_inflows(fnode, final_x, sol_dict)
+                streams, _ = self._fuel_inflows(fnode, final_x)
                 if sum(m for m, _, _ in streams) <= _FUEL_MIN_OXIDIZER_FLOW:
                     success = False
                     consistent = False
@@ -8484,7 +8485,7 @@ class NetworkSolver:
                     success = False
                     consistent = False
                     outcome = SolveOutcome.INCONSISTENT
-                    _, Y_f = self._fuel_inflows(fnode, final_x, sol_dict)
+                    _, Y_f = self._fuel_inflows(fnode, final_x)
                     message = (
                         f"FuelBoundary '{fid}': the rich root found (phi {phi:.3g}) is refused. "
                         + self._fuel_window_reason(fnode, streams, Y_f, T_without, "")
@@ -8505,7 +8506,7 @@ class NetworkSolver:
                     message = f"{message} {note}"
                 warnings.warn(f"NetworkSolver: {message}", stacklevel=2)
             if not success:
-                streams, Y_f = self._fuel_inflows(fnode, final_x, sol_dict)
+                streams, Y_f = self._fuel_inflows(fnode, final_x)
                 m_ox = sum(m for m, _, _ in streams)
                 where = ""
                 start_ox = getattr(fnode, "_start_oxidizer", [])
