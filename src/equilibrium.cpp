@@ -2713,8 +2713,8 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
   // CO fuel with 2.6e-5 propane and 8.5e-31 air kept the steam-reforming
   // basis (its smallest non-key, N2 at 6.5e-31, above the component basis'
   // NH3 at 2.8e-32), with steam at 1.1e-22 a non-key beside the alkanes'
-  // extents of 1e-6: dT/dT_in came out 0.99999795 against 0.99999649, and
-  // dX_CH4/dT_in with the wrong sign. In the component basis the non-keys
+  // extents of 1e-6: dT/dT_in came out 1.4e-6 off its central difference,
+  // and dX_CH4/dT_in with the wrong sign. In the component basis the non-keys
   // are the most abundant species there are, and every trace keys its own
   // row. The value path keeps its own basis (its Newton converged there).
   if (act.size() == rx.size()) {

@@ -32,8 +32,8 @@ def _state(parts: dict[str, float], x_air: float) -> np.ndarray:
 
 
 def test_t_in_tangents_of_co_with_a_propane_trace() -> None:
-    """dT/dT_in 0.999997950 before, 0.999996489 now (the value at 0, 1e-40
-    and 1e-20 air); dX_CH4/dT_in +2.68e-10 before, -2.905e-9 now."""
+    """dT/dT_in 0.9999978882 before, 0.9999964893 now (the value at 0, 1e-40
+    and 1e-20 air); dX_CH4/dT_in +2.54e-10 before, -2.905e-9 now."""
     X = _state({"CO": 1.0, "C3H8": 2.631e-5, "H2O": 9.98e-32, "CO2": 2.33e-32}, 8.47e-31)
     T, P, h = 862.846, 2.2315e4, 1e-3
     j = cb.combustion_equilibrium_and_jacobian(T, X, P)
@@ -51,7 +51,10 @@ def test_p_tangent_of_co_with_steam_and_a_hexane_trace() -> None:
     steam and traces of hexane, O2, CO2 and air, at 472 K and 105 bar (as
     drawn: rounded, it ends in another basis and was right before too).
     P dT/dP was -1.69e-5 K before, against +4.145e-5 by differences at steps
-    of 1e-2, 1e-3 and 1e-4 of P."""
+    of 1e-2, 1e-3 and 1e-4 of P. It binds only while these inputs end the
+    value solve in the steam-reforming basis (as on macOS, where it was
+    falsified): another libm could move the basis, and the test would then
+    pass without testing the change."""
     X = np.zeros(_N)
     for k, v in {
         "N2": 6.496498294219156e-40, "O2": 2.202253947977864e-18, "AR": 7.737888593268204e-42,
