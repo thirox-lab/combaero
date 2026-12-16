@@ -3696,6 +3696,24 @@ constexpr int kRayleighTauMaxIter = 60;
 // (one near-onset tangent by 2.5e-10 at 1.05), marches within 1 %; no result
 // pins it. The cap on Tt below it is what #1305's test pins.
 constexpr double kRayleighTauOvershoot = 1.2;
+// Most the T solve grows T in one step while no march has passed the end:
+// the fallback's growth and, since #1379, the cap on a secant or Newton step
+// from a saddle, where the slope is ~0. Scanned, counting tau marches, on
+// #1379's near-throat ducts A-C and five random dry-air sets (#1438 review;
+// deep cold: 250 ducts at Tt_exit 0.0005-0.006 Tt0, cold: 500 at
+// 0.002-0.1, PR-like: 500 at 0.1-0.95 or 1.05-3, throat: 500 marched at
+// G*(1 - 1e-1 .. 1e-7), compositions: 250 of Ar, CO2, H2, CH4, exhaust):
+//   growth   A-C    five sets
+//   1.25     1304   468,430
+//   1.5      1329   462,570
+//   2        1364   461,203
+//   3        1446   470,730
+//   4        1477   472,352
+//   no cap   1777   497,804 (main)
+// Flat from 1.5 to 2; 2 keeps the fallback's growth as it was. No solve
+// reaches kRayleighTauMaxIter at any value. Results move by at most 1.3e-8
+// (zeta_min next to G*), so no test can pin it; the scan is its record.
+constexpr double kRayleighTauGrowth = 2.0;
 
 // gamma = cp / (cp - R) of the gas at T (molar cp), with its T and
 // composition partials.
@@ -4608,8 +4626,14 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         T_next = T - 2.0 * r / (g + std::sqrt(disc));
       }
     }
+    if (!std::isfinite(T_hi)) {
+      // No march has gone past the end yet: from a saddle, where the slope
+      // is ~0, the step went to 230 times the root (#1379's duct A: T =
+      // 12,733 for a root at 55.7, then seven halvings back).
+      T_next = std::min(T_next, kRayleighTauGrowth * std::max(T_lo, T));
+    }
     if (!(T_next > T_lo && T_next < T_hi)) {
-      T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : 2.0 * std::max(T_lo, T);
+      T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : kRayleighTauGrowth * std::max(T_lo, T);
     }
     T_prev = T;
     r_prev = r;
