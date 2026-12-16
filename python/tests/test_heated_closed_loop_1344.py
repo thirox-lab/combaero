@@ -22,12 +22,16 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CompressorElement,
     EnergyBoundary,
     FlowNetwork,
+    HeatLoss,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    ThermalWall,
+    WallLayer,
 )
 
 _AIR = list(cb.mole_to_mass(cb.species.dry_air()))
@@ -134,3 +138,112 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway() -> None:
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
     assert passes[0] < 20_000, passes[0]
+
+
+# Loops whose energy something else balances have steady states, and roots:
+# they are propagated as before (#1449 review).
+
+
+def _loop(
+    eb: EnergyBoundary | None = None, eb_L: EnergyBoundary | None = None, wall: bool = False
+) -> NetworkSolver:
+    """'a' (500 K) feeds H, H -> L -> H is a loop, L drains to 'b'."""
+
+    def orf(eid: str, a: str, b: str) -> OrificeElement:
+        return OrificeElement(eid, a, b, Cd=0.7, diameter=0.01, correlation="fixed")
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("H"))
+    g.add_node(PlenumNode("L"))
+    g.add_element(orf("e1", "a", "H"))
+    g.add_element(ChannelElement("e3", "H", "L", length=1.0, diameter=0.02))
+    g.add_element(orf("e4", "L", "H"))
+    g.add_element(orf("e5", "L", "b"))
+    if eb is not None:
+        g.nodes["H"].add_energy_boundary(eb)
+    if eb_L is not None:
+        g.nodes["L"].add_energy_boundary(eb_L)
+    if wall:
+        g.add_wall(
+            ThermalWall(
+                "w",
+                "e3",
+                None,
+                side_b=HeatLoss(T_ext=350.0, h=50.0),
+                layers=[WallLayer(0.002, 20.0)],
+            )
+        )
+    g.resolve_all_topology()
+    s = NetworkSolver(g)
+    s._build_x0()  # noqa: SLF001
+    return s
+
+
+def _closed(s: NetworkSolver) -> np.ndarray:
+    """e1 runs out of H into 'a', the rest forward: H and L feed each other
+    only, and L drains to 'b'."""
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for name, v in {
+        "e1.m_dot": -1e-3,
+        "e3.m_dot": 1e-3,
+        "e4.m_dot": 1e-3,
+        "e5.m_dot": 1e-3,
+    }.items():
+        x[s.unknown_names.index(name)] = v
+    return x
+
+
+@pytest.mark.parametrize(
+    ("label", "kw"),
+    [
+        ("wall to 350 K", {"wall": True}),
+        ("cooling fraction", {"eb": EnergyBoundary("c", fraction=-0.5)}),
+        (
+            "heat and cooling",
+            {"eb": EnergyBoundary("h", Q=1e3), "eb_L": EnergyBoundary("c", Q=-1e3)},
+        ),
+    ],
+)
+def test_a_closed_loop_whose_energy_can_balance_is_evaluated(label: str, kw: dict) -> None:
+    """A wall to a fixed temperature, a cooling fraction (it contracts to its
+    reference) or heat that cancels: the passes settle, as on main."""
+    s = _loop(**kw)
+    F = s._residuals(_closed(s))  # noqa: SLF001
+    assert np.all(np.isfinite(F)), label
+
+
+def test_a_closed_loop_with_cooling_only_is_refused() -> None:
+    """Fixed cooling of one sign has no fixed point either: main's passes took
+    the loop to -102,497 K."""
+    s = _loop(eb=EnergyBoundary("c", Q=-1e3))
+    with pytest.raises(ValueError, match="heated recirculation"):
+        s._residuals(_closed(s))  # noqa: SLF001
+
+
+def test_a_compressor_loop_solves_from_its_root_with_no_tank_flow() -> None:
+    """A closed coolant loop driven by a compressor, cooled by a fraction, its
+    pressure set by a tank on a dead-end orifice: at the root the tank flow is
+    0 and the loop has no inflow from outside, but the compressor's work
+    balances the cooling. Its root is no unphysical point: solved from it with
+    the tank flow at exactly 0, it converges (the first version of #1449
+    refused it)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("tank", Pt=2.0e5, Tt=300.0, Y=_AIR))
+    for n in ("N1", "N2", "N3"):
+        g.add_node(PlenumNode(n))
+    g.add_element(OrificeElement("et", "tank", "N1", Cd=0.7, diameter=0.002, correlation="fixed"))
+    g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(ChannelElement("hx", "N2", "N3", length=2.0, diameter=0.02))
+    g.add_element(OrificeElement("r", "N3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.nodes["N3"].add_energy_boundary(EnergyBoundary("cool", fraction=-0.1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sol = NetworkSolver(g).solve(timeout=30.0)
+        assert sol["__converged__"]
+        s = NetworkSolver(g)
+        x0 = np.array(sol["__x_solution__"], dtype=float)
+        x0[list(sol["__unknown_names__"]).index("et.m_dot")] = 0.0
+        again = s.solve(x0=x0, timeout=30.0)
+    assert again["__converged__"], again["__outcome__"]
