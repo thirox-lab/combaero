@@ -4953,20 +4953,16 @@ class FuelBoundary(MassFlowBoundary):
     def _fuel_path_elements(self, graph: "FlowNetwork") -> set[str]:
         """The elements that carry fuel only: from this boundary through
         nodes no other flow enters, up to the combustor or the first node
-        where the fuel meets other streams (a premix plenum's air). An element
-        with more than one source (a merging tee) is where the fuel meets
-        them, so it is not on the path (#1436)."""
+        where the fuel meets other streams (a premix plenum's air)."""
         out: set[str] = set()
         stack = [self.id]
         while stack:
             nid = stack.pop()
             for e in graph.get_downstream_elements(nid):
-                if len(e.all_source_nodes()) > 1:
-                    continue
                 out.add(e.id)
-                for to in e.all_sink_nodes():
-                    if to != self.combustor and len(graph.get_upstream_elements(to)) == 1:
-                        stack.append(to)
+                to = e.to_node
+                if to != self.combustor and len(graph.get_upstream_elements(to)) == 1:
+                    stack.append(to)
         return out
 
 

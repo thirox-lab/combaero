@@ -9,11 +9,13 @@ sources, so:
   oxidizer flow at this root" and settled on a rich root (fuel 0.083 kg/s
   against 0.213 kg/s of air) through the fuel-fixed retry's fallback;
 - with the air on the tee's branch leg, the source walk (``from_node`` only)
-  found no oxidizer source and the start guess refused the network;
-- the merging tee counted as fuel-only, so its start took the fuel's flow.
+  found no oxidizer source and the start guess refused the network.
 
 They now read the combustor's inflows as the propagation mixes them
-(``_node_inflows``), and walk every source and sink of an element.
+(``_node_inflows``), and the source walk follows every source of an element.
+The fuel-only path (the start's seeding) is left as it was: counting the
+merging tee off it changed the start on premix and junction-merge networks and
+lost converged points there (#1441 review).
 """
 
 from __future__ import annotations
@@ -98,12 +100,46 @@ def test_tee_fed_combustor_burns_the_air_on_its_lean_root(air_leg: str) -> None:
 
 
 @pytest.mark.parametrize("air_leg", ["straight", "branch"])
-def test_tee_legs_in_the_fuel_topology_walks(air_leg: str) -> None:
-    """The merging tee carries air too, so it is not on the fuel-only path;
-    the air boundary is an oxidizer source whichever leg it arrives on."""
+def test_air_on_either_tee_leg_is_an_oxidizer_source(air_leg: str) -> None:
+    """The air boundary is an oxidizer source whichever leg of the merging tee
+    it arrives on."""
     g = _net(air_leg)
     g.resolve_all_topology()
     solver = NetworkSolver(g)
     fuel = g.nodes["fuel"]
-    assert fuel._fuel_path_elements(g) == {"inj"}  # noqa: SLF001
     assert [n.id for n in solver._fuel_oxidizer_sources(fuel)] == ["air"]  # noqa: SLF001
+
+
+@pytest.mark.parametrize("dump_leg", ["straight", "branch"])
+def test_fuel_bypass_through_either_tee_leg_is_refused(dump_leg: str) -> None:
+    """A fuel line that splits in a branching tee, one leg to the combustor and
+    one to an outlet, sends part of the fuel past it: refused before the solve
+    whichever leg the bypass takes. The check followed only the tee's
+    ``to_node`` (its straight leg), so a bypass on the branch leg solved to a
+    rich root burning an oxidizer at 2259 K (#1441 review)."""
+    Y_air = list(cb.species.dry_air_mass())
+    Y_f = list(cb.species.to_mass(cb.species.pure_species("CH4")))
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.PressureBoundary("air", Pt=5e5, Tt=T_AIR, Y=Y_air))
+    g.add_node(cbn.FuelBoundary("fuel", combustor="burner", Tt_target=TARGET, Tt=300.0, Y=Y_f))
+    for n in ("fuelp", "fs", "fb"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("dump", Pt=1e5, Tt=300.0, Y=Y_air))
+    g.add_node(cbn.PressureBoundary("out", Pt=4.2e5, Tt=300.0, Y=Y_air))
+    orifice = {"Cd": 0.8, "diameter": 0.03, "correlation": "fixed", "in_pipe": False}
+    small = dict(orifice, diameter=0.01)
+    g.add_element(cbn.OrificeElement("a_in", "air", "burner", **orifice))
+    g.add_element(cbn.LosslessConnectionElement("inj", "fuel", "fuelp"))
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="tf", common_node="fuelp", straight_node="fs", branch_node="fb",
+            tee_type="branching", theta=math.radians(90.0), F_C=2e-3, psi=1.0,
+        )
+    )  # fmt: skip
+    to_burner, to_dump = ("fs", "fb") if dump_leg == "branch" else ("fb", "fs")
+    g.add_element(cbn.OrificeElement("i_c", to_burner, "burner", **small))
+    g.add_element(cbn.OrificeElement("i_d", to_dump, "dump", **small))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", **orifice))
+    with pytest.raises(ValueError, match="without passing 'burner'"):
+        g.resolve_all_topology()
