@@ -9,6 +9,14 @@ into every downstream Jacobian row. The difference is now taken against the
 common input value, which cancels exactly. Real partials (a different Tt,
 heat, a non-flowing stream of another gas) are unchanged and still match a
 central difference.
+
+For two differing gases that share a species (``normalize_fractions`` chain
+rule, #1356), the exact zero on the shared species holds where the flowing
+streams' compensated active-species sums (``S_stream``) are bit-equal. Where
+two normalised streams' sums differ by ~1 ULP, the shared-species partial is
+the exact derivative of ``normalize_fractions(Y_mix)`` (at most ~3e-15
+relative across 200 random normalised pairs sharing N2), rather than forced
+to 0.
 """
 
 from __future__ import annotations

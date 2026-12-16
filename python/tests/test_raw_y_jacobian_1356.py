@@ -453,6 +453,81 @@ def test_mixer_from_streams_and_jacobians_off_simplex() -> None:
         assert float(np.max(np.abs(dy_dy_an - dy_dy_fd))) < KERNEL_TOL
 
 
+@pytest.mark.parametrize(
+    ("s1", "s2", "frac"),
+    [(5e-11, 5e-11, 0.0), (5e-11, 2e-11, 0.1)],
+    ids=["review_reproducer", "asymmetric_with_fraction"],
+)
+def test_mixer_from_streams_below_normalize_min_sum(s1: float, s2: float, frac: float) -> None:
+    """Below kNormalizeMinSum (1e-10), mixer Tt partials use cp_mass(T, X_mix) and 1/S_raw."""
+    y_h2n2 = [0.0] * cb.num_species()
+    y_h2n2[cb.species_index_from_name("H2")] = 0.1
+    y_h2n2[cb.species_index_from_name("N2")] = 0.9
+    y_air_2 = [0.0] * cb.num_species()
+    y_air_2[cb.species_index_from_name("N2")] = 0.77
+    y_air_2[cb.species_index_from_name("O2")] = 0.23
+    y1 = [s1 * v for v in y_h2n2]
+    y2 = [s2 * v for v in y_air_2]
+
+    def eval_mix(
+        m1: float,
+        m2: float,
+        t1: float = 350.0,
+        t2: float = 300.0,
+        s1y: list[float] | None = None,
+        q: float = 500.0,
+    ) -> cb._core.MixerResult:
+        return _solver_tools.mixer_from_streams_and_jacobians(
+            [
+                cb.MassStream(m1, t1, 1.5e5, list(y1 if s1y is None else s1y)),
+                cb.MassStream(m2, t2, 1.5e5, list(y2)),
+            ],
+            q,
+            frac,
+        )
+
+    m1, m2 = 0.02, 0.05
+    r0 = eval_mix(m1, m2)
+
+    # dTt_mix/dQ (review reproducer: was 2.04e8 against FD 1.02e-2)
+    hq = 1.0
+    dt_dq_fd = (eval_mix(m1, m2, q=500.0 + hq).Tt_mix - eval_mix(m1, m2, q=500.0 - hq).Tt_mix) / (
+        2.0 * hq
+    )
+    assert abs(r0.dTt_mix_dQ - dt_dq_fd) / abs(dt_dq_fd) < KERNEL_TOL
+
+    # dTt_mix/dm1 and dY_mix/dm1
+    hm = 1e-7
+    rp, rm = eval_mix(m1 + hm, m2), eval_mix(m1 - hm, m2)
+    dt_dm1_fd = (rp.Tt_mix - rm.Tt_mix) / (2.0 * hm)
+    assert abs(r0.dTt_mix_d_stream[0].d_mdot - dt_dm1_fd) / max(abs(dt_dm1_fd), 1.0) < KERNEL_TOL
+    dy_dm1_fd = (np.asarray(rp.Y_mix) - np.asarray(rm.Y_mix)) / (2.0 * hm)
+    dy_dm1_an = np.asarray([r0.dY_mix_d_stream[k][0].d_mdot for k in range(cb.num_species())])
+    assert float(np.max(np.abs(dy_dm1_an - dy_dm1_fd))) < KERNEL_TOL
+
+    # dTt_mix/dT1 (tiny value ~1e-11 because h_stream scales with s1, while cp_mix is O(1e3))
+    ht = 1.0
+    dt_dt1_fd = (
+        eval_mix(m1, m2, t1=350.0 + ht).Tt_mix - eval_mix(m1, m2, t1=350.0 - ht).Tt_mix
+    ) / (2.0 * ht)
+    assert abs(r0.dTt_mix_d_stream[0].d_Tt - dt_dt1_fd) < 1e-10
+
+    # dTt_mix/dY1[k] and dY_mix/dY1[k] (step scaled to tiny s1 so perturbed Y stays below 1e-10)
+    hy = 1e-16
+    for sp_name in ("N2", "H2", "O2"):
+        k = cb.species_index_from_name(sp_name)
+        y1p, y1m = list(y1), list(y1)
+        y1p[k] += hy
+        y1m[k] -= hy
+        rp, rm = eval_mix(m1, m2, s1y=y1p), eval_mix(m1, m2, s1y=y1m)
+        dt_dy_fd = (rp.Tt_mix - rm.Tt_mix) / (2.0 * hy)
+        dt_dy_an = r0.dTt_mix_d_stream[0].d_Y[k]
+        assert abs(dt_dy_an - dt_dy_fd) / max(abs(dt_dy_fd), 1.0) < 1e-5
+        dy_dy_fd = (np.asarray(rp.Y_mix) - np.asarray(rm.Y_mix)) / (2.0 * hy)
+        dy_dy_an = np.asarray([r0.dY_mix_d_stream[j][0].d_Y[k] for j in range(cb.num_species())])
+        assert float(np.max(np.abs(dy_dy_an - dy_dy_fd))) < KERNEL_TOL
+
+
 @pytest.mark.parametrize("equilibrium", [False, True], ids=["complete", "equilibrium"])
 def test_combustion_from_streams_off_simplex(equilibrium: bool) -> None:
     """Combustion stream wrappers inherit exact off-simplex derivatives from the mixer."""

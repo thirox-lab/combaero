@@ -800,8 +800,10 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
   const auto [phi_Q, dphi_Q] = mixer_heat_per_unit_flow(mdot_tot);
 
   double y_mix_sum = 0.0;
+  double y_mix_raw_sum = 0.0;
   for (const double y : Y_mix) {
     y_mix_sum += std::max(y, 0.0);
+    y_mix_raw_sum += y;
   }
   const bool y_mix_normalised = y_mix_sum >= combaero::kNormalizeMinSum;
   std::vector<double> normalized_Y_mix = combaero::normalize_fractions(Y_mix);
@@ -853,10 +855,19 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
   for (std::size_t k = 0; k < n_species; ++k) {
     hk_mix[k] =
         J_per_mol_to_J_per_kg(combaero::h_species(k, T_eval), combaero::species_molar_mass(k));
-    double cpk_mix =
-        J_per_mol_to_J_per_kg(combaero::cp_species(k, T_eval), combaero::species_molar_mass(k));
-    cp_mix += normalized_Y_mix[k] * cpk_mix;
-    h_at_Teval += normalized_Y_mix[k] * hk_mix[k];
+    if (y_mix_normalised) {
+      double cpk_mix =
+          J_per_mol_to_J_per_kg(combaero::cp_species(k, T_eval), combaero::species_molar_mass(k));
+      cp_mix += normalized_Y_mix[k] * cpk_mix;
+      h_at_Teval += normalized_Y_mix[k] * hk_mix[k];
+    }
+  }
+  if (!y_mix_normalised) {
+    // Below kNormalizeMinSum normalize_fractions returns raw Y_mix unchanged,
+    // while mass_to_mole still normalises X_mix (sum X = 1). T_from_h_mass_continued
+    // inverts h_mass(T, X_mix) with slope cp_mass(T, X_mix) (#1356).
+    cp_mix = combaero::cp_mass(T_eval, X_mix);
+    h_at_Teval = combaero::h_mass(T_eval, X_mix);
   }
 
   // Store dT/d(delta_h) for reference (not directly used in Jacobians)
@@ -991,7 +1002,12 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
       double y_sum = 0.0;
       double ref_sum = 0.0;
       for (std::size_t k = 0; k < n_species; ++k) {
-        y_sum += hk_mix[k] * dY_hat_dmdot[k];
+        if (y_mix_normalised) {
+          y_sum += hk_mix[k] * dY_hat_dmdot[k];
+        } else if (y_mix_raw_sum != 0.0) {
+          // Below kNormalizeMinSum h_mass(T, X_mix) uses Y_mix / y_mix_raw_sum.
+          y_sum += (hk_mix[k] - h_at_Teval) * dY_hat_dmdot[k] / y_mix_raw_sum;
+        }
         ref_sum += href_k[k] * dY_hat_dmdot[k];
       }
       double dh_mix_dmdot = (1.0 + fraction) * h_diff * inv_m - fraction * ref_sum;
@@ -1002,8 +1018,10 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
       dT_jac.d_mdot = (dh_mix_dmdot + dh_Q_dmdot - y_sum) / cp_mix;
 
       // d(Tt_mix)/d(Y_i,k): h_base moves by w hk_i (raw Y_i); h_ref and the
-      // enthalpy at Tt_mix move through normalized_Y_mix, whose derivative in
-      // raw Y_mix[k] carries 1 / S_mix (and 0 for clamped Y_mix[k] < 0, #1356).
+      // enthalpy at Tt_mix move through normalized_Y_mix (above
+      // kNormalizeMinSum: 1 / S_mix, 0 for clamped Y_mix[k] < 0; below it:
+      // h_ref is linear in raw Y_mix while h_mass(T, X_mix) divides by
+      // y_mix_raw_sum, #1356).
       for (std::size_t k = 0; k < n_species; ++k) {
         double d_norm_term = 0.0;
         if (y_mix_normalised) {
@@ -1012,7 +1030,9 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
                 (fraction * (href_k[k] - h_ref) + (hk_mix[k] - h_at_Teval)) / y_mix_sum;
           }
         } else {
-          d_norm_term = fraction * href_k[k] + hk_mix[k];
+          const double dh_eval_dY =
+              (y_mix_raw_sum != 0.0) ? (hk_mix[k] - h_at_Teval) / y_mix_raw_sum : 0.0;
+          d_norm_term = fraction * href_k[k] + dh_eval_dY;
         }
         dT_jac.d_Y[k] = w * ((1.0 + fraction) * hk_mass[i][k] - d_norm_term) / cp_mix;
       }

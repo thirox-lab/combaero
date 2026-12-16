@@ -25,6 +25,8 @@ inline constexpr Entry function_units[] = {
     {"normalize_fractions", "X: mol/mol", "mol/mol"},
     {"convert_to_dry_fractions", "X: mol/mol", "mol/mol"},
     {"equivalence_ratio", "mole_fractions: mol/mol", "[-]"},
+    {"scale_simplex_gradient_to_raw_mass", "Y: kg/kg, g_Y: [f]/(kg/kg)", "[f]/(kg/kg)"},
+    {"mole_gradient_to_raw_mass", "Y: kg/kg, X: mol/mol, g_X: [f]/(mol/mol)", "[f]/(kg/kg)"},
 
     // -------------------------------------------------------------------------
     // thermo.h - Species Data
