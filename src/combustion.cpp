@@ -545,8 +545,15 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
     if (nu[k] <= 0.0 && k != idx_O2) {
       dn[k][k] += 1.0;
     }
-    // O2 left = X_O2 - f n_req.
-    if (O2_left > 0.0) {
+    // O2 left = X_O2 - f n_req. With no O2 (the one-sided slope above),
+    // O2_left is 0 and its slope along X_O2 is 1 - df_dr n_req / n_den >= 0
+    // (#1452): about 1 where the fuel is a trace below n_den's floor and
+    // burns next to nothing of the arriving O2, about 0 where it consumes
+    // it. Taking 0 there as "all consumed" sent the arriving O2 into CO2
+    // with no carbon behind it: CO2 with 4.8e-21 of alkanes had dXb_O2 0
+    // against 0.2095 along air, dXb_CO2 -0.79 against -0.9996, and the
+    // combustor's dT 1320 K where T does not move.
+    if (O2_left > 0.0 || no_oxygen) {
       dn[idx_O2][k] = ((k == idx_O2) ? 1.0 : 0.0) - df * n_req - f * dnreq;
     } else {
       dn[idx_O2][k] = 0.0;
