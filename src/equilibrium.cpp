@@ -2706,6 +2706,27 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
     }
   }
 
+  // The derivatives in the component basis where every reaction is active
+  // (#1448). They are the implicit function's, the same in any basis of the
+  // same reactions, but the basis the solve ends in can carry a trace
+  // non-key in every row: its J holds 1/n_j for each and is nearly rank one.
+  // CO fuel with 2.6e-5 propane and 8.5e-31 air kept the steam-reforming
+  // basis (its smallest non-key, N2 at 6.5e-31, above the component basis'
+  // NH3 at 2.8e-32), with steam at 1.1e-22 a non-key beside the alkanes'
+  // extents of 1e-6: dT/dT_in came out 0.99999795 against 0.99999649, and
+  // dX_CH4/dT_in with the wrong sign. In the component basis the non-keys
+  // are the most abundant species there are, and every trace keys its own
+  // row. The value path keeps its own basis (its Newton converged there).
+  if (act.size() == rx.size()) {
+    std::vector<JointReaction> comp;
+    if (joint_reactions_components(cfg, has_hc, nv, comp) && comp.size() == rx.size()) {
+      const std::vector<std::size_t> act_c = joint_active(comp, nv);
+      if (act_c.size() == comp.size()) {
+        out = ift(nv, comp, act_c);
+        return out;
+      }
+    }
+  }
   out = ift(nv, rx, act);
   return out;
 }
