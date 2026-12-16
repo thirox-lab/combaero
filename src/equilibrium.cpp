@@ -2614,6 +2614,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       // derivatives kept as a fallback were 34-45 % off for them (#1251
       // review 4). None converging is refused, as an unconverged solve.
       bool got = false;
+      bool all_frozen = true;
       for (double trace = REFORMING_JACOBIAN_TRACE; trace <= REFORMING_JACOBIAN_TRACE_MAX;
            trace *= 100.0) {
         std::vector<double> n0v = n0;
@@ -2623,8 +2624,9 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         std::vector<double> nv2;
         std::vector<JointReaction> rx2;
         std::vector<std::size_t> act2;
-        if (solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2) &&
-            act2.size() > act.size()) {
+        const bool conv2 =
+            solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2);
+        if (conv2 && act2.size() > act.size()) {
           // Then down by 100 until the next trace gives the same derivatives
           // (#1241): the first converging trace need not be in the limit's
           // regime. A trace of N2 reaching a fuel-only blend (burned H2 at
@@ -2668,34 +2670,29 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           got = true;
           break;
         }
-      }
-      if (!got) {
-        // The shift alone (no hydrocarbon), left out, and unable to run either
-        // way with the fed species seeded at the solution (an absent species
-        // on each side): its extent is boxed at zero an instant later (CO =
-        // -xi >= 0 and H2 = xi >= 0), so the fed species stays as fed and the
-        // derivatives above are exact. A burn that lacks steam or CO2, lean,
-        // with only that carrier fed (#1293): pure CO fuel in dry air holds
-        // CO2 and none of CO, H2 or steam, and only steam is fed; H2 or NH3
-        // in O2/N2 likewise with CO2 fed. Every trace solve converged with the
-        // shift still left out, and was refused. With reforming, reactions can
-        // combine where none runs alone, so that stays refused.
-        bool runnable = has_hc;
-        if (!runnable) {
-          std::vector<double> nvs = nv;
-          for (std::size_t j = 0; j < ns; ++j) {
-            if (n0v_fed[j]) nvs[j] += REFORMING_JACOBIAN_TRACE * nt0 * seed_w[j];
-          }
-          for (std::size_t r = 0; r < rx.size() && !runnable; ++r) {
-            if (std::find(act.begin(), act.end(), r) != act.end()) continue;
-            bool fwd = true, bwd = true;
-            for (const auto &p : rx[r].nu) {
-              if (!(nvs[p.first] > 0.0)) (p.second < 0.0 ? fwd : bwd) = false;
-            }
-            runnable = fwd || bwd;
+        // Check whether this trace solve converged with the same active set
+        // and left every fed absent species untouched without creating any
+        // other absent species (#1293, #1351).
+        bool frozen = conv2 && act2.size() == act.size();
+        for (std::size_t j = 0; j < ns && frozen; ++j) {
+          if (n0v_fed[j]) {
+            if (nv2[j] != n0v[j]) frozen = false;
+          } else if (!(nv[j] > 0.0) && nv2[j] > 0.0) {
+            frozen = false;
           }
         }
-        got = !runnable;
+        all_frozen = all_frozen && frozen;
+      }
+      if (!got && all_frozen) {
+        // Every trace solve in [REFORMING_JACOBIAN_TRACE, REFORMING_JACOBIAN_TRACE_MAX]
+        // converged with the same active set and left every fed absent species
+        // unreacted (and produced no other absent species): the value solver
+        // itself keeps those species frozen as the step goes to zero (#1293:
+        // shift-only burn lacking CO/H2 with only steam or CO2 fed; #1351:
+        // hydrocarbon fed into steam-free dry air at phi = 0 with
+        // smooth_phi0 = false, or into an oxygen-free mixture). The no-trace
+        // derivatives at (nv, rx, act) are therefore the exact one-sided limit.
+        got = true;
       }
       if (!got) {
         throw std::runtime_error(
