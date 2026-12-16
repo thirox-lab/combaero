@@ -465,15 +465,17 @@ All functions use consistent units to avoid conversion errors.
 
 ### composition.h - Composition Utilities
 
-| Function                   | Input Units             | Output Unit |
-|----------------------------|-------------------------|-------------|
-| `mwmix`                    | X: mol/mol              | g/mol       |
-| `molar_mass`               | X: mol/mol              | g/mol       |
-| `mole_to_mass`             | X: mol/mol              | kg/kg       |
-| `mass_to_mole`             | Y: kg/kg                | mol/mol     |
-| `normalize_fractions`      | X: mol/mol              | mol/mol     |
-| `convert_to_dry_fractions` | X: mol/mol              | mol/mol     |
-| `equivalence_ratio`        | mole_fractions: mol/mol | [-]         |
+| Function                             | Input Units                              | Output Unit |
+|--------------------------------------|------------------------------------------|-------------|
+| `mwmix`                              | X: mol/mol                               | g/mol       |
+| `molar_mass`                         | X: mol/mol                               | g/mol       |
+| `mole_to_mass`                       | X: mol/mol                               | kg/kg       |
+| `mass_to_mole`                       | Y: kg/kg                                 | mol/mol     |
+| `normalize_fractions`                | X: mol/mol                               | mol/mol     |
+| `convert_to_dry_fractions`           | X: mol/mol                               | mol/mol     |
+| `equivalence_ratio`                  | mole_fractions: mol/mol                  | [-]         |
+| `scale_simplex_gradient_to_raw_mass` | Y: kg/kg, g_Y: [f]/(kg/kg)               | [f]/(kg/kg) |
+| `mole_gradient_to_raw_mass`          | Y: kg/kg, X: mol/mol, g_X: [f]/(mol/mol) | [f]/(kg/kg) |
 
 ### materials.h - Material Thermal Conductivity
 

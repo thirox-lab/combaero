@@ -799,6 +799,13 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
   // Heat per unit flow: Q / |m|, fading out only near zero flow.
   const auto [phi_Q, dphi_Q] = mixer_heat_per_unit_flow(mdot_tot);
 
+  double y_mix_sum = 0.0;
+  double y_mix_raw_sum = 0.0;
+  for (const double y : Y_mix) {
+    y_mix_sum += std::max(y, 0.0);
+    y_mix_raw_sum += y;
+  }
+  const bool y_mix_normalised = y_mix_sum >= combaero::kNormalizeMinSum;
   std::vector<double> normalized_Y_mix = combaero::normalize_fractions(Y_mix);
 
   // 'fraction' scales the SENSIBLE enthalpy, h - h(T_ref) at the mixture's
@@ -843,13 +850,24 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
   res.dY_mix_d_stream.assign(n_species, std::vector<StreamJacobian>(n_streams));
 
   double cp_mix = 0.0;
+  double h_at_Teval = 0.0;
   std::vector<double> hk_mix(n_species, 0.0);
   for (std::size_t k = 0; k < n_species; ++k) {
     hk_mix[k] =
         J_per_mol_to_J_per_kg(combaero::h_species(k, T_eval), combaero::species_molar_mass(k));
-    double cpk_mix =
-        J_per_mol_to_J_per_kg(combaero::cp_species(k, T_eval), combaero::species_molar_mass(k));
-    cp_mix += Y_mix[k] * cpk_mix;
+    if (y_mix_normalised) {
+      double cpk_mix =
+          J_per_mol_to_J_per_kg(combaero::cp_species(k, T_eval), combaero::species_molar_mass(k));
+      cp_mix += normalized_Y_mix[k] * cpk_mix;
+      h_at_Teval += normalized_Y_mix[k] * hk_mix[k];
+    }
+  }
+  if (!y_mix_normalised) {
+    // Below kNormalizeMinSum normalize_fractions returns raw Y_mix unchanged,
+    // while mass_to_mole still normalises X_mix (sum X = 1). T_from_h_mass_continued
+    // inverts h_mass(T, X_mix) with slope cp_mass(T, X_mix) (#1356).
+    cp_mix = combaero::cp_mass(T_eval, X_mix);
+    h_at_Teval = combaero::h_mass(T_eval, X_mix);
   }
 
   // Store dT/d(delta_h) for reference (not directly used in Jacobians)
@@ -866,6 +884,28 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
   std::vector<double> Y_diff_ref = Y_mix;
   double h_diff_ref = h_mix_base;
   double Pt_diff_ref = Pt_mix;
+  std::vector<double> S_stream(n_streams, 0.0);
+  for (std::size_t i = 0; i < n_streams; ++i) {
+    // Compensated (Neumaier) sum so species ordering cannot create a 1-ULP
+    // spurious difference between two streams with the same sum (e.g.
+    // (0.7 + 0.2) + 0.1 != (0.7 + 0.1) + 0.2 in naive left-to-right addition).
+    double s = 0.0;
+    double c = 0.0;
+    for (std::size_t k = 0; k < n_species; ++k) {
+      if (Y_mix[k] >= 0.0) {
+        const double x = streams[i].Y[k];
+        const double t = s + x;
+        if (std::abs(s) >= std::abs(x)) {
+          c += (s - t) + x;
+        } else {
+          c += (x - t) + s;
+        }
+        s = t;
+      }
+    }
+    S_stream[i] = s + c;
+  }
+  double S_diff_ref = y_mix_sum;
   {
     std::size_t first = n_streams;
     for (std::size_t i = 0; i < n_streams; ++i) {
@@ -877,6 +917,7 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
     if (first < n_streams) {
       bool same_h = averaged;
       bool same_Pt = averaged;
+      bool same_S = averaged;
       std::vector<bool> same_Y(n_species, true);
       for (std::size_t i = first + 1; i < n_streams; ++i) {
         if (streams[i].m_dot == 0.0 || !in_mix[i]) {
@@ -884,6 +925,7 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
         }
         same_h = same_h && h_stream[i] == h_stream[first];
         same_Pt = same_Pt && streams[i].Pt == streams[first].Pt;
+        same_S = same_S && S_stream[i] == S_stream[first];
         for (std::size_t k = 0; k < n_species; ++k) {
           same_Y[k] = same_Y[k] && streams[i].Y[k] == streams[first].Y[k];
         }
@@ -898,6 +940,9 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
       }
       if (same_Pt) {
         Pt_diff_ref = streams[first].Pt;
+      }
+      if (same_S) {
+        S_diff_ref = S_stream[first];
       }
     }
   }
@@ -927,44 +972,89 @@ mixer_from_streams_and_jacobians(const std::vector<Stream> &streams,
 
       dT_jac.d_Tt = dT_base_dT + dT_frac_dT;
 
+      // d(normalized_Y_mix)/d(m_dot_i): chain raw dY_mix/dm_i through
+      // normalize_fractions (clamping Y_mix[k] < 0 and dividing by S_mix =
+      // sum max(Y_mix, 0) when y_mix_normalised, #1356). Using S_diff_ref
+      // cancels dS_dmdot to exact 0 when every flowing stream has the same
+      // active-species sum (e.g. 1.0), keeping coinciding species exact 0
+      // (#1198).
+      std::vector<double> dY_hat_dmdot(n_species, 0.0);
+      if (y_mix_normalised) {
+        const double dS_dmdot = (S_stream[i] - S_diff_ref) * inv_m;
+        for (std::size_t k = 0; k < n_species; ++k) {
+          if (Y_mix[k] >= 0.0) {
+            dY_hat_dmdot[k] =
+                ((streams[i].Y[k] - Y_diff_ref[k]) * inv_m - normalized_Y_mix[k] * dS_dmdot) /
+                y_mix_sum;
+          }
+        }
+      } else {
+        for (std::size_t k = 0; k < n_species; ++k) {
+          dY_hat_dmdot[k] = (streams[i].Y[k] - Y_diff_ref[k]) * inv_m;
+        }
+      }
+
       // d(Tt_mix)/d(m_dot_i). h_mix = (1+f) h_base - f h_ref + Q/m_eff, then T
-      // at fixed h moves with the composition: -sum_k hk(Tt_mix) dY_k/dm_i.
+      // at fixed h moves with the normalised composition:
+      //   -sum_k hk(Tt_mix) d(normalized_Y_mix[k])/dm_i.
       // Only the enthalpy terms carry (1+f), not the composition term.
       double h_diff = (h_stream[i] - h_diff_ref);
       double y_sum = 0.0;
       double ref_sum = 0.0;
       for (std::size_t k = 0; k < n_species; ++k) {
-        y_sum += hk_mix[k] * (streams[i].Y[k] - Y_diff_ref[k]);
-        ref_sum += href_k[k] * (streams[i].Y[k] - Y_diff_ref[k]);
+        if (y_mix_normalised) {
+          y_sum += hk_mix[k] * dY_hat_dmdot[k];
+        } else if (y_mix_raw_sum != 0.0) {
+          // Below kNormalizeMinSum h_mass(T, X_mix) uses Y_mix / y_mix_raw_sum.
+          y_sum += (hk_mix[k] - h_at_Teval) * dY_hat_dmdot[k] / y_mix_raw_sum;
+        }
+        ref_sum += href_k[k] * dY_hat_dmdot[k];
       }
-      double dh_mix_dmdot = ((1.0 + fraction) * h_diff - fraction * ref_sum) * inv_m;
+      double dh_mix_dmdot = (1.0 + fraction) * h_diff * inv_m - fraction * ref_sum;
 
       // Q contribution: d(Q phi)/d(mdot_i) = Q phi'
       double dh_Q_dmdot = Q * dphi_Q;
 
-      dT_jac.d_mdot = (dh_mix_dmdot + dh_Q_dmdot - y_sum * inv_m) / cp_mix;
+      dT_jac.d_mdot = (dh_mix_dmdot + dh_Q_dmdot - y_sum) / cp_mix;
 
-      // d(Tt_mix)/d(Y_i,k): h_base moves by w hk_i, h_ref by w (href_k - h_ref)
-      // and the normalised composition by w (e_k - Y), w = m_i / m; the last
-      // shifts T at fixed h by -w (hk_mix - h_mix) -- the FINAL h_mix, which
-      // the base-only form (h_mix_base) got wrong whenever Q or f was set.
+      // d(Tt_mix)/d(Y_i,k): h_base moves by w hk_i (raw Y_i); h_ref and the
+      // enthalpy at Tt_mix move through normalized_Y_mix (above
+      // kNormalizeMinSum: 1 / S_mix, 0 for clamped Y_mix[k] < 0; below it:
+      // h_ref is linear in raw Y_mix while h_mass(T, X_mix) divides by
+      // y_mix_raw_sum, #1356).
       for (std::size_t k = 0; k < n_species; ++k) {
-        dT_jac.d_Y[k] = w *
-                        ((1.0 + fraction) * hk_mass[i][k] - fraction * (href_k[k] - h_ref) -
-                         hk_mix[k] + h_mix) /
-                        cp_mix;
+        double d_norm_term = 0.0;
+        if (y_mix_normalised) {
+          if (Y_mix[k] >= 0.0) {
+            d_norm_term =
+                (fraction * (href_k[k] - h_ref) + (hk_mix[k] - h_at_Teval)) / y_mix_sum;
+          }
+        } else {
+          const double dh_eval_dY =
+              (y_mix_raw_sum != 0.0) ? (hk_mix[k] - h_at_Teval) / y_mix_raw_sum : 0.0;
+          d_norm_term = fraction * href_k[k] + dh_eval_dY;
+        }
+        dT_jac.d_Y[k] = w * ((1.0 + fraction) * hk_mass[i][k] - d_norm_term) / cp_mix;
       }
 
-      // Y_mix sensitivities
+      // Y_mix sensitivities (derivatives of res.Y_mix = normalized_Y_mix)
       for (std::size_t k = 0; k < n_species; ++k) {
         StreamJacobian &dY_jac_k = res.dY_mix_d_stream[k][i];
-        dY_jac_k.d_Y.resize(n_species);
-        dY_jac_k.d_mdot = (streams[i].Y[k] - Y_diff_ref[k]) * inv_m;
+        dY_jac_k.d_Y.assign(n_species, 0.0);
+        dY_jac_k.d_mdot = dY_hat_dmdot[k];
         dY_jac_k.d_Tt = 0.0;
         dY_jac_k.d_Pt = 0.0;
-        for (std::size_t j = 0; j < n_species; ++j) {
-            double delta = (k == j) ? 1.0 : 0.0;
-            dY_jac_k.d_Y[j] = w * (delta - Y_mix[k]);
+        if (y_mix_normalised) {
+          if (Y_mix[k] >= 0.0) {
+            for (std::size_t j = 0; j < n_species; ++j) {
+              if (Y_mix[j] >= 0.0) {
+                const double delta = (k == j) ? 1.0 : 0.0;
+                dY_jac_k.d_Y[j] = w * (delta - normalized_Y_mix[k]) / y_mix_sum;
+              }
+            }
+          }
+        } else {
+          dY_jac_k.d_Y[k] = w;
         }
       }
     } else {
@@ -1655,7 +1745,7 @@ OrificeResult orifice_residuals_and_jacobian(double m_dot, double P_total_up,
   for (std::size_t j = 0; j < X_up.size(); ++j) {
     drho_dX[j] = rho * combaero::species_molar_mass(j) / mw;
   }
-  const std::vector<double> drho_dY = combaero::mole_gradient_to_mass(X_up, drho_dX);
+  const std::vector<double> drho_dY = combaero::mole_gradient_to_raw_mass(Y_up, X_up, drho_dX);
   res.d_mdot_dY_up.resize(Y_up.size(), 0.0);
   for (std::size_t i = 0; i < Y_up.size(); ++i) {
     res.d_mdot_dY_up[i] = dmdot_drho * drho_dY[i];
@@ -1755,30 +1845,15 @@ ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
   }
   const std::vector<double> drho_dY = combaero::mole_gradient_to_mass(X_up, drho_dX);
   const std::vector<double> dmu_dY = viscosity_mass_gradient(Tt_up, P_static_up, X_up);
-  double y_sum = 0.0;
-  double raw_sum = 0.0;
-  for (const double y : Y_up) {
-    y_sum += std::max(y, 0.0);
-    raw_sum += y;
-  }
-  // Below 1e-10 normalize_fractions returns Y as it is, unclamped, but
-  // mass_to_mole still divides by its sum, so the drop is homogeneous of
-  // degree 0 in the raw Y there too: the column is the gradient over the raw
-  // sum, and no entry is clamped (#1352 review round 2).
-  const bool normalised = y_sum >= 1.0e-10;
-  const double inv_sum = normalised ? 1.0 / y_sum : 1.0 / raw_sum;
-  res.d_dP_dY_up.resize(Y_up.size(), 0.0);
+  std::vector<double> d_dP_dY_simplex(Y_up.size(), 0.0);
   for (std::size_t i = 0; i < Y_up.size(); ++i) {
-    if (normalised && Y_up[i] < 0.0) {
-      continue;
-    }
-    res.d_dP_dY_up[i] = d_drop(drho_dY[i], dmu_dY[i]);
+    d_dP_dY_simplex[i] = d_drop(drho_dY[i], dmu_dY[i]);
     if (exit_head_lost) {
       // q = m|m| / (2 rho A^2) depends on Y only through rho.
-      res.d_dP_dY_up[i] -= 0.5 * m_dot * abs_m / (rho * rho * area * area) * drho_dY[i];
+      d_dP_dY_simplex[i] -= 0.5 * m_dot * abs_m / (rho * rho * area * area) * drho_dY[i];
     }
-    res.d_dP_dY_up[i] *= inv_sum;
   }
+  res.d_dP_dY_up = combaero::scale_simplex_gradient_to_raw_mass(Y_up, d_dP_dY_simplex);
 
   if (exit_head_lost) {
     // Exit dynamic head, lost at a stagnant sink (#588). Odd in m like the
@@ -1854,7 +1929,8 @@ MomentumChamberResult momentum_chamber_residual_and_jacobian(
     res.d_res_dY.assign(Y.size(), 0.0);
     res.drho_dY.assign(Y.size(), 0.0);
     if (sum_Y >= eps) {
-      const std::vector<double> dR = combaero::specific_gas_constant_dY(X);
+      const std::vector<double> dR = combaero::scale_simplex_gradient_to_raw_mass(
+          Y, combaero::specific_gas_constant_dY(X));
       for (std::size_t k = 0; k < Y.size(); ++k) {
         res.d_res_dY[k] = -q / R_gas * dR[k];
         res.drho_dY[k] = -rho / R_gas * dR[k];
@@ -1953,9 +2029,9 @@ MomentumChamberResult momentum_chamber_residual_and_jacobian(
         g_res[k] = Pt_cl * cx.dlnPtP_dX[k] - 2.0 * res.Pt_sonic * cs.dlnPtP_dX[k];
       }
     }
-    res.d_res_dY = combaero::mole_gradient_to_mass(X, g_res);
-    res.drho_dY = combaero::mole_gradient_to_mass(X, g_rho);
-    res.dT_static_dY = combaero::mole_gradient_to_mass(X, cx.dT_dX);
+    res.d_res_dY = combaero::mole_gradient_to_raw_mass(Y, X, g_res);
+    res.drho_dY = combaero::mole_gradient_to_raw_mass(Y, X, g_rho);
+    res.dT_static_dY = combaero::mole_gradient_to_raw_mass(Y, X, cx.dT_dX);
     // A species absent at the node keeps its partial: a stream arriving at
     // exactly zero flow is in the mix with weight 0 and the relay moves its
     // species there, as it enters (#1245). Zeroing them gave J a hybrid of
@@ -2232,7 +2308,7 @@ OrificeResult orifice_compressible_residuals_and_jacobian(
       dm_dX[j] += dmdot_dT0 * dT1;
     }
   }
-  res.d_mdot_dY_up = combaero::mole_gradient_to_mass(X_up, dm_dX);
+  res.d_mdot_dY_up = combaero::mole_gradient_to_raw_mass(Y_up, X_up, dm_dX);
 
   return res;
 }
@@ -2447,7 +2523,7 @@ OrificeModelResult model_result(const Eval& eval, const std::vector<double>& Y_u
     const double dR = -R * combaero::species_molar_mass(j) / MW;
     dm_dX[j] = e.m.d[kMdN] * dn + e.m.d[kMdR] * dR;
   }
-  res.d_mdot_dY_up = combaero::mole_gradient_to_mass(X, dm_dX);
+  res.d_mdot_dY_up = combaero::mole_gradient_to_raw_mass(Y_up, X, dm_dX);
   return res;
 }
 
@@ -2603,7 +2679,7 @@ ApproachStatic approach_static_pressure(double Pt, double Tt, double G,
         dP_dX[j] = dP_dR * (-R * combaero::species_molar_mass(j) / mw);
       }
     }
-    out.dP_dY = combaero::mole_gradient_to_mass(X, dP_dX);
+    out.dP_dY = combaero::mole_gradient_to_raw_mass(Y, X, dP_dX);
     return out;
   }
   const auto st = combaero::duct_static_state(Tt, Pt, G, X);
@@ -2617,11 +2693,13 @@ ApproachStatic approach_static_pressure(double Pt, double Tt, double G,
     // Evaluated at the floors: no composition column, as no Tt or Pt one.
     out.dP_dY.assign(Y.size(), 0.0);
   } else if (st.choked) {
-    out.dP_dY = combaero::mole_gradient_to_mass(X, choked_duct_dP_dX(Tt, st.T, st.P, X));
+    out.dP_dY =
+        combaero::mole_gradient_to_raw_mass(Y, X, choked_duct_dP_dX(Tt, st.T, st.P, X));
   } else {
     // Subsonic: the implicit-function gradient of the same two equations
     // duct_static_state solves (G_eff = G, so nothing is solved again).
-    out.dP_dY = combaero::duct_htc_static_state_dY(Tt, Pt, G, X, st).dP_dY;
+    out.dP_dY = combaero::scale_simplex_gradient_to_raw_mass(
+        Y, combaero::duct_htc_static_state_dY(Tt, Pt, G, X, st).dP_dY);
   }
   return out;
 }
@@ -2661,7 +2739,8 @@ DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
     out.dPt_dTt = T_floored ? 0.0 : (q / T0);
     out.dPt_dG = (Gabs > 0.0) ? (Gabs * R * T0 / P) * sgn : 0.0;
     if (valid_Y && !P_floored && !T_floored && Gabs > 0.0) {
-      const std::vector<double> dR = combaero::specific_gas_constant_dY(X);
+      const std::vector<double> dR = combaero::scale_simplex_gradient_to_raw_mass(
+          Y, combaero::specific_gas_constant_dY(X));
       for (std::size_t k = 0; k < Y.size(); ++k) {
         out.dPt_dY[k] = (q / R) * dR[k];
       }
@@ -2698,7 +2777,7 @@ DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
       for (std::size_t k = 0; k < X.size(); ++k) {
         g_Pt[k] = Pt_star * cs.dlnPtP_dX[k];
       }
-      out.dPt_dY = combaero::mole_gradient_to_mass(X, g_Pt);
+      out.dPt_dY = combaero::mole_gradient_to_raw_mass(Y, X, g_Pt);
     }
     return out;
   }
@@ -2717,7 +2796,7 @@ DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
     for (std::size_t k = 0; k < X.size(); ++k) {
       g_Pt[k] = Pt * cx.dlnPtP_dX[k];
     }
-    out.dPt_dY = combaero::mole_gradient_to_mass(X, g_Pt);
+    out.dPt_dY = combaero::mole_gradient_to_raw_mass(Y, X, g_Pt);
   }
   return out;
 }

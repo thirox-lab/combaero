@@ -290,6 +290,18 @@ TransportDerivativesX transport_and_dX(double T, double P, const std::vector<dou
 std::vector<double> mole_gradient_to_mass(const std::vector<double>& X,
                                           const std::vector<double>& g_X);
 
+// composition.h: map an along-simplex mass-fraction gradient g_Y (or a
+// mole-fraction gradient g_X) to the gradient in the raw mass fractions Y
+// passed through mass_to_mole(normalize_fractions(Y)) (#1356): divides by
+// S = sum max(Y_k, 0) and zeros clamped negative entries when S >=
+// kNormalizeMinSum (1e-10), or divides by the unclamped raw sum below it.
+inline constexpr double kNormalizeMinSum = 1.0e-10;
+std::vector<double> scale_simplex_gradient_to_raw_mass(
+    const std::vector<double>& Y, const std::vector<double>& g_Y);
+std::vector<double> mole_gradient_to_raw_mass(const std::vector<double>& Y,
+                                              const std::vector<double>& X,
+                                              const std::vector<double>& g_X);
+
 // Omega*(2,2) and dOmega*/dT* (C2 quintic Hermite, see Transport Model below).
 struct Omega22Result { double omega, domega_dTstar; };
 Omega22Result omega22_and_derivative(double T_star, double delta_star);
