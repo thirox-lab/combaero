@@ -3524,7 +3524,9 @@ class NetworkSolver:
         is refused when nothing else in it exchanges energy:
         - no node of it is wall-coupled (its ``_wall_`` EnergyBoundary), a
           combustor, or holds a Tt_target or fraction EnergyBoundary (a
-          fraction < 0 contracts to its reference, a target sets T);
+          fraction < 0 contracts to its reference; a target's heat is an
+          unknown, 0 at any root of such a loop, and is left alone
+          conservatively);
         - no element between its nodes is a turbomachine (the only element
           that rewrites a stream's Tt) or a wall's heated endpoint;
         - its fixed Q are all of one sign.

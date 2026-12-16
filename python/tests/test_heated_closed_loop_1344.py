@@ -330,8 +330,9 @@ def test_a_compressor_loop_solves_from_its_root_with_no_tank_flow() -> None:
 def test_a_compressor_loop_with_a_fixed_cooler_is_evaluated() -> None:
     """Cooled by a fixed 50 W, at a trial point with the tank flow leaving N1
     and 0.01 kg/s round the loop: the compressor's work, which grows with T,
-    balances the cooling at a temperature of its own, so the point is
-    evaluated (380-386 K), not refused."""
+    balances the cooling at a fixed point of its own (about 280 K), so the
+    point is not refused. The passes do not settle there (each multiplies a
+    deviation by about 1.018 and the rate test stops them), as on main."""
     g = _compressor_loop(EnergyBoundary("cool", Q=-50.0))
     g.resolve_all_topology()
     s = NetworkSolver(g)
