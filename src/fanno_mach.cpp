@@ -3696,6 +3696,17 @@ constexpr int kRayleighTauMaxIter = 60;
 // (one near-onset tangent by 2.5e-10 at 1.05), marches within 1 %; no result
 // pins it. The cap on Tt below it is what #1305's test pins.
 constexpr double kRayleighTauOvershoot = 1.2;
+// Most the T solve grows T in one step while no march has passed the end:
+// the fallback's growth and, since #1379, the cap on a secant or Newton step
+// from a saddle, where the slope is ~0. Scanned on #1379's near-throat ducts
+// A-C and 1000 random cold ducts (dry air, Tt_exit 0.1-3 Tt0, haaland,
+// colebrook and petukhov), counting tau marches: A-C 341/483/522 at 1.5,
+// 356/533/522 at 2, 364/554/522 at 3, 373/634/522 at 4 and 389/536/519
+// uncapped (main 526/651/600); random 189.5k at 1.25, 189.2k at 1.5,
+// 189.5k at 2, 191.3k at 3, 192.8k uncapped (main 193.7k). Flat from 1.25
+// to 2; 2 keeps the fallback's growth as it was. Results move by at most
+// 3.6e-15 at every value, so no test can pin it; the scan is its record.
+constexpr double kRayleighTauGrowth = 2.0;
 
 // gamma = cp / (cp - R) of the gas at T (molar cp), with its T and
 // composition partials.
@@ -3924,6 +3935,8 @@ struct TauEnd {
   // then where that happened on this march, the next T to try.
   bool overshoot = false;
   double tau_cross = -1.0;
+  // du/dtau where u passed 1 (an unchoked overshoot); 0 where unknown.
+  double g_cross = 0.0;
   // The overshoot is sigma's crossing at u < 1: the trajectory chokes.
   bool sonic = false;
   double h_step = 0.0;  // the march's tau step
@@ -4103,6 +4116,7 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
     e.stage_k = k;
     const double gap = 1.0 - val_of(ui);
     e.tau_cross = i * hv + ((gap > 0.0 && val_of(gi) > 0.0) ? std::min(gap / val_of(gi), hv) : 0.0);
+    e.g_cross = std::max(val_of(gi), 0.0);
     return e;
   };
   // A stage deep past sonic in step i: sigma crossed inside it.
@@ -4175,6 +4189,7 @@ TauEnd<S> tau_march(const S& w_in, const TauClock<S>& ck, const S& T, const Rayl
     if (!replay && i + 1 < kRayleighTauSteps && !(val_of(u) < 1.0)) {
       e.overshoot = true;
       e.tau_cross = (i + (1.0 - u_prev) / (val_of(u) - u_prev)) * hv;
+      e.g_cross = (val_of(u) - u_prev) / hv;
       return e;
     }
   }
@@ -4530,6 +4545,15 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
   bool hi_by_stage = false;
   int hi_i = -1;
   int hi_k = 0;
+  // Residuals at the bracket ends (#1379). An overshooting march stops where
+  // u passes 1 and has no u_N; continued at its slope there it would end at
+  // u_N - 1 ~ g_cross (T - tau_cross), which brackets the root from above
+  // for a false-position step. tau_cross alone is no root estimate: the
+  // clock maps tau to x = L tau / T, so a longer march crosses earlier
+  // (#1379's duct A: crossings at 52.4 for a root at 55.7, the solve
+  // alternating between them for 12 marches).
+  double r_lo = std::numeric_limits<double>::quiet_NaN();
+  double r_hi = std::numeric_limits<double>::quiet_NaN();
   for (int it = 0; it < kRayleighTauMaxIter; ++it) {
     // |du/dtau| = |sigma q| <= 1, so a continuous u_N(T) cannot miss u = 1 by
     // more than kRayleighTauEndTol at both ends of a bracket that narrow: u_N
@@ -4545,7 +4569,17 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
       hi_i = e.stage_i;
       hi_k = e.stage_k;
       T_hi = T;
-      T = (e.tau_cross > T_lo && e.tau_cross < T_hi) ? e.tau_cross : 0.5 * (T_lo + T_hi);
+      r_hi = (e.g_cross > 0.0 && e.tau_cross < T) ? e.g_cross * (T - e.tau_cross)
+                                                 : std::numeric_limits<double>::quiet_NaN();
+      double T_fp = -1.0;
+      if (r_hi > 0.0 && r_lo < 0.0) {
+        T_fp = T_lo - r_lo * (T_hi - T_lo) / (r_hi - r_lo);
+      }
+      if (T_fp > T_lo && T_fp < T_hi) {
+        T = T_fp;
+      } else {
+        T = (e.tau_cross > T_lo && e.tau_cross < T_hi) ? e.tau_cross : 0.5 * (T_lo + T_hi);
+      }
       T_prev = -1.0;
       continue;
     }
@@ -4573,8 +4607,10 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     }
     if (r < 0.0) {
       T_lo = T;
+      r_lo = r;
     } else {
       T_hi = T;
+      r_hi = r;
     }
     const bool creeping = std::abs(r) > 0.5 * r_2;
     r_2 = r_1;
@@ -4582,6 +4618,8 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
     double slope;
     if (T_prev > 0.0 && r != r_prev) {
       slope = (r - r_prev) / (T - T_prev);
+    } else if (r < 0.0 && r_hi > 0.0 && std::isfinite(T_hi)) {
+      slope = (r_hi - r) / (T_hi - T);
     } else {
       double g, ds;
       tau_rhs(e.u, e.s, ck, L, dw_dx, g, ds);
@@ -4608,8 +4646,14 @@ TauSolve tau_solve(const RayleighDuct& d, double w_in, double kappa, const DwDx&
         T_next = T - 2.0 * r / (g + std::sqrt(disc));
       }
     }
+    if (!std::isfinite(T_hi)) {
+      // No march has gone past the end yet: from a saddle, where the slope
+      // is ~0, the step went to 230 times the root (#1379's duct A: T =
+      // 12,733 for a root at 55.7, then eight halvings back).
+      T_next = std::min(T_next, kRayleighTauGrowth * std::max(T_lo, T));
+    }
     if (!(T_next > T_lo && T_next < T_hi)) {
-      T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : 2.0 * std::max(T_lo, T);
+      T_next = std::isfinite(T_hi) ? 0.5 * (T_lo + T_hi) : kRayleighTauGrowth * std::max(T_lo, T);
     }
     T_prev = T;
     r_prev = r;
