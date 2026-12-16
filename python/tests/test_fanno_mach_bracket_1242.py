@@ -87,7 +87,9 @@ def test_fanno_channel_flow_brackets_below_1e_6_mach(
 def test_deadend_near_zero_start_raises_no_fanno_brent_exception(sc: float) -> None:
     """#1242 reproducer: starting mass flows at 1e-11 or 1e-14 kg/s must not
     trigger any `fanno (Mach) brent: no sign change` exception inside the
-    solver's residual evaluations (main caught 11 at sc=1e-11)."""
+    solver's residual evaluations (main caught 11 at sc=1e-11). The only
+    points refused from 1e-11 are those where the heated loop M <-> D has no
+    inflow from outside (#1344)."""
     g = _net_deadend()
     g.resolve_all_topology()
     s = NetworkSolver(g)
@@ -96,6 +98,9 @@ def test_deadend_near_zero_start_raises_no_fanno_brent_exception(sc: float) -> N
         if "m_dot" in name:
             x0[i] = sc
     sol = s.solve(x0=x0)
-    assert sol.get("__caught_exception_count__", 0) == 0
+    caught = [str(c) for c in sol.get("__caught_exceptions__") or []]
+    assert len(caught) == sol.get("__caught_exception_count__", 0)
+    assert not [c for c in caught if "brent" in c], caught
+    assert all("heated recirculation" in c for c in caught), caught
     if sc == 1e-14:
         assert sol["__converged__"] is True
