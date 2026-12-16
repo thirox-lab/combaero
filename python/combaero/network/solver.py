@@ -802,6 +802,9 @@ class NetworkSolver:
         # Nodes whose T(h) was at or below 0 K in the last propagation: less
         # enthalpy than the stream holds at 0 K, no gas state.
         self._T_no_gas: set[str] = set()
+        # Each node's positive inflow sources in the last propagation pass
+        # (None: a stream from outside); _refuse_heated_closed_loop.
+        self._pass_sources: dict[str, list[str | None]] = {}
         # Optional initial-guess overrides keyed by unknown name; consulted
         # by _build_x0 after user-provided initial_guess dicts and before
         # the topological p_guess / mdot_guess propagators. Populated by
@@ -3461,10 +3464,13 @@ class NetworkSolver:
             self._derived_states = {}
             self._film_inf_states = {}
             self._T_no_gas: set[str] = set()
+            self._pass_sources: dict[str, list[str | None]] = {}
             prev_relay = relay
             relay = self._propagate_pass(x, order, reversed_ids, with_relay, prev_relay)
             if not self._lagged_read:
                 return relay
+            if n_pass == 1:
+                self._refuse_heated_closed_loop()
             change = self._propagation_change(m_read)
             self._prev_derived_states = self._derived_states
             self._prev_film_inf_states = self._film_inf_states
@@ -3503,6 +3509,73 @@ class NetworkSolver:
                 stacklevel=2,
             )
         return relay
+
+    def _refuse_heated_closed_loop(self) -> None:
+        """Refuse (ValueError) a trial point where a heated recirculation loop
+        has no inflow from outside (#1344).
+
+        The pass's streams (``_pass_sources``, positive flows only) are
+        followed from the flow boundaries and injections. A node they do not
+        reach is fed only by other such nodes; if one of those carries heat
+        (an EnergyBoundary with non-zero heat or fraction) and lies on a cycle
+        among them, its heat goes round with nothing to carry it away: each
+        pass adds Q/(m cp) to the loop and its temperature has no steady
+        value. No root has such a loop (its energy cannot balance), so the
+        point is refused as unphysical, as a probe the root finder shrinks
+        from. The passes used to run until the rate test could stop them,
+        at least _PROPAGATION_RATE_MIN_PASSES per evaluation: the #1242
+        dead-end network from flows of 1e-11 took 31.7 s for ~147,000 passes,
+        its loop's T rising 30,000 K a pass to 3e6 K."""
+        sources = self._pass_sources
+        nodes = self.network.nodes
+        succ: dict[str, list[str]] = {}
+        fed: set[str] = set()
+        stack: list[str] = []
+        for nid, srcs in sources.items():
+            for src in srcs:
+                if src is None or nodes[src].is_flow_boundary:
+                    if nid not in fed:
+                        fed.add(nid)
+                        stack.append(nid)
+                else:
+                    succ.setdefault(src, []).append(nid)
+        while stack:
+            for nxt in succ.get(stack.pop(), ()):
+                if nxt not in fed:
+                    fed.add(nxt)
+                    stack.append(nxt)
+        unfed = {
+            n
+            for n, srcs in sources.items()
+            if srcs and n not in fed and not nodes[n].is_flow_boundary
+        }
+        pred: dict[str, list[str]] = {}
+        for src, nxts in succ.items():
+            for n in nxts:
+                pred.setdefault(n, []).append(src)
+
+        def reach(start: str, edges: dict[str, list[str]]) -> set[str]:
+            out: set[str] = set()
+            todo = [n for n in edges.get(start, ()) if n in unfed]
+            while todo:
+                n = todo.pop()
+                if n not in out:
+                    out.add(n)
+                    todo.extend(m for m in edges.get(n, ()) if m in unfed)
+            return out
+
+        for nid in sorted(unfed):
+            ebs = getattr(nodes[nid], "energy_boundaries", None) or ()
+            if not any(eb.heat != 0.0 or float(eb.fraction) != 0.0 for eb in ebs):
+                continue
+            down = reach(nid, succ)
+            if nid in down:
+                loop = sorted(down & reach(nid, pred))
+                raise ValueError(
+                    f"heated recirculation through {loop} has no inflow from outside "
+                    f"at this point: the heat of node '{nid}' has nothing to carry it "
+                    "away, and the loop's temperature no steady value"
+                )
 
     def _propagation_cannot_settle(self, history: list[float], change: float, left: int) -> bool:
         """Whether the lagged change, contracting at its observed rate, stays
@@ -4104,6 +4177,12 @@ class NetworkSolver:
                 stream_info.append((inj, None, nid, {}))
             no_inflow = not stream_info and not node.is_flow_boundary
             up_states = [s for s, _, _, _ in stream_info]
+            # A MassFlowBoundary's own stream (elem None) comes from outside.
+            self._pass_sources[nid] = [
+                None if elem is None else src
+                for s, elem, src, _ in stream_info
+                if float(s.m_dot) > 0.0
+            ]
 
             # Wall Coupling: evaluate walls BEFORE compute_derived_state
             # so that Q flows through the EnergyBoundary abstraction.
