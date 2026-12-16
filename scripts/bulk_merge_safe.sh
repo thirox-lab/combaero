@@ -61,13 +61,13 @@ pr_field() { $GH_BIN pr view "$1" -R "$REPO" --json "$2" --jq ".$2"; }
 
 manifest_dir() {
     # The directory of the PR's manifest or lock file: PRs sharing it share
-    # a lock file. GitHub Actions bumps have none and share ".github".
-    local d
-    d=$($GH_BIN pr view "$1" -R "$REPO" --json files --jq '
+    # a lock file. The repository root is "." (#1416: mapped to ".github" it
+    # shared the Actions bumps' bucket, so the root Python group waited a
+    # wave and was sent "@dependabot rebase" after an Actions bump merged).
+    # GitHub Actions bumps have no manifest and share ".github".
+    $GH_BIN pr view "$1" -R "$REPO" --json files --jq '
       [.files[].path | select(test("(^|/)(package\\.json|pnpm-lock\\.yaml|pyproject\\.toml|uv\\.lock)$"))
-       | (split("/") | .[:-1] | join("/"))] | first // ""')
-    [[ -z "$d" ]] && d=".github"
-    echo "$d"
+       | (split("/") | .[:-1] | join("/")) | if . == "" then "." else . end] | first // ".github"'
 }
 
 in_queue() {
@@ -138,7 +138,10 @@ stale_base() {
     head=$(pr_field "$n" headRefOid)
     git -C "$ROOT" fetch -q origin main "$head"
     mb=$(git -C "$ROOT" merge-base "$head" origin/main)
-    if git -C "$ROOT" diff --quiet "$mb" origin/main -- "$d"; then echo false; else echo true; fi
+    # The root's lock is its own two files, not the whole tree under ".".
+    local paths=("$d")
+    [[ "$d" == "." ]] && paths=(uv.lock pyproject.toml)
+    if git -C "$ROOT" diff --quiet "$mb" origin/main -- "${paths[@]}"; then echo false; else echo true; fi
 }
 
 prepare_one() {
