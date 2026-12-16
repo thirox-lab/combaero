@@ -1841,10 +1841,11 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
       // Then the component basis where its non-keys are less scarce than
       // this one's (#1288; joint_nonkeys_less_scarce): a non-key far below
       // the extents' changes cancels, and the element potentials' state came
-      // back with it negative. H2 fuel with a trace of CH4 at 300 K methanates to CO2 at
-      // 2e-30 beside CH4 at 3e-5, CO2 a non-key of the steam-reforming basis
-      // (written back as -1e-21); CO fuel with 0.4 % methane at 250 K leaves
-      // H2 at 1e-22, a non-key of the rich basis (-4e-19).
+      // back with it negative. H2 fuel with a trace of CH4 at 300 K
+      // methanates to CO2 at 2e-30 beside CH4 at 3e-5, CO2 a non-key of the
+      // steam-reforming basis (written back as -1e-21); CO fuel with 0.4 %
+      // methane at 250 K leaves H2 at 1e-22, a non-key of the rich basis
+      // (-4e-19).
       std::vector<JointReaction> comp;
       bool tie = false;
       if (joint_reactions_components(cfg, with_reforming, n, comp) &&
