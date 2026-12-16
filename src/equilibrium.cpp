@@ -1044,20 +1044,42 @@ static bool joint_reactions_components(const ReformingConfig &cfg, bool with_ref
   return true;
 }
 
-// The smallest present amount that is no reaction's key: the species that
-// cancels first as the difference of the extents' changes.
-static double joint_min_nonkey(const std::vector<JointReaction> &rx,
-                               const std::vector<double> &n) {
+// The present amounts that are no reaction's key, smallest first: the species
+// that cancel as the differences of the extents' changes.
+static std::vector<double> joint_nonkeys(const std::vector<JointReaction> &rx,
+                                         const std::vector<double> &n) {
   std::vector<bool> key(n.size(), false), in(n.size(), false);
   for (const auto &r : rx) {
     key[r.nu[r.key].first] = true;
     for (const auto &p : r.nu) in[p.first] = true;
   }
-  double m = std::numeric_limits<double>::infinity();
+  std::vector<double> v;
   for (std::size_t j = 0; j < n.size(); ++j) {
-    if (in[j] && !key[j] && n[j] > 0.0) m = std::min(m, n[j]);
+    if (in[j] && !key[j] && n[j] > 0.0) v.push_back(n[j]);
   }
-  return m;
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+// Whether basis a's non-keys are less scarce than basis b's: their amounts
+// compared smallest first, the first pair that differs deciding (a basis whose
+// non-keys run out first is the less scarce there). Not the smallest alone
+// (#1343): an element's only carrier is a non-key of every basis, and where it
+// is the scarcest species of all (N2 at 1e-40 from a trace of air, NH3 below
+// it) every basis tied on it, and the start basis was kept with H2 at 6e-23 a
+// non-key beside alkanes 1e-10 that had to grow by e^20; the element-potential
+// start then wrote H2 back as -3e-20 and the state was refused.
+static bool joint_nonkeys_less_scarce(const std::vector<JointReaction> &a,
+                                      const std::vector<JointReaction> &b,
+                                      const std::vector<double> &n) {
+  const std::vector<double> va = joint_nonkeys(a, n), vb = joint_nonkeys(b, n);
+  const double inf = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < std::max(va.size(), vb.size()); ++i) {
+    const double x = i < va.size() ? va[i] : inf;
+    const double y = i < vb.size() ? vb[i] : inf;
+    if (x != y) return x > y;
+  }
+  return false;
 }
 
 // ln K_r(T) = -sum_j nu_rj g_j/RT.
@@ -1807,8 +1829,8 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
     std::vector<JointReaction> rich;
     if (with_reforming && joint_reactions_rich(cfg, n, rich)) rx = rich;
     if (with_reforming || cfg.nh3) {
-      // Then the component basis where its scarcest non-key is more
-      // abundant than this one's (#1288): a non-key far below the extents'
+      // Then the component basis where its non-keys are less scarce than
+      // this one's (#1288; joint_nonkeys_less_scarce, #1343): a non-key far below the extents'
       // changes cancels, and the element potentials' state came back with it
       // negative. H2 fuel with a trace of CH4 at 300 K methanates to CO2 at
       // 2e-30 beside CH4 at 3e-5, CO2 a non-key of the steam-reforming basis
@@ -1816,7 +1838,7 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
       // H2 at 1e-22, a non-key of the rich basis (-4e-19).
       std::vector<JointReaction> comp;
       if (joint_reactions_components(cfg, with_reforming, n, comp) &&
-          joint_min_nonkey(comp, n) > joint_min_nonkey(rx, n)) {
+          joint_nonkeys_less_scarce(comp, rx, n)) {
         rx = comp;
       }
     }
