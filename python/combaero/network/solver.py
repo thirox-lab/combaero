@@ -4406,7 +4406,10 @@ class NetworkSolver:
     def _node_inflows(self, nid: str, x: np.ndarray) -> list[tuple[float, float, list[float]]]:
         """(m_dot, Tt, Y) of every stream INTO nid, as the propagation mixes
         them: by flow sign for 2-port elements, a MassFlowBoundary's own
-        injection included."""
+        injection included, and a turbomachine's forward stream at its outlet
+        stagnation Tt (#1443: a compressor-fed combustor's fuel controller
+        read its oxidizer at the compressor's inlet, 300 K against 470 K, and
+        would have re-sized the fuel 13 % high)."""
         two = self._two_port_mdot_indices()
         out: list[tuple[float, float, list[float]]] = []
 
@@ -4428,7 +4431,10 @@ class NetworkSolver:
                 m = float(x[two[e.id]])
                 if m > 0.0:
                     st = state(e.from_node)
-                    out.append((m, float(st.Tt), list(st.Y)))
+                    Tt = float(st.Tt)
+                    if isinstance(e, TurbomachineElement):
+                        Tt = float(e.outlet_stagnation(st)[0])
+                    out.append((m, Tt, list(st.Y)))
                 continue
             ind = self._unknown_indices.get(e.id, [])
             single = len(e.all_source_nodes()) == 1
