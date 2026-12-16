@@ -5466,51 +5466,6 @@ struct RayleighProblem {
 // branch or overshoots M = 0.
 // The backward march from a sonic start (w = 0) at xs to the inlet (see
 // back_march): RK4 from the exit, Radau IIA from a throat (#1365).
-// crosses_sonic: the trajectory crosses the sonic line before the inlet, so
-// the start is not a choke an inlet flow can reach (design v2 A.5). Marching
-// upstream, w can fall toward zero only where N = dw/dx(w = 0) > 0: where
-// N < 0 the flow accelerates at M = 1, and upstream of that point w rises. So
-// a stretch of nodes at w <= 0 (with the node on either side, between which
-// the march crossed) counts only where N >= 0 somewhere inside it; elsewhere
-// it is the march's overshoot past a near-sonic dip. A bump of N narrower
-// than the nodes' spacing (the blend duct from 625.6 K) leaves the nodes
-// themselves where N < 0, hence the stretch. Both occur at similar depths:
-//   - the blend duct's exit candidate at 624-626.5 K (the reference chokes at
-//     N's rise): nodes to -6e-4 inside N's bump; accurately marched, the
-//     trajectory ends on the sonic point at N's fall (x/L 0.71);
-//   - the laminar trough's throat (L 0.01624-0.01625 m): nodes to -1.3e-4 at
-//     x/L 0.114, where N = -0.21, with G* 5e-7 from the reference.
-// Only computed in double (the choke rule); the tangent marches skip it.
-// Whether N >= 0 somewhere on [a, b]: nine samples, then Brent's minimiser
-// of -N from the largest, stopped as soon as N >= 0.
-template <typename Fn>
-bool n_reaches_zero(const Fn& N, double a, double b) {
-  constexpr int kSamples = 8;
-  double x_best = a;
-  double N_best = -std::numeric_limits<double>::infinity();
-  for (int k = 0; k <= kSamples; ++k) {
-    const double x = a + (b - a) * k / kSamples;
-    const double n = N(x);
-    if (n >= 0.0) {
-      return true;
-    }
-    if (n > N_best) {
-      N_best = n;
-      x_best = x;
-    }
-  }
-  const double lo = std::max(a, x_best - (b - a) / kSamples);
-  const double hi = std::min(b, x_best + (b - a) / kSamples);
-  return std::isfinite(
-      brent_min_to_zero([&](double x) { return -N(x); }, lo, hi, x_best, 1e-15 * std::abs(b)));
-}
-
-template <typename S>
-struct BackMarch {
-  S w_in;
-  bool crosses_sonic;
-};
-
 template <int N>
 DualT<N> rayleigh_dw_dx_t_m2(const DualT<N>& M2, const DualT<N>& inv_M2, const DualT<N>& Tt,
                              double dTt_dx, double G, const RayleighDuct& d,
@@ -5752,44 +5707,18 @@ S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h,
 // The caller's scalar supplies: rhs(w, Tt) and Tt_at(x); lam_b and lam_L, the
 // friction lengths at the start and at Tt_exit; lam_T(Tt), the friction
 // length at Tt; N_fixed(x), N at a fixed point x with its partials there.
-// crosses_sonic: the trajectory crosses the sonic line before the inlet, so
-// the start is not a choke an inlet flow can reach (design v2 A.5). Marching
-// upstream, w can fall toward zero only where N = dw/dx(w = 0) > 0: where
-// N < 0 the flow accelerates at M = 1, and upstream of that point w rises. So
-// a stretch of nodes at w <= 0 (with the node on either side, between which
-// the march crossed) counts only where N >= 0 somewhere inside it; elsewhere
-// it is the march's overshoot past a near-sonic dip. A bump of N narrower
-// than the nodes' spacing leaves the nodes themselves where N < 0, hence the
-// stretch. Both occur at similar depths:
-//   - the blend duct's exit candidate at 624-625.5 K (N's rise binds): nodes
-//     to -6e-4 inside N's bump; accurately marched, the trajectory ends on
-//     the sonic point at N's fall (x/L 0.71);
-//   - the laminar trough's throat (L 0.01624-0.01625 m): nodes to -1.3e-4 at
-//     x/L 0.114, where N = -0.21, with G* 5e-7 from the reference.
-// Only computed in double (the choke rule); the tangent marches skip it.
-// Depth in w a backward march's dip must pass below the sonic line to count
-// as crossing it (back_march's validity test). Where two throats bind at the
-// same flux, the trajectory from one meets the other's saddle at w = 0; at
-// 96 cells the march then dips to -1.3e-11 (the trough, P 76 kPa, Tt_exit
-// 298.8702 K) and read as a crossing, the choke search fell back to the
-// forward edge and returned choked at 5e-7 from LSODA's unchoked root. Scan of
-// this value (the Fanno throat tests and the 540 ducts of #1396/#1398, G* and
-// unchoked G): 0 .. 1e-11 fail that point; 1e-10 .. 1e-1 pass and move no
-// result. With the test turned off (1e30) the whole Python suite passes, and
-// G* through that binding switch (298.80 .. 298.95 K) stays within 4.6e-13 of
-// LSODA at every value: at 96 cells no case found needs the test. Dips
-// logged over the Fanno, Rayleigh and channel tests: on that trough, whose
-// probes near the co-binding flux dip continuously, 6e-14 .. 7e-4; on every
-// other duct 4.8e-7 .. 7.4e-3 (1629 of 1642 deeper than 1e-4). 1e-8 sits three
-// decades above the touch and well under any other duct's dip. Bound from
-// below by test_fanno_tau_march_1363 (binding-switch-76kPa); nothing measured
-// binds it from above.
-constexpr double kRayleighSonicTouch = 1e-8;
-
+// Returns w at the inlet; in double, NaN where a Radau cell's Newton failed
+// (no trajectory from this start, so never a choke candidate).
+// No test that the trajectory stays subsonic (design v2 A.5, removed in
+// #1423): the choke search keeps the smallest candidate flux, and a march
+// from any throat but the binding one passes the binding one's region at a
+// larger flux, so it is never the smallest except within marching error of
+// a tie. At 96 cells the test only broke such ties (by at most 4.4e-10 in
+// log G over the Fanno, Rayleigh and channel tests) and decided no choke.
 template <typename S, typename Rhs, typename RhsSig, typename TtAt, typename LamT, typename NFixed>
-BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool throat, const S& lam_b,
-                        const S& lam_L, const Rhs& rhs, const RhsSig& rhs_sig, const TtAt& Tt_at,
-                        const LamT& lam_T, const NFixed& N_fixed, bool validity = true) {
+S back_march(const RayleighDuct& d, double Pt0, const S& b, bool throat, const S& lam_b,
+             const S& lam_L, const Rhs& rhs, const RhsSig& rhs_sig, const TtAt& Tt_at,
+             const LamT& lam_T, const NFixed& N_fixed) {
   const double L = d.L;
   const S alpha_b = throat ? lift_any(std::log1p(val_of(lam_b) * val_of(b) / L),
                                       1.0 / (1.0 + val_of(lam_b) * val_of(b) / L), lam_b * b / L)
@@ -5827,15 +5756,12 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
       xn[kRayleighBackSteps + i] = two_ended_node<S>(i, x_sp, b, alpha_2);
     }
   }
-  std::array<double, kRayleighMaxNodes> wv{};
-  wv[n] = 1.0;  // the start itself is sonic by construction
   // A throat marches by Radau IIA; the exit by RK4 (kRayleighBackSteps cells
   // per segment for both).
   // Across the fade cell, where a throat's grid becomes the exit's, so does
   // its march: w_in = psi RK4 + (1 - psi) Radau, nodes alike, so G* does not
   // step where the exit takes over.
   S w_radau = const_of<S>(0.0);
-  std::array<double, kRayleighMaxNodes> wv_radau{};
   if (throat) {
     RadauThroat rt(d);
     const RadauTableau& tb = radau_tableau();
@@ -5854,7 +5780,6 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
       w_radau = radau_throat_cell<S>(rt, w_radau, x0, h, sg, rhs_sig, Tt_at);
       sg_prev = sg0;
       h_prev = val_of(h);
-      wv_radau[i - 1] = val_of(w_radau);
     }
   }
   S w = const_of<S>(0.0);
@@ -5868,61 +5793,21 @@ BackMarch<S> back_march(const RayleighDuct& d, double Pt0, const S& b, bool thro
       const S k3 = rhs(w + 0.5 * h * k2, Tt_at(x0 + 0.5 * h));
       const S k4 = rhs(w + h * k3, Tt_at(x1));
       w = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-      wv[i - 1] = val_of(w);
     }
   }
   if (throat) {
     if (fade) {
-      const double pv = val_of(psi);
       w = psi * w + (1.0 - psi) * w_radau;
-      for (int i = 0; i < n; ++i) {
-        wv[i] = pv * wv[i] + (1.0 - pv) * wv_radau[i];
-      }
     } else {
       w = w_radau;
-      for (int i = 0; i < n; ++i) {
-        wv[i] = wv_radau[i];
-      }
     }
   }
-  bool crosses = false;
-  if constexpr (std::is_same_v<S, double>) {
-    // A Radau cell whose Newton failed (NaN) gives no trajectory from this
-    // start: never a valid choke candidate.
-    if (std::isnan(w)) {
-      return {w, true};
-    }
-    if (!validity) {
-      return {w, crosses};
-    }
-    auto N = [&](double x) { return rhs(0.0, Tt_at(x)); };
-    for (int i = n - 1; i >= 0 && !crosses; --i) {
-      if (!(wv[i] <= 0.0)) {
-        continue;
-      }
-      int j = i;  // the run of nodes at w <= 0 from i upstream
-      while (j > 0 && wv[j - 1] <= 0.0) {
-        --j;
-      }
-      // A touch is not a crossing: where two throats bind at the same flux,
-      // the trajectory from one meets the other's saddle at w = 0, and the
-      // march's own error puts nodes a hair below it.
-      double w_lo = 0.0;
-      for (int k = j; k <= i; ++k) {
-        w_lo = std::min(w_lo, wv[k]);
-      }
-      // The start itself (N = 0 at a throat) is not part of the stretch.
-      crosses = w_lo < -kRayleighSonicTouch &&
-                n_reaches_zero(N, xn[std::max(j - 1, 0)], xn[std::min(i + 1, n - 1)]);
-      i = j;
-    }
-  }
-  return {w, crosses};
+  return w;
 }
 
-// The exit choke's backward march (b = L). validity: compute crosses_sonic
-// (a root solve's evaluations do not read it).
-BackMarch<double> back_exit(const RayleighDuct& d, double Pt0, bool validity = true) {
+// The exit choke's backward march (b = L): w at the inlet, NaN where a cell
+// of the march failed (no trajectory from this start, so no choke).
+double back_exit(const RayleighDuct& d, double Pt0) {
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   const double lam_L = rayleigh_friction_length<double>(d, d.G, d.Tt_exit, Pt0);
   return back_march<double>(
@@ -5934,10 +5819,10 @@ BackMarch<double> back_exit(const RayleighDuct& d, double Pt0, bool validity = t
       },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
-      [&](double x) { return sonic_slope(d, x); }, validity);
+      [&](double x) { return sonic_slope(d, x); });
 }
 
-double back_w_inlet(const RayleighDuct& d, double Pt0) { return back_exit(d, Pt0, false).w_in; }
+double back_w_inlet(const RayleighDuct& d, double Pt0) { return back_exit(d, Pt0); }
 
 double inlet_w(double Pt0, double Tt0, double G, const std::vector<double>& X) {
   const double M = fanno_inlet_mach(Pt0, Tt0, G, X);
@@ -6106,8 +5991,7 @@ Dual4 back_w_inlet_dual(const RayleighDuct& d, double Pt0) {
              [&](double x) {
                return rayleigh_dw_dx_dual(Dual4::constant(0.0), Tt0_dual + dTt_dx * x, dTt_dx,
                                           G_dual, d);
-             })
-      .w_in;
+             });
 }
 
 Dual4 rayleigh_exit_pressure_dual(const RayleighDuct& d, const Dual4& w_exit, bool exit_total) {
@@ -6307,8 +6191,7 @@ DualT<1> march_w_comp(const RayleighDuct& d, double Pt0, const MixTangent<1>& m,
                [&](const DualT<1>& Tt) { return friction_length_at_comp(d, Pt0, m, Tt); },
                [&](double x) {
                  return rhs(DualT<1>::constant(0.0), DualT<1>::constant(d.Tt0 + dTt_dx * x));
-               })
-        .w_in;
+               });
   }
   const DualT<1> w_in = inlet_w_comp(Pt0, d.Tt0, d.G, m);
   const DualT<1> gamma = gamma_t<1>(DualT<1>::constant(d.Tt_exit), m);
@@ -6414,12 +6297,12 @@ double rayleigh_relation_ddir(const RayleighDuct& d, double Pt0, bool exit_choke
 // The trajectory marched back from (xs, w = 0) to the inlet: at 0 < xs < L
 // on the two-ended grid over [0, xs], its friction length taken at Tt(xs) and
 // scaled by xs / L; at xs = L the exit's march, back_w_inlet bit for bit.
-BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs, bool validity = true) {
+double back_from(const RayleighDuct& d, double Pt0, double xs) {
   if (!(xs < d.L)) {
-    return back_exit(d, Pt0, validity);
+    return back_exit(d, Pt0);
   }
   if (!(xs > 0.0)) {
-    return {0.0, false};
+    return 0.0;
   }
   const double dTt_dx = (d.Tt_exit - d.Tt0) / d.L;
   const double Tt_s = d.Tt0 + dTt_dx * xs;
@@ -6433,7 +6316,7 @@ BackMarch<double> back_from(const RayleighDuct& d, double Pt0, double xs, bool v
       },
       [&](double x) { return d.Tt0 + dTt_dx * x; },
       [&](double Tt) { return rayleigh_friction_length<double>(d, d.G, Tt, Pt0); },
-      [&](double x) { return sonic_slope(d, x); }, validity);
+      [&](double x) { return sonic_slope(d, x); });
 }
 
 // back_w_from in Dual4, with the start xs moving as throat_x_dual.
@@ -6462,8 +6345,7 @@ Dual4 back_w_from_dual(const RayleighDuct& d, double Pt0, const Dual4& xs) {
              [&](double x) {
                return rayleigh_dw_dx_dual(Dual4::constant(0.0), Tt0_dual + dTt_dx * x, dTt_dx,
                                           G_dual, d);
-             })
-      .w_in;
+             });
 }
 
 // The throat relation along a composition direction v at fixed (G, Pt0, Tt0,
@@ -6497,8 +6379,7 @@ double throat_relation_ddir(const RayleighDuct& d, double Pt0, double xs,
           [&](double x) {
             return rayleigh_dw_dx_t(DualT<1>::constant(0.0),
                                     DualT<1>::constant(d.Tt0 + dTt_dx * x), dTt_dx, d.G, d, m);
-          })
-          .w_in;
+          });
   return w_in_v - w.d[0];
 }
 
@@ -6756,7 +6637,7 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
   auto psi_throat = [&](double lg, double x0) {
     const RayleighDuct dt = duct_at(lg);
     const double x = track_zero(dt, x0);
-    return std::isnan(x) ? x : inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x, false).w_in;
+    return std::isnan(x) ? x : inlet_w(Pt0, Tt0, dt.G, X) - back_from(dt, Pt0, x);
   };
   // A valid candidate at lg whose relation is negative: the inlet trajectory
   // passes below a sonic start's, so it goes sonic before reaching it.
@@ -6764,14 +6645,12 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
     const RayleighDuct d = duct_at(lg);
     const double wi = inlet_w(Pt0, Tt0, d.G, X);
     if (sonic_slope(d, pb.L) < 0.0) {
-      const BackMarch<double> be = back_exit(d, Pt0);
-      if (wi - be.w_in < 0.0 && !be.crosses_sonic) {
+      if (wi - back_exit(d, Pt0) < 0.0) {
         return true;
       }
     }
     for (const double x : rising_zeros(d)) {
-      const BackMarch<double> bt = back_from(d, Pt0, x);
-      if (wi - bt.w_in < 0.0 && !bt.crosses_sonic) {
+      if (wi - back_from(d, Pt0, x) < 0.0) {
         return true;
       }
     }
@@ -6926,7 +6805,7 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
       if (fe_lo > 0.0 && fe_hi < 0.0) {
         const double lg = seeded ? lg_exit : brent(psi_exit, lo, hi, fe_lo, fe_hi, 1e-15);
         const RayleighDuct de = duct_at(lg);
-        if (sonic_slope(de, pb.L) < 0.0 && !back_exit(de, Pt0).crosses_sonic) {
+        if (sonic_slope(de, pb.L) < 0.0 && !std::isnan(back_exit(de, Pt0))) {
           // The search's probes (single_only) keep the backward root: their
           // choke only brackets, and the grid's own onset sits below tau's,
           // so a cooled duct read choked there skipped the polish's bracket
@@ -6940,7 +6819,7 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
             take(lg + exit_gate(de, Pt0) * dlg, ChokeMode::kExit, pb.L, dlg, lg_on_b);
           }
         }
-      } else if (!(fe_lo > 0.0) && exit_lo && !back_exit(d_lo, Pt0).crosses_sonic) {
+      } else if (!(fe_lo > 0.0) && exit_lo && !std::isnan(back_exit(d_lo, Pt0))) {
         too_high = true;
         break;
       }
@@ -7000,10 +6879,10 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
           std::tie(a, x_a) = rise_end(hi, x_b, lo);
         }
         const RayleighDuct d_a = duct_at(a);
-        const BackMarch<double> bm_a = back_from(d_a, Pt0, x_a, a == lo);
-        const double f_a = inlet_w(Pt0, Tt0, d_a.G, X) - bm_a.w_in;
+        const double w_a = back_from(d_a, Pt0, x_a);
+        const double f_a = inlet_w(Pt0, Tt0, d_a.G, X) - w_a;
         if (!(f_a > 0.0)) {
-          if (a == lo && !bm_a.crosses_sonic) {
+          if (a == lo && !std::isnan(w_a)) {
             too_high = true;
             break;
           }
@@ -7019,7 +6898,7 @@ Choke choked_flux_solve(const RayleighProblem& pb, double Pt0, double Tt0, doubl
         const double lg = brent(f, a, b, f_a, f_b, 1e-15);
         const RayleighDuct dt = duct_at(lg);
         const double xs = track_zero(dt, x_ref(lg));
-        if (!std::isnan(xs) && !back_from(dt, Pt0, xs).crosses_sonic) {
+        if (!std::isnan(xs) && !std::isnan(back_from(dt, Pt0, xs))) {
           take(lg, ChokeMode::kThroat, xs);
         }
       }
