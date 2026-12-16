@@ -1044,20 +1044,50 @@ static bool joint_reactions_components(const ReformingConfig &cfg, bool with_ref
   return true;
 }
 
-// The smallest present amount that is no reaction's key: the species that
-// cancels first as the difference of the extents' changes.
-static double joint_min_nonkey(const std::vector<JointReaction> &rx,
-                               const std::vector<double> &n) {
+// The present amounts that are no reaction's key, smallest first: the species
+// that cancel as the differences of the extents' changes.
+static std::vector<double> joint_nonkeys(const std::vector<JointReaction> &rx,
+                                         const std::vector<double> &n) {
   std::vector<bool> key(n.size(), false), in(n.size(), false);
   for (const auto &r : rx) {
     key[r.nu[r.key].first] = true;
     for (const auto &p : r.nu) in[p.first] = true;
   }
-  double m = std::numeric_limits<double>::infinity();
+  std::vector<double> v;
   for (std::size_t j = 0; j < n.size(); ++j) {
-    if (in[j] && !key[j] && n[j] > 0.0) m = std::min(m, n[j]);
+    if (in[j] && !key[j] && n[j] > 0.0) v.push_back(n[j]);
   }
-  return m;
+  std::sort(v.begin(), v.end());
+  return v;
+}
+
+// Whether basis a's non-keys are less scarce than basis b's, by the smallest
+// of each (#1288). On a tie of the smallest, the next pairs are compared in
+// turn, the first that differs deciding (a basis whose non-keys run out first
+// is the less scarce there); *tie (if given) receives whether that decided.
+// The tie is the case of #1343: an element's only carrier is a non-key of
+// every basis, and where it is the scarcest species of all (N2 at 1e-40 from
+// a trace of air, NH3 below it) every basis ties on it. The caller uses the
+// tie-break only to retry a refused solve (solve_reforming_wgs_joint): the
+// next pair is still an absolute amount, not one against the extents'
+// changes, and it can pick the worse basis (cold heptane with 1e-33 of hexane
+// and 1e-50 air: the component basis, steam 1.5e-25 above hexane 1e-33,
+// where steam has to absorb the 3e-24 of hexane that forms; #1447 review).
+static bool joint_nonkeys_less_scarce(const std::vector<JointReaction> &a,
+                                      const std::vector<JointReaction> &b,
+                                      const std::vector<double> &n, bool *tie = nullptr) {
+  const std::vector<double> va = joint_nonkeys(a, n), vb = joint_nonkeys(b, n);
+  const double inf = std::numeric_limits<double>::infinity();
+  if (tie != nullptr) *tie = false;
+  for (std::size_t i = 0; i < std::max(va.size(), vb.size()); ++i) {
+    const double x = i < va.size() ? va[i] : inf;
+    const double y = i < vb.size() ? vb[i] : inf;
+    if (x != y) {
+      if (tie != nullptr) *tie = i > 0;
+      return x > y;
+    }
+  }
+  return false;
 }
 
 // ln K_r(T) = -sum_j nu_rj g_j/RT.
@@ -1768,8 +1798,9 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
                                       std::vector<double> &n_out,
                                       std::vector<JointReaction> *rx_out = nullptr,
                                       std::vector<std::size_t> *active_out = nullptr,
-                                      bool allow_fallback = true) {
+                                      bool allow_fallback = true, bool break_ties = false) {
   std::vector<JointReaction> rx = joint_reactions(cfg, with_reforming);
+  bool tie_seen = false;  // a basis choice the tie-break would change
   std::vector<double> lnK;
 
   n_out = n0;
@@ -1807,17 +1838,20 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
     std::vector<JointReaction> rich;
     if (with_reforming && joint_reactions_rich(cfg, n, rich)) rx = rich;
     if (with_reforming || cfg.nh3) {
-      // Then the component basis where its scarcest non-key is more
-      // abundant than this one's (#1288): a non-key far below the extents'
-      // changes cancels, and the element potentials' state came back with it
-      // negative. H2 fuel with a trace of CH4 at 300 K methanates to CO2 at
-      // 2e-30 beside CH4 at 3e-5, CO2 a non-key of the steam-reforming basis
-      // (written back as -1e-21); CO fuel with 0.4 % methane at 250 K leaves
-      // H2 at 1e-22, a non-key of the rich basis (-4e-19).
+      // Then the component basis where its non-keys are less scarce than
+      // this one's (#1288; joint_nonkeys_less_scarce): a non-key far below
+      // the extents' changes cancels, and the element potentials' state came
+      // back with it negative. H2 fuel with a trace of CH4 at 300 K
+      // methanates to CO2 at 2e-30 beside CH4 at 3e-5, CO2 a non-key of the
+      // steam-reforming basis (written back as -1e-21); CO fuel with 0.4 %
+      // methane at 250 K leaves H2 at 1e-22, a non-key of the rich basis
+      // (-4e-19).
       std::vector<JointReaction> comp;
+      bool tie = false;
       if (joint_reactions_components(cfg, with_reforming, n, comp) &&
-          joint_min_nonkey(comp, n) > joint_min_nonkey(rx, n)) {
-        rx = comp;
+          joint_nonkeys_less_scarce(comp, rx, n, &tie)) {
+        if (tie) tie_seen = true;
+        if (!tie || break_ties) rx = comp;
       }
     }
     lnK.assign(rx.size(), 0.0);
@@ -1903,7 +1937,8 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
         ok = ok && n_h[cfg.i_H2O] >= 0.0;
         if (ok) {
           std::vector<double> n_red;
-          ok = solve_reforming_wgs_joint(n_h, T, P, cfg, false, n_red);
+          ok = solve_reforming_wgs_joint(n_h, T, P, cfg, false, n_red, nullptr, nullptr, true,
+                                         break_ties);
           if (ok) n_h = n_red;
         }
         if (ok) {
@@ -1947,7 +1982,7 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
             std::vector<JointReaction> rx_fin;
             n_fin.clear();
             ok = solve_reforming_wgs_joint(n_add, T, P, cfg, true, n_fin, &rx_fin, &act_fin,
-                                           false);
+                                           false, break_ties);
             if (ok && elements_conserved(n0, n_fin)) {
               n_try = n_fin;
               rx = rx_fin;
@@ -1986,6 +2021,22 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
     choose_basis(n_out);
   }
   if (!elements_conserved(n0, n_out)) conv = false;
+  // Refused where a basis choice tied on the smallest non-key: solved once
+  // more with the tie-break deciding those choices (joint_nonkeys_less_scarce,
+  // #1343), and kept if that converges. Where the first solve converges, the
+  // result is as before, bit for bit.
+  if (!conv && tie_seen && !break_ties) {
+    std::vector<double> n_tb;
+    std::vector<JointReaction> rx_tb;
+    std::vector<std::size_t> act_tb;
+    if (solve_reforming_wgs_joint(n0, T, P, cfg, with_reforming, n_tb, &rx_tb, &act_tb,
+                                  allow_fallback, true)) {
+      n_out = n_tb;
+      rx = rx_tb;
+      act = act_tb;
+      conv = true;
+    }
+  }
   if (rx_out != nullptr) *rx_out = rx;
   if (active_out != nullptr) *active_out = act;
   return conv;
