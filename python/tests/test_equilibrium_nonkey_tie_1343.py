@@ -45,7 +45,8 @@ def _state(parts: dict[str, float], x_air: float) -> np.ndarray:
 
 def _affinities(T: float, P: float, X: np.ndarray) -> dict[str, float]:
     """ln Q - ln K of 9 independent reactions spanning the solve's species,
-    from per-species g/RT (pure-species h and s at P0)."""
+    from per-species g/RT (pure-species h and s at P0). A reaction with an
+    absent species (a key boxed at 0, below the double range) is left out."""
 
     def mu(k: str) -> float:
         Xp = np.zeros(_N)
@@ -53,14 +54,18 @@ def _affinities(T: float, P: float, X: np.ndarray) -> dict[str, float]:
         g = cb.h(T, Xp) / (_R * T) - cb.s(T, Xp, _P0, _P0) / _R
         return g + math.log(X[_SP.species_index(k)]) + math.log(P / _P0)
 
-    out = {
-        "CH4 + H2O = CO + 3 H2": mu("CO") + 3 * mu("H2") - mu("CH4") - mu("H2O"),
-        "CO + H2O = CO2 + H2": mu("CO2") + mu("H2") - mu("CO") - mu("H2O"),
-        "2 NH3 = N2 + 3 H2": mu("N2") + 3 * mu("H2") - 2 * mu("NH3"),
+    rows = {
+        "CH4 + H2O = CO + 3 H2": {"CO": 1, "H2": 3, "CH4": -1, "H2O": -1},
+        "CO + H2O = CO2 + H2": {"CO2": 1, "H2": 1, "CO": -1, "H2O": -1},
+        "2 NH3 = N2 + 3 H2": {"N2": 1, "H2": 3, "NH3": -2},
     }
     for k, n in _ALKANES.items():
-        out[f"{k} + {n - 1} H2 = {n} CH4"] = n * mu("CH4") - mu(k) - (n - 1) * mu("H2")
-    return out
+        rows[f"{k} + {n - 1} H2 = {n} CH4"] = {"CH4": n, k: -1, "H2": -(n - 1)}
+    return {
+        name: sum(nu * mu(k) for k, nu in r.items())
+        for name, r in rows.items()
+        if all(X[_SP.species_index(k)] > 0.0 for k in r)
+    }
 
 
 #: (inputs, T_in, P, reference mole fractions at the burned state's T).
@@ -89,7 +94,9 @@ def test_isothermal_solve_reaches_the_reference(case: tuple, ref: dict[str, floa
     r = cb.reforming_equilibrium(burned.T, np.array(burned.X), P)
     assert r.converged
     X = np.array(r.state.X)
-    for name, a in _affinities(burned.T, P, X).items():
+    aff = _affinities(burned.T, P, X)
+    assert len(aff) == 9
+    for name, a in aff.items():
         assert abs(a) <= 1e-8, (name, a)
     for k, v in ref.items():
         assert X[_SP.species_index(k)] == pytest.approx(v, rel=1e-5), k
@@ -117,3 +124,31 @@ def test_the_issues_grid_converges() -> None:
             Xo = np.array(r.state.X)
             for name, a in _affinities(r.state.T, 2.5e5, Xo).items():
                 assert abs(a) <= 1e-8, (ch4, T, name, a)
+
+
+@pytest.mark.parametrize(
+    ("parts", "x_air", "T", "P"),
+    [
+        ({"NC7H16": 1.0, "CO": 1e-6, "NC6H14": 1e-33, "O2": 2e-25}, 1e-50, 165.0, 1.4e7),
+        ({"NC7H16": 1.0, "CO": 1.7e-4, "NC6H14": 2e-31, "O2": 4e-29}, 2e-38, 132.0, 1.5e4),
+        ({"NC7H16": 1.0, "CO": 3e-7, "NC6H14": 1e-38, "O2": 2e-25}, 1e-35, 157.0, 3e5),
+        ({"NC7H16": 1.0, "CO": 4.7e-4, "NC6H14": 6e-39, "O2": 3.6e-30}, 2.1e-57, 146.4, 6.765e5),
+        ({"NC7H16": 1.0, "H2": 9.4e-34, "O2": 1e-24}, 1.9e-47, 141.0, 3.748e4),
+    ],
+)  # fmt: skip
+def test_a_tie_the_tie_break_gets_wrong_still_converges(
+    parts: dict[str, float], x_air: float, T: float, P: float
+) -> None:
+    """Cold heptane with traces and trace air also ties on N2, and there the
+    tie-break picks the worse basis: the component basis, steam (1.5e-25)
+    above hexane (1e-33), where steam has to absorb the hexane that forms.
+    Main converged on these with the start basis; the tie-break, applied to
+    every choice, refused them (#1447 review: 76 of 3000 such states newly
+    refused). It is used only to retry a refused solve, so they converge as
+    on main, with the reactions whose species are present in equilibrium."""
+    X = _state(parts, x_air)
+    r = cb.combustion_equilibrium(T, X, P)
+    assert r.converged
+    for name, a in _affinities(r.state.T, P, np.array(r.state.X)).items():
+        assert abs(a) <= 1e-8, (name, a)
+    cb.combustion_equilibrium_and_jacobian(T, X, P)
