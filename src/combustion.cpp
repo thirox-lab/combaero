@@ -553,7 +553,12 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
     // with no carbon behind it: CO2 with 4.8e-21 of alkanes had dXb_O2 0
     // against 0.2095 along air, dXb_CO2 -0.79 against -0.9996, and the
     // combustor's dT 1320 K where T does not move.
-    if (O2_left > 0.0 || no_oxygen) {
+    if (no_oxygen && k == idx_O2) {
+      // n_req / n_den first: it is exactly 1 where n_req is not below the
+      // floor, so the slope is exactly 0 there (1/n_den * n_req rounds
+      // above 1 in about half the cases; #1453 review).
+      dn[idx_O2][k] = 1.0 - df_dr * (n_req / n_den) - f * dnreq;
+    } else if (O2_left > 0.0 || no_oxygen) {
       dn[idx_O2][k] = ((k == idx_O2) ? 1.0 : 0.0) - df * n_req - f * dnreq;
     } else {
       dn[idx_O2][k] = 0.0;
