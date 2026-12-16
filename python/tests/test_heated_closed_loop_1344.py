@@ -198,17 +198,21 @@ def _closed(s: NetworkSolver) -> np.ndarray:
 @pytest.mark.parametrize(
     ("label", "kw"),
     [
-        ("wall to 350 K", {"wall": True}),
-        ("cooling fraction", {"eb": EnergyBoundary("c", fraction=-0.5)}),
+        ("wall to 350 K", {"eb": EnergyBoundary("h", Q=1e3), "wall": True}),
+        (
+            "cooling fraction",
+            {"eb": EnergyBoundary("h", Q=1e3), "eb_L": EnergyBoundary("c", fraction=-0.5)},
+        ),
         (
             "heat and cooling",
             {"eb": EnergyBoundary("h", Q=1e3), "eb_L": EnergyBoundary("c", Q=-1e3)},
         ),
     ],
 )
-def test_a_closed_loop_whose_energy_can_balance_is_evaluated(label: str, kw: dict) -> None:
-    """A wall to a fixed temperature, a cooling fraction (it contracts to its
-    reference) or heat that cancels: the passes settle, as on main."""
+def test_a_heated_closed_loop_whose_energy_can_balance_is_evaluated(label: str, kw: dict) -> None:
+    """1 kW in H, balanced by a wall to a fixed temperature, a cooling
+    fraction (it contracts to its reference) or 1 kW out of L: the passes
+    settle, as on main. Each case fails if its rule is dropped."""
     s = _loop(**kw)
     F = s._residuals(_closed(s))  # noqa: SLF001
     assert np.all(np.isfinite(F)), label
@@ -222,13 +226,81 @@ def test_a_closed_loop_with_cooling_only_is_refused() -> None:
         s._residuals(_closed(s))  # noqa: SLF001
 
 
-def test_a_compressor_loop_solves_from_its_root_with_no_tank_flow() -> None:
-    """A closed coolant loop driven by a compressor, cooled by a fraction, its
-    pressure set by a tank on a dead-end orifice: at the root the tank flow is
-    0 and the loop has no inflow from outside, but the compressor's work
-    balances the cooling. Its root is no unphysical point: solved from it with
-    the tank flow at exactly 0, it converges (the first version of #1449
-    refused it)."""
+def _orf(eid: str, a: str, b: str) -> OrificeElement:
+    return OrificeElement(eid, a, b, Cd=0.7, diameter=0.01, correlation="fixed")
+
+
+def _evaluate(g: FlowNetwork, flows: dict[str, float]) -> np.ndarray:
+    g.resolve_all_topology()
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for name, v in flows.items():
+        x[s.unknown_names.index(name)] = v
+    return s._residuals(x)  # noqa: SLF001
+
+
+def test_a_heated_loop_fed_by_a_node_with_no_inflow_is_evaluated() -> None:
+    """X has no inflow (its feed from 'a' reversed) and feeds the heated loop
+    H <-> L, which drains to 'b': X's fallback state is an inflow, and the
+    loop has a steady state (main settles in 43 passes)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    for n in "XHL":
+        g.add_node(PlenumNode(n))
+    for eid, a, b in (
+        ("e1", "a", "X"),
+        ("e2", "X", "H"),
+        ("e3", "H", "L"),
+        ("e4", "L", "H"),
+        ("e5", "H", "b"),
+    ):
+        g.add_element(_orf(eid, a, b))
+    g.nodes["H"].add_energy_boundary(EnergyBoundary("q", Q=1e3))
+    m = 1e-3
+    F = _evaluate(g, {"e1.m_dot": -m, "e2.m_dot": m, "e3.m_dot": m, "e4.m_dot": m, "e5.m_dot": m})
+    assert np.all(np.isfinite(F))
+
+
+def test_a_heated_loop_fed_by_another_closed_loop_is_evaluated() -> None:
+    """The heated loop H <-> L is fed by the loop N1 <-> N2, which itself has no
+    inflow from outside (its feed from 'a' reversed) and keeps a steady state
+    through a wall. H <-> L's state is N2's T plus Q/(m cp): main settles it
+    (#1449 review round 2)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    for n in ("N1", "N2", "H", "L"):
+        g.add_node(PlenumNode(n))
+    g.add_element(_orf("e1", "a", "N1"))
+    g.add_element(ChannelElement("w1", "N1", "N2", length=1.0, diameter=0.02))
+    for eid, a, b in (
+        ("w2", "N2", "N1"),
+        ("e2", "N2", "H"),
+        ("h1", "H", "L"),
+        ("h2", "L", "H"),
+        ("e5", "L", "b"),
+    ):
+        g.add_element(_orf(eid, a, b))
+    g.nodes["H"].add_energy_boundary(EnergyBoundary("q", Q=1e3))
+    g.add_wall(
+        ThermalWall(
+            "w", "w1", None, side_b=HeatLoss(T_ext=350.0, h=50.0), layers=[WallLayer(0.002, 20.0)]
+        )
+    )
+    flows = dict.fromkeys(
+        ("w1.m_dot", "w2.m_dot", "e2.m_dot", "h1.m_dot", "h2.m_dot", "e5.m_dot"), 0.001
+    )
+    flows["e1.m_dot"] = -1e-3
+    assert np.all(np.isfinite(_evaluate(g, flows)))
+
+
+def test_a_compressor_loop_with_a_fixed_cooler_solves_from_its_root() -> None:
+    """A closed coolant loop driven by a compressor and cooled by a fixed 50 W,
+    its pressure set by a tank on a dead-end orifice: at the root the tank
+    flow is 0 and the loop has no inflow from outside, but the compressor's
+    work balances the cooling. Solved from its root with the tank flow at
+    exactly 0, it converges (the first version of #1449 refused it)."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("tank", Pt=2.0e5, Tt=300.0, Y=_AIR))
     for n in ("N1", "N2", "N3"):
@@ -237,13 +309,12 @@ def test_a_compressor_loop_solves_from_its_root_with_no_tank_flow() -> None:
     g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
     g.add_element(ChannelElement("hx", "N2", "N3", length=2.0, diameter=0.02))
     g.add_element(OrificeElement("r", "N3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
-    g.nodes["N3"].add_energy_boundary(EnergyBoundary("cool", fraction=-0.1))
+    g.nodes["N3"].add_energy_boundary(EnergyBoundary("cool", Q=-50.0))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sol = NetworkSolver(g).solve(timeout=30.0)
-        assert sol["__converged__"]
-        s = NetworkSolver(g)
+        assert sol["__converged__"], sol["__outcome__"]
         x0 = np.array(sol["__x_solution__"], dtype=float)
         x0[list(sol["__unknown_names__"]).index("et.m_dot")] = 0.0
-        again = s.solve(x0=x0, timeout=30.0)
+        again = NetworkSolver(g).solve(x0=x0, timeout=30.0)
     assert again["__converged__"], again["__outcome__"]

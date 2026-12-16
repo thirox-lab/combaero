@@ -3516,16 +3516,17 @@ class NetworkSolver:
         recirculation loop that has no inflow from outside and nothing that
         could take the heat out (#1344).
 
-        The pass's positive streams (``_pass_sources``) are followed from the
-        flow boundaries, the injections and the nodes with no inflow (which
-        feed their fallback state). The nodes they do not reach are fed only
-        by each other; a cycle among them that holds a fixed heat Q is
-        refused when nothing else in it exchanges energy:
+        From the pass's positive streams (``_pass_sources``): a cycle none of
+        whose nodes has a positive stream from outside the cycle (not from a
+        boundary or an injection, not from a node with no inflow, which feeds
+        its fallback state, and not from another closed loop, which has a
+        steady state of its own: #1449 review) and that holds a fixed heat Q
+        is refused when nothing else in it exchanges energy:
         - no node of it is wall-coupled (its ``_wall_`` EnergyBoundary), a
           combustor, or holds a Tt_target or fraction EnergyBoundary (a
           fraction < 0 contracts to its reference, a target sets T);
-        - no element between its nodes is a turbomachine, a wall's heated
-          endpoint or an effusion plate with gas-side heat;
+        - no element between its nodes is a turbomachine (the only element
+          that rewrites a stream's Tt) or a wall's heated endpoint;
         - its fixed Q are all of one sign.
         Then each pass adds the heat to the loop with no fixed point, and no
         root has the loop either: with no inflow, its outflow is zero at a
@@ -3539,28 +3540,21 @@ class NetworkSolver:
         loop's T rising 30,000 K a pass to 3e6 K."""
         sources = self._pass_sources
         nodes = self.network.nodes
-        succ: dict[str, list[tuple[str, Any]]] = {}
-        fed: set[str] = set()
-        stack: list[str] = []
-        for nid, srcs in sources.items():
-            if not srcs:
-                stack.append(nid)
-                fed.add(nid)
-            for src, elem in srcs:
-                if src is None or nodes[src].is_flow_boundary:
-                    if nid not in fed:
-                        fed.add(nid)
-                        stack.append(nid)
-                else:
-                    succ.setdefault(src, []).append((nid, elem))
-        while stack:
-            for nxt, _ in succ.get(stack.pop(), ()):
-                if nxt not in fed:
-                    fed.add(nxt)
-                    stack.append(nxt)
-        unfed = {n for n in sources if n not in fed and not nodes[n].is_flow_boundary}
+        # Nodes fed by other non-boundary nodes only, and their streams
+        # among each other.
+        unfed = {
+            n
+            for n, srcs in sources.items()
+            if srcs
+            and not nodes[n].is_flow_boundary
+            and all(src is not None and not nodes[src].is_flow_boundary for src, _ in srcs)
+        }
         if not unfed:
             return
+        succ: dict[str, list[tuple[str, Any]]] = {}
+        for nid in unfed:
+            for src, elem in sources[nid]:
+                succ.setdefault(src, []).append((nid, elem))
         pred: dict[str, list[str]] = {}
         for src, nxts in succ.items():
             for n, _ in nxts:
@@ -3579,12 +3573,16 @@ class NetworkSolver:
         down_edges = {k: [n for n, _ in v] for k, v in succ.items()}
         heated_ends = {e for w in self.network.walls.values() for e in w.heated_endpoints}
         done: set[str] = set()
-        for nid in sorted(unfed - done):
+        for nid in sorted(unfed):
+            if nid in done:
+                continue
             down = reach(nid, down_edges)
             if nid not in down:
                 continue
             loop = down & reach(nid, pred)
             done |= loop
+            if any(src not in loop for n in loop for src, _ in sources[n]):
+                continue  # fed from outside the loop
             q_signs: set[bool] = set()
             balanced = False
             for n in loop:
@@ -3600,9 +3598,7 @@ class NetworkSolver:
                         q_signs.add(float(eb.Q) > 0.0)
                 for nxt, elem in succ.get(n, ()):
                     if nxt in loop and (
-                        isinstance(elem, TurbomachineElement)
-                        or elem.id in heated_ends
-                        or float(getattr(elem, "gas_heat_flux", 0.0) or 0.0) != 0.0
+                        isinstance(elem, TurbomachineElement) or elem.id in heated_ends
                     ):
                         balanced = True
             if balanced or len(q_signs) != 1:
