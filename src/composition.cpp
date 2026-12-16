@@ -24,7 +24,7 @@ std::vector<double> normalize_fractions(const std::vector<double>& fractions) {
     double sum = std::accumulate(clamped.begin(), clamped.end(), 0.0);
     std::vector<double> normalized = clamped;
 
-    if (std::abs(sum) < 1.0e-10) {
+    if (std::abs(sum) < kNormalizeMinSum) {
         warn("normalize_fractions received all zeros. Returning all zeros.");
         return fractions;
     }
@@ -91,7 +91,7 @@ std::vector<double> convert_to_dry_fractions(const std::vector<double>& mole_fra
         }
     }
 
-    if (std::abs(sum) < 1.0e-10) {
+    if (std::abs(sum) < kNormalizeMinSum) {
         warn("convert_to_dry_fractions received only water vapor. Returning all zeros.");
         std::fill(dry_fractions.begin(), dry_fractions.end(), 0.0);
         return dry_fractions;
@@ -131,6 +131,72 @@ std::vector<double> mole_gradient_to_mass(const std::vector<double>& X,
     std::vector<double> out(X.size(), 0.0);
     for (std::size_t k = 0; k < X.size(); ++k) {
         out[k] = (g_X[k] - x_dot) * mw / molar_masses[k];
+    }
+    return out;
+}
+
+std::vector<double> scale_simplex_gradient_to_raw_mass(
+    const std::vector<double>& Y, const std::vector<double>& g_Y) {
+    if (Y.size() != g_Y.size()) {
+        throw std::invalid_argument(
+            "scale_simplex_gradient_to_raw_mass: vector size mismatch");
+    }
+    double y_sum = 0.0;
+    double raw_sum = 0.0;
+    for (const double y : Y) {
+        y_sum += std::max(y, 0.0);
+        raw_sum += y;
+    }
+    std::vector<double> out(Y.size(), 0.0);
+    if (y_sum >= kNormalizeMinSum) {
+        const double inv_sum = 1.0 / y_sum;
+        for (std::size_t k = 0; k < Y.size(); ++k) {
+            if (Y[k] >= 0.0) {
+                out[k] = g_Y[k] * inv_sum;
+            }
+        }
+        return out;
+    }
+    if (raw_sum != 0.0) {
+        const double inv_sum = 1.0 / raw_sum;
+        for (std::size_t k = 0; k < Y.size(); ++k) {
+            out[k] = g_Y[k] * inv_sum;
+        }
+    }
+    return out;
+}
+
+std::vector<double> mole_gradient_to_raw_mass(const std::vector<double>& Y,
+                                              const std::vector<double>& X,
+                                              const std::vector<double>& g_X) {
+    if (Y.size() != molar_masses.size() || X.size() != Y.size() || g_X.size() != Y.size()) {
+        throw std::invalid_argument(
+            "mole_gradient_to_raw_mass: vector size does not match number of species");
+    }
+    double x_dot = 0.0;
+    double y_sum = 0.0;
+    for (std::size_t i = 0; i < X.size(); ++i) {
+        x_dot += X[i] * g_X[i];
+        y_sum += std::max(Y[i], 0.0);
+    }
+    std::vector<double> out(X.size(), 0.0);
+    if (y_sum >= kNormalizeMinSum) {
+        const double scale = mwmix(X) / y_sum;
+        for (std::size_t k = 0; k < X.size(); ++k) {
+            if (Y[k] >= 0.0) {
+                out[k] = (g_X[k] - x_dot) * scale / molar_masses[k];
+            }
+        }
+        return out;
+    }
+    double u_sum = 0.0;
+    for (std::size_t k = 0; k < Y.size(); ++k) {
+        u_sum += Y[k] / molar_masses[k];
+    }
+    if (u_sum != 0.0) {
+        for (std::size_t k = 0; k < X.size(); ++k) {
+            out[k] = (g_X[k] - x_dot) / (molar_masses[k] * u_sum);
+        }
     }
     return out;
 }

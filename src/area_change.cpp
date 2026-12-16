@@ -1081,27 +1081,18 @@ AreaChangeFlow area_change_flow(double Pt0, double Tt0, const std::vector<double
     out.dm_dPt0 = sgn * r.dm_dPt0 + r.dm_ddrive;
     out.dm_dTt0 = sgn * r.dm_dTt0;
     // Composition: gamma and R through X, and mu at the closure's
-    // temperature (mu_at's offset seed). dX/dY tangent to sum X = 1:
-    //   dX_i/dY_k = (delta_ik - X_i) / (W_k S),  S = sum_j Y_j / W_j.
+    // temperature (mu_at's offset seed), chained to the raw Y passed through
+    // mass_to_mole(normalize_fractions(Y)) (#1356).
     const std::size_t ns = Y.size();
     std::vector<double> mu_X(ns, 0.0);
     if (r.dm_dmu != 0.0) {
         mu_X = viscosity_dX(r.T_mu, gas.P, gas.X);
     }
     std::vector<double> dm_dX(ns, 0.0);
-    double x_dot = 0.0;
     for (std::size_t k = 0; k < ns; ++k) {
         dm_dX[k] = sgn * (r.dm_dg * gas.g_X[k] + r.dm_dR * gas.Rg_X[k] + r.dm_dmu * mu_X[k]);
-        x_dot += gas.X[k] * dm_dX[k];
     }
-    double S = 0.0;
-    for (std::size_t k = 0; k < ns; ++k) {
-        S += Y[k] / species_molar_mass(k);
-    }
-    out.dm_dY.assign(ns, 0.0);
-    for (std::size_t k = 0; k < ns; ++k) {
-        out.dm_dY[k] = (dm_dX[k] - x_dot) / (species_molar_mass(k) * S);
-    }
+    out.dm_dY = mole_gradient_to_raw_mass(Y, gas.X, dm_dX);
     return out;
 }
 

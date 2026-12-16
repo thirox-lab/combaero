@@ -266,14 +266,22 @@ gas_emissivity_bordbar2021_mixture(double T_g, double P,
   r.deps_dT = e.deps_dT;
   r.deps_dP = e.deps_dP;
   r.deps_dl_b = e.deps_dl_b;
-  // dx_m/dY_j = (delta_mj / M_m - x_m / M_j) / N.
+  // dx_m/dY_j = (delta_mj / M_m - x_m / M_j) / N for Y_j >= 0; clamped
+  // round-off negatives in [-WSGG_BORDBAR2021_Y_NEG_TOL, 0) carry slope 0
+  // (#1356).
   r.deps_dY.assign(n, 0.0);
   const double g = e.deps_dx_h2o * xh + e.deps_dx_co2 * xc;
   for (std::size_t j = 0; j < n; ++j) {
-    r.deps_dY[j] = -g / (molar_masses[j] * N);
+    if (Y[j] >= 0.0) {
+      r.deps_dY[j] = -g / (molar_masses[j] * N);
+    }
   }
-  r.deps_dY[ih] += e.deps_dx_h2o / (molar_masses[ih] * N);
-  r.deps_dY[ic] += e.deps_dx_co2 / (molar_masses[ic] * N);
+  if (Y[ih] >= 0.0) {
+    r.deps_dY[ih] += e.deps_dx_h2o / (molar_masses[ih] * N);
+  }
+  if (Y[ic] >= 0.0) {
+    r.deps_dY[ic] += e.deps_dx_co2 / (molar_masses[ic] * N);
+  }
   return r;
 }
 
