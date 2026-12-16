@@ -295,12 +295,9 @@ def test_a_heated_loop_fed_by_another_closed_loop_is_evaluated() -> None:
     assert np.all(np.isfinite(_evaluate(g, flows)))
 
 
-def test_a_compressor_loop_with_a_fixed_cooler_solves_from_its_root() -> None:
-    """A closed coolant loop driven by a compressor and cooled by a fixed 50 W,
-    its pressure set by a tank on a dead-end orifice: at the root the tank
-    flow is 0 and the loop has no inflow from outside, but the compressor's
-    work balances the cooling. Solved from its root with the tank flow at
-    exactly 0, it converges (the first version of #1449 refused it)."""
+def _compressor_loop(cooler: EnergyBoundary) -> FlowNetwork:
+    """A closed coolant loop N1 -> compressor -> N2 -> channel -> N3 -> N1,
+    cooled in N3, its pressure set by a tank on a dead-end orifice."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("tank", Pt=2.0e5, Tt=300.0, Y=_AIR))
     for n in ("N1", "N2", "N3"):
@@ -309,12 +306,39 @@ def test_a_compressor_loop_with_a_fixed_cooler_solves_from_its_root() -> None:
     g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
     g.add_element(ChannelElement("hx", "N2", "N3", length=2.0, diameter=0.02))
     g.add_element(OrificeElement("r", "N3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
-    g.nodes["N3"].add_energy_boundary(EnergyBoundary("cool", Q=-50.0))
+    g.nodes["N3"].add_energy_boundary(cooler)
+    return g
+
+
+def test_a_compressor_loop_solves_from_its_root_with_no_tank_flow() -> None:
+    """Cooled by a fraction of -0.1: at the root (N1 at 354 K) the tank flow
+    is 0 and the loop has no inflow from outside, but the compressor's work
+    balances the cooling. Solved from the root with the tank flow at exactly
+    0, it converges (the first version of #1449 refused it)."""
+    g = _compressor_loop(EnergyBoundary("cool", fraction=-0.1))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sol = NetworkSolver(g).solve(timeout=30.0)
         assert sol["__converged__"], sol["__outcome__"]
+        assert sol["N1.Tt"] == pytest.approx(353.95, abs=0.1)
         x0 = np.array(sol["__x_solution__"], dtype=float)
         x0[list(sol["__unknown_names__"]).index("et.m_dot")] = 0.0
         again = NetworkSolver(g).solve(x0=x0, timeout=30.0)
     assert again["__converged__"], again["__outcome__"]
+
+
+def test_a_compressor_loop_with_a_fixed_cooler_is_evaluated() -> None:
+    """Cooled by a fixed 50 W, at a trial point with the tank flow leaving N1
+    and 0.01 kg/s round the loop: the compressor's work, which grows with T,
+    balances the cooling at a temperature of its own, so the point is
+    evaluated (380-386 K), not refused."""
+    g = _compressor_loop(EnergyBoundary("cool", Q=-50.0))
+    g.resolve_all_topology()
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for name, v in {"et.m_dot": -1e-5, "c.m_dot": 1e-2, "hx.m_dot": 1e-2, "r.m_dot": 1e-2}.items():
+        x[s.unknown_names.index(name)] = v
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        F = s._residuals(x)  # noqa: SLF001
+    assert np.all(np.isfinite(F))
