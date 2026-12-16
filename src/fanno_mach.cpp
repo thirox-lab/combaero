@@ -5775,9 +5775,14 @@ S radau_throat_cell(const RadauThroat& rt, const S& w0, const S& x0, const S& h,
 // forward edge and returned choked at 5e-7 from LSODA's unchoked root. Scan of
 // this value (the Fanno throat tests and the 540 ducts of #1396/#1398, G* and
 // unchoked G): 0 .. 1e-11 fail that point; 1e-10 .. 1e-1 pass and move no
-// result. With the test turned off (1e30) the whole Python suite passes, and
-// G* through that binding switch (298.80 .. 298.95 K) stays within 4.6e-13 of
-// LSODA at every value: at 96 cells no case found needs the test. Dips
+// result. With the test turned off (1e30) the whole Python suite passed then,
+// and G* through that binding switch (298.80 .. 298.95 K) stays within 4.6e-13
+// of LSODA at every value. The test still matters at 96 cells (#1423): it
+// decides no choke, but at a co-binding tie it rejects the shadow root that
+// marching error puts a little below the true G*, which the smallest-flux rule
+// would otherwise keep. Without it, G* at such ties ran 7e-11 .. 1.4e-9 low
+// against LSODA and the choked tangents moved by up to 2.7e-4
+// (test_fanno_crossing_rejects_shadow_root_1423). Dips
 // logged over the Fanno, Rayleigh and channel tests: on that trough, whose
 // probes near the co-binding flux dip continuously, 6e-14 .. 7e-4; on every
 // other duct 4.8e-7 .. 7.4e-3 (1629 of 1642 deeper than 1e-4). 1e-8 sits three
