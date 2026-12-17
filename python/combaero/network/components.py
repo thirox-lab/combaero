@@ -1339,7 +1339,7 @@ class WallLayer:
             )
         return float(self.conductivity)
 
-    def r_at(self, k: float) -> float:
+    def _r_at(self, k: float) -> float:
         """Thermal resistance per unit area at conductivity k [m^2*K/W]."""
         return self.thickness / max(1e-3, k)
 
@@ -2124,7 +2124,7 @@ class ThermalWall:
         ks = [float(L.conductivity) for L in self.layers]
 
         def resistances() -> list[float]:
-            return [L.r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
+            return [L._r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
 
         t_over_k_layers = resistances()
         prof = profile(t_over_k_layers)
@@ -2242,7 +2242,7 @@ class ThermalWall:
         ks = [float(L.conductivity) for L in self.layers]
 
         def resistances() -> list[float]:
-            return [L.r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
+            return [L._r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
 
         def solve(R_wall: float) -> Any:
             return _solver_tools.wall_radiation_sides(

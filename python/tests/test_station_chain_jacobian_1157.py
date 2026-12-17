@@ -299,13 +299,26 @@ NEAR_ZERO_HOLE_FLOW = 1e-4  # [kg/s]
 def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tuple[float, str]:
     """The worst row's scaled error, and its row and step. ``near_zero_holes``:
     a hole row with |m| < NEAR_ZERO_HOLE_FLOW is held to NEAR_ZERO_HOLE_TOL;
-    the error is then in units of TOL (error * TOL / its bound)."""
+    the error is then in units of TOL (error * TOL / its bound).
+
+    Each entry's error is what exceeds the FD's own estimated error there,
+    that estimate taken at most TOL. The helper stops refining an entry once
+    its estimate is below UNRESOLVED, which is TOL itself: x4's c4.P on the
+    reversed root read 1.09e-7 on x86 Linux with an FD estimate of 7.9e-8
+    (main on arm64 Linux: x1's c2.P, 7.7e-8 with an estimate of 1.9e-7), a
+    pass or a failure decided by round-off on the solve path (#1461). A wrong
+    partial of 1 % reads above 100 TOL (test_a_wrong_partial_fails_the_check),
+    so the at most 2 TOL this allows still separates them."""
     _residuals(s, x)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         J = s._residuals_and_jacobian(x)[1].toarray()
     fd = fd_jacobian(s, x)
-    e = scaled_error(J, fd, x)
+    cols = np.maximum(np.abs(x), 1e-12)[None, :]
+    scale = np.maximum(np.max(np.abs(np.asarray(fd) * cols), axis=1), 1e-300)[:, None]
+    entry = np.abs((J - np.asarray(fd)) * cols) / scale
+    slack = np.minimum(np.nan_to_num(np.asarray(fd.est, dtype=float), nan=0.0), TOL)
+    e = np.max(np.maximum(entry - slack, 0.0), axis=1)
     kinds = s._row_kinds(x)
     if near_zero_holes:
         for i, (owner, _) in enumerate(kinds):
@@ -316,8 +329,7 @@ def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tu
                 if abs(m) < NEAR_ZERO_HOLE_FLOW:
                     e[i] *= TOL / NEAR_ZERO_HOLE_TOL
     i = int(np.argmax(e))
-    cols = np.maximum(np.abs(x), 1e-12)
-    j = int(np.argmax(np.abs((J[i] - fd[i]) * cols)))
+    j = int(np.argmax(entry[i] - slack[i]))
     return float(e[i]), f"{kinds[i][0]} at {fd.why(i, j)}"
 
 

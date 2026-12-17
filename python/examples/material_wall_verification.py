@@ -78,10 +78,12 @@ def verify_material_scaling() -> None:
 
         solver = NetworkSolver(net)
         # Solve with many steps to ensure lagged properties converge
-        solver.solve(lambda_steps=30)
+        r = solver.solve(lambda_steps=30)
 
-        # Get solve results
-        k_final = wall.layers[0].conductivity
+        # The layer's k at its operating temperature: the mean of its two
+        # faces in the reported profile (the layer keeps its declared 11.0).
+        T_faces = r["test_wall.T_interface"]
+        k_final = wall.layers[0].k_at(0.5 * (T_faces[0] + T_faces[1]))
         print(f"Solved at T_hot={T_hot} K: Conductivity = {k_final:.3f} W/mK")
         return k_final
 

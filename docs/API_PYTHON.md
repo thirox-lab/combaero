@@ -3755,6 +3755,10 @@ k_tbc = cb.k_tbc_ysz
 # the solidus (1533.15 K where none is printed; T_max for alumina and ysz),
 # held beyond. Not sourced: material_in_range says which part is data, and a
 # wall reports "<wall>.material_in_range" (0 when any layer is outside).
+# A WallLayer keeps the conductivity it was given; layer.k_at(T) is its k at T
+# (its material's k(T), or the declared value for "custom"). A solved wall's
+# layer temperatures are "<wall>.T_interface", so a layer's operating k is
+# layer.k_at(0.5 * (T_interface[i] + T_interface[i + 1])) (#1460).
 k = cb.k_hastelloy_x(1400.0, extrapolate=True)
 k = cb.get_material_conductivity("hastelloy_x", 1400.0)                    # envelope: 29.70
 k = cb.get_material_conductivity("hastelloy_x", 1400.0, extrapolate=True)  # end slope: 31.24
