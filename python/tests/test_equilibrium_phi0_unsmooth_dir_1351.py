@@ -104,7 +104,7 @@ def test_unsmooth_o2_n2_hc_direction(hc: str, step: float) -> None:
 
 
 def test_unsmooth_inert_base_fed_o2_and_hc_on_plateau() -> None:
-    """Round 3 Bug 1: pure N2 or Ar base fed O2 + HC with smooth_phi0=False is frozen on plateau."""
+    """Inert N2 or Ar base fed O2 + HC with smooth_phi0=False is frozen on stage 1's plateau."""
     n2 = _vec({"N2": 1.0})
     d_ch4_air = _hc_air_stoich("CH4", 2.0) - n2
     ar = _vec({"AR": 1.0})
@@ -124,7 +124,7 @@ def test_unsmooth_inert_base_fed_o2_and_hc_on_plateau() -> None:
 
 @pytest.mark.parametrize("w", [1.0e-6, 1.0e-9, 1.0e-11], ids=["w1e-6", "w1e-9", "w1e-11"])
 def test_unsmooth_partial_plateau_tiny_hc_weight(w: float) -> None:
-    """Round 3 Bug 2: O2/N2 + 1.2e-12 H2 along ((1-w) H2 + w CH4) stays frozen up to t = 8e-13."""
+    """O2/N2 + 1.2e-12 H2 along ((1-w) H2 + w CH4) stays frozen up to t = 8e-13 for tiny w."""
     base = (1.0 - 1.2e-12) * _vec({"O2": 0.21, "N2": 0.79})
     base[_NAMES.index("H2")] = 1.2e-12
     d = _vec({"H2": 1.0 - w, "CH4": w}) - base
@@ -182,7 +182,7 @@ def test_unsmooth_narrow_plateau_gap_and_nonincreasing_cliff() -> None:
 
 
 def test_unsmooth_plateau_ignores_rung_past_plateau() -> None:
-    """Round 3 Bug 3b: O2/N2 + 4.3e-13 H2 along NC6H14/NC7H16 is frozen on (0, 7.66e-14]."""
+    """O2/N2 + 4.3e-13 H2 along NC6H14/NC7H16 is frozen on (0, 7.66e-14] despite the 1e-12 rung."""
     base = (1.0 - 4.3e-13) * _vec({"O2": 0.21, "N2": 0.79})
     base[_NAMES.index("H2")] = 4.3e-13
     d = _vec({"NC6H14": 0.5, "NC7H16": 0.5}) - base
@@ -233,7 +233,7 @@ def test_unsmooth_humid_air_hc_still_reforms(hc: str, step: float) -> None:
 
 
 def test_plateau_reacting_alkanes_stay_refused() -> None:
-    """Round 3 Bug 3a: binds all_in_plateau_frozen when traces move fed alkanes at act2 == act."""
+    """O2/Ar at 1526 K, 5 MPa along NC5H12/NC6H14/H2 moves fed alkanes at act2 == act (refused)."""
     base = _vec({"O2": 0.375, "AR": 0.625})
     d = _vec({"NC5H12": 0.318, "NC6H14": 0.400, "H2": 0.282}) - base
     with pytest.raises(RuntimeError, match="moved fed species or formed other absent species"):
@@ -243,7 +243,7 @@ def test_plateau_reacting_alkanes_stay_refused() -> None:
 
 
 def test_second_order_burn_directions_stay_refused() -> None:
-    """PR #1455 review Bug 1: oxygen-free bases fed O2 + HC off the plateau must stay refused."""
+    """Oxygen-free bases fed O2 + HC off the plateau burn at second order and must stay refused."""
     premix = _hc_air_stoich("C3H8", 5.0)
     co = _vec({"CO": 1.0})
     n2 = _vec({"N2": 1.0})

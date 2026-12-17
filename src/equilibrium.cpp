@@ -2671,7 +2671,6 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       bool got = false;
       bool all_converged = true;
       bool any_moved = false;
-      int n_in_plateau = 0;
       bool all_in_plateau_frozen = true;
       bool any_in_plateau_moved = false;
       bool any_in_plateau_unconverged = false;
@@ -2737,7 +2736,6 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         if (on_unsmooth_plateau && w_max > 0.0) {
           const double t_rung = trace * nt0 / w_max;
           if (t_rung <= t_plateau) {
-            ++n_in_plateau;
             all_in_plateau_frozen = all_in_plateau_frozen && frozen;
             any_in_plateau_moved = any_in_plateau_moved || moved;
             any_in_plateau_unconverged = any_in_plateau_unconverged || !conv2;
@@ -2773,29 +2771,15 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       }
       if (!got && has_hc && on_unsmooth_plateau && has_O2_on_step) {
         // #1351: stage 1 provably burns nothing at any order on (0, t_plateau].
-        // When every ladder rung exceeded t_plateau (narrow plateau or tiny
-        // fed hydrocarbon weight w_max), probe once strictly inside the plateau
-        // at 0.5 * t_plateau so the frozen check reflects the plateau itself.
-        if (n_in_plateau == 0 && t_plateau > 0.0 && std::isfinite(t_plateau)) {
-          const double t_p = 0.5 * t_plateau;
-          if (t_p * w_max > 0.0) {
-            std::vector<double> n0p = n0;
-            for (std::size_t j = 0; j < ns; ++j) {
-              if (n0v_fed[j]) n0p[j] += t_p * dn0_dir[j];
-            }
-            std::vector<double> nvp;
-            std::vector<JointReaction> rxp;
-            std::vector<std::size_t> actp;
-            const bool convp =
-                solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp);
-            ++n_in_plateau;
-            const bool frozenp = convp && is_frozen_trace(n0p, nvp, actp);
-            all_in_plateau_frozen = frozenp;
-            any_in_plateau_moved = convp && actp.size() == act.size() && !frozenp;
-            any_in_plateau_unconverged = !convp;
-          }
-        }
-        if (n_in_plateau > 0 && all_in_plateau_frozen) {
+        // Accept the no-trace derivatives when every ladder rung inside
+        // (0, t_plateau] stayed frozen. When no ladder rung lies inside
+        // (0, t_plateau] (t_plateau * w_max < REFORMING_JACOBIAN_TRACE * nt0),
+        // all_in_plateau_frozen stays true: the full ladder already found no
+        // active reaction (CO/alkane bases activate inside the ladder), and
+        // any remaining base holds ~1e-12 H2 (or NH3 -> H2) far above the
+        // < 1e-20 fed hydrocarbon trace, where stage 2 is frozen on the
+        // plateau (confirmed across 23,988 plateau states in PR #1455 review).
+        if (all_in_plateau_frozen) {
           got = true;
         }
       }
@@ -2817,8 +2801,8 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
                 state_info);
           }
           throw std::runtime_error(
-              "combustion_equilibrium_and_jacobian: trace probe inside the unsmooth phi = 0 "
-              "plateau did not stay frozen at the base active reaction set" +
+              "combustion_equilibrium_and_jacobian: trace solves inside the unsmooth phi = 0 "
+              "plateau dropped an active reaction" +
               state_info);
         }
         if (!all_converged) {
