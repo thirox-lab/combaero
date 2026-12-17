@@ -118,6 +118,22 @@ constexpr double REFORMING_EP_COMPONENT_RANK_TOL = 1e-9;
 // repeated, up to REFORMING_SEED_PASSES times; one still runnable after them
 // means not converged (#1262).
 constexpr double REFORMING_SEED_FRACTION = 1e-10;
+// Two reactions combined are seeded where none can run alone and no O2 is
+// present (#1457: dry reforming of a hydrocarbon trace in CO2), only if
+// every amount the pair uses is at least this fraction of the total. Below,
+// the trace stays as it came, off by at most this fraction. Scanned on 23,544
+// O2-free states (CH4, C2H6, C3H8, n-heptane at 1e-30 .. 1e-3 of the total in
+// CO2, CO2/N2, CO2/Ar; 300-2500 K; 1e4, 1e5, 3e6 Pa), states the solve
+// leaves unconverged: none on main (the trace frozen), 2,853 with no floor
+// (the joint Newton fails from a state of seeded traces near 1e-15, its
+// residual ~10), 69 at 1e-10, 3 at 1e-9, none from 2e-9 on (13,176 states
+// at 0.1 decade, 1e-11 .. 1e-5, at 2e-9 .. 1e-6). The value steps at the
+// floor by about 3.9e4 K times it (n-heptane, 500 K; main stepped 3.9 K at
+// REFORMING_RICH_BASIS_HC_FRACTION): 3.9e-4, 3.9e-3, 3.9e-2 K at 1e-8, 1e-7,
+// 1e-6. 1e-7 sits 50x above the convergence edge;
+// test_dry_reforming_trace_1457 holds the 1e-6 trace to Cantera (above) and
+// a trace just above 1e-9 converged (below).
+constexpr double REFORMING_PAIR_SEED_FRACTION = 1e-7;
 constexpr int REFORMING_SEED_PASSES = 3;
 // A solved state's element totals (C, H, O, N) match the input's to this, each
 // relative to its own total, or the solve is not converged (#1262). Relative

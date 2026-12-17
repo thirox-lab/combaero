@@ -1730,7 +1730,7 @@ static bool drop_unrepresentable_keys(std::vector<double> &n, const std::vector<
 
 static bool seed_absent_species(std::vector<double> &n, const std::vector<JointReaction> &rx,
                                 bool *runnable = nullptr, double P = 0.0,
-                                const std::vector<double> *lnK = nullptr) {
+                                const std::vector<double> *lnK = nullptr, bool pairs = true) {
   double nt = 0.0;
   for (double v : n) nt += v;
   bool seeded = false, can = false;
@@ -1760,6 +1760,94 @@ static bool seed_absent_species(std::vector<double> &n, const std::vector<JointR
     if (!(xi > 0.0)) continue;
     for (const auto &p : r.nu) n[p.first] = std::max(0.0, n[p.first]) + dir * p.second * xi;
     seeded = true;
+  }
+  // No reaction can run alone, but two combined can (#1457): with only CO2
+  // and a hydrocarbon trace present (no H2O, CO or H2), steam reforming
+  // lacks H2O and the reverse water-gas shift lacks H2, while their
+  // difference, dry reforming R + r CO2 = 2r CO + (s/2) H2, has every
+  // reactant present. The trace stayed exactly as it came in, reported
+  // converged, below REFORMING_RICH_BASIS_HC_FRACTION (above it the rich
+  // basis holds dry reforming as one reaction): CH4 at 9.9e-5 in CO2 at
+  // 800 K left 800.000 K against 799.354 K at 1e-4. The pair cancels an
+  // absent species both reactions hold; it is seeded like a single reaction.
+  // Only where no single reaction can run, so every other state is as before,
+  // and only without O2: a hydrocarbon beside O2 here is one complete
+  // combustion left unburned on purpose (the unsmooth phi = 0 plateau, n_req
+  // <= COMPLETE_COMBUSTION_NO_FUEL_TOL), which stays as it came, the state
+  // whose one-sided derivative combustion_equilibrium_and_jacobian takes
+  // (#1351); without O2 nothing burns it, and this is its only route.
+  // pairs = false: that derivative's trace ladder, whose trace states carry
+  // the fed species but not the O2 the step also brings (no reaction holds
+  // O2), so they would reform what the real state along the step keeps.
+  static const std::size_t i_O2 = species_index.at("O2");
+  if (pairs && !can && !(n[i_O2] > 0.0)) {
+    for (std::size_t ia = 0; ia < rx.size() && !(can && runnable != nullptr); ++ia) {
+      for (std::size_t ib = ia + 1; ib < rx.size(); ++ib) {
+        const JointReaction &ra = rx[ia], &rb = rx[ib];
+        for (const auto &pa : ra.nu) {
+          if (n[pa.first] > 0.0) continue;
+          double nub = 0.0;
+          for (const auto &pb : rb.nu) {
+            if (pb.first == pa.first) nub = pb.second;
+          }
+          if (nub == 0.0) continue;
+          const double c = -pa.second / nub;  // ra + c rb cancels pa's species
+          JointReaction comb{{}, ra.dn + c * rb.dn, 0};
+          auto add = [&comb](std::size_t sp, double v) {
+            for (auto &q : comb.nu) {
+              if (q.first == sp) {
+                q.second += v;
+                return;
+              }
+            }
+            comb.nu.emplace_back(sp, v);
+          };
+          for (const auto &q : ra.nu) add(q.first, q.second);
+          for (const auto &q : rb.nu) add(q.first, c * q.second);
+          // A coefficient that cancels to round-off is no species of the
+          // pair (the coefficients are small rationals): a machine bound.
+          double scale = 0.0;
+          for (const auto &q : comb.nu) scale = std::max(scale, std::abs(q.second));
+          const double eps = 64.0 * std::numeric_limits<double>::epsilon() * scale;
+          auto in_pair = [&](const std::pair<std::size_t, double> &q) {
+            return q.first != pa.first && std::abs(q.second) > eps;
+          };
+          bool any_absent = false, lhs = true, rhs = true, moves = false;
+          for (const auto &q : comb.nu) {
+            if (!in_pair(q)) continue;
+            moves = true;
+            if (!(n[q.first] > 0.0)) {
+              any_absent = true;
+              if (q.second < 0.0) lhs = false;
+              if (q.second > 0.0) rhs = false;
+            }
+          }
+          if (!moves || !any_absent || (!lhs && !rhs)) continue;
+          const double dir = lhs ? 1.0 : -1.0;
+          // Only where what it uses is at least REFORMING_PAIR_SEED_FRACTION of
+          // the total: below, the joint Newton fails from the seeded traces.
+          double n_min = std::numeric_limits<double>::infinity();
+          for (const auto &q : comb.nu) {
+            if (in_pair(q) && dir * q.second < 0.0) n_min = std::min(n_min, n[q.first]);
+          }
+          if (!(n_min >= REFORMING_PAIR_SEED_FRACTION * nt)) continue;
+          can = true;
+          if (runnable != nullptr) break;
+          double xi = REFORMING_SEED_FRACTION * nt;
+          for (const auto &q : comb.nu) {
+            if (!in_pair(q)) continue;
+            if (dir * q.second < 0.0) xi = std::min(xi, 0.5 * n[q.first] / std::abs(q.second));
+          }
+          if (!(xi > 0.0)) continue;
+          for (const auto &q : comb.nu) {
+            if (!in_pair(q)) continue;
+            n[q.first] = std::max(0.0, n[q.first]) + dir * q.second * xi;
+          }
+          seeded = true;
+        }
+        if (can && runnable != nullptr) break;
+      }
+    }
   }
   if (runnable != nullptr) *runnable = can;
   return seeded;
@@ -1798,7 +1886,8 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
                                       std::vector<double> &n_out,
                                       std::vector<JointReaction> *rx_out = nullptr,
                                       std::vector<std::size_t> *active_out = nullptr,
-                                      bool allow_fallback = true, bool break_ties = false) {
+                                      bool allow_fallback = true, bool break_ties = false,
+                                      bool seed_pairs = true) {
   std::vector<JointReaction> rx = joint_reactions(cfg, with_reforming);
   bool tie_seen = false;  // a basis choice the tie-break would change
   std::vector<double> lnK;
@@ -1982,7 +2071,7 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
             std::vector<JointReaction> rx_fin;
             n_fin.clear();
             ok = solve_reforming_wgs_joint(n_add, T, P, cfg, true, n_fin, &rx_fin, &act_fin,
-                                           false, break_ties);
+                                           false, break_ties, seed_pairs);
             if (ok && elements_conserved(n0, n_fin)) {
               n_try = n_fin;
               rx = rx_fin;
@@ -2012,11 +2101,11 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
     if (!conv) break;
     if (seed_pass == REFORMING_SEED_PASSES) {
       bool runnable = false;
-      seed_absent_species(n_out, rx, &runnable, P, &lnK);
+      seed_absent_species(n_out, rx, &runnable, P, &lnK, seed_pairs);
       if (runnable) conv = false;  // still driven toward an absent species
       break;
     }
-    if (!seed_absent_species(n_out, rx, nullptr, P, &lnK)) break;
+    if (!seed_absent_species(n_out, rx, nullptr, P, &lnK, seed_pairs)) break;
     conv = false;
     choose_basis(n_out);
   }
@@ -2030,7 +2119,7 @@ static bool solve_reforming_wgs_joint(const std::vector<double> &n0, double T, d
     std::vector<JointReaction> rx_tb;
     std::vector<std::size_t> act_tb;
     if (solve_reforming_wgs_joint(n0, T, P, cfg, with_reforming, n_tb, &rx_tb, &act_tb,
-                                  allow_fallback, true)) {
+                                  allow_fallback, true, seed_pairs)) {
       n_out = n_tb;
       rx = rx_tb;
       act = act_tb;
@@ -2685,7 +2774,8 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         std::vector<JointReaction> rx2;
         std::vector<std::size_t> act2;
         const bool conv2 =
-            solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2);
+            solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2, true,
+                                      false, !has_O2_on_step);
         if (conv2 && act2.size() > act.size()) {
           // Then down by 100 until the next trace gives the same derivatives
           // (#1241): the first converging trace need not be in the limit's
@@ -2712,7 +2802,8 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
             std::vector<double> nv3;
             std::vector<JointReaction> rx3;
             std::vector<std::size_t> act3;
-            if (!solve_reforming_wgs_joint(n0w, T_ad, P, cfg, has_hc, nv3, &rx3, &act3) ||
+            if (!solve_reforming_wgs_joint(n0w, T_ad, P, cfg, has_hc, nv3, &rx3, &act3, true,
+                                           false, !has_O2_on_step) ||
                 act3.size() != act2.size()) {
               break;  // the smallest trace solved is the best estimate
             }
@@ -2791,7 +2882,8 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
             std::vector<JointReaction> rxp;
             std::vector<std::size_t> actp;
             const bool convp =
-                solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp);
+                solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp, true,
+                                          false, !has_O2_on_step);
             ++n_in_plateau;
             const bool frozenp = convp && is_frozen_trace(n0p, nvp, actp);
             all_in_plateau_frozen = frozenp;
