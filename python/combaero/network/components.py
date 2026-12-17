@@ -1326,6 +1326,22 @@ class WallLayer:
             )
             self.in_range = bool(cb.material_in_range(self.material, T))
 
+    def k_at(self, T: float) -> float:
+        """The layer's conductivity at T [W/(m K)]: its material's k(T), or the
+        declared ``conductivity`` for a 'custom' layer. Leaves the layer as it
+        is: the wall's k(T) fixed point keeps its iterates local, so the
+        declared value (what the GUI exports) is never overwritten, and each
+        evaluation starts from it whatever was evaluated before."""
+        if self.material.lower() not in ("generic", "custom"):
+            return float(
+                cb.get_material_conductivity(self.material, T, extrapolate=self.extrapolate)
+            )
+        return float(self.conductivity)
+
+    def r_at(self, k: float) -> float:
+        """Thermal resistance per unit area at conductivity k [m^2*K/W]."""
+        return self.thickness / max(1e-3, k)
+
     @property
     def r_val(self) -> float:
         """Thermal resistance per unit area [m^2*K/W]."""
@@ -1931,9 +1947,9 @@ class ThermalWall:
         T_s = float(r.T_s)
         for layer in self.layers:
             if layer.material.lower() not in ("generic", "custom"):
-                layer.update_conductivity(T_s)
                 layer.in_range = bool(cb.material_in_range(layer.material, T_s))
         self._last_profile = [T_s] * (len(self.layers) + 1)
+        self._last_k = [L.k_at(T_s) for L in self.layers]
         self._kT_converged = True  # the stack at one T: no fixed point
         radiation: dict[str, float] = {}
         if face.kind:
@@ -2098,8 +2114,13 @@ class ThermalWall:
             )
             return [float(tp) for tp in prof]
 
+        # Each layer's k for this call, from its declared value (never the
+        # previous call's: the start then carried history, and k(T) wrote
+        # over the user's input).
+        ks = [float(L.conductivity) for L in self.layers]
+
         def resistances() -> list[float]:
-            return [L.r_val * f for L, f in zip(self.layers, layer_scale, strict=True)]
+            return [L.r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
 
         t_over_k_layers = resistances()
         prof = profile(t_over_k_layers)
@@ -2114,7 +2135,7 @@ class ThermalWall:
             fp = _KtFixedPoint()
             for _ in range(_KT_MAX_STEPS):
                 for i, layer in enumerate(self.layers):
-                    layer.update_conductivity(0.5 * (prof[i] + prof[i + 1]))
+                    ks[i] = layer.k_at(0.5 * (prof[i] + prof[i + 1]))
                 t_over_k_layers, done = fp.step(t_over_k_layers, resistances())
                 prof = profile(t_over_k_layers)
                 if done:
@@ -2170,6 +2191,9 @@ class ThermalWall:
             counterflow,
         )
         self._last_profile = prof
+        # Each layer's k at the exchange just computed (a report; the layers
+        # keep their declared conductivity).
+        self._last_k = list(ks)
         if kT is not None:
             g = res.dQ_dR_wall
             kT = (g * kT[0], g * kT[1], g * kT[2], g * kT[3])
@@ -2210,8 +2234,13 @@ class ThermalWall:
         face_a = _radiation_face(self.radiation_a, gas_a, 1.0)
         face_b = _radiation_face(self.radiation_b, gas_b, r_b)
 
+        # Each layer's k for this call, from its declared value (never the
+        # previous call's: the start then carried history, and k(T) wrote
+        # over the user's input).
+        ks = [float(L.conductivity) for L in self.layers]
+
         def resistances() -> list[float]:
-            return [L.r_val * f for L, f in zip(self.layers, layer_scale, strict=True)]
+            return [L.r_at(k) * f for L, k, f in zip(self.layers, ks, layer_scale, strict=True)]
 
         def solve(R_wall: float) -> Any:
             return _solver_tools.wall_radiation_sides(
@@ -2246,7 +2275,7 @@ class ThermalWall:
             fp = _KtFixedPoint()
             for _ in range(_KT_MAX_STEPS_RADIATIVE):
                 for i, layer in enumerate(self.layers):
-                    layer.update_conductivity(0.5 * (prof[i] + prof[i + 1]))
+                    ks[i] = layer.k_at(0.5 * (prof[i] + prof[i + 1]))
                 t_over_k_layers, done = fp.step(t_over_k_layers, resistances())
                 rad = solve(sum(t_over_k_layers) + self.R_fouling)
                 prof = profile(rad, t_over_k_layers)
@@ -2291,6 +2320,9 @@ class ThermalWall:
             counterflow,
         )
         self._last_profile = prof
+        # Each layer's k at the exchange just computed (a report; the layers
+        # keep their declared conductivity).
+        self._last_k = list(ks)
 
         # Chain: Q(s, R_wall), s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
         # p = [T_aw_a, h_a, T_aw_b, h_b, R_wall, T_src_a, k_a, T_src_b, k_b].
