@@ -1,0 +1,203 @@
+"""Fuel-fixed staged solve accepts a rich Stage 1 seed and reseeds tee fuel legs (#1444).
+
+In a pressure-driven fuel-controlled network, ``_solve_fuel_fixed_staged`` holds
+each controller's fuel flow at its cold start in Stage 1 to measure the real
+oxidizer flow, then re-sizes fuel for Stage 2 on the requested branch.
+
+Two bugs broke this on tee-fed premix plenums (9/36 grid points straight-air,
+8/36 branch-air) and on high-target plain premix networks (8 bar, 2100 K,
+60 mm):
+- ``_solve_impl`` still applied the lean/rich branch refusal during Stage 1
+  while ``_frozen_ln_m`` was set, discarding valid converged flow seeds
+  whenever the crude cold fuel guess exceeded stoichiometric for the true air
+  flow;
+- Stage 2 updated only ``<eid>.m_dot`` along ``_fuel_path_elements``, leaving a
+  merging ``TeeJunctionElement``'s fuel leg at the old Stage 1 fuel flow and
+  clobbering mixed downstream elements (like ``pm_b``) down to the fuel flow.
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+
+import numpy as np
+import pytest
+
+import combaero as cb
+import combaero.network as cbn
+from combaero.network import NetworkSolver, SolveOutcome
+
+_Y_AIR = list(cb.species.dry_air_mass())
+_Y_CH4 = list(cb.species.to_mass(cb.species.pure_species("CH4")))
+_ORIFICE = {"Cd": 0.8, "correlation": "fixed", "in_pipe": False}
+_TEE = {"theta": math.radians(90.0), "F_C": 2e-3, "psi": 1.0}
+
+
+def _premix_net(
+    Pt_bar: float,
+    target: float,
+    d_pm_mm: float,
+    merge: str = "straight_air",
+    branch: str = "lean",
+    m_dot_guess: float | None = None,
+) -> cbn.FlowNetwork:
+    """#1444 reproducer: air (Pt_bar, 650 K) and CH4 (300 K) merge into premix
+    plenum ``pm`` via a merging TeeJunctionElement or two lossless connections,
+    then through orifice ``pm_b`` (d_pm_mm) into CombustorNode ``burner``."""
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.PressureBoundary("air", Pt=Pt_bar * 1e5, Tt=650.0, Y=_Y_AIR))
+    g.add_node(
+        cbn.FuelBoundary(
+            "fuel",
+            combustor="burner",
+            Tt_target=target,
+            Tt=300.0,
+            Y=_Y_CH4,
+            branch=branch,
+            m_dot_guess=m_dot_guess,
+        )
+    )
+    for n in ("airp", "fuelp", "pm"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=4.2e5, Tt=300.0, Y=_Y_AIR))
+    g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.03, **_ORIFICE))
+    g.add_element(cbn.LosslessConnectionElement("inj", "fuel", "fuelp"))
+    if merge == "plain":
+        g.add_element(cbn.LosslessConnectionElement("a_pm", "airp", "pm"))
+        g.add_element(cbn.LosslessConnectionElement("f_pm", "fuelp", "pm"))
+    else:
+        straight, branch_n = ("airp", "fuelp") if merge == "straight_air" else ("fuelp", "airp")
+        g.add_element(
+            cbn.TeeJunctionElement(
+                id="tin",
+                common_node="pm",
+                straight_node=straight,
+                branch_node=branch_n,
+                tee_type="merging",
+                **_TEE,
+            )
+        )
+    g.add_element(cbn.OrificeElement("pm_b", "pm", "burner", diameter=d_pm_mm * 1e-3, **_ORIFICE))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
+    return g
+
+
+@pytest.mark.parametrize("merge", ["straight_air", "branch_air"])
+@pytest.mark.parametrize(
+    ("Pt_bar", "target", "d_pm_mm"),
+    [
+        (4.6, 1500.0, 60.0),
+        (5.0, 1500.0, 60.0),
+        (6.0, 1800.0, 40.0),
+        (8.0, 1800.0, 60.0),
+    ],
+)
+def test_tee_fed_premix_failing_points_converge_lean(
+    merge: str, Pt_bar: float, target: float, d_pm_mm: float
+) -> None:
+    """Failing points from #1444 in both tee orientations converge on the lean
+    root via the fuel-fixed staged solve."""
+    g = _premix_net(Pt_bar, target, d_pm_mm, merge=merge)
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(target, abs=1e-3)
+    assert r["fuel.phi"] < 1.0
+    assert "from the fuel-fixed solution" in str(r["__message__"])
+    assert g.nodes["fuel"]._frozen_ln_m is None  # noqa: SLF001
+
+
+def test_plain_premix_2100k_stage1_is_not_refused() -> None:
+    """On plain 8 bar / 2100 K / 60 mm, Stage 1 converges at phi ~ 1.42; it is
+    accepted as a flow seed rather than refused for being rich, so Stage 2
+    delivers the lean root."""
+    g = _premix_net(8.0, 2100.0, 60.0, merge="plain")
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(2100.0, abs=1e-3)
+    assert r["fuel.phi"] < 1.0
+    assert "from the fuel-fixed solution" in str(r["__message__"])
+    assert g.nodes["fuel"]._frozen_ln_m is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("merge", ["straight_air", "branch_air"])
+def test_stage2_reseeds_tee_fuel_leg_without_clobbering_mixed_orifice(
+    merge: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage 2 updates the merging tee's fuel leg (and m_dot_com by dm) to the
+    re-sized lean fuel flow while preserving the air leg and not clobbering
+    the mixed downstream orifice ``pm_b``."""
+    g = _premix_net(5.0, 1500.0, 60.0, merge=merge)
+    s = NetworkSolver(g)
+    orig_solve = NetworkSolver.solve
+    stage2_x0: list[np.ndarray] = []
+
+    def spy_solve(self: NetworkSolver, *args: object, **kwargs: object) -> dict:
+        if kwargs.get("x0") is not None:
+            stage2_x0.append(np.asarray(kwargs["x0"], dtype=float).copy())
+        return orig_solve(self, *args, **kwargs)
+
+    monkeypatch.setattr(NetworkSolver, "solve", spy_solve)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert len(stage2_x0) == 1
+    x2 = stage2_x0[0]
+    idx = s._name_to_index  # noqa: SLF001
+    m_new = math.exp(float(x2[idx["fuel.ln_m_dot"]]))
+    m_com = float(x2[idx["tin.m_dot_com"]])
+    m_br = float(x2[idx["tin.m_dot_branch"]])
+    m_fuel_leg = m_br if merge == "straight_air" else (m_com - m_br)
+    m_air_leg = (m_com - m_br) if merge == "straight_air" else m_br
+    assert float(x2[idx["inj.m_dot"]]) == pytest.approx(m_new, rel=1e-9)
+    assert m_fuel_leg == pytest.approx(m_new, rel=1e-9)
+    assert m_air_leg == pytest.approx(float(x2[idx["a_in.m_dot"]]), rel=1e-6)
+    assert float(x2[idx["pm_b.m_dot"]]) > 10.0 * m_new
+
+
+def test_final_solve_still_refuses_wrong_branch() -> None:
+    """Skipping the branch refusal in Stage 1 never weakens the final solve:
+    a wrong-branch root is still refused (with or without auto-retry), and
+    even a stray ``_frozen_ln_m`` outside Stage 1 cannot bypass the check."""
+    # Target with no rich root: even with auto_retry=True, the final solve
+    # lands lean and refuses it as inconsistent.
+    g_no_rich = _premix_net(5.0, 800.0, 60.0, merge="plain", branch="rich")
+    s_no_rich = NetworkSolver(g_no_rich)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r_no_rich = s_no_rich.solve(timeout=60.0)
+    assert not r_no_rich["__success__"]
+    assert r_no_rich["__outcome__"] == SolveOutcome.INCONSISTENT
+    assert "the root found is lean" in str(r_no_rich["__message__"])
+    assert g_no_rich.nodes["fuel"]._frozen_ln_m is None  # noqa: SLF001
+
+    # Lean target started deep on the rich side with auto_retry=False lands
+    # rich and is refused.
+    g = _premix_net(5.0, 1500.0, 60.0, merge="plain", branch="lean", m_dot_guess=0.07)
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0, auto_retry=False)
+    assert not r["__success__"]
+    assert r["__outcome__"] == SolveOutcome.INCONSISTENT
+    assert "the root found is rich" in str(r["__message__"])
+
+    # Even if _frozen_ln_m is set directly outside _solve_fuel_fixed_staged,
+    # _in_fuel_fixed_stage is False so the branch refusal still applies.
+    g2 = _premix_net(5.0, 1500.0, 60.0, merge="plain", branch="lean", m_dot_guess=0.07)
+    g2.nodes["fuel"]._frozen_ln_m = math.log(0.07)  # noqa: SLF001
+    s2 = NetworkSolver(g2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r2 = s2.solve(timeout=60.0, auto_retry=False)
+    assert not r2["__success__"]
+    assert r2["__outcome__"] == SolveOutcome.INCONSISTENT
+    assert "the root found is rich" in str(r2["__message__"])
