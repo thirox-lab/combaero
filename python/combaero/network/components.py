@@ -34,6 +34,7 @@ HeatTransferModelLiteral = Literal[
 ]
 
 if TYPE_CHECKING:
+    from ._eval_context import NodeDerived
     from .graph import FlowNetwork
 
 CombustionMethodLiteral = Literal["complete", "equilibrium"]
@@ -538,11 +539,11 @@ class ConvectiveSurface:
     heating: bool | None = None  # None = auto-detect
     Nu_multiplier: float = 1.0  # empirical correction on Nu
     f_multiplier: float = 1.0  # empirical correction on f
-    # The calling element's flow area for the current evaluation (see
-    # htc_and_T); not a parameter of the surface.
-    _flow_area: float | None = field(default=None, init=False, repr=False, compare=False)
 
-    def _channel_mdot(self, rho: float, velocity: float, diameter: float) -> float:
+    @staticmethod
+    def _channel_mdot(
+        rho: float, velocity: float, diameter: float, flow_area: float | None = None
+    ) -> float:
         """The solver's mass flow for this surface: through the CHANNEL
         cross-section -- the element's own flow area when it passed one
         (``flow_area`` on ``htc_and_T``), else ``pi Dh^2 / 4`` as
@@ -558,15 +559,18 @@ class ConvectiveSurface:
         area, not a flow area. Using it here scaled the ribbed and impingement
         derivatives by ``A_cross / A_surface`` (#456).
         """
-        area = self._flow_area if self._flow_area else math.pi / 4.0 * diameter * diameter
+        area = flow_area if flow_area else math.pi / 4.0 * diameter * diameter
         return rho * abs(velocity) * area
 
-    def _flow_area_arg(self) -> float:
+    @staticmethod
+    def _flow_area_arg(flow_area: float | None = None) -> float:
         """The element's flow area for channel_smooth's mass-flow derivatives,
         NaN when it passed none (channel_smooth then assumes pi D^2/4, #463)."""
-        return self._flow_area if getattr(self, "_flow_area", None) else math.nan
+        return flow_area if flow_area else math.nan
 
-    def _ribbed_result(self, T, P, X, velocity, diameter, length, T_hot, heating):
+    def _ribbed_result(
+        self, T, P, X, velocity, diameter, length, T_hot, heating, flow_area: float | None = None
+    ):
         """Ribbed-channel heat transfer and pressure drop.
 
         Two things are asymmetric here and both follow from the source rather
@@ -635,7 +639,7 @@ class ConvectiveSurface:
             heating=heating,
             Nu_multiplier=model.smooth_wall_Nu_multiplier,
             f_multiplier=1.0,
-            flow_area=self._flow_area_arg(),
+            flow_area=self._flow_area_arg(flow_area),
         )
 
         frac_ribbed, frac_smooth = self._ribbed_wall_fractions()
@@ -654,7 +658,7 @@ class ConvectiveSurface:
         # rho |v| / mdot is 1 / A_flow, so the slope is taken without the
         # flow: at exactly zero flow h_r is linear in |mdot| with the finite
         # one-sided slope St(0) cp / A_flow, not 0 (#1264).
-        a_flow = self._flow_area if self._flow_area else math.pi / 4.0 * diameter * diameter
+        a_flow = flow_area if flow_area else math.pi / 4.0 * diameter * diameter
         dh_ribbed_dmdot = (Re * rib.dSt_dRe + rib.St_r) * cp / a_flow
         dh_dmdot = (
             frac_ribbed * dh_ribbed_dmdot + frac_smooth * smooth.dh_dmdot
@@ -702,7 +706,9 @@ class ConvectiveSurface:
         ribbed = cb.rib_ribbed_wall_fraction(self.model.W_H, self.model.n_ribbed_walls)
         return ribbed, 1.0 - ribbed
 
-    def _impingement_result(self, T, P, X, velocity, diameter, length, T_hot, heating):
+    def _impingement_result(
+        self, T, P, X, velocity, diameter, length, T_hot, heating, flow_area: float | None = None
+    ):
         """Jet array impingement, one row (Florschuetz, Truman and Metzger 1981).
 
         See ``ImpingementModel``'s docstring for the mass-flow and
@@ -721,7 +727,7 @@ class ConvectiveSurface:
         # the jet mass velocity on the hole area). The convective area only
         # counts the holes. It used to supply the flow as well, as
         # rho v * area -- wrong by A_surface/A_cross (#460).
-        mdot_total = self._channel_mdot(rho, velocity, diameter)
+        mdot_total = self._channel_mdot(rho, velocity, diameter, flow_area)
         hole_footprint = model.xn_d * model.d_jet * model.yn_d * model.d_jet
         n_holes = self.area / hole_footprint if hole_footprint > 0.0 else 0.0
         mdot_per_hole = mdot_total / n_holes if n_holes > 0.0 else 0.0
@@ -751,12 +757,12 @@ class ConvectiveSurface:
             heating=heating,
             Nu_multiplier=1.0,
             f_multiplier=1.0,
-            flow_area=self._flow_area_arg(),
+            flow_area=self._flow_area_arg(flow_area),
         )
 
         # Re_j is proportional to the element's mass flow; the per-hole split
         # above is this row's own bookkeeping, not the solver's m_dot (#456).
-        mdot = self._channel_mdot(rho, velocity, diameter)
+        mdot = self._channel_mdot(rho, velocity, diameter, flow_area)
         dRe_j_dmdot = abs(Re_j / mdot) if mdot else 0.0
         dh_dmdot = jet.dNu_dRe_j * dRe_j_dmdot * (k / model.d_jet if model.d_jet > 0.0 else 0.0)
         dh_dmdot *= self.Nu_multiplier
@@ -781,7 +787,9 @@ class ConvectiveSurface:
             dT_aw_dP=smooth.dT_aw_dP,
         )
 
-    def _single_jet_impingement_result(self, T, P, X, velocity, diameter, length, T_hot, heating):
+    def _single_jet_impingement_result(
+        self, T, P, X, velocity, diameter, length, T_hot, heating, flow_area: float | None = None
+    ):
         """A single free jet (Goldstein, Behbahani and Heppelmann 1986).
 
         See ``SingleJetImpingementModel``'s docstring for the mass-flow and
@@ -797,7 +805,7 @@ class ConvectiveSurface:
 
         # The element's mass flow IS the jet's flow (Goldstein: nozzle Re on
         # the jet's own exit area), not rho v * the target-patch area (#460).
-        mdot_total = self._channel_mdot(rho, velocity, diameter)
+        mdot_total = self._channel_mdot(rho, velocity, diameter, flow_area)
         hole_area = math.pi / 4.0 * model.d_jet**2
         v_jet = mdot_total / (rho * hole_area) if rho * hole_area > 0.0 else 0.0
         Re = rho * v_jet * model.d_jet / mu if mu > 0.0 else 0.0
@@ -816,10 +824,10 @@ class ConvectiveSurface:
             heating=heating,
             Nu_multiplier=1.0,
             f_multiplier=1.0,
-            flow_area=self._flow_area_arg(),
+            flow_area=self._flow_area_arg(flow_area),
         )
 
-        mdot = self._channel_mdot(rho, velocity, diameter)
+        mdot = self._channel_mdot(rho, velocity, diameter, flow_area)
         dRe_dmdot = abs(Re / mdot) if mdot else 0.0
         dh_dmdot = jet.dNu_dRe * dRe_dmdot * (k / model.d_jet if model.d_jet > 0.0 else 0.0)
         dh_dmdot *= self.Nu_multiplier
@@ -860,7 +868,9 @@ class ConvectiveSurface:
             extrapolated = extrapolated or m.extrapolated
         return Nu, dNu, f, df, extrapolated, dNu_dPr
 
-    def _pin_fin_result(self, T, P, X, velocity, diameter, length, T_hot, heating):
+    def _pin_fin_result(
+        self, T, P, X, velocity, diameter, length, T_hot, heating, flow_area: float | None = None
+    ):
         """Pin-fin array: Metzger et al. (and others) via pin_fin_correlation.h.
 
         ``velocity`` is the bulk velocity through the UNOBSTRUCTED channel
@@ -914,10 +924,10 @@ class ConvectiveSurface:
             heating=heating,
             Nu_multiplier=1.0,
             f_multiplier=1.0,
-            flow_area=self._flow_area_arg(),
+            flow_area=self._flow_area_arg(flow_area),
         )
 
-        mdot = self._channel_mdot(rho, velocity, diameter)
+        mdot = self._channel_mdot(rho, velocity, diameter, flow_area)
         dRe_dmdot = abs(Re / mdot) if mdot else 0.0
         dh_dmdot = dh_eff_dh * dh_array_dRe * dRe_dmdot * self.Nu_multiplier
         # dh/dT at fixed flow and P, the convention of every surface's dh_dT:
@@ -1005,7 +1015,6 @@ class ConvectiveSurface:
         # its flow partial was 0, matching neither side.
         if self.area == 0.0:
             return None
-        self._flow_area = flow_area
 
         # Auto-detect heating direction from T_hot - T sign
         if self.heating is not None:
@@ -1031,18 +1040,24 @@ class ConvectiveSurface:
                 roughness=self.model.roughness,
                 Nu_multiplier=self.Nu_multiplier,
                 f_multiplier=self.f_multiplier,
-                flow_area=self._flow_area_arg(),
+                flow_area=self._flow_area_arg(flow_area),
             )
         elif isinstance(self.model, RibbedModel):
-            result = self._ribbed_result(T, P, X, velocity, diameter, length, T_hot, heating)
+            result = self._ribbed_result(
+                T, P, X, velocity, diameter, length, T_hot, heating, flow_area
+            )
         elif isinstance(self.model, ImpingementModel):
-            result = self._impingement_result(T, P, X, velocity, diameter, length, T_hot, heating)
+            result = self._impingement_result(
+                T, P, X, velocity, diameter, length, T_hot, heating, flow_area
+            )
         elif isinstance(self.model, SingleJetImpingementModel):
             result = self._single_jet_impingement_result(
-                T, P, X, velocity, diameter, length, T_hot, heating
+                T, P, X, velocity, diameter, length, T_hot, heating, flow_area
             )
         elif isinstance(self.model, PinFinModel):
-            result = self._pin_fin_result(T, P, X, velocity, diameter, length, T_hot, heating)
+            result = self._pin_fin_result(
+                T, P, X, velocity, diameter, length, T_hot, heating, flow_area
+            )
         else:
             raise TypeError(
                 f"Unsupported channel model {type(self.model).__name__}. "
@@ -2614,6 +2629,7 @@ class NetworkMixtureState:
         self.m_dot = m_dot
         self.Y = Y
         self.incompressible = incompressible
+        self._derived: NodeDerived | None = None
 
     @property
     def T(self) -> float:
@@ -4331,7 +4347,6 @@ class MomentumChamberNode(NetworkNode):
             self.area,
             self.regime == "incompressible",
         )
-        self._face_choked = bool(r.choked)
         main_src = elems[self.main_inlet].from_node if self.main_inlet in elems else None
 
         # Composition (#743): the chamber gas's and the main stream's.
