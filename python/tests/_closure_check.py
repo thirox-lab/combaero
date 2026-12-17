@@ -127,10 +127,9 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
         imbalance[n] += float(o.m_dot)
 
     q_user = sum(
-        eb.heat
-        for nid, node in nodes.items()
+        float(result[eb.unknown_name]) if eb.is_target else float(eb.Q)
+        for node in nodes.values()
         for eb in getattr(node, "energy_boundaries", []) or []
-        if eb.id != f"_wall_{nid}"
     )
     q_user += sum(v for k, v in result.items() if isinstance(k, str) and k.endswith(".Q_fraction"))
     # Shaft work into the flow (#893): m dh of each compressor and turbine.

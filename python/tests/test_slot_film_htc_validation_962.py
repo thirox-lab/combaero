@@ -314,8 +314,8 @@ def test_book_printed_inputs_isolate_the_h() -> None:
     ):
         h = kernel(X_FILM, X_FILM, S_SLOT, G, 2.54, 0.0, book.T3, book.P3, X_air).h
         w = book._book_wall(METAL)
-        w.compute_coupling(h, book.T_AW_FILM, 1.0, book.H2, book.T3, 1.0)
-        out[name] = (h, w._last_profile[0])
+        r = w.compute_coupling(h, book.T_AW_FILM, 1.0, book.H2, book.T3, 1.0)
+        out[name] = (h, r.profile[0])
     assert out["bl"][0] == pytest.approx(2067.5, abs=0.5)
     assert out["seban"][0] == pytest.approx(1632.3, abs=0.5)
     assert out["bl"][1] == pytest.approx(1278.6, abs=0.2)

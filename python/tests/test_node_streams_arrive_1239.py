@@ -46,11 +46,11 @@ def _record(monkeypatch: pytest.MonkeyPatch, seen: list) -> None:
     for cls in (*_NODES, cbn.MassFlowBoundary):
         real = cls.compute_derived_state
 
-        def wrapped(self: Any, upstream_states: list, _real: Any = real) -> Any:
+        def wrapped(self: Any, upstream_states: list, _real: Any = real, **kwargs: Any) -> Any:
             seen.append(
                 (self, [(getattr(s, "_element_id", None), float(s.m_dot)) for s in upstream_states])
             )
-            return _real(self, upstream_states)
+            return _real(self, upstream_states, **kwargs)
 
         monkeypatch.setattr(cls, "compute_derived_state", wrapped)
 

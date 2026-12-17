@@ -731,5 +731,7 @@ class TestEnvelope:
 
         wall = ThermalWall("w", "a", "b", layers=[WallLayer(0.002, 20.0, material="ss310")])
         for T_aw_a, expected in ((800.0, True), (450.0, False)):
-            wall.compute_coupling(1000.0, T_aw_a, 1.0, 1000.0, T_aw_a - 20.0, 1.0)
-            assert wall.layers[0].in_range is expected, T_aw_a
+            res = wall.compute_coupling(1000.0, T_aw_a, 1.0, 1000.0, T_aw_a - 20.0, 1.0)
+            assert res.layers_in_range[0] is expected, T_aw_a
+            assert res.material_in_range is expected, T_aw_a
+            assert wall.layers[0].in_range is True  # layer itself is not mutated

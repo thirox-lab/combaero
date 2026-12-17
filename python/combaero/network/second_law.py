@@ -80,6 +80,8 @@ import numpy as np
 import combaero as cb
 from combaero import _solver_tools
 
+from .components import _applied_heat
+
 #: Below this, sigma_norm counts as negative. Chosen from a sweep of 238 element
 #: instances across the suite's networks plus 50 random junctions: the most
 #: negative best-case sigma_norm_high seen was 0 (a lossless connection sits
@@ -493,7 +495,10 @@ class SecondLawReport:
                 (cv.inflows if into_chain else cv.outflows).append(stream)
         for nid in stations:
             node = self.net.nodes[nid]
-            q = sum(float(eb.heat) for eb in getattr(node, "energy_boundaries", None) or [])
+            wall_q = (
+                self.ctx.wall_Q.get(nid, 0.0) if nid in self.solver._wall_coupled_nodes else 0.0
+            )
+            q = _applied_heat(node, extra_Q=wall_q, target_Q=self.ctx.target_Q)
             q -= float(self.sol.get(f"{nid}.Q_withheld", 0.0))
             m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
             if q and m_thru > 0.0:
@@ -762,8 +767,10 @@ class SecondLawReport:
         q_given = 0.0
         for nid, node in self.net.nodes.items():
             for eb in getattr(node, "energy_boundaries", None) or []:
-                if eb.id != f"_wall_{nid}":
-                    q_given += float(eb.heat)  # the SOLVED heat of a Tt_target (#792)
+                if eb.is_target and eb.id in self.ctx.target_Q:
+                    q_given += float(self.ctx.target_Q[eb.id])
+                else:
+                    q_given += float(eb.Q)
             q_given += float(self.sol.get(f"{nid}.Q_fraction", 0.0))
         # Shaft work into the flow (#893): m dh of every compressor (> 0) and
         # turbine (< 0), an energy input like a given heat, with no entropy.

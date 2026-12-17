@@ -190,7 +190,7 @@ def test_solving_the_same_network_again_does_not_stack_wall_heat() -> None:
         assert again[f"w__r{i}.Q"] == pytest.approx(first[f"w__r{i}.Q"], rel=1e-9)
     for node in g.nodes.values():
         ids = [eb.id for eb in getattr(node, "energy_boundaries", [])]
-        assert ids.count(f"_wall_{node.id}") <= 1
+        assert not any(eb_id.startswith("_wall_") for eb_id in ids)
 
 
 def test_a_failed_cold_solve_is_retried_from_the_wall_free_flows(monkeypatch) -> None:

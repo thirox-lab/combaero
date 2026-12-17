@@ -133,7 +133,7 @@ def test_lefebvre_worked_examples(
     Q/A is C1 + R1 = C2 + R2 = K, the book's Eq. 8.25 (8.46 with the TBC)."""
     w = _book_wall(layers)
     r = w.compute_coupling(h1, T_aw, 1.0, H2, T3, 1.0)
-    prof = w._last_profile
+    prof = r.profile
     assert len(prof) == len(printed)
     for got, want in zip(prof, printed, strict=True):
         assert got == pytest.approx(want, abs=tol), (case, prof)
@@ -240,10 +240,13 @@ def test_coupling_derivatives(wall: dict, layers: list, C: tuple, model: str) ->
 
 def test_radiation_adds_heat_and_none_changes_nothing() -> None:
     """A gray gas only adds heat to a cooler wall; without a spec the
-    coupling is the convective kernel's own result object."""
+    coupling uses the non-radiative wrapper with no radiation dict."""
+    from combaero.network.components import _WallCoupling
+
     base = ThermalWall("w", "a", "b", layers=[WallLayer(0.0012, 26.0)], contact_area=1.0)
     r0 = base.compute_coupling(565.0, TG, 1.0, H2, T3, 1.0)
-    assert isinstance(r0, cb.WallCouplingResult)
+    assert isinstance(r0, _WallCoupling)
+    assert not hasattr(r0, "radiation")
     r1 = _book_wall([WallLayer(0.0012, 26.0)]).compute_coupling(565.0, TG, 1.0, H2, T3, 1.0)
     assert r1.Q > r0.Q
     # A zero beam length is refused, not silently non-radiating.

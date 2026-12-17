@@ -73,8 +73,9 @@ def _reference_Q(metal: str, t: float, args: tuple, rad: str | None) -> float:
         mp.setattr(components, "_KT_MAX_STEPS_RADIATIVE", 5000)
         w = _wall(metal, t, rad)
         _set_k(w, 0.5 * (args[1] + args[4]))
-        Q = float(_call(w, args, rad).Q)
-        assert w._kT_converged
+        r = _call(w, args, rad)
+        Q = float(r.Q)
+        assert r.kT_converged
     return Q
 
 
@@ -106,8 +107,9 @@ def test_a_wall_that_reached_the_cap_now_settles(
     for T0 in STARTS:
         w = _wall(metal, t, rad)
         _set_k(w, T0)
-        Qs.append(float(_call(w, args, rad).Q))
-        assert w._kT_converged
+        r = _call(w, args, rad)
+        Qs.append(float(r.Q))
+        assert r.kT_converged
     assert len(steps) == len(STARTS)
     cap = components._KT_MAX_STEPS_RADIATIVE if rad else components._KT_MAX_STEPS
     assert max(steps) <= cap // 2, steps
@@ -125,8 +127,8 @@ def test_the_plain_loop_reached_the_cap_on_them(
     for T0 in (120.0, 2000.0):
         w = _wall(metal, t, rad)
         _set_k(w, T0)
-        _call(w, args, rad)
-        assert not w._kT_converged
+        r = _call(w, args, rad)
+        assert not r.kT_converged
 
 
 def test_a_call_that_settles_within_the_plain_steps_is_unchanged(
@@ -153,7 +155,7 @@ def test_the_coupling_derivatives_hold_at_the_accelerated_exit() -> None:
     w = ThermalWall("w", "a", "b", layers=_stack("inconel625", 3e-3), contact_area=0.01)
     args = [5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01, 50.0, 80.0]
     r = w.compute_coupling(*args)
-    assert w._kT_converged
+    assert r.kT_converged
     for i, name in ((0, "dQ_dh_a"), (1, "dQ_dT_aw_a"), (3, "dQ_dh_b"), (4, "dQ_dT_aw_b")):
         # The h steps well above the loop's 1e-12 settling noise (Q moves
         # little with h_b = 1e5), the T steps small for the k(T) curvature.
@@ -177,12 +179,12 @@ def test_a_capped_call_is_reported(
     monkeypatch.setattr(components, "_KT_MAX_STEPS_RADIATIVE", cap)
     w = _wall(metal, t, rad)
     _set_k(w, 2000.0)
-    _call(w, args, rad)
-    assert not w._kT_converged
+    r_capped = _call(w, args, rad)
+    assert not r_capped.kT_converged
     # The same wall with the default cap settles, and says so.
     monkeypatch.undo()
-    _call(w, args, rad)
-    assert w._kT_converged
+    r_settled = _call(w, args, rad)
+    assert r_settled.kT_converged
 
 
 @pytest.mark.parametrize("rad", [None, "gas"])
@@ -198,14 +200,14 @@ def test_a_capped_exit_uses_the_layers_own_k(
     w = _wall(metal, t, rad)
     _set_k(w, 2000.0)
     r = _call(w, args, rad)
-    assert not w._kT_converged
+    assert not r.kT_converged
     frozen = _wall(metal, t, rad)
-    # The layers' last k, as the wall reports it (the layers keep their
+    # The layers' last k, from the coupling result (the layers keep their
     # declared conductivity).
-    frozen.layers = [WallLayer(L.thickness, k) for L, k in zip(w.layers, w._last_k, strict=True)]
+    frozen.layers = [WallLayer(L.thickness, k) for L, k in zip(w.layers, r.layer_k, strict=True)]
     r_frozen = _call(frozen, args, rad)
     assert r.Q == r_frozen.Q
-    assert w._last_profile == frozen._last_profile
+    assert r.profile == r_frozen.profile
 
 
 def _pair(layers: list[WallLayer], T_hot: float, T_cold: float) -> FlowNetwork:
@@ -323,6 +325,6 @@ def test_a_non_positive_extrapolant_falls_back_to_the_plain_step(
     )
     _set_k(w, 120.0)
     r = w.compute_coupling(*R2_ARGS, math.inf, math.inf, False, gas_a=(R2_ARGS[1], 2e6, AIR))
-    assert w._kT_converged
+    assert r.kT_converged
     assert rejected and rejected[-1] >= 1
     assert math.isfinite(r.Q) and r.Q > 0.0

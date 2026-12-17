@@ -4,7 +4,7 @@ import math
 import numbers
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Container, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
@@ -1303,11 +1303,15 @@ class WallLayer:
     extrapolate : bool
         Outside the material's sourced range: False (default) follows the k(T)
         envelope (#882), True continues the end slope linearly. Neither is
-        sourced; ``in_range`` says whether the last evaluation was.
+        sourced; the wall coupling result's ``layers_in_range`` says whether
+        each layer was inside its sourced range (and ``in_range`` is updated by
+        standalone ``update_conductivity``).
     in_range : bool
-        Whether the layer's conductivity at its last evaluation came from its
-        material's sourced range (always True for a 'custom' layer). Set by
-        the wall that evaluates it (and by update_conductivity).
+        Updated by standalone ``update_conductivity()`` (always True for a
+        'custom' layer). ``ThermalWall`` coupling methods never mutate the
+        layer; per-layer sourced-range flags are returned on the coupling
+        result as ``layers_in_range`` and reported per wall as
+        ``{wall}.material_in_range``.
     """
 
     thickness: float
@@ -1369,7 +1373,10 @@ class _WallCoupling:
     """A WallCouplingResult read through per-side areas (#887) and k(T)
     layers (#932): the kernel's fields as they are, plus ``kT`` -- the part of
     dQ/d(T_aw_a, T_aw_b, h_a, h_b) that moves through the layers' k(T) -- and
-    dQ/dh_b in side B's own h (the kernel saw h_b A_b / A_a)."""
+    dQ/dh_b in side B's own h (the kernel saw h_b A_b / A_a), together with
+    per-evaluation wall diagnostics (``profile``, ``layer_k``,
+    ``kT_converged``, ``layers_in_range``) so ``ThermalWall`` and ``WallLayer``
+    stay immutable during evaluations (#1460)."""
 
     _FIELDS = (
         "Q",
@@ -1386,6 +1393,11 @@ class _WallCoupling:
         res: Any,
         dQ_dh_b_factor: float = 1.0,
         kT: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
+        *,
+        profile: list[float] | None = None,
+        layer_k: list[float] | None = None,
+        kT_converged: bool = True,
+        layers_in_range: list[bool] | None = None,
     ) -> None:
         for name in self._FIELDS:
             setattr(self, name, getattr(res, name))
@@ -1393,6 +1405,24 @@ class _WallCoupling:
         self.dQ_dT_aw_b = res.dQ_dT_aw_b + kT[1]
         self.dQ_dh_a = res.dQ_dh_a + kT[2]
         self.dQ_dh_b = (res.dQ_dh_b + kT[3]) * dQ_dh_b_factor
+        self.profile: list[float] = list(profile) if profile is not None else []
+        self.layer_k: list[float] = list(layer_k) if layer_k is not None else []
+        self.kT_converged: bool = bool(kT_converged)
+        self.layers_in_range: list[bool] = (
+            list(layers_in_range) if layers_in_range is not None else []
+        )
+
+    @property
+    def material_in_range(self) -> bool:
+        """True when every layer's conductivity came from its sourced range."""
+        return all(self.layers_in_range)
+
+    def __iter__(self) -> Iterator[float]:
+        yield self.Q
+        yield self.T_hot
+
+    def __repr__(self) -> str:
+        return f"_WallCoupling(Q={self.Q:.6g}, T_hot={self.T_hot:.6g})"
 
 
 @dataclass
@@ -1630,12 +1660,39 @@ class _AdiabaticWallResult:
     """The coupling of a wall with an adiabatic side (#970): no heat, the
     stream side's face at its own balance (``cb wall_adiabatic_face``)."""
 
-    def __init__(self, T_s: float, radiation: dict[str, float]) -> None:
+    def __init__(
+        self,
+        T_s: float,
+        radiation: dict[str, float],
+        *,
+        profile: list[float] | None = None,
+        layer_k: list[float] | None = None,
+        layers_in_range: list[bool] | None = None,
+        kT_converged: bool = True,
+    ) -> None:
         self.Q = 0.0
         self.T_hot = T_s
         self.UA = 0.0
         self.effectiveness = 0.0
         self.radiation = radiation
+        self.profile: list[float] = list(profile) if profile is not None else []
+        self.layer_k: list[float] = list(layer_k) if layer_k is not None else []
+        self.kT_converged: bool = bool(kT_converged)
+        self.layers_in_range: list[bool] = (
+            list(layers_in_range) if layers_in_range is not None else []
+        )
+
+    @property
+    def material_in_range(self) -> bool:
+        """True when every layer's conductivity came from its sourced range."""
+        return all(self.layers_in_range)
+
+    def __iter__(self) -> Iterator[float]:
+        yield self.Q
+        yield self.T_hot
+
+    def __repr__(self) -> str:
+        return f"_AdiabaticWallResult(Q={self.Q:.6g}, T_hot={self.T_hot:.6g})"
 
 
 class _RadiativeWallCoupling:
@@ -1647,6 +1704,18 @@ class _RadiativeWallCoupling:
 
     def __init__(self, **kw: Any) -> None:
         self.__dict__.update(kw)
+
+    @property
+    def material_in_range(self) -> bool:
+        """True when every layer's conductivity came from its sourced range."""
+        return all(getattr(self, "layers_in_range", ()))
+
+    def __iter__(self) -> Iterator[float]:
+        yield self.Q
+        yield self.T_hot
+
+    def __repr__(self) -> str:
+        return f"_RadiativeWallCoupling(Q={self.Q:.6g}, T_hot={self.T_hot:.6g})"
 
 
 # The layers' k(T) fixed point, t/k = G(t/k) at the wall temperatures of one
@@ -1834,15 +1903,6 @@ class ThermalWall:
     radiation_b: GasRadiation | CasingRadiation | None = None
     side_b: Literal["adiabatic"] | HeatLoss | None = None
 
-    # Internal cache for temperature-dependent property iteration
-    _last_profile: list[float] | None = field(default=None, init=False, repr=False)
-    # Each layer's k at the last exchange (a report: the layers keep their
-    # declared conductivity, #1460).
-    _last_k: list[float] | None = field(default=None, init=False, repr=False, compare=False)
-    # Whether the last call's k(T) loop settled (#1170); True with no k(T)
-    # layer. Reported as "{wall}.kT_converged".
-    _kT_converged: bool = field(default=True, init=False, repr=False, compare=False)
-
     def __post_init__(self) -> None:
         if (self.area_a is None) != (self.area_b is None):
             raise ValueError(
@@ -1963,12 +2023,14 @@ class ThermalWall:
         h_p = max(float(h_a), cb.WALL_HTC_KNEE)
         r = _solver_tools.wall_adiabatic_face(float(T_aw_a), h_p, face.kind, face.T_src, face.k)
         T_s = float(r.T_s)
-        for layer in self.layers:
-            if layer.material.lower() not in ("generic", "custom"):
-                layer.in_range = bool(cb.material_in_range(layer.material, T_s))
-        self._last_profile = [T_s] * (len(self.layers) + 1)
-        self._last_k = [L.k_at(T_s) for L in self.layers]
-        self._kT_converged = True  # the stack at one T: no fixed point
+        layers_in_range = [
+            bool(cb.material_in_range(layer.material, T_s))
+            if layer.material.lower() not in ("generic", "custom")
+            else True
+            for layer in self.layers
+        ]
+        prof = [T_s] * (len(self.layers) + 1)
+        layer_k = [L.k_at(T_s) for L in self.layers]
         radiation: dict[str, float] = {}
         if face.kind:
             if self.area_a is not None:
@@ -1982,7 +2044,14 @@ class ThermalWall:
             radiation["T_surface_a"] = T_s
             if face.kind == 1:
                 radiation["eps_g_a"] = face.eps_g
-        return _AdiabaticWallResult(T_s, radiation)
+        return _AdiabaticWallResult(
+            T_s,
+            radiation,
+            profile=prof,
+            layer_k=layer_k,
+            layers_in_range=layers_in_range,
+            kT_converged=True,
+        )
 
     def heat_loss_coupling(
         self,
@@ -1991,7 +2060,7 @@ class ThermalWall:
         A_conv_a: float,
         C_a: float = math.inf,
         gas_a: "tuple[float, float, Any] | None" = None,
-    ) -> cb.WallCouplingResult:
+    ) -> _WallCoupling | _RadiativeWallCoupling:
         """A HeatLoss wall's exchange (#970): ``compute_coupling`` with side B
         the external reservoir (h, T_ext, C = inf), so Q > 0 leaves side A's
         stream for T_ext, bounded by C_a (T_aw_a - T_ext)."""
@@ -2061,7 +2130,7 @@ class ThermalWall:
         counterflow: bool = False,
         gas_a: "tuple[float, float, Any] | None" = None,
         gas_b: "tuple[float, float, Any] | None" = None,
-    ) -> cb.WallCouplingResult:
+    ) -> _WallCoupling | _RadiativeWallCoupling:
         """Compute heat transfer rate and wall temperature using analytical Jacobians.
 
         Parameters
@@ -2084,8 +2153,10 @@ class ThermalWall:
 
         Returns
         -------
-        WallCouplingResult
-            Object containing Q [W], T_hot [K], and analytical Jacobians.
+        _WallCoupling | _RadiativeWallCoupling
+            Object containing Q [W], T_hot [K], analytical Jacobians, and
+            per-evaluation diagnostics (``profile``, ``layer_k``,
+            ``kT_converged``, ``layers_in_range``).
         """
         # Per-side areas (#887): everything per unit of side A's area. Side B's
         # convective resistance 1/(h_b A_b) is 1/(h_b' A_a) with h_b' = h_b
@@ -2143,7 +2214,8 @@ class ThermalWall:
         t_over_k_layers = resistances()
         prof = profile(t_over_k_layers)
         kT: tuple[float, float, float, float] | None = None
-        self._kT_converged = True
+        kT_converged = True
+        layers_in_range = [True] * len(self.layers)
         if any(L.material.lower() not in ("generic", "custom") for L in self.layers):
             # k(T) at THIS call's wall temperatures, iterated to its fixed
             # point, so Q depends on the inputs alone. It used to be lagged
@@ -2162,12 +2234,12 @@ class ThermalWall:
                 # At the cap: the layers' last k, not an extrapolated iterate.
                 t_over_k_layers = resistances()
                 prof = profile(t_over_k_layers)
-            self._kT_converged = fp.converged
+            kT_converged = fp.converged
             # Whether each layer's k came from its material's sourced range at
             # its mean temperature in the profile just placed (#882).
             for i, layer in enumerate(self.layers):
                 if layer.material.lower() not in ("generic", "custom"):
-                    layer.in_range = bool(
+                    layers_in_range[i] = bool(
                         cb.material_in_range(layer.material, 0.5 * (prof[i] + prof[i + 1]))
                     )
             # The Jacobian through k(T) (#932): Q moves with each layer's
@@ -2208,16 +2280,18 @@ class ThermalWall:
             self.R_fouling,
             counterflow,
         )
-        self._last_profile = prof
-        self._last_k = list(ks)
         if kT is not None:
             g = res.dQ_dR_wall
             kT = (g * kT[0], g * kT[1], g * kT[2], g * kT[3])
-        if per_side or kT is not None:
-            return _WallCoupling(
-                res, dQ_dh_b_factor=r_b if per_side else 1.0, kT=kT or (0.0, 0.0, 0.0, 0.0)
-            )
-        return res
+        return _WallCoupling(
+            res,
+            dQ_dh_b_factor=r_b if per_side else 1.0,
+            kT=kT or (0.0, 0.0, 0.0, 0.0),
+            profile=prof,
+            layer_k=list(ks),
+            kT_converged=kT_converged,
+            layers_in_range=layers_in_range,
+        )
 
     def _radiative_coupling(
         self,
@@ -2283,7 +2357,8 @@ class ThermalWall:
         rad = solve(sum(t_over_k_layers) + self.R_fouling)
         prof = profile(rad, t_over_k_layers)
         kT_dR: list[float] | None = None
-        self._kT_converged = True
+        kT_converged = True
+        layers_in_range = [True] * len(self.layers)
         if any(L.material.lower() not in ("generic", "custom") for L in self.layers):
             # k(T) at this call's wall temperatures, iterated jointly with the
             # radiation's surface temperatures to their common fixed point
@@ -2301,10 +2376,10 @@ class ThermalWall:
                 t_over_k_layers = resistances()
                 rad = solve(sum(t_over_k_layers) + self.R_fouling)
                 prof = profile(rad, t_over_k_layers)
-            self._kT_converged = fp.converged
+            kT_converged = fp.converged
             for i, layer in enumerate(self.layers):
                 if layer.material.lower() not in ("generic", "custom"):
-                    layer.in_range = bool(
+                    layers_in_range[i] = bool(
                         cb.material_in_range(layer.material, 0.5 * (prof[i] + prof[i + 1]))
                     )
             dr_dTm: list[float] = []
@@ -2335,8 +2410,6 @@ class ThermalWall:
             self.R_fouling,
             counterflow,
         )
-        self._last_profile = prof
-        self._last_k = list(ks)
 
         # Chain: Q(s, R_wall), s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
         # p = [T_aw_a, h_a, T_aw_b, h_b, R_wall, T_src_a, k_a, T_src_b, k_b].
@@ -2401,6 +2474,10 @@ class ThermalWall:
             rad_dQ_dP_b=dP_b,
             rad_dQ_dY_b=dY_b,
             radiation=radiation,
+            profile=prof,
+            layer_k=list(ks),
+            kT_converged=kT_converged,
+            layers_in_range=layers_in_range,
         )
 
 
@@ -2446,8 +2523,6 @@ class EnergyBoundary:
         self.Q = Q  # [W]
         self.fraction = fraction  # [-]
         self.Tt_target = Tt_target  # [K], total; None = Q/fraction mode
-        # Target mode: the solver writes its unknown's current value here.
-        self.Q_solved = 0.0  # [W]
         self.check()
 
     @property
@@ -2462,9 +2537,10 @@ class EnergyBoundary:
 
     @property
     def heat(self) -> float:
-        """The heat flow this boundary applies [W] (> 0 heats the fluid): Q,
-        or in target mode the solver's current value of its unknown."""
-        return float(self.Q_solved) if self.is_target else float(self.Q)
+        """The fixed heat flow this boundary applies [W] (> 0 heats the fluid).
+        In target mode the solved heat lives in the solver's evaluation context
+        and is reported as ``{id}.Q`` in the solve result (returns 0.0 here)."""
+        return 0.0 if self.is_target else float(self.Q)
 
     def check(self) -> None:
         """Refuse an over-specified or meaningless target, or a fraction that
@@ -2574,9 +2650,32 @@ def _energy_target_rows(
         res.append(float(state.Tt) - float(eb.Tt_target))
 
 
-def _applied_heat(node: Any) -> float:
-    """Sum of the heat [W] the node's EnergyBoundaries apply (fraction aside)."""
-    return sum(eb.heat for eb in getattr(node, "energy_boundaries", None) or [])
+def _applied_heat(
+    node: Any,
+    *,
+    extra_Q: float = 0.0,
+    target_Q: Mapping[str, float] | None = None,
+    exclude_ids: Container[str] = (),
+) -> float:
+    """Sum of the heat [W] the node's EnergyBoundaries apply (fraction aside),
+    plus ``extra_Q`` (wall coupling heat from the evaluation context) added
+    last to preserve exact floating-point summation order."""
+    total = 0.0
+    for eb in getattr(node, "energy_boundaries", None) or ():
+        if exclude_ids and eb.id in exclude_ids:
+            continue
+        if eb.is_target:
+            q = (
+                float(target_Q[eb.id])
+                if (target_Q is not None and eb.id in target_Q)
+                else float(eb.heat)
+            )
+        else:
+            q = float(eb.Q)
+        total += q
+    if extra_Q:
+        total += float(extra_Q)
+    return total
 
 
 @dataclass(init=False)
@@ -3988,7 +4087,11 @@ class PlenumNode(NetworkNode):
         ]
 
     def compute_derived_state(
-        self, upstream_states: list[NetworkMixtureState]
+        self,
+        upstream_states: list[NetworkMixtureState],
+        *,
+        extra_Q: float = 0.0,
+        target_Q: Mapping[str, float] | None = None,
     ) -> tuple[float, list[float], Any]:
         """Derived T and Y for a plenum (simple mixing + energy boundaries)."""
 
@@ -4001,7 +4104,7 @@ class PlenumNode(NetworkNode):
             return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
-        Q_total = _applied_heat(self)
+        Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
         fraction_total = sum(eb.fraction for eb in self.energy_boundaries)
 
         mix_res = _solver_tools.mixer_from_streams_and_jacobians(
@@ -4134,7 +4237,11 @@ class MomentumChamberNode(NetworkNode):
         ]
 
     def compute_derived_state(
-        self, upstream_states: list[NetworkMixtureState]
+        self,
+        upstream_states: list[NetworkMixtureState],
+        *,
+        extra_Q: float = 0.0,
+        target_Q: Mapping[str, float] | None = None,
     ) -> tuple[float, list[float], Any]:
         """Derived T and Y for a momentum chamber (simple mixing + energy boundaries)."""
 
@@ -4155,7 +4262,7 @@ class MomentumChamberNode(NetworkNode):
             return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
-        Q_total = _applied_heat(self)
+        Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
         fraction_total = sum(eb.fraction for eb in self.energy_boundaries)
 
         mix_res = _solver_tools.mixer_from_streams_and_jacobians(
@@ -5130,7 +5237,11 @@ class CombustorNode(NetworkNode):
         ]
 
     def compute_derived_state(
-        self, upstream_states: list[NetworkMixtureState]
+        self,
+        upstream_states: list[NetworkMixtureState],
+        *,
+        extra_Q: float = 0.0,
+        target_Q: Mapping[str, float] | None = None,
     ) -> tuple[float, list[float], Any]:
         """Derived T and Y for a combustor (Reaction + Mixing + energy boundaries)."""
 
@@ -5173,7 +5284,7 @@ class CombustorNode(NetworkNode):
             return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
-        Q_total = _applied_heat(self)
+        Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
         fraction_total = sum(eb.fraction for eb in self.energy_boundaries)
 
         # Combustor only: mixing + combustion, NO pressure loss (that's on the edge).
