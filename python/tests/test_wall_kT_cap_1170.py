@@ -200,7 +200,9 @@ def test_a_capped_exit_uses_the_layers_own_k(
     r = _call(w, args, rad)
     assert not w._kT_converged
     frozen = _wall(metal, t, rad)
-    frozen.layers = [WallLayer(L.thickness, L.conductivity) for L in w.layers]
+    # The layers' last k, as the wall reports it (the layers keep their
+    # declared conductivity).
+    frozen.layers = [WallLayer(L.thickness, k) for L, k in zip(w.layers, w._last_k, strict=True)]
     r_frozen = _call(frozen, args, rad)
     assert r.Q == r_frozen.Q
     assert w._last_profile == frozen._last_profile

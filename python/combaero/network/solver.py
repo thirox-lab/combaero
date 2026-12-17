@@ -3495,8 +3495,19 @@ class NetworkSolver:
                 ln_m = float(x[self._name_to_index[node.m_dot_unknown]])
                 self._refuse_vanishing_fuel(node, ln_m, x)
                 node.m_dot = math.exp(ln_m)
-        self._prev_derived_states = getattr(self, "_derived_states", {})
-        self._prev_film_inf_states = self._film_inf_states
+        # Every evaluation starts from the same state, whatever was evaluated
+        # before: a state read ahead of the order in the first pass is the
+        # node's fallback, not the previous evaluation's (which made F depend
+        # on the evaluation history: up to 220 row scales at an unsettled
+        # trial point of stress random 37, and 380 / 817 / 2647 K at one
+        # point of a compressor loop on three calls). The flows a wall reads
+        # at a node not yet reached are cleared with them.
+        self._prev_derived_states = {}
+        self._prev_film_inf_states = {}
+        for nid in self._wall_endpoint_nodes():
+            node = self.network.nodes[nid]
+            if hasattr(node, "_total_m_dot"):
+                del node._total_m_dot
         reversed_ids = self._reversed_elements(x)
         self._rev_junctions = self._reversed_junctions(x)
         order = (
@@ -6922,6 +6933,11 @@ class NetworkSolver:
             for e in self.network.elements.values()
             if isinstance(e, (ChannelElement, OrificeElement))
         ]
+        # Restored as found (absent stays absent), not to "inlet": a proxy
+        # nested inside another would otherwise reset the outer one's
+        # reference for the rest of its solve.
+        _absent = object()
+        original_p_ref = {e.id: e.__dict__.get("_incompressible_p_ref", _absent) for e in ref_elems}
         seed: np.ndarray | None = None
         try:
             for elem_id, fallback_regime in overrides.items():
@@ -6961,7 +6977,11 @@ class NetworkSolver:
             for elem_id, regime in original_regimes.items():
                 self.network.elements[elem_id].regime = regime
             for e in ref_elems:
-                e._incompressible_p_ref = "inlet"
+                was = original_p_ref[e.id]
+                if was is _absent:
+                    e.__dict__.pop("_incompressible_p_ref", None)
+                else:
+                    e._incompressible_p_ref = was
             self.network.resolve_all_topology()
         return seed
 
