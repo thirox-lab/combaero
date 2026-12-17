@@ -18,6 +18,10 @@ namespace combaero {
 // -----------------------------------------------------------------
 constexpr double SMOOTHING_K_PHI0 = 20000.0;
 constexpr double SMOOTHING_K_PHI1 = 20000.0;
+// Unsmooth (smooth_phi0 = false) no-fuel cutoff in complete_combustion_core
+// (src/combustion.cpp): mixtures with O2 demand n_req <= this value return
+// reactants unchanged.
+constexpr double COMPLETE_COMBUSTION_NO_FUEL_TOL = 1.0e-12;
 
 // -------------------------------------------------------------
 // User-supplied pressure-loss correlation hook

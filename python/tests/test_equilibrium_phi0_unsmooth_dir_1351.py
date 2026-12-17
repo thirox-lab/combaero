@@ -1,20 +1,19 @@
 """Directional equilibrium Jacobian at phi = 0 without smoothing (#1351).
 
 At phi = 0 with ``smooth_phi0=False``, ``complete_combustion_core`` returns the
-input mixture unchanged for ``n_req <= 1e-12`` (``dXb/dX = I``). Along a pure
-hydrocarbon direction ``dX_dir = e_HC - dry_air``, the burned state holds the
-unburned hydrocarbon without steam (H2O = CO = H2 = NH3 = 0). Inside the
-``n_req <= 1e-12`` plateau, ``solve_reforming_wgs_joint`` converges with
-``act = {}`` and leaves the hydrocarbon untouched; the exact one-sided limit of
-``combustion_equilibrium(..., smooth_phi0=False)`` as ``t -> 0+`` is therefore
-``dT/dt = 0`` and ``dX_out/dt = dX_dir``.
+input mixture unchanged for ``n_req <= 1e-12`` (``dXb/dX = I``). Along a
+direction that stays on that unsmooth plateau (``a0 < 1e-12``, or ``a0 <= 1e-12``
+and ``da <= 0``, with ``X_O2(t) > 0`` on ``t > 0``), stage 1 burns nothing at
+any order; when every stage-2 solve inside the plateau stays frozen at the base
+active reaction set, the no-trace implicit-function derivatives are the exact
+one-sided limit of ``combustion_equilibrium(..., smooth_phi0=False)`` as
+``t -> 0+``.
 
-Acceptance is narrowed to that provably burn-free unsmooth plateau
-(``smooth_phi0=False``, ``X_O2 > 0``, stage 1 ``burn_fraction == 0`` on a trace
-step along ``dX_dir``, and every trace solve in the ladder frozen). States where
-complete combustion makes oxidation products only at second order along
-``dX_dir``, oxygen-free bases on the #1457 combined-reaction jump, and the
-cliff edge ``n_req == 1e-12`` stay refused with cause-specific messages.
+States where stage 2 moves fed species or forms other absent species inside the
+plateau, states where complete combustion makes oxidation products only at
+second order along ``dX_dir``, oxygen-free bases on the #1457 combined-reaction
+jump, and the cliff edge ``n_req == 1e-12`` with ``da > 0`` stay refused with
+cause-specific messages.
 """
 
 from __future__ import annotations
@@ -35,12 +34,12 @@ def _vec(d: dict[str, float]) -> np.ndarray:
     return x / x.sum()
 
 
-def _c3h8_air_stoich() -> np.ndarray:
+def _hc_air_stoich(hc: str, nu_hc: float) -> np.ndarray:
     air = np.asarray(cb.species.dry_air(), dtype=float)
     x_o2 = air[_NAMES.index("O2")]
-    f_stoich = x_o2 / (5.0 + x_o2)
+    f_stoich = x_o2 / (nu_hc + x_o2)
     mix = (1.0 - f_stoich) * air
-    mix[_NAMES.index("C3H8")] += f_stoich
+    mix[_NAMES.index(hc)] += f_stoich
     return mix
 
 
@@ -104,6 +103,104 @@ def test_unsmooth_o2_n2_hc_direction(hc: str, step: float) -> None:
     assert np.max(np.abs(an_dX - d)) < 1e-12
 
 
+def test_unsmooth_inert_base_fed_o2_and_hc_on_plateau() -> None:
+    """Round 3 Bug 1: pure N2 or Ar base fed O2 + HC with smooth_phi0=False is frozen on plateau."""
+    n2 = _vec({"N2": 1.0})
+    d_ch4_air = _hc_air_stoich("CH4", 2.0) - n2
+    ar = _vec({"AR": 1.0})
+    d_o2_c3h8 = _vec({"O2": 0.5, "C3H8": 0.5}) - ar
+
+    for base, d, step in [(n2, d_ch4_air, 1.0e-12), (ar, d_o2_c3h8, 2.0e-13)]:
+        jd = _core.combustion_equilibrium_and_jacobian(800.0, list(base), 1e5, False, 50.0, list(d))
+        an_dT = float(np.dot(jd.dT_dX, d))
+        an_dX = np.asarray(jd.dXout_dX) @ d
+
+        r0 = _core.combustion_equilibrium(800.0, list(base), 1e5, False, 50.0)
+        rt = _core.combustion_equilibrium(800.0, list(base + step * d), 1e5, False, 50.0)
+        assert rt.converged
+        assert abs(an_dT - (rt.state.T - r0.state.T) / step) < 1e-10
+        assert np.max(np.abs(an_dX - d)) < 1e-12
+
+
+@pytest.mark.parametrize("w", [1.0e-6, 1.0e-9, 1.0e-11], ids=["w1e-6", "w1e-9", "w1e-11"])
+def test_unsmooth_partial_plateau_tiny_hc_weight(w: float) -> None:
+    """Round 3 Bug 2: O2/N2 + 1.2e-12 H2 along ((1-w) H2 + w CH4) stays frozen up to t = 8e-13."""
+    base = (1.0 - 1.2e-12) * _vec({"O2": 0.21, "N2": 0.79})
+    base[_NAMES.index("H2")] = 1.2e-12
+    d = _vec({"H2": 1.0 - w, "CH4": w}) - base
+
+    jd = _core.combustion_equilibrium_and_jacobian(800.0, list(base), 1e5, False, 50.0, list(d))
+    an_dX = np.asarray(jd.dXout_dX) @ d
+
+    step = 4.0e-13
+    r0 = _core.combustion_equilibrium(800.0, list(base), 1e5, False, 50.0)
+    rt = _core.combustion_equilibrium(800.0, list(base + step * d), 1e5, False, 50.0)
+    assert rt.converged
+    i_ch4 = _NAMES.index("CH4")
+    fd_dX_ch4 = (rt.state.X[i_ch4] - r0.state.X[i_ch4]) / step
+    assert abs(an_dX[i_ch4] - w) < 1e-12 * w
+    assert abs(an_dX[i_ch4] - fd_dX_ch4) < 1e-10 * w
+
+
+def test_unsmooth_narrow_plateau_gap_and_nonincreasing_cliff() -> None:
+    """Analytic plateau accepts gaps below REFORMING_JACOBIAN_TRACE and a0 == 1e-12 with da <= 0."""
+    o2_n2 = _vec({"O2": 0.21, "N2": 0.79})
+    i_h2 = _NAMES.index("H2")
+    i_ch4 = _NAMES.index("CH4")
+    i_n2 = _NAMES.index("N2")
+
+    # Gap 1e-22 below 1e-12 (well below REFORMING_JACOBIAN_TRACE = 1e-20).
+    h2_gap = 2.0e-12 - 2.0e-22
+    b_gap = (1.0 - h2_gap) * o2_n2
+    b_gap[i_h2] = h2_gap
+    d_gap = -b_gap.copy()
+    d_gap[i_ch4] += 1.0
+    a0 = _core.oxygen_required_per_mol_mixture(list(b_gap))
+    assert 0.0 < 1.0e-12 - a0 < 1.0e-21
+    jd_gap = _core.combustion_equilibrium_and_jacobian(
+        800.0, list(b_gap), 1e5, False, 50.0, list(d_gap)
+    )
+    an_gap = np.asarray(jd_gap.dXout_dX) @ d_gap
+    t_gap = 0.25 * (1.0e-12 - a0) / 2.0
+    r0_gap = _core.combustion_equilibrium(800.0, list(b_gap), 1e5, False, 50.0)
+    rt_gap = _core.combustion_equilibrium(800.0, list(b_gap + t_gap * d_gap), 1e5, False, 50.0)
+    assert abs(an_gap[i_ch4] - (rt_gap.state.X[i_ch4] - r0_gap.state.X[i_ch4]) / t_gap) < 1e-10
+
+    # Exact a0 == 1e-12 with da = -0.5 + 0.2 = -0.3 <= 0 stays on the plateau.
+    b_eq = (1.0 - 2.0e-12) * o2_n2
+    b_eq[i_h2] = 2.0e-12
+    assert _core.oxygen_required_per_mol_mixture(list(b_eq)) == 1.0e-12
+    d_dec = np.zeros(len(_NAMES))
+    d_dec[i_h2] = -1.0
+    d_dec[i_ch4] = 0.1
+    d_dec[i_n2] = 0.9
+    jd_eq = _core.combustion_equilibrium_and_jacobian(
+        800.0, list(b_eq), 1e5, False, 50.0, list(d_dec)
+    )
+    an_eq = np.asarray(jd_eq.dXout_dX) @ d_dec
+    assert abs(an_eq[i_ch4] - 0.1) < 1e-12
+
+
+def test_unsmooth_plateau_ignores_rung_past_plateau() -> None:
+    """Round 3 Bug 3b: O2/N2 + 4.3e-13 H2 along NC6H14/NC7H16 is frozen on (0, 7.66e-14]."""
+    base = (1.0 - 4.3e-13) * _vec({"O2": 0.21, "N2": 0.79})
+    base[_NAMES.index("H2")] = 4.3e-13
+    d = _vec({"NC6H14": 0.5, "NC7H16": 0.5}) - base
+
+    jd = _core.combustion_equilibrium_and_jacobian(881.0, list(base), 5.0e6, False, 50.0, list(d))
+    an_dX = np.asarray(jd.dXout_dX) @ d
+
+    step = 4.0e-14
+    r0 = _core.combustion_equilibrium(881.0, list(base), 5.0e6, False, 50.0)
+    rt = _core.combustion_equilibrium(881.0, list(base + step * d), 5.0e6, False, 50.0)
+    assert rt.converged
+    for sp in ("NC6H14", "NC7H16"):
+        i = _NAMES.index(sp)
+        fd = (rt.state.X[i] - r0.state.X[i]) / step
+        assert abs(an_dX[i] - 0.5) < 1e-12
+        assert abs(an_dX[i] - fd) < 1e-10
+
+
 @pytest.mark.parametrize(
     ("hc", "step"),
     [("CH4", 4.0e-13), ("C3H8", 1.5e-13), ("NC7H16", 8.0e-14)],
@@ -135,9 +232,19 @@ def test_unsmooth_humid_air_hc_still_reforms(hc: str, step: float) -> None:
     assert abs(an_dX[i_h2] - fd_dX_h2) / abs(fd_dX_h2) < 1e-6
 
 
+def test_plateau_reacting_alkanes_stay_refused() -> None:
+    """Round 3 Bug 3a: binds all_in_plateau_frozen when traces move fed alkanes at act2 == act."""
+    base = _vec({"O2": 0.375, "AR": 0.625})
+    d = _vec({"NC5H12": 0.318, "NC6H14": 0.400, "H2": 0.282}) - base
+    with pytest.raises(RuntimeError, match="moved fed species or formed other absent species"):
+        _core.combustion_equilibrium_and_jacobian(
+            1526.36, list(base), 4.975e6, False, 50.0, list(d)
+        )
+
+
 def test_second_order_burn_directions_stay_refused() -> None:
-    """PR #1455 review Bug 1: oxygen-free bases fed O2 + HC must stay refused."""
-    premix = _c3h8_air_stoich()
+    """PR #1455 review Bug 1: oxygen-free bases fed O2 + HC off the plateau must stay refused."""
+    premix = _hc_air_stoich("C3H8", 5.0)
     co = _vec({"CO": 1.0})
     n2 = _vec({"N2": 1.0})
     o2_nc7 = _vec({"O2": 0.5, "NC7H16": 0.5})
