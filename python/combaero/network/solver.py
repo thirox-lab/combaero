@@ -2062,27 +2062,15 @@ class NetworkSolver:
         st.set_mdot(m)
         return st
 
-    def _fuel_peak_T(
-        self,
-        fnode: "FuelBoundary",
-        x: np.ndarray,
-        sol_dict: dict[str, Any],
-        streams: list[tuple[float, float, list[float]]] | None = None,
-        ctx: EvalContext | None = None,
-    ) -> float:
-        """The combustor's Tt with exactly the stoichiometric injected fuel:
-        the peak of the reachable window (complete combustion). ``streams``
-        replaces the oxidizer at the point."""
-        at_point, Y_f = self._fuel_inflows(fnode, x, ctx=ctx)
-        return self._fuel_stoich_T(fnode, at_point if streams is None else streams, Y_f)
-
     def _fuel_stoich_T(
         self,
         fnode: "FuelBoundary",
         streams: list[tuple[float, float, list[float]]],
         Y_f: list[float],
     ) -> float:
-        """``_fuel_peak_T`` for given oxidizer ``streams`` and fuel ``Y_f``."""
+        """The combustor's Tt with exactly the stoichiometric injected fuel for
+        given oxidizer ``streams`` and fuel ``Y_f`` (peak of the reachable
+        complete-combustion window)."""
         if not streams:
             return float("nan")
         try:

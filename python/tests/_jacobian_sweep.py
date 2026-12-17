@@ -1156,20 +1156,6 @@ class Report:
         return [f for f in self.findings if f.verdict == "unresolved" and f.error > limit]
 
 
-def _node_state(
-    s: NetworkSolver, nid: str, ctx: Any | None = None
-) -> tuple[float, list[float]] | None:
-    n = s.network.nodes[nid]
-    if isinstance(n, PressureBoundary | MassFlowBoundary):
-        Y = n.Y if n.Y is not None else s._default_Y
-        return float(n.Tt), list(Y)
-    if ctx is not None:
-        d = ctx.nodes.get(nid)
-        return None if d is None else (float(d.Tt), list(d.Y))
-    st = s._derived_states.get(nid)
-    return None if st is None else (float(st[0]), list(st[1]))
-
-
 def _differ(states: list[tuple[float, list[float]]]) -> tuple[bool, bool]:
     """(composition differs, temperature differs) over the states."""
     if len(states) < 2:
