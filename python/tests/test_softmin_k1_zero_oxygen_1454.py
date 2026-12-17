@@ -5,7 +5,7 @@ The softmin f0(r) = -ln(e^-k1 + e^(-k1 r)) / k1 is -c at r = 0,
 c = ln(1 + e^-k1) / k1: a negative burn fraction. With k1 = 10, as soon as any
 O2 was present, the burned state held CO2 at -4.5e-7 and 9.1e-7 of O2 made
 from nothing. Normalised, f = (f0 + c) / (1 + c) is 0 at r = 0 for every k1,
-with a slope in (0, 1), so 0 <= f < min(1, r) exactly; near r = 0 it is
+with a slope in (0, 1), so 0 <= f < min(1, r) (to round-off); near r = 0 it is
 evaluated without the cancelling sum. (Adding c e^(-k1 r) instead, the PR's
 first version, still went negative below k1 0.27 and cancelled at small r.)
 At the default k1 = 2e4, c underflows to 0 and nothing changes (measured:

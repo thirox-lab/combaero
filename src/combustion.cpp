@@ -385,8 +385,9 @@ ZeroFuelSmoothing zero_fuel_smoothing(double a, double k0) {
 //   n_req  = a, or (smooth_phi0) g(k0 a) / k0 (zero_fuel_smoothing above),
 //            so the heat release is smooth at zero fuel; s = n_req / a;
 //   r      = X_O2 / n_req;
-//   f      = min(1, r), or (smooth_phi1) its softmin -ln(e^-k1 + e^(-k1 r))/k1
-//            at every r: a transition about 1/k1 wide at Phi = 1;
+//   f      = min(1, r), or (smooth_phi1) its softmin f0 = -ln(e^-k1 + e^(-k1 r))/k1
+//            normalised onto [0, 1), (f0 + c)/(1 + c) with c = -f0(0), at
+//            every r: a transition about 1/k1 wide at Phi = 1;
 //   fuels burn the fraction f s; O2 left: X_O2 - f n_req (>= 0, as f <= r),
 //   which conserves the atoms inside the smoothing band too.
 struct CompleteCombustionCore {
@@ -484,7 +485,7 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
     // as soon as any O2 was present; #1454). Normalised onto [0, 1),
     // f = (f0 + c) / (1 + c), it is 0 at r = 0 for every k1, and its slope
     // 1 / ((1 + c)(1 + e^(k1 (r - 1)))) lies in (0, 1), so 0 <= f < min(1, r)
-    // exactly. Near r = 0, f0 + c cancels; there it is taken as
+    // to round-off. Near r = 0, f0 + c cancels; there it is taken as
     // -log1p(expm1(-k1 r) / (1 + e^-k1)) / k1, which does not (an added
     // c e^(-k1 r) instead went negative below k1 0.27 and cancelled at
     // small r; #1463 review). At the default k1 = 2e4, c underflows to 0:
