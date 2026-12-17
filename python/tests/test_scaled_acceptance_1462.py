@@ -246,3 +246,33 @@ def test_unpolishable_scaled_residual_is_demoted_naming_worst_row(
     assert "max|F/D_f|" in msg, msg
     assert "CrossflowSegmentElement 's1'" in msg, msg
     assert "[mdot]" in msg, msg
+
+
+def _hybr_polish_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Counts root() calls made with the polish's tight xtol."""
+    calls = [0]
+    orig = solver_mod.root
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        if (kwargs.get("options") or {}).get("xtol") == solver_mod._SCALED_POLISH_XTOL:  # noqa: SLF001
+            calls[0] += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(solver_mod, "root", counting)
+    return calls
+
+
+@pytest.mark.parametrize(("family", "seed"), [("impingement", 18), ("jet_chain", 15)])
+def test_newton_polish_steps_reach_tol_without_hybr(
+    family: str, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Newton polish carries these to the tolerance with no hybr polish
+    (_NEWTON_POLISH_STEPS scan): impingement 18 is the cost case (2.56 s with
+    hybr only, 1.61 s with Newton), jet_chain 15 needs the third step (it
+    falls through to hybr at 2 steps or fewer)."""
+    calls = _hybr_polish_calls(monkeypatch)
+    solver, res = _solve_family(family, seed, monkeypatch)
+    assert res["__success__"], res.get("__message__")
+    x = np.asarray(res["__x_solution__"], dtype=float)
+    assert _max_scaled_residual(solver, x) <= 1e-5
+    assert calls[0] == 0, f"{family} {seed}: {calls[0]} hybr polish call(s)"

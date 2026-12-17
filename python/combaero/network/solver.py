@@ -260,7 +260,7 @@ _ROOT_REACH_ROW_FLOOR = 1e-6
 
 #: Maximum per-row scaled residual max |F_i / D_f(x)[i]| accepted on a
 #: converged solve, and the tight xtol used for a single hybr polish fallback
-#: when up to 3 exact-Jacobian Newton steps leave a candidate above it (#1462).
+#: when up to _NEWTON_POLISH_STEPS exact-Jacobian Newton steps leave a candidate above it (#1462).
 #: - hybr reports success on its trust-region step test (delta <= xtol |x|) and
 #:   never checks |F|. When the scaled Jacobian is ~1e9 (a crossflow segment
 #:   at a 1e-3 Pa drive on 20 bar, stress jet_chain 8 and 15) the step test
@@ -275,7 +275,7 @@ _ROOT_REACH_ROW_FLOOR = 1e-6
 #:   continuous across 1e-5..1e-3 (480 <= 1e-6, 60 in (1e-6, 1e-5], 13 in
 #:   (1e-5, 3e-5], 9 in (3e-5, 1e-4], 4 in (1e-4, 3e-4], 3 in (3e-4, 1e-3],
 #:   11 > 1e-3), and every premature stop polishes to a root.
-#: - Polish strategy: up to 3 exact-Jacobian Newton steps (accepted only when
+#: - Polish strategy: up to _NEWTON_POLISH_STEPS exact-Jacobian Newton steps (accepted only when
 #:   |F| <= _RESIDUAL_TOL and s_sol strictly falls), then one tight-xtol hybr
 #:   pass only if still above tol. Across all 640 stress draws at 1e-5,
 #:   44 / 47 polished draws (94%, 63 Newton steps total) reach <= 1e-5 with
@@ -298,11 +298,20 @@ _ROOT_REACH_ROW_FLOOR = 1e-6
 #:   - Upper edge (> 1e-5): series 4 (1.88e-5) fails at >= 3e-5; random 5
 #:     (1.79e-4) fails at >= 3e-4.
 #:   - Lower cost/path edge (< 1e-5): jet_chain 8 (6.52e-7 after primary
-#:     polish) spills into LM fallback at <= 5e-7.
+#:     polish) spills into LM fallback below 6.52e-7 (fails at 6e-7, 4e-7).
 #:   - Lower verdict edge: at <= 1e-8, genuine roots jet_chain 14, 15, and 20
 #:     are demoted to RESIDUAL_TOO_LARGE even after LM fallback.
 _SCALED_ACCEPT_TOL = 1e-5
 _SCALED_POLISH_XTOL = 1e-12
+#: Exact-Jacobian Newton steps tried before the hybr polish (#1462). Scan
+#: over the 640 stress draws (as scripts/stress/run.py solves them, 4 procs):
+#: verdicts are the same at every count (580 ok, 598 converged, 0
+#: unexpected); draws falling through to hybr: 47 at 0 steps, 9 at 1, 4 at
+#: 2, 3 at 3 and 5 (the plateau starts at 3; jet_chain 15 needs the third
+#: step); summed time 293.8 s at 0, 288.2-288.4 s at 1-5 (impingement 28.4
+#: -> 24.0-24.1 s, impingement 18 2.56 -> 1.61 s). Bound by
+#: test_newton_polish_steps_* in test_scaled_acceptance_1462.py.
+_NEWTON_POLISH_STEPS = 3
 
 #: A probe whose fuel flow is below this fraction of its combustor's
 #: throughput (the summed |flow| of the combustor's own mass row),
@@ -7794,7 +7803,7 @@ class NetworkSolver:
                 best_scaled_norm = float(np.linalg.norm(res_c * inv_D_f))
 
         def _newton_polish_steps(s_best: float) -> tuple[float, bool]:
-            """Up to 3 exact-Jacobian Newton steps from best_x (#1462).
+            """Up to _NEWTON_POLISH_STEPS exact-Jacobian Newton steps from best_x (#1462).
 
             A step is accepted only when |F| <= _RESIDUAL_TOL and the
             candidate-scaled residual max |F_i / D_f(x)[i]| strictly falls.
@@ -7803,7 +7812,7 @@ class NetworkSolver:
             nonlocal best_x, best_res, best_res_norm, best_scaled_norm
             if not use_jac:
                 return s_best, False
-            for _ in range(3):
+            for _ in range(_NEWTON_POLISH_STEPS):
                 if s_best <= _SCALED_ACCEPT_TOL:
                     break
                 if (
@@ -7855,8 +7864,8 @@ class NetworkSolver:
 
         def _polish_scaled() -> bool:
             """Polish best_x when its candidate-scaled max residual exceeds
-            _SCALED_ACCEPT_TOL (#1462): first up to 3 exact-Jacobian Newton
-            steps, then one tight-xtol hybr pass only if still above tol.
+            _SCALED_ACCEPT_TOL (#1462): first up to _NEWTON_POLISH_STEPS
+            exact-Jacobian Newton steps, then one tight-xtol hybr pass only if still above tol.
             Runs within the remaining solve timeout; marks best_x as polished
             only when the polish was not cut short by SolverTimeoutError.
             Returns True if cut short by timeout."""
