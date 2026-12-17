@@ -1291,8 +1291,9 @@ class WallLayer:
         envelope (#882), True continues the end slope linearly. Neither is
         sourced; ``in_range`` says whether the last evaluation was.
     in_range : bool
-        Whether the layer's last conductivity came from its material's sourced
-        range (always True for a 'custom' layer). Set by update_conductivity.
+        Whether the layer's conductivity at its last evaluation came from its
+        material's sourced range (always True for a 'custom' layer). Set by
+        the wall that evaluates it (and by update_conductivity).
     """
 
     thickness: float
@@ -1821,6 +1822,9 @@ class ThermalWall:
 
     # Internal cache for temperature-dependent property iteration
     _last_profile: list[float] | None = field(default=None, init=False, repr=False)
+    # Each layer's k at the last exchange (a report: the layers keep their
+    # declared conductivity, #1460).
+    _last_k: list[float] | None = field(default=None, init=False, repr=False, compare=False)
     # Whether the last call's k(T) loop settled (#1170); True with no k(T)
     # layer. Reported as "{wall}.kT_converged".
     _kT_converged: bool = field(default=True, init=False, repr=False, compare=False)
@@ -2191,8 +2195,6 @@ class ThermalWall:
             counterflow,
         )
         self._last_profile = prof
-        # Each layer's k at the exchange just computed (a report; the layers
-        # keep their declared conductivity).
         self._last_k = list(ks)
         if kT is not None:
             g = res.dQ_dR_wall
@@ -2320,8 +2322,6 @@ class ThermalWall:
             counterflow,
         )
         self._last_profile = prof
-        # Each layer's k at the exchange just computed (a report; the layers
-        # keep their declared conductivity).
         self._last_k = list(ks)
 
         # Chain: Q(s, R_wall), s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),

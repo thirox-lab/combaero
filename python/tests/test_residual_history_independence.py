@@ -25,12 +25,15 @@ import combaero as cb
 from combaero.network import (
     ChannelElement,
     CompressorElement,
+    ConvectiveSurface,
     EnergyBoundary,
     FlowNetwork,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    SmoothModel,
     ThermalWall,
     WallLayer,
 )
@@ -109,3 +112,56 @@ def test_a_material_wall_keeps_its_declared_conductivity() -> None:
         r = NetworkSolver(g).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert layer.conductivity == 15.0
+
+
+def _node_walled(material: str) -> FlowNetwork:
+    """Hot gas through a momentum chamber walled (node side) to a cold
+    channel, the wall a k(T) layer: the wall reads the chamber's flow, and
+    its k(T) fixed point starts each call afresh."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("hi", Pt=1.3e5, Tt=900.0))
+    g.add_node(PressureBoundary("ho", Pt=1.0e5, Tt=300.0))
+    g.add_node(
+        MomentumChamberNode(
+            "hn", area=None, surface=ConvectiveSurface(model=SmoothModel(), area=0.1)
+        )
+    )
+    for eid, a, b in (("hin", "hi", "hn"), ("hout", "hn", "ho")):
+        g.add_element(ChannelElement(eid, a, b, length=0.3, diameter=0.03, regime="compressible"))
+    g.add_node(PressureBoundary("ci", Pt=1.3e5, Tt=300.0))
+    g.add_node(PressureBoundary("co", Pt=1.0e5, Tt=300.0))
+    g.add_element(
+        ChannelElement(
+            "cch", "ci", "co", length=3.0, diameter=0.1, regime="compressible",
+            surface=ConvectiveSurface(model=SmoothModel()),
+        )
+    )  # fmt: skip
+    g.add_wall(ThermalWall("w", "hn", "cch", layers=[WallLayer(0.001, 20.0, material=material)]))
+    return g
+
+
+def _cold_kernels(s: NetworkSolver) -> None:
+    """Drop the Fanno kernels' warm starts (a separate carrier, #1460)."""
+    for e in s.network.elements.values():
+        for k in ("_last_G", "_last_M_exit"):
+            e.__dict__.pop(k, None)
+
+
+def test_a_node_side_material_wall_does_not_carry_history() -> None:
+    """F at a perturbed point, fresh and after F at the start: bitwise the
+    same once the Fanno warm starts are set aside. The wall read the
+    chamber's flow left by the previous evaluation, and its k(T) fixed point
+    started from the previous call's k."""
+    fresh = NetworkSolver(_node_walled("inconel718"))
+    x0 = np.array(fresh._build_x0(), dtype=float)  # noqa: SLF001
+    x1 = x0.copy()
+    for i, name in enumerate(fresh.unknown_names):
+        x1[i] *= 1.07 if "m_dot" in name else 1.002
+    _cold_kernels(fresh)
+    F_fresh = _F(fresh, x1)
+    s = NetworkSolver(_node_walled("inconel718"))
+    s._build_x0()  # noqa: SLF001
+    _cold_kernels(s)
+    _F(s, x0)
+    _cold_kernels(s)
+    assert np.array_equal(F_fresh, _F(s, x1))
