@@ -5,6 +5,8 @@ real flow, and heat a node cannot take is reported, not lost.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 from _closure_check import closure
@@ -371,27 +373,53 @@ def test_the_heat_taken_up_fades_c1_from_the_floor_to_none_at_zero_flow(m: float
 
 
 def test_a_root_inside_the_heat_fade_is_refused_and_the_retry_finds_the_real_one() -> None:
-    """100 kW into a driven chain: the real root flows 0.25 g/s at ~2e5 K.
-    From the cold start LM lands at 0.86 mg/s instead, inside the fade below
-    the floor, where the node takes up 90% of its heat -- a root the fade
-    makes. It is refused by name; the warm-start retry finds the real one.
-    The resistance-network seed (the default) starts on the real one."""
-    g = FlowNetwork()
-    g.add_node(_pb("a", 1.1e5, 300.0))
-    g.add_node(_pb("b", 1.0e5, 300.0))
-    p = PlenumNode("p")
-    p.add_energy_boundary(EnergyBoundary("heat", Q=1e5))
-    g.add_node(p)
-    g.add_node(PlenumNode("q"))
-    for eid, a, b in (("o1", "a", "p"), ("o2", "p", "q"), ("o3", "q", "b")):
-        g.add_element(OrificeElement(eid, a, b, Cd=0.8, diameter=0.01, correlation="fixed"))
+    """100 kW into a driven chain:
+    - At d = 2 mm there is a genuine root inside the heat fade below the
+      floor (0.67 mg/s, |F| ~ 5e-10), where the node takes up part of its
+      heat: it is refused by name (__heat_faded__).
+    - At d = 10 mm the real root flows 0.25 g/s at ~2e5 K. From the cold
+      start (resistance_seed=False) LM stalls at a non-root local minimum
+      at 0.86 mg/s (|F| = 2.1e-5, |F/D_f| = 2.1e-3, 17x the flow, which
+      main accepted before #1462 and #1462 now refuses as non-converged);
+      the warm-start retry and the default resistance-network seed both
+      find the real 0.25 g/s root."""
+
+    def _chain(diameter: float) -> FlowNetwork:
+        g = FlowNetwork()
+        g.add_node(_pb("a", 1.1e5, 300.0))
+        g.add_node(_pb("b", 1.0e5, 300.0))
+        p = PlenumNode("p")
+        p.add_energy_boundary(EnergyBoundary("heat", Q=1e5))
+        g.add_node(p)
+        g.add_node(PlenumNode("q"))
+        for eid, a, b in (("o1", "a", "p"), ("o2", "p", "q"), ("o3", "q", "b")):
+            g.add_element(OrificeElement(eid, a, b, Cd=0.8, diameter=diameter, correlation="fixed"))
+        return g
+
+    # Genuine root inside the heat fade (|F| ~ 5e-10): refused by _heat_faded.
+    s_fade = NetworkSolver(_chain(0.002))
+    s_fade.resistance_seed = False
+    with pytest.warns(UserWarning, match="taking up only part"):
+        r_fade = s_fade.solve(auto_retry=False)
+    assert r_fade["__converged__"] and not r_fade["__success__"]
+    assert r_fade["__outcome__"] == "inconsistent"
+    assert r_fade["__heat_faded__"] == ["p"]
+
+    # 10 mm chain: cold non-root refused, warm-start retry & default seed find 0.25 g/s.
+    g = _chain(0.01)
     s = NetworkSolver(g)
     s.resistance_seed = False
-    with pytest.warns(UserWarning, match="taking up only part"):
-        r = s.solve(auto_retry=False)
-    assert r["__converged__"] and not r["__success__"]
-    assert r["__outcome__"] == "inconsistent"
-    assert r["__heat_faded__"] == ["p"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r_cold = s.solve(auto_retry=False)
+    assert not r_cold["__converged__"] and not r_cold["__success__"]
+    s_retry = NetworkSolver(g)
+    s_retry.resistance_seed = False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r_retry = s_retry.solve()
+    assert r_retry["__success__"] and r_retry["__heat_faded__"] == []
+    assert r_retry["o1.m_dot"] > 1e-4
     r = NetworkSolver(g).solve()
     assert r["__success__"] and r["__heat_faded__"] == []
     assert r["o1.m_dot"] > 1e-4
