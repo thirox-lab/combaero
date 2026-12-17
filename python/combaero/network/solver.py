@@ -2872,6 +2872,7 @@ class NetworkSolver:
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)
+        self._seed_fuel_starts(x0)
         return x0
 
     def _seed_chambers_past_sonic(self, x0: np.ndarray) -> None:
@@ -2971,6 +2972,77 @@ class NetworkSolver:
             if not math.isfinite(q):
                 continue
             x0[self._name_to_index[name]] = q if abs(q) >= floor else math.copysign(floor, q)
+
+    def _seed_fuel_starts(self, x0: np.ndarray) -> None:
+        """Refine each FuelBoundary start from the oxidizer as it arrives (#1458).
+
+        ``_fuel_guess`` runs before ``x0`` is assembled and reads oxidizer
+        sources at their boundary ``Tt``, missing upstream work or heat (behind
+        a compressor: 300 K where the combustor receives 470 K, so a 2350 K
+        rich target falls outside the 300 K peak and starts lean at 0.01 m_air).
+        One state propagation on ``x0`` feeds ``_fuel_inflows`` (via
+        ``_node_inflow_streams``) so the start uses the same arriving-oxidizer
+        path as the solver. All solver and model state touched by the probe
+        propagation is restored before returning so ``F(x)`` is unchanged.
+        """
+        fuels = [
+            node
+            for node in self.network.nodes.values()
+            if isinstance(node, FuelBoundary)
+            and node.m_dot_guess is None
+            and node.m_dot_unknown in self._name_to_index
+            and node.m_dot_unknown not in getattr(node, "initial_guess", {})
+            and node.m_dot_unknown not in self._init_overrides
+        ]
+        if not fuels:
+            return
+        saved_self = dict(self.__dict__)
+        model_objs: list[Any] = [
+            *self.network.nodes.values(),
+            *self.network.elements.values(),
+            *self.network.walls.values(),
+        ]
+        for node in self.network.nodes.values():
+            model_objs.extend(getattr(node, "energy_boundaries", None) or ())
+        saved_models = [(obj, dict(obj.__dict__)) for obj in model_objs]
+        updates: list[tuple[FuelBoundary, float, set[str]]] = []
+        try:
+            self._propagate_states(x0, with_relay=False)
+            for fnode in fuels:
+                streams, Y_f = self._fuel_inflows(fnode, x0)
+                if not streams:
+                    continue
+                m_ox, T_ox, Y_ox = streams[0]
+                if m_ox <= _FUEL_MIN_OXIDIZER_FLOW:
+                    continue
+                try:
+                    m = self._fuel_flow_for(fnode, m_ox, T_ox, Y_ox, Y_f)
+                except (ValueError, RuntimeError):
+                    continue
+                if not (math.isfinite(m) and m > 0.0):
+                    continue
+                m = max(m, 1e-9 * m_ox)
+                updates.append((fnode, m, self._fuel_only_nodes(fnode, x0)))
+        except Exception:  # noqa: BLE001 -- a start estimate never breaks a solve
+            return
+        finally:
+            for obj, snap in saved_models:
+                obj.__dict__.clear()
+                obj.__dict__.update(snap)
+            self.__dict__.clear()
+            self.__dict__.update(saved_self)
+
+        for fnode, m, fuel_nodes in updates:
+            x0[self._name_to_index[fnode.m_dot_unknown]] = math.log(m)
+            for nid in fuel_nodes:
+                for e in self.network.get_downstream_elements(nid):
+                    unk = f"{e.id}.m_dot"
+                    if (
+                        unk in self._name_to_index
+                        and unk not in getattr(e, "initial_guess", {})
+                        and unk not in self._init_overrides
+                    ):
+                        x0[self._name_to_index[unk]] = m
 
     def _compute_topological_order(self) -> list[str]:
         """Simple topological sort starting from boundary nodes."""
