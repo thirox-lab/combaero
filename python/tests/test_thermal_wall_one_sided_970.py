@@ -180,7 +180,7 @@ def test_heat_loss_is_the_exchange_against_a_reservoir() -> None:
     for w, feed in (("w_d1", "in"), ("w_d2", "mid")):
         Q = r[f"{w}.Q"]
         assert Q > 0.0 and r[f"{w}.Q_loss"] == Q
-        st = s._get_node_state(s.network.nodes[feed], x)
+        st = s._get_node_state(s.network.nodes[feed], x, s._last_solve_ctx)
         cp = cb.cp_secant_mass_and_jacobian(float(st.Tt), 300.0, cb.mass_to_mole(AIR))[0]
         C = M_DOT * cp
         UA = r[f"{w}.UA"]

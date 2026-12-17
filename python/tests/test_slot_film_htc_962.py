@@ -153,7 +153,9 @@ def test_the_side_h_is_the_kernels_at_the_solved_state(model: str) -> None:
     m_slot, m_gas = diag["film"]["m_dot"], diag["hot"]["m_dot"]
     M = (m_slot / (S * W)) / (m_gas / (math.pi * D_HOT**2 / 4.0))
     assert r["w.film_blowing_ratio"] == pytest.approx(M, rel=1e-9)
-    sup = s._get_node_state(s.network.nodes["supply"], np.array(r["__x_solution__"]))
+    sup = s._get_node_state(
+        s.network.nodes["supply"], np.array(r["__x_solution__"]), s._last_solve_ctx
+    )
     k = _kernel(model)(
         0.0, 0.05, S, m_slot / (S * W), M, r["w.film_h_duct"], sup.Tt, sup.P, list(sup.X)
     )
@@ -215,10 +217,13 @@ def test_the_jacobian_inside_the_hand_back_band(model: str, M: float) -> None:
     s, x = _band_net(model, M)
     wall = s.network.walls["w"]
     obj = s.network.elements["hot"]
-    state = s._get_node_state(s.network.nodes["g"], x)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    state = s._get_node_state(s.network.nodes["g"], x, ctx)
     state.m_dot = x[s.unknown_names.index("hot.m_dot")]
-    s._propagate_states(x, with_relay=False)
-    ch = s._wall_side_htc(wall, obj, state, x, lagged=False)
+    ch = s._wall_side_htc(wall, obj, state, x, lagged=False, ctx=ctx)
     assert 0.0 < ch.film["film_h_weight_M"] < 1.0
     assert _jac_err(s, x) < 1e-5
 
@@ -246,8 +251,11 @@ def _relay_err(s: NetworkSolver, x: np.ndarray) -> float:
     relay = s._propagate_states(x, with_relay=True)
 
     def T(v: np.ndarray, nid: str) -> float:
-        s._propagate_states(v, with_relay=False)
-        return float(s._derived_states[nid][0])
+        from combaero.network._eval_context import EvalContext
+
+        ctx = EvalContext()
+        s._propagate_states(v, with_relay=False, ctx=ctx)
+        return float(ctx.nodes[nid].Tt)
 
     worst = 0.0
     for nid in ("hp", "cp"):

@@ -345,8 +345,11 @@ def test_network_relay_is_exact(layers: list | None, wall: dict, model: str) -> 
     relay = s._propagate_states(x, with_relay=True)
 
     def T(v: np.ndarray, nid: str) -> float:
-        s._propagate_states(v, with_relay=False)
-        return float(s._derived_states[nid][0])
+        from combaero.network._eval_context import EvalContext
+
+        ctx = EvalContext()
+        s._propagate_states(v, with_relay=False, ctx=ctx)
+        return float(ctx.nodes[nid].Tt)
 
     for nid in ("h_mid", "c_mid"):
         for j in range(len(x)):

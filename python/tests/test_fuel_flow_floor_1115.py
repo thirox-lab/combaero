@@ -122,19 +122,22 @@ def test_guard_bounds_are_relative_to_the_combustor_throughput() -> None:
     assert through > 0.0
     lo = math.log(1e-16 * through)
     hi = math.log(through / 1e-16)
-    solver._refuse_vanishing_fuel(fuel, lo + 1e-9, x)  # noqa: SLF001
-    solver._refuse_vanishing_fuel(fuel, hi - 1e-9, x)  # noqa: SLF001
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    solver._refuse_vanishing_fuel(fuel, lo + 1e-9, x, ctx)  # noqa: SLF001
+    solver._refuse_vanishing_fuel(fuel, hi - 1e-9, x, ctx)  # noqa: SLF001
     for ln_m in (lo - 1e-9, hi + 1e-9, math.nan, math.inf, -math.inf):
         with pytest.raises(ValueError, match="#1115"):
-            solver._refuse_vanishing_fuel(fuel, ln_m, x)  # noqa: SLF001
+            solver._refuse_vanishing_fuel(fuel, ln_m, x, ctx)  # noqa: SLF001
     x_zero = x.copy()
     for e in solver.network.elements.values():
         k = solver._name_to_index.get(f"{e.id}.m_dot")  # noqa: SLF001
         if k is not None:
             x_zero[k] = 0.0
-    solver._refuse_vanishing_fuel(fuel, -1e3, x_zero)  # noqa: SLF001
+    solver._refuse_vanishing_fuel(fuel, -1e3, x_zero, ctx)  # noqa: SLF001
     with pytest.raises(ValueError, match="#1115"):
-        solver._refuse_vanishing_fuel(fuel, math.nan, x_zero)  # noqa: SLF001
+        solver._refuse_vanishing_fuel(fuel, math.nan, x_zero, ctx)  # noqa: SLF001
 
 
 def test_tee_flows_count_in_the_throughput() -> None:
@@ -178,7 +181,10 @@ def test_tee_flows_count_in_the_throughput() -> None:
     assert "tin.m_dot" not in idx and "tout.m_dot" not in idx
     through = abs(float(x[idx["tin.m_dot_com"]])) + abs(float(x[idx["tout.m_dot_com"]]))
     assert through > 0.0
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
     fuel = g.nodes["fuel"]
-    solver._refuse_vanishing_fuel(fuel, math.log(1e-16 * through) + 1e-9, x)  # noqa: SLF001
+    solver._refuse_vanishing_fuel(fuel, math.log(1e-16 * through) + 1e-9, x, ctx)  # noqa: SLF001
     with pytest.raises(ValueError, match="#1115"):
-        solver._refuse_vanishing_fuel(fuel, math.log(1e-16 * through) - 1e-9, x)  # noqa: SLF001
+        solver._refuse_vanishing_fuel(fuel, math.log(1e-16 * through) - 1e-9, x, ctx)  # noqa: SLF001

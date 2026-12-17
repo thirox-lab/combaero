@@ -364,7 +364,10 @@ def test_diagnostics_name_the_regime_from_the_converged_flows() -> None:
     sol, solver = _solve(_branch_net(theta=90.0))
     net = solver.network
     jct = net.elements["jct"]
-    states = [solver._get_node_state(net.nodes[n], solver._last_x) for n in jct.port_nodes]
+    states = [
+        solver._get_node_state(net.nodes[n], solver._last_x, solver._last_solve_ctx)
+        for n in jct.port_nodes
+    ]
     mdots = [jct._port_signs[i] * sol[f"{jct._port_element_ids[i]}.m_dot"] for i in range(3)]
     diag = jct.diagnostics(states, sol["jct.P_jct"], mdots)
     assert diag["P_jct"] == sol["jct.P_jct"]

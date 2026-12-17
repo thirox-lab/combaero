@@ -1156,15 +1156,6 @@ class Report:
         return [f for f in self.findings if f.verdict == "unresolved" and f.error > limit]
 
 
-def _node_state(s: NetworkSolver, nid: str) -> tuple[float, list[float]] | None:
-    n = s.network.nodes[nid]
-    if isinstance(n, PressureBoundary | MassFlowBoundary):
-        Y = n.Y if n.Y is not None else s._default_Y
-        return float(n.Tt), list(Y)
-    st = s._derived_states.get(nid)
-    return None if st is None else (float(st[0]), list(st[1]))
-
-
 def _differ(states: list[tuple[float, list[float]]]) -> tuple[bool, bool]:
     """(composition differs, temperature differs) over the states."""
     if len(states) < 2:
@@ -1184,14 +1175,17 @@ def _record_coverage(rep: Report, s: NetworkSolver, x: np.ndarray, x0: np.ndarra
     combustor's mix is such (its Tt_target row reads it); a wall whose
     either side's element is such. Two boundaries of different gases on one
     element are fixed states: no partial."""
-    s._propagate_states(x)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(x, ctx=ctx)
     net = s.network
     mix_y: dict[str, bool] = {}
     mix_t: dict[str, bool] = {}
     for nid, n in net.nodes.items():
-        derived = nid in s._derived_states and not isinstance(n, PressureBoundary)
+        derived = nid in ctx.nodes and not isinstance(n, PressureBoundary)
         try:
-            inflows = s._node_inflows(nid, x) if derived else []
+            inflows = s._node_inflows(nid, x, ctx=ctx) if derived else []
         except Exception:  # noqa: BLE001 -- coverage bookkeeping only
             inflows = []
         mix_y[nid], mix_t[nid] = _differ([(t, y) for m, t, y in inflows if m > 0.0])
@@ -1233,6 +1227,9 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
     node_cols = _node_flow_cols(s)
     own = _own_flow_cols(s)
     net = s.network
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
     for nid in _interior(net):
         cols = node_cols.get(nid, [])
         adj = net.get_upstream_elements(nid) + net.get_downstream_elements(nid)
@@ -1245,7 +1242,7 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
         ):
             return True
         try:
-            flows = [m for m, _, _ in s._node_inflows(nid, x)]
+            flows = [m for m, _, _ in s._node_inflows(nid, x, ctx)]
         except Exception:  # noqa: BLE001
             continue
         m = sum(f for f in flows if f > 0.0) or sum(abs(f) for f in flows)

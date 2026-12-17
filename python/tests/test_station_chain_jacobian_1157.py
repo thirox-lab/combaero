@@ -257,13 +257,16 @@ def _residuals(s: NetworkSolver, x: np.ndarray) -> np.ndarray:
 def _duct_drives(s: NetworkSolver, x: np.ndarray) -> dict[str, float]:
     """Each compressible segment's duct drive |Pt_in - Pt_out| [Pa]: the
     Fanno kernel's, between the segment's own end states (``_duct_ends``)."""
-    s._propagate_states(x)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(x, ctx=ctx)
     out = {}
     for eid, el in s.network.elements.items():
         if not isinstance(el, CrossflowSegmentElement) or el.regime != "compressible":
             continue
-        st_in = s._get_node_state(s.network.nodes[el.from_node], x)
-        st_out = s._get_node_state(s.network.nodes[el.to_node], x)
+        st_in = s._get_node_state(s.network.nodes[el.from_node], x, ctx)
+        st_out = s._get_node_state(s.network.nodes[el.to_node], x, ctx)
         st_in.m_dot = st_out.m_dot = float(x[s._unknown_indices[eid][0]])
         terms = el._momentum_terms(st_in, st_out, s._network_flows(el, x))
         src, dst, _, _ = el._duct_ends(st_in, st_out, terms)

@@ -84,13 +84,17 @@ def test_no_entry_K_reports_entry_K_zero_with_a_hot_feed(regime: str) -> None:
 
 
 def _states(g: object, r: dict, eid: str) -> tuple:
+    from combaero.network._eval_context import EvalContext
+
     g.resolve_all_topology()
     s = NetworkSolver(g)
     s._build_x0()
     x = np.array(r["__x_solution__"], dtype=float)
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
     el = g.elements[eid]
-    a = s._get_node_state(g.nodes[el.from_node], x)
-    b = s._get_node_state(g.nodes[el.to_node], x)
+    a = s._get_node_state(g.nodes[el.from_node], x, ctx)
+    b = s._get_node_state(g.nodes[el.to_node], x, ctx)
     a.m_dot = b.m_dot = float(r[f"{eid}.m_dot"])
     return el, a, b, s._network_flows(el, x)
 

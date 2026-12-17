@@ -245,10 +245,13 @@ def test_wall_heat_transfer_keeps_the_011_ignored_key() -> None:
     g = _chamber(_plate())
     g.resolve_all_topology()
     s = NetworkSolver(g)
+    from combaero.network._eval_context import EvalContext
+
     x0 = s._build_x0()
-    s._propagate_states(x0)
+    ctx = EvalContext()
+    s._propagate_states(x0, ctx=ctx)
     el = g.elements["h"]
-    si = s._report_state(g.nodes[el.from_node], x0)
-    so = s._report_state(g.nodes[el.to_node], x0)
+    si = s._report_state(g.nodes[el.from_node], x0, ctx=ctx)
+    so = s._report_state(g.nodes[el.to_node], x0, ctx=ctx)
     assert el.wall_heat_transfer(si, so)["coolant_crossflow_ignored"] == 0.0
     assert el.diagnostics(si, so)["coolant_crossflow_ignored"] == 0.0

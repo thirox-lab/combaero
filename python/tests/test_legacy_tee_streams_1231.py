@@ -116,25 +116,33 @@ def test_a_reversed_branch_delivers_the_straight_stream_to_its_node() -> None:
     the common node and the branch node both take its gas. The branch node
     used to receive nothing (300 K, no fuel) and the common node a signed
     mean of +1.3 kg/s at 500 K and -0.3 kg/s at that 300 K."""
+    from combaero.network._eval_context import EvalContext
+
     s, x = _at(_net(), 1.0, -0.3)
-    s._propagate_states(x)
-    T_s, Y_s, _ = s._derived_states["ps"]
+    ctx = EvalContext()
+    s._propagate_states(x, ctx=ctx)
+    d_s = ctx.nodes["ps"]
+    T_s, Y_s = d_s.Tt, d_s.Y
     ich4 = cb.species.species_index("CH4")
     assert math.isclose(T_s, 500.0, rel_tol=1e-12)
     assert math.isclose(Y_s[ich4], 0.02, rel_tol=1e-12)
     for nid in ("pb", "pc"):
-        T, Y, _ = s._derived_states[nid]
+        d = ctx.nodes[nid]
+        T, Y = d.Tt, d.Y
         assert math.isclose(T, T_s, rel_tol=1e-12), nid
         assert np.allclose(Y, Y_s, rtol=1e-12, atol=1e-15), nid
     # And the node inflows the heat checks read: one stream each, at the leg's flow.
-    assert [m for m, _, _ in s._node_inflows("pb", x)] == [0.3]
-    assert [m for m, _, _ in s._node_inflows("pc", x)] == [1.0]
+    assert [m for m, _, _ in s._node_inflows("pb", x, ctx=ctx)] == [0.3]
+    assert [m for m, _, _ in s._node_inflows("pc", x, ctx=ctx)] == [1.0]
 
 
 def test_a_forward_tee_still_mixes_its_legs_at_the_common_node() -> None:
+    from combaero.network._eval_context import EvalContext
+
     s, x = _at(_net(), 1.0, 0.3)
-    s._propagate_states(x)
-    T_c = s._derived_states["pc"][0]
+    ctx = EvalContext()
+    s._propagate_states(x, ctx=ctx)
+    T_c = ctx.nodes["pc"].Tt
     mixed = _solver_tools.mixer_from_streams_and_jacobians(
         [
             cb.MassStream(0.7, 500.0, 2.0e5, _fuel_air()),

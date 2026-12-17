@@ -71,7 +71,7 @@ def test_fuel_controller_reads_the_compressor_outlet() -> None:
     Tt_out = r["comp.Tt_out"]
     assert Tt_out == pytest.approx(470.05, abs=0.01)
     assert r["fuel.Tt_without_fuel"] == pytest.approx(Tt_out, rel=1e-12)
-    streams, _ = s._fuel_inflows(s.network.nodes["fuel"], r["__x_solution__"])  # noqa: SLF001
+    streams, _ = s._fuel_inflows(s.network.nodes["fuel"], r["__x_solution__"], s._last_solve_ctx)  # noqa: SLF001
     assert len(streams) == 1
     assert streams[0][1] == pytest.approx(Tt_out, rel=1e-12)
 

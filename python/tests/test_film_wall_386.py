@@ -268,7 +268,7 @@ def test_no_forward_coolant_flow_no_film() -> None:
     g = _net()
     s, r = _solve(g)
     hot = g.elements["hot"]
-    state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]))
+    state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     state.m_dot = 0.25
     base = hot.htc_and_T(state)
     from combaero.network.components import film_on_wall_side
@@ -438,7 +438,7 @@ def _own_T_aw(s: NetworkSolver, g: FlowNetwork, r: dict) -> tuple[float, float]:
     """The covered duct's own T_aw at the solution (the mixed gas), and its
     feed node's mixed T."""
     x = np.array(r["__x_solution__"])
-    state = s._get_node_state(g.nodes["g"], x)
+    state = s._get_node_state(g.nodes["g"], x, s._last_solve_ctx)
     state.m_dot = r["__element_diag__"]["hot"]["m_dot"]
     return float(g.elements["hot"].htc_and_T(state).T_aw), float(state.Tt)
 
@@ -455,7 +455,7 @@ def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
     T_c = r["w.T_coolant_film"]
     # DR takes the undiluted gas at its STATIC T where the jets meet it: the
     # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c.
-    state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]))
+    state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     G = abs(r["__element_diag__"]["hot"]["m_dot"]) / g.elements["hot"].area
     T_gs = float(cb.duct_htc_static_state(1500.0, state.Pt, G, state.X).T)
     assert r["w.film_density_ratio"] == pytest.approx(T_gs / T_c, rel=1e-9)

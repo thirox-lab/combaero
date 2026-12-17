@@ -53,12 +53,15 @@ def _relay_vs_fd(s: NetworkSolver, x: np.ndarray, var: str) -> tuple[dict, dict]
     relay = s._propagate_states(x)
     an = {n: relay[n].get(j, {}).get("T", 0.0) for n in ("n2", "n3", "cp")}
     h = abs(x[j]) * 1e-5
+    from combaero.network._eval_context import EvalContext
+
     T = []
     for sgn in (1.0, -1.0):
         xp = x.copy()
         xp[j] += sgn * h
-        s._propagate_states(xp)
-        T.append({n: s._derived_states[n][0] for n in an})
+        ctx = EvalContext()
+        s._propagate_states(xp, ctx=ctx)
+        T.append({n: ctx.nodes[n].Tt for n in an})
     return an, {n: (T[0][n] - T[1][n]) / (2 * h) for n in an}
 
 

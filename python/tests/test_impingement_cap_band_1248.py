@@ -24,9 +24,12 @@ CASE = Case("impingement_bypass", 0, 1, 0)
 def _row_inputs(s, el, x, dP: float = 0.0, m: float | None = None):
     """The plate's (state_in, state_out, flows) at x, the out static moved
     by dP and the own flow set to m."""
-    s._propagate_states(x, with_relay=False)
-    si = s._get_node_state(s.network.nodes[el.from_node], x)
-    so = s._get_node_state(s.network.nodes[el.to_node], x)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    si = s._get_node_state(s.network.nodes[el.from_node], x, ctx)
+    so = s._get_node_state(s.network.nodes[el.to_node], x, ctx)
     own = float(x[s._unknown_indices[el.id][0]]) if m is None else m
     si.m_dot = so.m_dot = own
     so.P += dP

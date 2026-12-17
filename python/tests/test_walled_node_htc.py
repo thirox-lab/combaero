@@ -105,7 +105,7 @@ def test_a_walled_nodes_t_aw_lies_below_its_stagnation_temperature(kind: str) ->
     assert r["__success__"], r["__message__"]
     x = np.array(r["__x_solution__"])
     node = s.network.nodes["hn"]
-    d = node.diagnostics(s._get_node_state(node, x))
+    d = node.diagnostics(s._get_node_state(node, x, s._last_solve_ctx))
     # Mach about 0.5: the recovery factor below one puts T_aw a few K under
     # Tt. The combustor read 1430.6 K against Tt = 1384.2 K before.
     assert d["T_aw"] < d["Tt"]

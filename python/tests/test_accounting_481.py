@@ -334,7 +334,9 @@ def test_a_fraction_boundary_with_no_flow_reports_none_applied() -> None:
     assert r["__success__"]
     assert r["e1.m_dot"] == 0.0
     x = np.asarray(r["__x_solution__"])
-    assert sum(m for m, _, _ in s._node_inflows("p", x)) == 0.0  # the no-flow branch
+    assert (
+        sum(m for m, _, _ in s._node_inflows("p", x, s._last_solve_ctx)) == 0.0
+    )  # the no-flow branch
     assert r["p.Q_fraction"] == 0.0
 
 

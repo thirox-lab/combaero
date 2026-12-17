@@ -167,16 +167,19 @@ def _F(s: NetworkSolver, x: np.ndarray) -> np.ndarray:
 def test_the_undiluted_gas_takes_the_wall_heat_into_its_node() -> None:
     """T_inf is the hot stream mixed with the wall heat g receives (h0 loses
     3.4 kW to its coolant), at this x: below the 1500 K feed."""
+    from combaero.network._eval_context import EvalContext
+
     s = _fresh()
     x = _x(s)
-    _F(s, x)
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
     Q = s._wall_ebs["g"].Q
     assert Q < -1000.0
     m = float(x[s.unknown_names.index("h0.m_dot")])
     mix = _solver_tools.mixer_from_streams_and_jacobians(
         [cb.MassStream(m, T_HOT, PT_HOT, Y_AIR)], Q=Q, fraction=0.0
     )
-    T_inf = s._film_inf_states[KEY][0]
+    T_inf = ctx.film_inf[KEY][0]
     assert T_inf < T_HOT - 1.0
     assert T_inf == float(mix.Tt_mix)
 
@@ -185,6 +188,8 @@ def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
     """A single pass (cap 1) gives T_inf, and F, of x alone: on a fresh
     solver and after an evaluation at another x alike. The mix read the
     previous evaluation's wall Q: 1500 K fresh, 1492.6 K after x2."""
+    from combaero.network._eval_context import EvalContext
+
     s = _fresh()
     s._MAX_PROPAGATION_PASSES = 1
     x = _x(s)
@@ -195,17 +200,22 @@ def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
     with warnings.catch_warnings():
         # One pass does not settle the outlets' lagged reads: warned.
         warnings.simplefilter("ignore", RuntimeWarning)
+        ctx1 = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx1)
+        T1 = ctx1.film_inf[KEY][0]
         F1 = _F(s, x)
-        T1 = s._film_inf_states[KEY][0]
         _F(s, x2)
+        ctx3 = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx3)
+        T3 = ctx3.film_inf[KEY][0]
         F3 = _F(s, x)
-        T3 = s._film_inf_states[KEY][0]
     assert T1 == T3
     assert np.array_equal(F1, F3)
     # The single pass already holds the settled T_inf.
     full = _fresh()
-    _F(full, x)
-    T_settled = full._film_inf_states[KEY][0]
+    ctx_full = EvalContext()
+    full._propagate_states(x, with_relay=False, ctx=ctx_full)
+    T_settled = ctx_full.film_inf[KEY][0]
     assert T_settled == T1
 
 

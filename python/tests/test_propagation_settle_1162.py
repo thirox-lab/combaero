@@ -123,7 +123,11 @@ def test_random_37_first_evaluation_is_the_fixed_point() -> None:
     s = _fresh(net)
     F1 = np.asarray(s._residuals(X_RANDOM_37), float)
     # Burned: the fixed point, not the 610 K of the two-pass stop.
-    assert s._derived_states["n4"][0] == pytest.approx(1992.29, abs=0.01)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(X_RANDOM_37, with_relay=False, ctx=ctx)
+    assert ctx.nodes["n4"].Tt == pytest.approx(1992.29, abs=0.01)
     F2 = np.asarray(s._residuals(X_RANDOM_37), float)
     assert np.max(np.abs(F1 - F2)) < 1e-12
 
@@ -220,7 +224,7 @@ def test_a_contraction_too_slow_for_the_cap_stops_early() -> None:
         return op(*a, **k)
 
     s._propagate_pass = counted  # type: ignore[method-assign]
-    s._propagation_change = lambda m_read: 1e-6  # type: ignore[method-assign]
+    s._propagation_change = lambda m_read, *a: 1e-6  # type: ignore[method-assign]
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         s._residuals(_recirculating_x())
@@ -231,12 +235,13 @@ def test_a_contraction_too_slow_for_the_cap_stops_early() -> None:
 def test_a_nan_state_is_never_settled() -> None:
     """NaN - NaN compares as no change under max(); the stopping test
     reports it as NaN (unsettled), not as a settled 0."""
+    from combaero.network._eval_context import EvalContext, NodeDerived, _PassState
+
     s = _fresh(_recirculating_combustor())
     y = [0.0] * s._n_species
-    s._derived_states = {"c": (math.nan, y, None)}
-    s._prev_derived_states = {"c": (math.nan, y, None)}
-    s._film_inf_states, s._prev_film_inf_states = {}, {}
-    assert math.isnan(s._propagation_change({}))
+    ctx = EvalContext(nodes={"c": NodeDerived(math.nan, y)})
+    ps = _PassState(prev_nodes={"c": NodeDerived(math.nan, y)})
+    assert math.isnan(s._propagation_change({}, ctx, ps))
 
 
 def test_a_nan_state_stops_the_propagation_at_once() -> None:

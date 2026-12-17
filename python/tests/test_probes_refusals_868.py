@@ -10,6 +10,7 @@ clamp; a clamped exit-static result carries the clamped function's Jacobian.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -70,11 +71,12 @@ def test_a_probe_with_a_garbage_chamber_Tt_is_rejected_not_a_crash() -> None:
     propagate = solver._propagate_states
     planted: list[float] = []
 
-    def propagate_with_a_garbage_Tt(x: np.ndarray, with_relay: bool = True) -> dict:
-        relay = propagate(x, with_relay=with_relay)
-        if solver._eval_phase == "probe" and not with_relay and not planted:
-            _, Y, mix_res = solver._derived_states["mc3_str"]
-            solver._derived_states["mc3_str"] = (-1.393323e19, Y, mix_res)
+    def propagate_with_a_garbage_Tt(
+        x: np.ndarray, with_relay: bool = True, *, ctx: Any = None, **kwargs: Any
+    ) -> dict:
+        relay = propagate(x, with_relay=with_relay, ctx=ctx, **kwargs)
+        if solver._eval_phase == "probe" and not with_relay and not planted and ctx is not None:
+            ctx.nodes["mc3_str"].Tt = -1.393323e19
             planted.append(-1.393323e19)
         return relay
 

@@ -159,7 +159,7 @@ def test_a_moving_node_end_keeps_its_node_state() -> None:
     assert not MomentumChamberNode.state_at_rest
     d = r["__element_diag__"]
     x = np.array(r["__x_solution__"])
-    st = s._report_state(s.network.nodes["p"], x)
+    st = s._report_state(s.network.nodes["p"], x, s._last_solve_ctx)
     assert st.Pt > st.P
     cs = cb.complete_state(st.T, st.P, list(st.X))
     v = d["c2"]["m_dot"] / (cs.thermo.rho * AREA)

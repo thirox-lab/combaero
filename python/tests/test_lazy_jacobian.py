@@ -137,9 +137,9 @@ def test_a_solve_assembles_far_fewer_jacobians_than_it_evaluates() -> None:
         calls["F"] += 1
         return evaluate(x, **kw)
 
-    def counting_propagate(x: np.ndarray, with_relay: bool = True) -> dict:
+    def counting_propagate(x: np.ndarray, with_relay: bool = True, **kw: object) -> dict:
         calls["relay"] += with_relay
-        return propagate(x, with_relay)
+        return propagate(x, with_relay, **kw)
 
     s._residuals_and_jacobian = counting_evaluate
     s._propagate_states = counting_propagate

@@ -94,8 +94,8 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict]:
 
 def _states(s: NetworkSolver, r: dict) -> tuple:
     x = np.array([r[n] for n in s.unknown_names])
-    si = s._get_node_state(s.network.nodes["cool"], x)
-    so = s._get_node_state(s.network.nodes["ch"], x)
+    si = s._get_node_state(s.network.nodes["cool"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["orf.m_dot"]
     return si, so
 
@@ -248,10 +248,13 @@ def test_a_recovering_in_pipe_orifice_keeps_the_pt_pt_drive() -> None:
     assert el.beta > 0.0 and el._recovery_fwd is True
     assert el._discharges_to_exit_static(g) is False
     assert el._hole_cd.exit_static is False
+    from combaero.network._eval_context import EvalContext
+
     s = NetworkSolver(g)
     x = np.array(s._build_x0(), dtype=float)
-    si = s._get_node_state(g.nodes["a"], x)
-    so = s._get_node_state(g.nodes["b"], x)
+    ctx = EvalContext()
+    si = s._get_node_state(g.nodes["a"], x, ctx)
+    so = s._get_node_state(g.nodes["b"], x, ctx)
     assert el._hole_cd.drive_pair(si, so, None) is None
 
 
@@ -297,10 +300,13 @@ def test_an_in_line_or_main_inlet_orifice_is_unchanged(p_exit, main_inlet, area)
     el = g.elements["orf"]
     assert el._discharges_to_exit_static(g) is False
     assert el._hole_cd.exit_static is False
+    from combaero.network._eval_context import EvalContext
+
     s = NetworkSolver(g)
     x = np.array(s._build_x0(), dtype=float)
-    si = s._get_node_state(g.nodes["in"], x)
-    so = s._get_node_state(g.nodes["b"], x)
+    ctx = EvalContext()
+    si = s._get_node_state(g.nodes["in"], x, ctx)
+    so = s._get_node_state(g.nodes["b"], x, ctx)
     assert el._hole_cd.drive_pair(si, so, None) is None
 
 

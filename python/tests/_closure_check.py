@@ -66,7 +66,10 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
     x = np.asarray(result["__x_solution__"], dtype=float)
     idx = solver._unknown_indices
     two = solver._two_port_mdot_indices()
-    state = {n: solver._get_node_state(o, x) for n, o in nodes.items()}
+    from combaero.network._eval_context import EvalContext
+
+    ctx = solver._last_solve_ctx or EvalContext()
+    state = {n: solver._get_node_state(o, x, ctx) for n, o in nodes.items()}
     h = {n: _h(st) for n, st in state.items()}
     cpT = {n: _cpT(st) for n, st in state.items()}
 

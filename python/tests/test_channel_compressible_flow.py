@@ -262,7 +262,8 @@ def test_only_a_moving_composition_is_differentiated() -> None:
         assert all(len(v) == 1 for v in dirs.values())
         s._residuals_and_jacobian(x)
         jac = s.network.elements["c"].residuals(
-            s._get_node_state(s.network.nodes["p"], x), s._get_node_state(s.network.nodes["out"], x)
+            s._get_node_state(s.network.nodes["p"], x, s._last_solve_ctx),
+            s._get_node_state(s.network.nodes["out"], x, s._last_solve_ctx),
         )[1]
         has_y = any(".Y[" in k for k in jac[0])
         assert has_y == bool(expected)
@@ -281,7 +282,7 @@ def test_the_spatial_profile_starts_at_the_ducts_inlet_static_state() -> None:
     g = _duct(1.6e5)
     s = NetworkSolver(g)
     r = s.solve()
-    st = s._get_node_state(g.nodes["in"], np.array(r["__x_solution__"]))
+    st = s._get_node_state(g.nodes["in"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     st.m_dot = r["c.m_dot"]
     prof = g.elements["c"].get_spatial_profile(st)
     duct = cb.fanno_duct(PT, TT, r["c.m_dot"] / A, X, L, D, ROUGH, "haaland")
