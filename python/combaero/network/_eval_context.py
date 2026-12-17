@@ -67,3 +67,13 @@ class EvalContext:
     choked_bounded: dict[str, dict[str, float]] = field(default_factory=dict)
     port_rho: dict[str, list[float]] = field(default_factory=dict)
     report_T: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class _PassState:
+    """Pass-local scratch used inside ``NetworkSolver._propagate_states``."""
+
+    prev_nodes: dict[str, NodeDerived] = field(default_factory=dict)
+    prev_film_inf: dict[str, tuple[float, list[float]]] = field(default_factory=dict)
+    lagged_read: bool = False
+    relay_borrowed: set[str] = field(default_factory=set)

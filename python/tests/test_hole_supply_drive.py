@@ -251,11 +251,15 @@ def test_static_on_a_station_reads_it_as_before() -> None:
     g = _duct_net(HoleCd(correlation="McGreehanSchotsch", supply_drive="static"))
     g.resolve_all_topology()
     s = NetworkSolver(g)
-    s._propagate_states(np.array(s._build_x0(), dtype=float))
+    from combaero.network._eval_context import EvalContext
+
+    x0 = np.array(s._build_x0(), dtype=float)
+    ctx = EvalContext()
+    s._propagate_states(x0, ctx=ctx)
     el = g.elements["h"]
     assert el._hole_cd.supply_drive == "static"
-    si = s._get_node_state(g.nodes["n1"], np.array(s._build_x0(), dtype=float))
-    so = s._get_node_state(g.nodes["gas"], np.array(s._build_x0(), dtype=float))
+    si = s._get_node_state(g.nodes["n1"], x0, ctx)
+    so = s._get_node_state(g.nodes["gas"], x0, ctx)
     assert el._hole_cd.drive_pair(si, so, {"s0": 0.3, "s1": 0.2}) is None
 
 

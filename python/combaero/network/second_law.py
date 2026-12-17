@@ -181,18 +181,21 @@ def _sigma(cv: _Volume) -> dict[str, float]:
 class SecondLawReport:
     """Evaluates both checks on a solver's converged vector ``x``."""
 
-    def __init__(self, solver: Any, x: np.ndarray, sol: dict[str, Any]) -> None:
+    def __init__(
+        self, solver: Any, x: np.ndarray, sol: dict[str, Any], ctx: Any | None = None
+    ) -> None:
         self.solver = solver
         self.net = solver.network
         self.x = x
         self.sol = sol
+        self.ctx = ctx
         self._states: dict[str, Any] = {}
 
     # -- states and flows -------------------------------------------------
 
     def _state(self, nid: str) -> Any:
         if nid not in self._states:
-            self._states[nid] = self.solver._get_node_state(self.net.nodes[nid], self.x)
+            self._states[nid] = self.solver._get_node_state(self.net.nodes[nid], self.x, self.ctx)
         return self._states[nid]
 
     def _flow(self, eid: str) -> float | None:
@@ -490,7 +493,7 @@ class SecondLawReport:
             node = self.net.nodes[nid]
             q = sum(float(eb.heat) for eb in getattr(node, "energy_boundaries", None) or [])
             q -= float(self.sol.get(f"{nid}.Q_withheld", 0.0))
-            m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x))
+            m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
             if q and m_thru > 0.0:
                 # the node's heat raised its mixed stream to the node's Tt
                 st = self._state(nid)

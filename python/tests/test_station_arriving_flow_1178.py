@@ -211,17 +211,19 @@ def test_the_1157_reversed_stations_rise_as_their_mirror() -> None:
     """At the #1157 reversed point, each reversed station's static rise along
     the flow is the forward kernel's fed in flow orientation (mirror
     symmetry). The m_a form gave +392.7 Pa (s4) and +180.1 Pa (s5) more."""
+    from combaero.network._eval_context import EvalContext
     from combaero.network.components import _moving_static_T
 
     s = _fresh("reversed", "compressible")
     x = _fixed_x(s, "reversed")
-    s._propagate_states(x)
+    ctx = EvalContext()
+    s._propagate_states(x, ctx=ctx)
     m = {f"s{i}x": float(x[s._unknown_indices[f"s{i}x"][0]]) for i in range(6)}
     A = 1.2e-4
     for i in (4, 5):
         a, b = m[f"s{i - 1}x"], m[f"s{i}x"]
         assert a < 0.0 and b < 0.0
-        st = s._get_node_state(s.network.nodes[f"s{i}"], x)
+        st = s._get_node_state(s.network.nodes[f"s{i}"], x, ctx)
         T = _moving_static_T(st, 0.5 * (a + b), A, False).T
         X = list(st.X)
         rev = cb.station_half_drop(a, b, float(st.P), T, X, A, BLEED).dP

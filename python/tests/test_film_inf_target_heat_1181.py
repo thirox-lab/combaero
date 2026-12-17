@@ -86,18 +86,22 @@ def test_the_undiluted_gas_takes_the_target_heat_as_a_fixed_q() -> None:
     equal to the solved heat, evaluated at the same state: the target
     boundary's heat enters as any other heat. It is far below the 1494 K
     the mix gave without it."""
+    from combaero.network._eval_context import EvalContext
+
     s = _fresh()
     x = _x(s)
-    _F(s, x)
-    T_target = s._film_inf_states[KEY][0]
+    ctx_t = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx_t)
+    T_target = ctx_t.film_inf[KEY][0]
     assert T_target < 1400.0
 
     Q = X_ROOT["heat.Q"]
     q = _fresh(EnergyBoundary("heat", Q=Q))
     xq = np.array([X_ROOT[n] for n in q.unknown_names], dtype=float)
     assert len(xq) == len(x) - 1
-    _F(q, xq)
-    T_fixed = q._film_inf_states[KEY][0]
+    ctx_q = EvalContext()
+    q._propagate_states(xq, with_relay=False, ctx=ctx_q)
+    T_fixed = ctx_q.film_inf[KEY][0]
     assert abs(T_target - T_fixed) <= q._PROPAGATION_SETTLE_TOL * T_fixed
 
 
@@ -106,17 +110,21 @@ def test_one_pass_reads_the_target_heat_at_this_x() -> None:
     heat unknown's value is set before the mix reads it. Set after, the
     first pass mixed the boundary's initial heat, 0 (1494.1 K); only a
     repeat pass picked x's up."""
+    from combaero.network._eval_context import EvalContext
+
     s = _fresh()
     s._MAX_PROPAGATION_PASSES = 1
     x = _x(s)
     with warnings.catch_warnings():
         # One pass does not settle the outlets' lagged reads: warned.
         warnings.simplefilter("ignore", RuntimeWarning)
-        _F(s, x)
-    T_one_pass = s._film_inf_states[KEY][0]
+        ctx_one = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx_one)
+    T_one_pass = ctx_one.film_inf[KEY][0]
     full = _fresh()
-    _F(full, x)
-    T_settled = full._film_inf_states[KEY][0]
+    ctx_full = EvalContext()
+    full._propagate_states(x, with_relay=False, ctx=ctx_full)
+    T_settled = ctx_full.film_inf[KEY][0]
     assert T_one_pass == T_settled
     assert T_one_pass < 1400.0
 
@@ -168,8 +176,8 @@ def test_the_jacobian_reaches_the_target_heat_in_the_undiluted_gas() -> None:
     unmix = s._film_unmix
     i_q = s.unknown_names.index("heat.Q")
 
-    def no_target_column(nid, pid, stream_info, walls, x, relay, up, with_relay):  # noqa: ANN001, ANN202
-        done = unmix(nid, pid, stream_info, walls, x, relay, up, with_relay)
+    def no_target_column(nid, pid, stream_info, walls, x, relay, up, with_relay, *rest, **kw):  # noqa: ANN001, ANN202
+        done = unmix(nid, pid, stream_info, walls, x, relay, up, with_relay, *rest, **kw)
         if done and with_relay:
             relay[f"__film_inf__{pid}"].pop(i_q, None)
         return done

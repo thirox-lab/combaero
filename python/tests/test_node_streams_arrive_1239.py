@@ -60,7 +60,7 @@ def _reversed_feeds(s: Any, x: np.ndarray, node: Any, streams: list) -> set[str]
     direction: a reversed two-port element, or a reversed junction port."""
     out = set()
     rev2 = s._reversed_elements(x)
-    revj = getattr(s, "_rev_junctions", {})
+    revj = s._reversed_junctions(x)
     for eid, _ in streams:
         if eid in rev2:
             out.add("two_port")

@@ -365,9 +365,12 @@ def test_a_start_on_the_subsonic_side_is_not_moved() -> None:
         net = _net(bore)
         net.resolve_all_topology()
         s = NetworkSolver(net)
+        from combaero.network._eval_context import EvalContext
+
         x0 = s._build_x0()
-        s._propagate_states(x0, with_relay=False)
-        st = s._get_node_state(net.nodes[JCT], x0)
+        ctx = EvalContext()
+        s._propagate_states(x0, with_relay=False, ctx=ctx)
+        st = s._get_node_state(net.nodes[JCT], x0, ctx)
         assert net.nodes[JCT].area > 0.0
         c = net.nodes[JCT]._closure(st)
         if moved:
