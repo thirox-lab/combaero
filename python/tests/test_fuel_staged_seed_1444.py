@@ -26,6 +26,7 @@ import pytest
 
 import combaero as cb
 import combaero.network as cbn
+import combaero.network.solver as solver_mod
 from combaero.network import NetworkSolver, SolveOutcome
 
 _Y_AIR = list(cb.species.dry_air_mass())
@@ -201,3 +202,129 @@ def test_final_solve_still_refuses_wrong_branch() -> None:
     assert not r2["__success__"]
     assert r2["__outcome__"] == SolveOutcome.INCONSISTENT
     assert "the root found is rich" in str(r2["__message__"])
+
+
+def _split_tee_premix(Pt_bar: float, target: float, d_mm: float) -> cbn.FlowNetwork:
+    """Fuel splits in branching tee ``tf`` into ``f1`` and ``f2``; each merges
+    with air in ``t1`` / ``t2`` into ``pm1`` / ``pm2``, both feeding ``burner``."""
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.PressureBoundary("air", Pt=Pt_bar * 1e5, Tt=650.0, Y=_Y_AIR))
+    g.add_node(
+        cbn.FuelBoundary(
+            "fuel", combustor="burner", Tt_target=target, Tt=300.0, Y=_Y_CH4, branch="lean"
+        )
+    )
+    for n in ("airp", "a1", "a2", "fuelp", "f1", "f2", "pm1", "pm2"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=4.2e5, Tt=300.0, Y=_Y_AIR))
+    g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.03, **_ORIFICE))
+    g.add_element(cbn.LosslessConnectionElement("a_1", "airp", "a1"))
+    g.add_element(cbn.LosslessConnectionElement("a_2", "airp", "a2"))
+    g.add_element(cbn.LosslessConnectionElement("inj", "fuel", "fuelp"))
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="tf",
+            common_node="fuelp",
+            straight_node="f1",
+            branch_node="f2",
+            tee_type="branching",
+            **_TEE,
+        )
+    )
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="t1",
+            common_node="pm1",
+            straight_node="a1",
+            branch_node="f1",
+            tee_type="merging",
+            **_TEE,
+        )
+    )
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="t2",
+            common_node="pm2",
+            straight_node="f2",
+            branch_node="a2",
+            tee_type="merging",
+            **_TEE,
+        )
+    )
+    g.add_element(cbn.OrificeElement("b1", "pm1", "burner", diameter=d_mm * 1e-3, **_ORIFICE))
+    g.add_element(cbn.OrificeElement("b2", "pm2", "burner", diameter=d_mm * 1e-3, **_ORIFICE))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
+    return g
+
+
+def test_split_tee_4_6_1200_30_converges_lean() -> None:
+    """#1466 review Bug 1: a ~1e-11 kg/s round-off branch flow on ``tf`` used
+    to drop ``f1`` from ``_fuel_only_nodes``, leaving ``t1.m_dot_branch`` at
+    the Stage 1 flow and landing rich. With ``_FUEL_STREAM_REL_TOL`` ignoring
+    negligible round-off inflows, (4.6 bar, 1200 K, 30 mm) converges lean."""
+    g = _split_tee_premix(4.6, 1200.0, 30.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(1200.0, abs=1e-3)
+    assert r["fuel.phi"] == pytest.approx(0.228, abs=0.01)
+
+
+def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind both edges of ``_FUEL_STREAM_REL_TOL`` (plateau [1e-8, 1e-4]):
+    - below the plateau (1e-9): ``f1`` is dropped on split (4.6, 1200, 30)'s
+      Stage 1 seed (round-off ratio ~4.1e-9);
+    - above the plateau (1e-3): a genuine 1e-4 air bleed into a fuel plenum is
+      wrongly absorbed into ``_fuel_only_nodes``."""
+    # Lower edge: split (4.6, 1200, 30) Stage 1 seed has ~4.1e-9 spurious inflow into f1.
+    g = _split_tee_premix(4.6, 1200.0, 30.0)
+    s = NetworkSolver(g)
+    x_start = s._build_x0()  # noqa: SLF001
+    idx = s._name_to_index  # noqa: SLF001
+    f = g.nodes["fuel"]
+    s._in_fuel_fixed_stage = True  # noqa: SLF001
+    f._frozen_ln_m = float(x_start[idx[f.m_dot_unknown]])  # noqa: SLF001
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            seed = s.solve(timeout=60.0)
+    finally:
+        f._frozen_ln_m = None  # noqa: SLF001
+        s._in_fuel_fixed_stage = False  # noqa: SLF001
+    assert seed["__success__"]
+    xs = np.asarray(seed["__x_solution__"], dtype=float)
+    s._residuals_and_jacobian(xs, compute_jacobian=False)  # noqa: SLF001
+    assert "f1" in s._fuel_only_nodes(f, xs)  # noqa: SLF001
+    with monkeypatch.context() as mp:
+        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-9)
+        assert "f1" not in s._fuel_only_nodes(f, xs)  # noqa: SLF001
+
+    # Upper edge: a genuine 1e-4 air bleed into fuel plenum fp must keep fp out.
+    g_bleed = cbn.FlowNetwork()
+    g_bleed.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=650.0, Y=_Y_AIR))
+    g_bleed.add_node(cbn.MassFlowBoundary("bleed", m_dot=1e-6, Tt=650.0, Y=_Y_AIR))
+    g_bleed.add_node(
+        cbn.FuelBoundary(
+            "fuel", combustor="burner", Tt_target=1500.0, Tt=300.0, Y=_Y_CH4, branch="lean"
+        )
+    )
+    g_bleed.add_node(cbn.PlenumNode("fp"))
+    g_bleed.add_node(cbn.CombustorNode("burner", method="complete"))
+    g_bleed.add_node(cbn.PressureBoundary("out", Pt=3e5, Tt=300.0, Y=_Y_AIR))
+    g_bleed.add_element(cbn.LosslessConnectionElement("a_in", "air", "burner"))
+    g_bleed.add_element(cbn.LosslessConnectionElement("f_in", "fuel", "fp"))
+    g_bleed.add_element(cbn.LosslessConnectionElement("b_in", "bleed", "fp"))
+    g_bleed.add_element(cbn.LosslessConnectionElement("fp_b", "fp", "burner"))
+    g_bleed.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
+    sb = NetworkSolver(g_bleed)
+    xb = sb._build_x0()  # noqa: SLF001
+    # Set fuel flow to 0.01 kg/s -> bleed ratio = 1e-6 / (0.01 + 1e-6) ~ 1e-4.
+    xb[sb._name_to_index["f_in.m_dot"]] = 0.01  # noqa: SLF001
+    xb[sb._name_to_index["b_in.m_dot"]] = 1e-6  # noqa: SLF001
+    fb = g_bleed.nodes["fuel"]
+    assert "fp" not in sb._fuel_only_nodes(fb, xb)  # noqa: SLF001
+    with monkeypatch.context() as mp:
+        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-3)
+        assert "fp" in sb._fuel_only_nodes(fb, xb)  # noqa: SLF001

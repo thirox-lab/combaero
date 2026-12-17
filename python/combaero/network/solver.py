@@ -130,6 +130,24 @@ _STATE_EXCEPTIONS = (RuntimeError, ValueError, ArithmeticError)
 # undetermined state, so such a "root" is refused, never returned.
 _FUEL_MIN_OXIDIZER_FLOW = 1e-9
 
+# A stream entering a candidate fuel-only node whose mass flow is at most this
+# fraction of the node's total positive inflow is treated as absent (#1444 /
+# #1466 review round 1). Using strict ``m > 0.0`` admitted solver round-off
+# flows (e.g. a closed dividing-tee branch at -8.6e-12 kg/s against a 2.1e-3
+# kg/s fuel leg, ratio 4.1e-9), causing _fuel_only_nodes to drop a fuel plenum
+# and Stage 2 to leave a merging tee's fuel leg at the Stage 1 flow.
+# Scan over split (48 pts), serial (48 pts), #1444 core (108 pts), and stress
+# fuel_controller 0:180 (100 converged seeds, _fuel_inflows diffs vs 0.0):
+# - 0.0, 1e-14, 1e-12, 1e-10: split 29/48 ((4.6, 1200, 30) fails), #1444 108/108.
+# - 1e-9: split 30/48 ((4.6, 1200, 30) still fails, 4.1e-9 > 1e-9).
+# - 1e-8 .. 1e-3: flat plateau -- split 31/48 ((4.6, 1200, 30) lean), serial
+#   48/48, #1444_core 108/108 (#1444_wide 504/504 at 1e-7), 0 _fuel_inflows
+#   diffs across 1e-14..1e-6 on fuel_controller 0:180.
+# test_fuel_staged_seed_1444.py binds both edges (1e-9 drops f1 on split
+# (4.6, 1200, 30); 1e-3 wrongly absorbs a genuine 1e-4 air bleed into a fuel
+# plenum).
+_FUEL_STREAM_REL_TOL = 1e-7
+
 # A fuel controller's target proven unreachable before the solve (#1114) must
 # lie at least this far [K] outside the window its fixed oxidizer allows; one
 # at the window's ends is left to the solve. The smoothing at zero fuel moves
@@ -2079,10 +2097,16 @@ class NetworkSolver:
                     if not g.nodes[nid].is_flow_boundary:
                         cand.append(nid)
                         stack.append(nid)
-        inflow_src = {
-            nid: [src for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx) if m > 0.0]
-            for nid in cand
-        }
+        inflow_src: dict[str, list[str | None]] = {}
+        for nid in cand:
+            pos = [
+                (m, src)
+                for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx)
+                if m > 0.0
+            ]
+            m_tot = sum(m for m, _ in pos)
+            cut = _FUEL_STREAM_REL_TOL * m_tot
+            inflow_src[nid] = [src for m, src in pos if m > cut]
         fuel = {fnode.id}
         changed = True
         while changed:
