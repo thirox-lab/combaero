@@ -29,8 +29,10 @@ each evaluation (with them, one x read twice differs by ~1e-11, the noise in
 a structurally zero column).
 
 Measured on the fixed points, the solved roots and perturbations, both supply
-directions: compressible <= 4.6e-8, incompressible <= 1.5e-8, the near-zero
-holes <= 2.3e-7 (``NEAR_ZERO_HOLE_TOL``). The fixed points
+directions (macOS arm64, #1461), net of the FD's own error (``_net_error``):
+at most 4.2e-8; without the net, 6.5e-8 (forward, x2's c2.P). x86 Linux read
+1.09e-7 at x4's c4.P without the net, its FD estimate 7.9e-8. Near-zero holes
+are held to ``NEAR_ZERO_HOLE_TOL``. The fixed points
 are the quiet-machine roots of #1157 (the reversed one a point since #1178,
 which moved that root: ``FIXED_X``, ``ROOT_X``), and the solved-root test
 starts its solve at a root: a cold solve on a slow machine hands hybr over to LM on the wall-clock
@@ -296,6 +298,21 @@ NEAR_ZERO_HOLE_TOL = 1e-6
 NEAR_ZERO_HOLE_FLOW = 1e-4  # [kg/s]
 
 
+def _net_error(J: np.ndarray, fd: np.ndarray, est: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Per entry: |J_ij - fd_ij| |x_j| over the row's largest |fd_ij x_j| (as
+    ``scaled_error``), less the FD's own estimated error there (``est``, in
+    the same units, nan where none), that estimate taken at most TOL, and
+    never below 0. The cap is TOL because the FD helper refines an entry
+    only while its estimate is above UNRESOLVED, which equals TOL: an
+    estimate above it is an unresolved entry, not a wider band
+    (test_the_fd_slack_is_capped_at_tol)."""
+    cols = np.maximum(np.abs(x), 1e-12)[None, :]
+    scale = np.maximum(np.max(np.abs(fd * cols), axis=1), 1e-300)[:, None]
+    entry = np.abs((J - fd) * cols) / scale
+    slack = np.minimum(np.nan_to_num(est, nan=0.0), TOL)
+    return np.maximum(entry - slack, 0.0)
+
+
 def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tuple[float, str]:
     """The worst row's scaled error, and its row and step. ``near_zero_holes``:
     a hole row with |m| < NEAR_ZERO_HOLE_FLOW is held to NEAR_ZERO_HOLE_TOL;
@@ -307,18 +324,16 @@ def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tu
     reversed root read 1.09e-7 on x86 Linux with an FD estimate of 7.9e-8
     (main on arm64 Linux: x1's c2.P, 7.7e-8 with an estimate of 1.9e-7), a
     pass or a failure decided by round-off on the solve path (#1461). A wrong
-    partial of 1 % reads above 100 TOL (test_a_wrong_partial_fails_the_check),
-    so the at most 2 TOL this allows still separates them."""
+    partial of 1e-6 relative still fails
+    (test_the_net_check_catches_a_small_wrong_partial); the most an
+    always-caught error needs is about 2 TOL."""
     _residuals(s, x)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         J = s._residuals_and_jacobian(x)[1].toarray()
     fd = fd_jacobian(s, x)
-    cols = np.maximum(np.abs(x), 1e-12)[None, :]
-    scale = np.maximum(np.max(np.abs(np.asarray(fd) * cols), axis=1), 1e-300)[:, None]
-    entry = np.abs((J - np.asarray(fd)) * cols) / scale
-    slack = np.minimum(np.nan_to_num(np.asarray(fd.est, dtype=float), nan=0.0), TOL)
-    e = np.max(np.maximum(entry - slack, 0.0), axis=1)
+    net = _net_error(J, np.asarray(fd), np.asarray(fd.est, dtype=float), x)
+    e = np.max(net, axis=1)
     kinds = s._row_kinds(x)
     if near_zero_holes:
         for i, (owner, _) in enumerate(kinds):
@@ -329,7 +344,7 @@ def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tu
                 if abs(m) < NEAR_ZERO_HOLE_FLOW:
                     e[i] *= TOL / NEAR_ZERO_HOLE_TOL
     i = int(np.argmax(e))
-    j = int(np.argmax(entry[i] - slack[i]))
+    j = int(np.argmax(net[i]))
     return float(e[i]), f"{kinds[i][0]} at {fd.why(i, j)}"
 
 
@@ -426,3 +441,38 @@ def test_a_wrong_partial_fails_the_check() -> None:
         wrong[i, j] *= factor
         e = scaled_error(wrong, fd, x)
         assert e[i] > 100.0 * TOL, f"{eid} {col} x{factor}: {e[i]:.2e} at {fd.why(i, j)}"
+
+
+def test_the_net_check_catches_a_small_wrong_partial() -> None:
+    """``_worst``'s check net of the FD's own error (#1461) at the reversed
+    point: x4's c4.P off by 1e-6 relative reads 9.1e-7 (FD estimate 3.6e-8),
+    nine times TOL; the right Jacobian passes."""
+    s = _fresh("reversed", "compressible")
+    x = _fixed_x(s, "reversed")
+    _residuals(s, x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        J = s._residuals_and_jacobian(x)[1].toarray()
+    fd = fd_jacobian(s, x)
+    est = np.asarray(fd.est, dtype=float)
+    assert float(np.max(_net_error(J, np.asarray(fd), est, x))) <= TOL
+    owners = [owner for owner, _ in s._row_kinds(x)]
+    i = next(k for k, o in enumerate(owners) if o.endswith("'x4'"))
+    j = s.unknown_names.index("c4.P")
+    for factor in (1.0 + 1e-6, 1.0 - 1e-6):
+        wrong = J.copy()
+        wrong[i, j] *= factor
+        assert float(np.max(_net_error(wrong, np.asarray(fd), est, x)[i])) > 5.0 * TOL, factor
+
+
+def test_the_fd_slack_is_capped_at_tol() -> None:
+    """An entry whose FD estimate is 5 TOL (unresolved) and whose J is 2.5
+    TOL off: capped at TOL the slack leaves 1.5 TOL, a failure; uncapped,
+    or capped at 2.5 TOL or more, it would pass."""
+    J = np.array([[1.0 + 2.5 * TOL, 1.0]])
+    fd = np.array([[1.0, 1.0]])
+    x = np.array([1.0, 1.0])
+    est = np.array([[5.0 * TOL, np.nan]])
+    net = _net_error(J, fd, est, x)
+    assert net[0, 0] == pytest.approx(1.5 * TOL, rel=1e-6)
+    assert net[0, 1] == 0.0

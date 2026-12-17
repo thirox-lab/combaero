@@ -77,7 +77,6 @@ def verify_material_scaling() -> None:
         net.add_wall(wall)
 
         solver = NetworkSolver(net)
-        # Solve with many steps to ensure lagged properties converge
         r = solver.solve(lambda_steps=30)
 
         # The layer's k at its operating temperature: the mean of its two
