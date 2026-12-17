@@ -1920,19 +1920,12 @@ class NetworkSolver:
         Y_f = list(fnode.Y if fnode.Y is not None else cb.mole_to_mass(cb.species.dry_air()))
         X_f = list(cb.mass_to_mole(Y_f))
         n = len(Y_f)
-        # A stream from the fuel's own path (the boundary and the nodes only
-        # the fuel enters, up to the combustor or the node where it first
-        # meets other streams) is fuel as it arrives, a fuel compressor's or
-        # preheater's work included: it is left out whole (#1456 review: subtracting the fuel at the
+        # A stream from a node that holds fuel alone (_fuel_only_nodes) is
+        # fuel as it arrives, a fuel compressor's or preheater's work
+        # included: it is left out whole (#1456 review: subtracting the fuel at the
         # boundary's Tt put a fuel turbomachine's work into the oxidizer, up
         # to +2096 K on Tt_without_fuel).
-        g = self.network
-        fuel_nodes = {fnode.id} | {
-            g.elements[eid].to_node
-            for eid in fnode._fuel_path_elements(g)
-            if g.elements[eid].to_node != fnode.combustor
-            and len(g.get_upstream_elements(g.elements[eid].to_node)) == 1
-        }
+        fuel_nodes = self._fuel_only_nodes(fnode, x)
         m_u, H_u, mY_u = 0.0, 0.0, [0.0] * n
         m_direct = 0.0
         for m, Tt, Y, src in self._node_inflow_streams(fnode.combustor, x):
@@ -1963,6 +1956,43 @@ class NetworkSolver:
         H_ox = H_u - m_f * float(cb.h_mass(float(fnode.Tt), X_f))
         T_ox = float(cb.calc_T_from_h_mass(H_ox / m_ox, X_ox, T_guess=float(fnode.Tt)))
         return [(m_ox, T_ox, Y_ox)], Y_f
+
+    def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray) -> set[str]:
+        """The fuel boundary and the nodes whose every positive inflow at x
+        comes from one of them: the nodes holding fuel alone, up to (not
+        including) the combustor. Decided from the streams at x, not from the
+        topology: a node one element feeds can still take two sources (a
+        merging tee, an ejector), an injection (an inline MassFlowBoundary)
+        or air through a reversed element, and two fuel branches can rejoin
+        (#1456 review round 2). Only the nodes downstream of the boundary are
+        candidates."""
+        g = self.network
+        cand: list[str] = []
+        seen = {fnode.id}
+        stack = [fnode.id]
+        while stack:
+            for e in g.get_downstream_elements(stack.pop()):
+                for nid in e.all_sink_nodes():
+                    if nid in seen or nid == fnode.combustor:
+                        continue
+                    seen.add(nid)
+                    if not g.nodes[nid].is_flow_boundary:
+                        cand.append(nid)
+                        stack.append(nid)
+        inflow_src = {
+            nid: [src for m, _, _, src in self._node_inflow_streams(nid, x) if m > 0.0]
+            for nid in cand
+        }
+        fuel = {fnode.id}
+        changed = True
+        while changed:
+            changed = False
+            for nid in cand:
+                srcs = inflow_src[nid]
+                if nid not in fuel and srcs and all(s is not None and s in fuel for s in srcs):
+                    fuel.add(nid)
+                    changed = True
+        return fuel
 
     @staticmethod
     def _as_stream(m: float, T: float, Y: list[float]) -> Any:

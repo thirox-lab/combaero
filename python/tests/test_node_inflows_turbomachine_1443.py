@@ -20,6 +20,7 @@ mixing.
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import pytest
@@ -93,7 +94,8 @@ def test_fraction_heat_reported_at_the_compressor_outlet() -> None:
 def _direct_fuel_line(
     fuel: str, line: cbn.NetworkElement | None, Q: float = 0.0, **kw
 ) -> cbn.FlowNetwork:
-    """Air (5 bar, 300 K) into the combustor; the fuel (300 K) through
+    """Air (5 bar, 300 K) into the combustor
+    the fuel (300 K) through
     ``line`` (fuel -> burner), or through a plenum with heat Q."""
     Y_f = list(cb.species.to_mass(cb.species.pure_species(fuel)))
     orifice = {"Cd": 0.8, "correlation": "fixed", "in_pipe": False}
@@ -136,8 +138,135 @@ def _direct_fuel_line(
 )  # fmt: skip
 def test_work_or_heat_on_the_fuel_line_stays_with_the_fuel(label: str, make) -> None:
     """The oxidizer is the 300 K air whatever the fuel line does to the fuel.
-    The first version of #1456 read 2396 K (the H2 compressor; the rich root
+    The first version of #1456 read 2396 K (the H2 compressor
+    the rich root
     was then refused), crashed out of solve() (the H2 turbine), and main reads
     319.7 K behind the preheater."""
     _, r = _solve(make())
     assert r["fuel.Tt_without_fuel"] == pytest.approx(300.0, abs=1e-6), label
+
+
+# Routes where a node holds fuel and air together, or fuel alone through a
+# branching path (#1456 review round 2): the fuel-only nodes are decided from
+# the streams at x. A list built from the topology dropped the air of a
+# merging tee, an inline air injection and air recirculated into the fuel
+# plenum (their roots refused), and missed rejoined fuel branches (a fuel
+# compressor's work in the oxidizer again) and a branching tee's branch leg.
+_O = {"Cd": 0.8, "correlation": "fixed", "in_pipe": False}
+_TEE = {"theta": math.radians(90.0), "F_C": 2e-3, "psi": 1.0}
+
+
+def _Yf(s: str) -> list[float]:
+    return list(cb.species.to_mass(cb.species.pure_species(s)))
+
+
+def _burner(
+    g: cbn.FlowNetwork,
+    fuel: str,
+    target: float,
+    branch: str = "lean",
+    air: tuple = (5e5, 300.0),
+    out: float = 3e5,
+) -> None:
+    g.add_node(cbn.PressureBoundary("air", Pt=air[0], Tt=air[1], Y=_Y_AIR))
+    g.add_node(
+        cbn.FuelBoundary(
+            "fuel", combustor="burner", Tt_target=target, Tt=300.0, Y=_Yf(fuel), branch=branch
+        )
+    )
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=out, Tt=300.0, Y=_Y_AIR))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_O))
+
+
+def _merging_tee() -> cbn.FlowNetwork:
+    g = cbn.FlowNetwork()
+    _burner(g, "CH4", 1500.0, air=(5e5, 650.0), out=3.5e5)
+    for n in ("airp", "fuelp", "mix"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.03, **_O))
+    g.add_element(cbn.LosslessConnectionElement("inj", "fuel", "fuelp"))
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="tin",
+            common_node="mix",
+            straight_node="airp",
+            branch_node="fuelp",
+            tee_type="merging",
+            **_TEE,
+        )
+    )
+    g.add_element(cbn.OrificeElement("m_b", "mix", "burner", diameter=0.04, **_O))
+    return g
+
+
+def _inline_air() -> cbn.FlowNetwork:
+    g = cbn.FlowNetwork()
+    _burner(g, "CH4", 1600.0)
+    g.add_node(cbn.MassFlowBoundary("air_inj", m_dot=0.3, Tt=500.0, Y=_Y_AIR))
+    g.add_element(cbn.OrificeElement("f1", "fuel", "air_inj", diameter=0.01, **_O))
+    g.add_element(cbn.OrificeElement("f2", "air_inj", "burner", diameter=0.04, **_O))
+    g.add_element(cbn.OrificeElement("a_in", "air", "burner", diameter=0.001, **_O))
+    return g
+
+
+def _recirculated_air() -> cbn.FlowNetwork:
+    g = cbn.FlowNetwork()
+    _burner(g, "CH4", 1600.0, air=(6e5, 500.0))
+    for n in ("airp", "fp"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.04, **_O))
+    g.add_element(cbn.OrificeElement("a_b", "airp", "burner", diameter=0.02, **_O))
+    g.add_element(cbn.OrificeElement("f1", "fuel", "fp", diameter=0.01, **_O))
+    g.add_element(cbn.OrificeElement("f_b", "fp", "burner", diameter=0.03, **_O))
+    g.add_element(cbn.OrificeElement("cross", "fp", "airp", diameter=0.025, **_O))
+    return g
+
+
+def _rejoined_fuel() -> cbn.FlowNetwork:
+    g = cbn.FlowNetwork()
+    _burner(g, "H2", 1000.0, branch="rich")
+    for n in ("fp1", "fp2", "fpm"):
+        g.add_node(cbn.PlenumNode(n))
+    g.add_element(cbn.OrificeElement("a_in", "air", "burner", diameter=0.03, **_O))
+    for a, b in (("fuel", "fp1"), ("fuel", "fp2"), ("fp1", "fpm"), ("fp2", "fpm")):
+        g.add_element(cbn.OrificeElement(f"{a}_{b}", a, b, diameter=0.02, **_O))
+    g.add_element(cbn.CompressorElement("ftm", "fpm", "burner", pressure_ratio=10.0, eta_is=0.85))
+    return g
+
+
+def _branching_fuel_tee() -> cbn.FlowNetwork:
+    g = cbn.FlowNetwork()
+    _burner(g, "CH4", 1600.0)
+    for n in ("fp1", "fp2"):
+        g.add_node(cbn.PlenumNode(n))
+    g.nodes["fp2"].add_energy_boundary(cbn.EnergyBoundary("q", Q=5e3))
+    g.add_element(cbn.OrificeElement("a_in", "air", "burner", diameter=0.03, **_O))
+    g.add_element(
+        cbn.TeeJunctionElement(
+            id="ftee",
+            common_node="fuel",
+            straight_node="fp1",
+            branch_node="fp2",
+            tee_type="branching",
+            **_TEE,
+        )
+    )
+    g.add_element(cbn.OrificeElement("inj1", "fp1", "burner", diameter=0.01, **_O))
+    g.add_element(cbn.OrificeElement("inj2", "fp2", "burner", diameter=0.01, **_O))
+    return g
+
+
+@pytest.mark.parametrize(
+    ("label", "make", "T_ox"),
+    [
+        ("air and fuel merge in a tee before the combustor", _merging_tee, 650.0),
+        ("air injected inline on the fuel line", _inline_air, 500.0),
+        ("air recirculated into the fuel plenum", _recirculated_air, 500.0),
+        ("fuel branches rejoin before a fuel compressor", _rejoined_fuel, 300.0),
+        ("a branching fuel tee with its branch leg heated", _branching_fuel_tee, 300.0),
+    ],
+)
+def test_the_fuel_only_nodes_follow_the_streams(label: str, make, T_ox: float) -> None:
+    _, r = _solve(make())
+    assert r["fuel.Tt_without_fuel"] == pytest.approx(T_ox, abs=1e-6), label
