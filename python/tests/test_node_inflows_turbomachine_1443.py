@@ -9,6 +9,13 @@ so the solved states were right. But what reads the inflows was not:
   fuel-fixed retry would have re-sized the fuel 13 % high;
 - a compressor-fed node's reported ``Q_fraction`` was 87 W where its fraction
   EnergyBoundary applies 8,142 W.
+
+The controller's oxidizer is the combustor's inflow less the fuel. A stream
+from the fuel's own path (a fuel compressor, turbine or preheater on the
+line) is left out whole (#1456 review: subtracting it at the boundary's Tt
+put a fuel turbomachine's work into the oxidizer). Fuel arriving mixed with
+air (a premix) is taken out at the boundary's Tt, exact through adiabatic
+mixing.
 """
 
 from __future__ import annotations
@@ -46,7 +53,7 @@ def _solve(g: cbn.FlowNetwork) -> tuple[NetworkSolver, dict]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = s.solve(timeout=60.0)
-    assert r["__converged__"], r["__message__"]
+    assert r["__success__"], r["__message__"]
     return s, r
 
 
@@ -81,3 +88,56 @@ def test_fraction_heat_reported_at_the_compressor_outlet() -> None:
         * (cb.h_mass(r["comp.Tt_out"], X) - cb.h_mass(cb.SENSIBLE_ENTHALPY_REF_T, X))
     )
     assert r["hot.Q_fraction"] == pytest.approx(expected, rel=1e-9)
+
+
+def _direct_fuel_line(
+    fuel: str, line: cbn.NetworkElement | None, Q: float = 0.0, **kw
+) -> cbn.FlowNetwork:
+    """Air (5 bar, 300 K) into the combustor; the fuel (300 K) through
+    ``line`` (fuel -> burner), or through a plenum with heat Q."""
+    Y_f = list(cb.species.to_mass(cb.species.pure_species(fuel)))
+    orifice = {"Cd": 0.8, "correlation": "fixed", "in_pipe": False}
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.PressureBoundary("air", Pt=5e5, Tt=300.0, Y=_Y_AIR))
+    g.add_node(cbn.FuelBoundary("fuel", combustor="burner", Tt=300.0, Y=Y_f, **kw))
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=3e5, Tt=300.0, Y=_Y_AIR))
+    g.add_element(cbn.OrificeElement("a_in", "air", "burner", diameter=0.03, **orifice))
+    if line is not None:
+        g.add_element(line)
+    else:
+        g.add_node(cbn.PlenumNode("fp"))
+        g.nodes["fp"].add_energy_boundary(cbn.EnergyBoundary("q", Q=Q))
+        g.add_element(cbn.OrificeElement("inj", "fuel", "fp", diameter=0.01, **orifice))
+        g.add_element(cbn.OrificeElement("inj2", "fp", "burner", diameter=0.01, **orifice))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **orifice))
+    return g
+
+
+@pytest.mark.parametrize(
+    ("label", "make"),
+    [
+        (
+            "H2 compressed (PR 10), rich",
+            lambda: _direct_fuel_line(
+                "H2", cbn.CompressorElement("ftm", "fuel", "burner", pressure_ratio=10.0, eta_is=0.85),
+                Tt_target=1000.0, branch="rich",
+            ),
+        ),
+        (
+            "H2 expanded (PR 4), rich",
+            lambda: _direct_fuel_line(
+                "H2", cbn.TurbineElement("ftm", "fuel", "burner", pressure_ratio=4.0, eta_is=0.85),
+                Tt_target=980.0, branch="rich", m_dot_guess=0.2,
+            ),
+        ),
+        ("CH4 preheated by 5 kW", lambda: _direct_fuel_line("CH4", None, Q=5e3, Tt_target=1600.0)),
+    ],
+)  # fmt: skip
+def test_work_or_heat_on_the_fuel_line_stays_with_the_fuel(label: str, make) -> None:
+    """The oxidizer is the 300 K air whatever the fuel line does to the fuel.
+    The first version of #1456 read 2396 K (the H2 compressor; the rich root
+    was then refused), crashed out of solve() (the H2 turbine), and main reads
+    319.7 K behind the preheater."""
+    _, r = _solve(make())
+    assert r["fuel.Tt_without_fuel"] == pytest.approx(300.0, abs=1e-6), label

@@ -1918,26 +1918,50 @@ class NetworkSolver:
         ``<id>.m_dot`` of the elements ending at the combustor found no
         oxidizer behind a merging tee."""
         Y_f = list(fnode.Y if fnode.Y is not None else cb.mole_to_mass(cb.species.dry_air()))
+        X_f = list(cb.mass_to_mole(Y_f))
         n = len(Y_f)
+        # A stream from the fuel's own path (the boundary and the nodes only
+        # the fuel enters, up to the combustor or the node where it first
+        # meets other streams) is fuel as it arrives, a fuel compressor's or
+        # preheater's work included: it is left out whole (#1456 review: subtracting the fuel at the
+        # boundary's Tt put a fuel turbomachine's work into the oxidizer, up
+        # to +2096 K on Tt_without_fuel).
+        g = self.network
+        fuel_nodes = {fnode.id} | {
+            g.elements[eid].to_node
+            for eid in fnode._fuel_path_elements(g)
+            if g.elements[eid].to_node != fnode.combustor
+            and len(g.get_upstream_elements(g.elements[eid].to_node)) == 1
+        }
         m_u, H_u, mY_u = 0.0, 0.0, [0.0] * n
-        for m, Tt, Y in self._node_inflows(fnode.combustor, x):
+        m_direct = 0.0
+        for m, Tt, Y, src in self._node_inflow_streams(fnode.combustor, x):
             if m <= 0.0:
+                continue
+            if src is not None and src in fuel_nodes:
+                m_direct += m
                 continue
             m_u += m
             H_u += m * float(cb.h_mass(float(Tt), list(cb.mass_to_mole(Y))))
             mY_u = [a_ + m * y for a_, y in zip(mY_u, Y, strict=True)]
-        # The fuel that flows out of the boundary: its unknown at a root, and
-        # what actually left it at a point where the mass rows do not close.
-        m_f = self._fuel_out(fnode, x)
+        # The fuel still in the other streams (a premix): the fuel that flows
+        # out of the boundary (its unknown at a root, what actually left it
+        # where the mass rows do not close) less what came on its own path,
+        # taken out at the boundary's Tt. Through adiabatic mixing that is
+        # exact (the air alone keeps its Tt; the fuel route does not change
+        # the answer). Work or heat on a stream the fuel shares with the air
+        # (a compressor after a premix plenum) is then all counted to the
+        # oxidizer: its fuel share is not separable here.
+        m_f = max(self._fuel_out(fnode, x) - m_direct, 0.0)
         m_ox = m_u - m_f
-        if m_ox <= max(1e-12, 1e-9 * m_u):
+        if m_ox <= max(1e-12, 1e-9 * (m_u + m_direct)):
             return [], Y_f
         Y_ox = [max(a_ - m_f * y, 0.0) / m_ox for a_, y in zip(mY_u, Y_f, strict=True)]
         total = sum(Y_ox)
         Y_ox = [y / total for y in Y_ox]
-        h_f = float(cb.h_mass(float(fnode.Tt), list(cb.mass_to_mole(Y_f))))
         X_ox = list(cb.mass_to_mole(Y_ox))
-        T_ox = float(cb.calc_T_from_h_mass((H_u - m_f * h_f) / m_ox, X_ox, T_guess=float(fnode.Tt)))
+        H_ox = H_u - m_f * float(cb.h_mass(float(fnode.Tt), X_f))
+        T_ox = float(cb.calc_T_from_h_mass(H_ox / m_ox, X_ox, T_guess=float(fnode.Tt)))
         return [(m_ox, T_ox, Y_ox)], Y_f
 
     @staticmethod
@@ -4404,14 +4428,21 @@ class NetworkSolver:
         return flows
 
     def _node_inflows(self, nid: str, x: np.ndarray) -> list[tuple[float, float, list[float]]]:
-        """(m_dot, Tt, Y) of every stream INTO nid, as the propagation mixes
-        them: by flow sign for 2-port elements, a MassFlowBoundary's own
-        injection included, and a turbomachine's forward stream at its outlet
-        stagnation Tt (#1443: a compressor-fed combustor's fuel controller
-        read its oxidizer at the compressor's inlet, 300 K against 470 K, and
-        would have re-sized the fuel 13 % high)."""
+        """(m_dot, Tt, Y) of every stream INTO nid; see _node_inflow_streams."""
+        return [(m, Tt, Y) for m, Tt, Y, _ in self._node_inflow_streams(nid, x)]
+
+    def _node_inflow_streams(
+        self, nid: str, x: np.ndarray
+    ) -> list[tuple[float, float, list[float], str | None]]:
+        """(m_dot, Tt, Y, source node) of every stream INTO nid, as the
+        propagation mixes them: by flow sign for 2-port elements, a
+        MassFlowBoundary's own injection included (source None), and a
+        turbomachine's forward stream at its outlet stagnation Tt (#1443: a
+        compressor-fed combustor's fuel controller read its oxidizer at the
+        compressor's inlet, 300 K against 470 K, and would have re-sized the
+        fuel 13 % high)."""
         two = self._two_port_mdot_indices()
-        out: list[tuple[float, float, list[float]]] = []
+        out: list[tuple[float, float, list[float], str | None]] = []
 
         def state(n: str) -> NetworkMixtureState:
             return self._get_node_state(self.network.nodes[n], x)
@@ -4423,7 +4454,7 @@ class NetworkSolver:
             if e.id in rev_jct:
                 for src, m, _ in self._junction_streams(nid, *rev_jct[e.id]):
                     st = state(src)
-                    out.append((m, float(st.Tt), list(st.Y)))
+                    out.append((m, float(st.Tt), list(st.Y), src))
         for e in self.network.get_upstream_elements(nid):
             if e.id in rev_jct:
                 continue
@@ -4434,7 +4465,7 @@ class NetworkSolver:
                     Tt = float(st.Tt)
                     if isinstance(e, TurbomachineElement):
                         Tt = float(e.outlet_stagnation(st)[0])
-                    out.append((m, Tt, list(st.Y)))
+                    out.append((m, Tt, list(st.Y), e.from_node))
                 continue
             ind = self._unknown_indices.get(e.id, [])
             single = len(e.all_source_nodes()) == 1
@@ -4444,11 +4475,11 @@ class NetworkSolver:
                 except (IndexError, TypeError):
                     m = 0.0
                 st = state(src)
-                out.append((m, float(st.Tt), list(st.Y)))
+                out.append((m, float(st.Tt), list(st.Y), src))
         for e in self.network.get_downstream_elements(nid):
             if e.id in two and x[two[e.id]] < 0.0:
                 st = state(e.to_node)
-                out.append((-float(x[two[e.id]]), float(st.Tt), list(st.Y)))
+                out.append((-float(x[two[e.id]]), float(st.Tt), list(st.Y), e.to_node))
         node = self.network.nodes[nid]
         if (
             isinstance(node, MassFlowBoundary)
@@ -4456,7 +4487,7 @@ class NetworkSolver:
             and self.network.get_downstream_elements(nid)
         ):
             Y = node.Y if node.Y is not None else self._default_Y
-            out.append((float(node.m_dot), float(node.Tt), list(Y)))
+            out.append((float(node.m_dot), float(node.Tt), list(Y), None))
         return out
 
     def _htc_mdot_sign(self, obj: Any, x: np.ndarray) -> float:
