@@ -1227,6 +1227,9 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
     node_cols = _node_flow_cols(s)
     own = _own_flow_cols(s)
     net = s.network
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
     for nid in _interior(net):
         cols = node_cols.get(nid, [])
         adj = net.get_upstream_elements(nid) + net.get_downstream_elements(nid)
@@ -1239,7 +1242,7 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
         ):
             return True
         try:
-            flows = [m for m, _, _ in s._node_inflows(nid, x)]
+            flows = [m for m, _, _ in s._node_inflows(nid, x, ctx)]
         except Exception:  # noqa: BLE001
             continue
         m = sum(f for f in flows if f > 0.0) or sum(abs(f) for f in flows)

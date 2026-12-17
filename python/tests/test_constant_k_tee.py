@@ -229,7 +229,10 @@ def test_diagnostics_report_fixed_K():
     assert sol["__success__"]
     net.resolve_all_topology()
     jct = net.elements["jct"]
-    states = [solver._get_node_state(net.nodes[n], solver._last_x) for n in jct.port_nodes]
+    states = [
+        solver._get_node_state(net.nodes[n], solver._last_x, solver._last_solve_ctx)
+        for n in jct.port_nodes
+    ]
     port_mdots = [
         float(jct._port_signs[i]) * sol[f"{jct._port_element_ids[i]}.m_dot"] for i in range(jct.N)
     ]

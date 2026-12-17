@@ -34,7 +34,6 @@ HeatTransferModelLiteral = Literal[
 ]
 
 if TYPE_CHECKING:
-    from ._eval_context import NodeDerived
     from .graph import FlowNetwork
 
 CombustionMethodLiteral = Literal["complete", "equilibrium"]
@@ -2629,7 +2628,6 @@ class NetworkMixtureState:
         self.m_dot = m_dot
         self.Y = Y
         self.incompressible = incompressible
-        self._derived: NodeDerived | None = None
 
     @property
     def T(self) -> float:

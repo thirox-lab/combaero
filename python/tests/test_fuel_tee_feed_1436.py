@@ -89,7 +89,7 @@ def test_tee_fed_combustor_burns_the_air_on_its_lean_root(air_leg: str) -> None:
     assert not r.get("__caught_exceptions__"), r.get("__caught_exceptions__")
     assert r["burner.Tt"] == pytest.approx(TARGET, rel=1e-6)
     x = r["__x_solution__"]
-    streams, _ = solver._fuel_inflows(solver.network.nodes["fuel"], x)  # noqa: SLF001
+    streams, _ = solver._fuel_inflows(solver.network.nodes["fuel"], x, solver._last_solve_ctx)  # noqa: SLF001
     assert len(streams) == 1
     m_ox, T_ox, _ = streams[0]
     assert m_ox == pytest.approx(r["a_in.m_dot"], rel=1e-9)

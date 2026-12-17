@@ -221,10 +221,13 @@ def test_a_chamber_losing_its_last_inflow_carries_no_flow() -> None:
     node = s.network.nodes["p"]
 
     def row(m: float) -> float:
+        from combaero.network._eval_context import EvalContext
+
         xp = x.copy()
         xp[j] = m
-        s._residuals_and_jacobian(xp, compute_jacobian=False)
-        return node.residuals(s._get_node_state(node, xp))[0][0]
+        ctx = EvalContext()
+        s._propagate_states(xp, with_relay=False, ctx=ctx)
+        return node.residuals(s._get_node_state(node, xp, ctx))[0][0]
 
     r_pos, r_neg = row(1e-12), row(-1e-12)
     assert node._total_m_dot == 0.0

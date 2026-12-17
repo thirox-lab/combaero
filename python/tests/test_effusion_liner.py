@@ -212,7 +212,7 @@ def test_global_jacobian_matches_finite_differences() -> None:
     x = np.array(r["__x_solution__"], dtype=float)
     for i in (1, 2, 3):
         panel = s.network.elements[f"ln__p{i}"]
-        st = s._get_node_state(s.network.nodes[panel.from_node], x)
+        st = s._get_node_state(s.network.nodes[panel.from_node], x, s._last_solve_ctx)
         st.m_dot = r[f"ln__p{i}.m_dot"]
         assert panel._hole_reynolds(st) > 1.05e4
     _, jac = s._residuals_and_jacobian(x)

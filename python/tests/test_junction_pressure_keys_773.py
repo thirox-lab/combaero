@@ -66,7 +66,10 @@ def test_P_jct_is_static_and_Pt_jct_total(variant: str, graph: dict) -> None:
     assert "p_jn" not in diag
     x = float(solver._last_x[solver._unknown_indices["x"][0]])
     common = 0 if direction == "branch" else jct.N - 1
-    states = [solver._get_node_state(net.nodes[n], solver._last_x) for n in jct.port_nodes]
+    states = [
+        solver._get_node_state(net.nodes[n], solver._last_x, solver._last_solve_ctx)
+        for n in jct.port_nodes
+    ]
     st = states[common]
 
     if model == "ideal_momentum":

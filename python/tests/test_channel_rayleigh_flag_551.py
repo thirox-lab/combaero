@@ -112,8 +112,8 @@ def test_the_fallback_estimate_is_the_first_order_rayleigh_formula() -> None:
     assert r["__success__"], r["__message__"]
     for side, sign in (("cold", 1.0), ("hot", -1.0)):
         el = s.network.elements[side]
-        st_in = s._get_node_state(s.network.nodes[f"{side}_in"], s._last_x)
-        st_out = s._get_node_state(s.network.nodes[f"{side}_p"], s._last_x)
+        st_in = s._get_node_state(s.network.nodes[f"{side}_in"], s._last_x, s._last_solve_ctx)
+        st_out = s._get_node_state(s.network.nodes[f"{side}_p"], s._last_x, s._last_solve_ctx)
         st_in.m_dot = r[f"{side}.m_dot"]
         _, _, flow = el._compressible_flow(st_in, st_out, 1.0, derivatives=False)
         ref = {"gamma_ref": 1.4}

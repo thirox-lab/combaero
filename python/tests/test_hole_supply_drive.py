@@ -295,8 +295,8 @@ def test_eq_17_on_the_total_drive_is_the_static_referenced_flow() -> None:
     d = r["__element_diag__"]["h"]
     el = s.network.elements["h"]
     x = np.array(r["__x_solution__"])
-    si = s._get_node_state(s.network.nodes["n1"], x)
-    so = s._get_node_state(s.network.nodes["gas"], x)
+    si = s._get_node_state(s.network.nodes["n1"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["gas"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["h.m_dot"]
     cd_s = el._effective_Cd(si, so, s._network_flows(el, x))
     m_d = 0.5 * (r["s0.m_dot"] + r["s1.m_dot"])
@@ -363,8 +363,8 @@ def test_a_hole_fed_from_a_flowing_chamber_passes_zero_continuously(area: float)
     s, r = _solve(g)
     el = s.network.elements["eff"]
     x = np.array(r["__x_solution__"])
-    si = s._get_node_state(s.network.nodes["cool"], x)
-    so = s._get_node_state(s.network.nodes["ch"], x)
+    si = s._get_node_state(s.network.nodes["cool"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["eff.m_dot"]
     q = float(si.Pt) - float(si.P)
     assert q > 50.0
@@ -481,8 +481,8 @@ def test_a_hole_between_the_chambers_static_and_total_blows(make) -> None:
     # Falsification: with the Pt - Pt direction the same root reverses.
     el = s.network.elements["eff"]
     x = np.array([r[n] for n in s.unknown_names])
-    si = s._get_node_state(s.network.nodes["cool"], x)
-    so = s._get_node_state(s.network.nodes["ch"], x)
+    si = s._get_node_state(s.network.nodes["cool"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["eff.m_dot"]
     cd = el._effective_Cd(si, so)
     assert el._flow_and_partials(si, so, cd)[0] > 0.0
@@ -508,8 +508,8 @@ def test_the_flow_passes_zero_where_the_coolant_meets_the_static() -> None:
     s, r = _solve(_chamber_net(_film(), dp=-0.01))
     el = s.network.elements["eff"]
     x = np.array([r[n] for n in s.unknown_names])
-    so = s._get_node_state(s.network.nodes["ch"], x)
-    si = s._get_node_state(s.network.nodes["cool"], x)
+    so = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
+    si = s._get_node_state(s.network.nodes["cool"], x, s._last_solve_ctx)
 
     def m_at(pt: float) -> float:
         st = copy.copy(si)
@@ -543,8 +543,8 @@ def test_a_still_chamber_is_unchanged() -> None:
     assert el._hole_cd.exit_static is False
     s = NetworkSolver(g)
     x = np.array(s._build_x0(), dtype=float)
-    si = s._get_node_state(g.nodes["cool"], x)
-    so = s._get_node_state(g.nodes["ch"], x)
+    si = s._get_node_state(g.nodes["cool"], x, s._last_solve_ctx)
+    so = s._get_node_state(g.nodes["ch"], x, s._last_solve_ctx)
     assert el._hole_cd.drive_pair(si, so, None) is None
 
 
@@ -711,8 +711,8 @@ def test_eq_17_at_a_chamber_station_is_the_static_referenced_flow() -> None:
     s, r = _solve(_chamber_station_net(HoleCd(correlation="McGreehanSchotsch"), area=area))
     el = s.network.elements["h"]
     x = np.array(r["__x_solution__"])
-    si = s._get_node_state(s.network.nodes["n1"], x)
-    so = s._get_node_state(s.network.nodes["gas"], x)
+    si = s._get_node_state(s.network.nodes["n1"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["gas"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["h.m_dot"]
     cd_s = el._effective_Cd(si, so, s._network_flows(el, x))
     P1, Pt1, m = r["n1.P"], r["n1.Pt"], r["h.m_dot"]
@@ -863,8 +863,8 @@ def test_any_base_is_referenced_to_the_partly_recovered_drive(
     d = r["__element_diag__"]["h"]
     el = s.network.elements["h"]
     x = np.array(r["__x_solution__"])
-    si = s._get_node_state(s.network.nodes["n1"], x)
-    so = s._get_node_state(s.network.nodes["gas"], x)
+    si = s._get_node_state(s.network.nodes["n1"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["gas"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["h.m_dot"]
     cd_b = el._effective_Cd(si, so, s._network_flows(el, x))
     m_d = 0.5 * (r["s0.m_dot"] + r["s1.m_dot"])
@@ -910,8 +910,8 @@ def test_f_one_takes_the_total_drive_unconverted() -> None:
                                    supply_recovery=1.0)))  # fmt: skip
     el = s.network.elements["h"]
     x = np.array(r["__x_solution__"])
-    si = s._get_node_state(s.network.nodes["n1"], x)
-    so = s._get_node_state(s.network.nodes["gas"], x)
+    si = s._get_node_state(s.network.nodes["n1"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["gas"], x, s._last_solve_ctx)
     pair = el._hole_cd.drive_pair(si, so, s._network_flows(el, x))
     assert pair.conv is None and pair.p_rev == pair.p_up
     assert r["__element_diag__"]["h"]["Cd_supply_recovery_ratio"] == 1.0

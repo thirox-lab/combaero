@@ -153,7 +153,9 @@ def test_the_side_h_is_the_kernels_at_the_solved_state(model: str) -> None:
     m_slot, m_gas = diag["film"]["m_dot"], diag["hot"]["m_dot"]
     M = (m_slot / (S * W)) / (m_gas / (math.pi * D_HOT**2 / 4.0))
     assert r["w.film_blowing_ratio"] == pytest.approx(M, rel=1e-9)
-    sup = s._get_node_state(s.network.nodes["supply"], np.array(r["__x_solution__"]))
+    sup = s._get_node_state(
+        s.network.nodes["supply"], np.array(r["__x_solution__"]), s._last_solve_ctx
+    )
     k = _kernel(model)(
         0.0, 0.05, S, m_slot / (S * W), M, r["w.film_h_duct"], sup.Tt, sup.P, list(sup.X)
     )

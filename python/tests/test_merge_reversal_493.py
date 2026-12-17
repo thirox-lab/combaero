@@ -23,14 +23,17 @@ def liner() -> tuple:
 
 
 def _duct_row_and_face(s, x: np.ndarray, m: float) -> tuple[float, tuple | None]:
+    from combaero.network._eval_context import EvalContext
+
     j = s.unknown_names.index("duct.m_dot")
     xp = x.copy()
     xp[j] = m
-    s._residuals_and_jacobian(xp, compute_jacobian=False)
+    ctx = EvalContext()
+    s._propagate_states(xp, with_relay=False, ctx=ctx)
     el = s.network.elements["duct"]
     chamber = s.network.nodes["ch"]
-    st_in = s._get_node_state(s.network.nodes["gas_in"], xp)
-    st_out = s._get_node_state(chamber, xp)
+    st_in = s._get_node_state(s.network.nodes["gas_in"], xp, ctx)
+    st_out = s._get_node_state(chamber, xp, ctx)
     st_in.m_dot = st_out.m_dot = m
     face = s._main_face(el, chamber, st_out)
     res, _ = el.residuals(st_in, st_out)

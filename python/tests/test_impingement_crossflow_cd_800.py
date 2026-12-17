@@ -170,8 +170,8 @@ def test_the_reported_cd_is_the_law_at_the_solved_state() -> None:
     row = 3
     pid = arr.plate_id(row)
     el = solver.network.elements[pid]
-    a = solver._get_node_state(solver.network.nodes["supply"], x)
-    b = solver._get_node_state(solver.network.nodes[arr.node_id(row)], x)
+    a = solver._get_node_state(solver.network.nodes["supply"], x, solver._last_solve_ctx)
+    b = solver._get_node_state(solver.network.nodes[arr.node_id(row)], x, solver._last_solve_ctx)
     rho = cb.density(a.Tt, a.P, a.X)
     G_i = math.sqrt(2.0 * rho * (a.Pt - b.P))
     m_c = float(res[f"{arr.segment_id(row - 1)}.m_dot"])

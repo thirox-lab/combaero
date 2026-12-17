@@ -42,10 +42,14 @@ def test_the_flow_it_returns_is_self_consistent() -> None:
     """m* = Cd(Re(m*)) K: the C++ flow at Cd evaluated AT m* returns m*."""
     s, g = _single_plate()
     el = g.elements["eff"]
+    from combaero.network._eval_context import EvalContext
+
     r, _ = s._residuals_and_jacobian(np.array([1e-3]))
     m_star = 1e-3 - r[0]
-    st_in = s._get_node_state(g.nodes["cool"], np.array([m_star]))
-    st_out = s._get_node_state(g.nodes["ch"], np.array([m_star]))
+    ctx = EvalContext()
+    s._propagate_states(np.array([m_star]), with_relay=False, ctx=ctx)
+    st_in = s._get_node_state(g.nodes["cool"], np.array([m_star]), ctx)
+    st_out = s._get_node_state(g.nodes["ch"], np.array([m_star]), ctx)
     st_in.m_dot = m_star
     cd = el._effective_Cd(st_in, st_out)
     m_calc = el._flow_and_partials(st_in, st_out, cd)[0]

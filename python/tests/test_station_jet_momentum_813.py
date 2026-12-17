@@ -84,7 +84,7 @@ def test_the_station_balances_the_jets_momentum(regime: str) -> None:
     P = float(r["st.P"])
     x = np.array(r["__x_solution__"], dtype=float)
     s._residuals(x)
-    st = s._get_node_state(s.network.nodes["st"], x)
+    st = s._get_node_state(s.network.nodes["st"], x, s._last_solve_ctx)
     X = list(cb.mass_to_mole(st.Y))
     jet = cb.jet_impulse(m_h, 1.06e5, 300.0, P, X)
     J = jet.J * math.cos(math.radians(30.0))
@@ -93,8 +93,8 @@ def test_the_station_balances_the_jets_momentum(regime: str) -> None:
     halves = 0.0
     for eid in ("s0", "s1"):
         el = s.network.elements[eid]
-        a = s._get_node_state(s.network.nodes[el.from_node], x)
-        b = s._get_node_state(s.network.nodes[el.to_node], x)
+        a = s._get_node_state(s.network.nodes[el.from_node], x, s._last_solve_ctx)
+        b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
         a.m_dot = b.m_dot = float(r[f"{eid}.m_dot"])
         for t in el._momentum_terms(a, b, s._network_flows(el, x)):
             if t[1] == "st":
@@ -103,8 +103,8 @@ def test_the_station_balances_the_jets_momentum(regime: str) -> None:
     rho_terms = 0.0
     for eid in ("s0", "s1"):
         el = s.network.elements[eid]
-        a = s._get_node_state(s.network.nodes[el.from_node], x)
-        b = s._get_node_state(s.network.nodes[el.to_node], x)
+        a = s._get_node_state(s.network.nodes[el.from_node], x, s._last_solve_ctx)
+        b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
         a.m_dot = b.m_dot = float(r[f"{eid}.m_dot"])
         saved = el._station_jets
         el._station_jets = lambda node, station: (0.0, {})  # type: ignore[method-assign]
@@ -136,7 +136,7 @@ def test_a_normal_jet_declares_nothing() -> None:
     x = np.array(r["__x_solution__"], dtype=float)
     s._residuals(x)
     el = s.network.elements["s0"]
-    st = s._get_node_state(s.network.nodes["st"], x)
+    st = s._get_node_state(s.network.nodes["st"], x, s._last_solve_ctx)
     assert el._station_jets(s.network.nodes["st"], st) == (0.0, {})
 
 
@@ -201,7 +201,7 @@ def test_a_choked_jets_jacobian_is_exact() -> None:
     )
     s, r = _solve(g)
     x = np.array(r["__x_solution__"], dtype=float)
-    st = s._get_node_state(s.network.nodes["st"], x)
+    st = s._get_node_state(s.network.nodes["st"], x, s._last_solve_ctx)
     jet = cb.jet_impulse(
         float(r["h.m_dot"]), float(r["sup.P"]), 300.0, float(r["st.P"]), list(st.X)
     )

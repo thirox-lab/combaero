@@ -381,8 +381,8 @@ def test_across_a_flow_sign_and_pt_mismatch_the_rise_is_carried_and_differentiat
     s._residuals(x)
     cold = s.network.elements["cold"]
     assert cold._rayleigh_exit[0] == "cold_in"  # by flow sign
-    st_in = s._get_node_state(s.network.nodes["cold_in"], x)
-    st_out = s._get_node_state(s.network.nodes["cold_p"], x)
+    st_in = s._get_node_state(s.network.nodes["cold_in"], x, s._last_solve_ctx)
+    st_out = s._get_node_state(s.network.nodes["cold_p"], x, s._last_solve_ctx)
     state = cold._rayleigh_exit_state("cold_p", st_out, "cold_in", st_in)
     assert state is not None and len(state[1]) == 3
     _, J = s._residuals_and_jacobian(x)

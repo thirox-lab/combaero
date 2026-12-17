@@ -184,11 +184,13 @@ class SecondLawReport:
     def __init__(
         self, solver: Any, x: np.ndarray, sol: dict[str, Any], ctx: Any | None = None
     ) -> None:
+        from ._eval_context import EvalContext
+
         self.solver = solver
         self.net = solver.network
         self.x = x
         self.sol = sol
-        self.ctx = ctx
+        self.ctx = ctx if ctx is not None else (solver._last_solve_ctx or EvalContext())
         self._states: dict[str, Any] = {}
 
     # -- states and flows -------------------------------------------------

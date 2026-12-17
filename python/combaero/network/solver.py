@@ -691,11 +691,12 @@ class NetworkSolver:
         """
         rows: list[tuple[str, str]] = []
 
+        empty_ctx = EvalContext()
         for node_id, node in self.network.nodes.items():
             if isinstance(node, PressureBoundary):
                 continue
 
-            state = self._get_node_state(node, x)
+            state = self._get_node_state(node, x, empty_ctx)
             node_res, _ = node.residuals(state)
             # The node's own rows are pressure rows, except the trailing
             # Tt_target rows of its EnergyBoundaries (temperature, #792) and a
@@ -827,7 +828,6 @@ class NetworkSolver:
         # where it was raised; returned as __caught_exceptions__.
         self._caught_exceptions: list[dict[str, Any]] = []
         self._caught_count = 0
-        self._eval_where = ""
         self._eval_phase = "start"
         self.unknown_names: list[str] = []
         # Mapping from node/element ID to index in the flattened x array
@@ -841,8 +841,11 @@ class NetworkSolver:
         self._default_Y: list[float] = list(cb.species.dry_air_mass())
         self._n_species: int = len(self._default_Y)
         self._topological_order: list[str] = []
-        # Context of the last completed solve() at x_root (#1460). Set only at
-        # the end of solve(), never during _residuals_and_jacobian().
+        # Context of the returned solve() result at final_x (#1460). Updated
+        # and restored alongside _last_x and _diagnostic_data across retries,
+        # cleared to None when a solve returns without derived states (before
+        # solve(), pre-solve refusal, or failed start), and never written or
+        # read during _residuals_and_jacobian().
         self._last_solve_ctx: EvalContext | None = None
         self._deferred_jacobian: Any = None
         # Optional initial-guess overrides keyed by unknown name; consulted
@@ -880,20 +883,60 @@ class NetworkSolver:
         # call, nested solves and the wall-free seed solver included (#864).
         self._stall_handover: bool = True
 
+    _SOLVE_STATE_ATTRS: tuple[str, ...] = ("_last_x", "_diagnostic_data", "_last_solve_ctx")
+
+    def _snapshot_solve_state(self) -> dict[str, Any]:
+        """Capture solver post-solve state before a retry that may be discarded."""
+        return {k: getattr(self, k) for k in self._SOLVE_STATE_ATTRS if hasattr(self, k)}
+
+    def _restore_solve_state(self, saved: dict[str, Any]) -> None:
+        """Restore post-solve state after a discarded retry so it belongs to
+        the returned result."""
+        for k in self._SOLVE_STATE_ATTRS:
+            if k in saved:
+                setattr(self, k, saved[k])
+            elif k == "_last_solve_ctx":
+                self._last_solve_ctx = None
+            elif hasattr(self, k):
+                delattr(self, k)
+
+    @staticmethod
+    def _tag_eval_where(exc: BaseException, where: str) -> None:
+        """Attach an evaluation location to ``exc`` without mutating the solver."""
+        if where:
+            with contextlib.suppress(AttributeError):
+                exc._eval_where = where  # type: ignore[attr-defined]
+
+    def _nonfinite_rows_where(
+        self,
+        x: np.ndarray,
+        res: np.ndarray,
+        row_kinds: list[tuple[str, str]] | None = None,
+    ) -> str:
+        """Name the residual rows carrying non-finite entries via ``_row_kinds``."""
+        bad = np.flatnonzero(~np.isfinite(res))
+        if row_kinds is None:
+            try:
+                row_kinds = self._row_kinds(x)
+            except Exception:  # noqa: BLE001 -- naming only
+                row_kinds = []
+        owners = sorted({row_kinds[i][0] for i in bad if i < len(row_kinds)})
+        return f"rows of {', '.join(owners[:4])}" if owners else ""
+
     @property
     def _derived_states(self) -> dict[str, tuple[float, list[float], Any]]:
-        """Read-only view of the last solve()'s derived node states from
-        ``_last_solve_ctx`` (empty before solve(); never updated during
-        ``_residuals_and_jacobian``)."""
+        """Read-only view of the returned solve()'s derived node states from
+        ``_last_solve_ctx`` (empty before solve() or after a failed start;
+        never updated during ``_residuals_and_jacobian``)."""
         if self._last_solve_ctx is None:
             return {}
-        return {nid: (d.Tt, d.Y, d.mix_res) for nid, d in self._last_solve_ctx.nodes.items()}
+        return {nid: (d.Tt, d.Y, None) for nid, d in self._last_solve_ctx.nodes.items()}
 
     @property
     def _film_inf_states(self) -> dict[str, tuple[float, list[float]]]:
-        """Read-only view of the last solve()'s undiluted film gas states from
-        ``_last_solve_ctx`` (empty before solve(); never updated during
-        ``_residuals_and_jacobian``)."""
+        """Read-only view of the returned solve()'s undiluted film gas states
+        from ``_last_solve_ctx`` (empty before solve() or after a failed start;
+        never updated during ``_residuals_and_jacobian``)."""
         if self._last_solve_ctx is None:
             return {}
         return dict(self._last_solve_ctx.film_inf)
@@ -1961,7 +2004,7 @@ class NetworkSolver:
         return out
 
     def _fuel_inflows(
-        self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext | None = None
+        self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext
     ) -> tuple[list[tuple[float, float, list[float]]], list[float]]:
         """The oxidizer the fuel's combustor burns it with, as one stream
         [(m_dot, Tt, Y)] (empty when none flows), and the fuel's Y.
@@ -2014,9 +2057,7 @@ class NetworkSolver:
         T_ox = float(cb.calc_T_from_h_mass(H_ox / m_ox, X_ox, T_guess=float(fnode.Tt)))
         return [(m_ox, T_ox, Y_ox)], Y_f
 
-    def _fuel_only_nodes(
-        self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext | None = None
-    ) -> set[str]:
+    def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext) -> set[str]:
         """The fuel boundary and the nodes whose every positive inflow at x
         comes from one of them: the nodes holding fuel alone, up to (not
         including) the combustor. Decided from the streams at x, not from the
@@ -2093,7 +2134,7 @@ class NetworkSolver:
         fnode: "FuelBoundary",
         x: np.ndarray,
         sol_dict: dict[str, Any],
-        ctx: EvalContext | None = None,
+        ctx: EvalContext,
     ) -> tuple[float, float]:
         """(phi, Tt with no injected fuel) at the combustor, from the unburnt
         reactants (#892).
@@ -2847,7 +2888,7 @@ class NetworkSolver:
             derived = seed_ctx.nodes.get(nid)
             if derived is None:
                 continue
-            T0, Y0, _ = derived
+            T0, Y0 = derived.Tt, derived.Y
             m = abs(sum(m for m, _, _ in self._node_inflows(nid, x0, ctx=seed_ctx)))
             m = max(m, 1e-3)
             try:
@@ -3137,9 +3178,9 @@ class NetworkSolver:
         self,
         wall: Any,
         x: np.ndarray,
+        ctx: EvalContext,
         lagged: bool = True,
         nid: str | None = None,
-        ctx: EvalContext | None = None,
         pass_state: _PassState | None = None,
     ) -> tuple[Any, str, str, NetworkMixtureState, Any] | None:
         """(side A object, its feed node, its target node, its state, its
@@ -3153,11 +3194,11 @@ class NetworkSolver:
         if nid is not None and nid != target_a:
             return None
         node = self.network.nodes[feed_a]
-        state_a = (
-            self._get_node_state_with_prev(node, x, ctx, pass_state)
-            if lagged
-            else self._get_node_state(node, x, ctx)
-        )
+        if lagged:
+            assert pass_state is not None
+            state_a = self._get_node_state_with_prev(node, x, ctx, pass_state)
+        else:
+            state_a = self._get_node_state(node, x, ctx)
         if wall.element_a not in self.network.nodes:
             m_indices_a = self._unknown_indices.get(wall.element_a, [])
             if m_indices_a:
@@ -3182,7 +3223,7 @@ class NetworkSolver:
         the external reservoir (C++ ``wall_exchange_and_jacobian`` with
         C_b = inf), so the node takes -Q. Side B carries no unknowns: its
         entries are None and its capacity partials zero."""
-        ins = self._one_sided_wall_inputs(wall, x, nid=nid, ctx=ctx, pass_state=pass_state)
+        ins = self._one_sided_wall_inputs(wall, x, ctx, nid=nid, pass_state=pass_state)
         if ins is None:
             return None
         obj_a, _feed_a, _target_a, state_a, ch_a = ins
@@ -3216,13 +3257,13 @@ class NetworkSolver:
         wall: Any,
         x: np.ndarray,
         sol_dict: dict[str, Any],
-        ctx: EvalContext | None = None,
+        ctx: EvalContext,
     ) -> None:
         """Results of a wall whose side B has no stream (#970), the same
         evaluation as the residuals'. Adiabatic: Q = 0 and the wall at side
         A's face balance. HeatLoss: Q > 0 leaves side A's stream for T_ext,
         reported again as ``{wid}.Q_loss``, the heat leaving the network."""
-        ins = self._one_sided_wall_inputs(wall, x, lagged=False, ctx=ctx)
+        ins = self._one_sided_wall_inputs(wall, x, ctx, lagged=False)
         if ins is None:
             return
         obj_a, _feed_a, tgt_a, state_a, ch_a = ins
@@ -3841,20 +3882,24 @@ class NetworkSolver:
             elif d > worst:
                 worst = d
 
-        pairs: tuple[tuple[dict[str, Any], dict[str, Any]], ...] = (
-            (ctx.nodes, pass_state.prev_nodes),
-            (ctx.film_inf, pass_state.prev_film_inf),
-        )
-        for states, prev_states in pairs:
-            if states.keys() != prev_states.keys():
-                return math.inf
-            for key, state in states.items():
-                T, Y = float(state[0]), state[1]
-                prev = prev_states[key]
-                change(abs(T - float(prev[0])) / max(abs(T), 1.0))
-                if len(Y):
-                    dY = np.asarray(Y, dtype=float) - np.asarray(prev[1], dtype=float)
-                    change(float(np.max(np.abs(dY))))
+        if ctx.nodes.keys() != pass_state.prev_nodes.keys():
+            return math.inf
+        for key, nd in ctx.nodes.items():
+            T, Y = float(nd.Tt), nd.Y
+            prev_nd = pass_state.prev_nodes[key]
+            change(abs(T - float(prev_nd.Tt)) / max(abs(T), 1.0))
+            if len(Y):
+                dY = np.asarray(Y, dtype=float) - np.asarray(prev_nd.Y, dtype=float)
+                change(float(np.max(np.abs(dY))))
+        if ctx.film_inf.keys() != pass_state.prev_film_inf.keys():
+            return math.inf
+        for key, fi in ctx.film_inf.items():
+            T, Y = float(fi[0]), fi[1]
+            prev_fi = pass_state.prev_film_inf[key]
+            change(abs(T - float(prev_fi[0])) / max(abs(T), 1.0))
+            if len(Y):
+                dY = np.asarray(Y, dtype=float) - np.asarray(prev_fi[1], dtype=float)
+                change(float(np.max(np.abs(dY))))
         for nid, m_prev in m_read.items():
             m = getattr(self.network.nodes[nid], "_total_m_dot", None)
             if m is None and m_prev is None:
@@ -3914,8 +3959,11 @@ class NetworkSolver:
         the node's (or film gas's) T for "T", its Pt for the pressures; 0 (no
         floor) where it has none."""
         if key == "T":
-            st: Any = ctx.nodes.get(nid) or ctx.film_inf.get(nid)
-            return abs(float(st[0])) if st is not None else 0.0
+            nd = ctx.nodes.get(nid)
+            if nd is not None:
+                return abs(float(nd.Tt))
+            fi = ctx.film_inf.get(nid)
+            return abs(float(fi[0])) if fi is not None else 0.0
         i = self._name_to_index.get(f"{nid}.Pt")
         if i is not None:
             return abs(float(x[i]))
@@ -4300,7 +4348,7 @@ class NetworkSolver:
             # Boundaries with NO inflow are pure sources
             if node.is_flow_boundary and not up_elems and not rev_in and not jct_in:
                 T, Y, _ = node.compute_derived_state([])
-                ctx.nodes[nid] = NodeDerived(Tt=float(T), Y=Y, mix_res=None)
+                ctx.nodes[nid] = NodeDerived(Tt=float(T), Y=Y)
                 if not with_relay:
                     continue
                 # Seed relay for boundary's own unknowns
@@ -4454,10 +4502,9 @@ class NetworkSolver:
             T = float(T)
             if not T > 0.0:
                 ctx.T_no_gas.add(nid)
-            # Do not store the C++ MixerResult on ctx.nodes: _propagate_pass uses
-            # it locally for the relay below, and keeping it reachable from a
-            # NetworkMixtureState._derived reference breaks copy.deepcopy (#1164).
-            ctx.nodes[nid] = NodeDerived(Tt=T, Y=Y, mix_res=None)
+            # Keep C++ MixerResult local to _propagate_pass for _relay_mix
+            # below; NodeDerived carries only (Tt, Y) so ctx stays picklable.
+            ctx.nodes[nid] = NodeDerived(Tt=T, Y=Y)
 
             if record_boundary_arrivals and isinstance(node, PressureBoundary):
                 for s_up, elem, _src, _coeffs in stream_info:
@@ -4597,13 +4644,13 @@ class NetworkSolver:
         return flows
 
     def _node_inflows(
-        self, nid: str, x: np.ndarray, ctx: EvalContext | None = None
+        self, nid: str, x: np.ndarray, ctx: EvalContext
     ) -> list[tuple[float, float, list[float]]]:
         """(m_dot, Tt, Y) of every stream INTO nid; see _node_inflow_streams."""
         return [(m, Tt, Y) for m, Tt, Y, _ in self._node_inflow_streams(nid, x, ctx=ctx)]
 
     def _node_inflow_streams(
-        self, nid: str, x: np.ndarray, ctx: EvalContext | None = None
+        self, nid: str, x: np.ndarray, ctx: EvalContext
     ) -> list[tuple[float, float, list[float], str | None]]:
         """(m_dot, Tt, Y, source node) of every stream INTO nid, as the
         propagation mixes them: by flow sign for 2-port elements, a
@@ -4696,7 +4743,8 @@ class NetworkSolver:
         state: NetworkMixtureState,
         x: np.ndarray,
         lagged: bool = True,
-        ctx: EvalContext | None = None,
+        *,
+        ctx: EvalContext,
         pass_state: _PassState | None = None,
     ) -> Any:
         flows = self._network_flows(obj, x)
@@ -4712,7 +4760,8 @@ class NetworkSolver:
         obj: Any,
         x: np.ndarray,
         lagged: bool = True,
-        ctx: EvalContext | None = None,
+        *,
+        ctx: EvalContext,
         pass_state: _PassState | None = None,
     ) -> dict[str, float] | None:
         """Node temperatures an element's htc reads, or None if it reads none.
@@ -4731,11 +4780,11 @@ class NetworkSolver:
         out: dict[str, float] = {}
         for nid in inputs():
             node = self.network.nodes[nid]
-            st = (
-                self._get_node_state_with_prev(node, x, ctx, pass_state)
-                if lagged
-                else self._get_node_state(node, x, ctx)
-            )
+            if lagged:
+                assert pass_state is not None
+                st = self._get_node_state_with_prev(node, x, ctx, pass_state)
+            else:
+                st = self._get_node_state(node, x, ctx)
             out[nid] = float(st.Tt)
         return out
 
@@ -4816,7 +4865,8 @@ class NetworkSolver:
         obj: Any,
         x: np.ndarray,
         lagged: bool,
-        ctx: EvalContext | None = None,
+        *,
+        ctx: EvalContext,
         pass_state: _PassState | None = None,
     ) -> Any:
         """(T, Y) of the undiluted gas the film on ``obj`` sees, or None when
@@ -4825,9 +4875,8 @@ class NetworkSolver:
         if to_node is None or self._flow_ends(obj, x)[0] != to_node:
             return None
         key = f"{FILM_INF_PREFIX}{provider.id}"
-        active = ctx if ctx is not None else self._last_solve_ctx
-        if active is not None and key in active.film_inf:
-            return active.film_inf[key]
+        if key in ctx.film_inf:
+            return ctx.film_inf[key]
         if lagged and pass_state is not None and key in pass_state.prev_film_inf:
             pass_state.lagged_read = True
             return pass_state.prev_film_inf[key]
@@ -4840,7 +4889,8 @@ class NetworkSolver:
         state: NetworkMixtureState,
         x: np.ndarray,
         lagged: bool = True,
-        ctx: EvalContext | None = None,
+        *,
+        ctx: EvalContext,
         pass_state: _PassState | None = None,
     ) -> Any:
         """A wall side's surface result, under the wall's film if it covers
@@ -4865,11 +4915,11 @@ class NetworkSolver:
             if not ind:
                 return r
             node = self.network.nodes[src.supply_node]
-            c_state = (
-                self._get_node_state_with_prev(node, x, ctx, pass_state)
-                if lagged
-                else self._get_node_state(node, x, ctx)
-            )
+            if lagged:
+                assert pass_state is not None
+                c_state = self._get_node_state_with_prev(node, x, ctx, pass_state)
+            else:
+                c_state = self._get_node_state(node, x, ctx)
             coolant.append((c_state, float(x[ind[0]])))
         m_gas = (
             float(getattr(obj, "_total_m_dot", 0.0))
@@ -4991,8 +5041,8 @@ class NetworkSolver:
         self,
         node: NetworkNode,
         x: np.ndarray,
-        ctx: EvalContext | None = None,
-        pass_state: _PassState | None = None,
+        ctx: EvalContext,
+        pass_state: _PassState,
     ) -> NetworkMixtureState:
         """The node's state, its T/Y from the PREVIOUS pass if this pass has
         not derived it yet (a back-edge: a wall or stream read ahead of the
@@ -5002,19 +5052,17 @@ class NetworkSolver:
         floors as ``_get_node_state``.
         """
         state = self._get_node_state(node, x, ctx)
-        active = ctx if ctx is not None else self._last_solve_ctx
-        if node.is_flow_boundary or (active is not None and node.id in active.nodes):
+        if node.is_flow_boundary or node.id in ctx.nodes:
             return state
-        if pass_state is not None:
-            pass_state.lagged_read = True
-            prev = pass_state.prev_nodes.get(node.id)
-            if prev is not None:
-                state.Tt = float(prev.Tt)
-                state.Y = prev.Y
+        pass_state.lagged_read = True
+        prev = pass_state.prev_nodes.get(node.id)
+        if prev is not None:
+            state.Tt = float(prev.Tt)
+            state.Y = prev.Y
         return state
 
     def _report_moving_nodes(
-        self, x: np.ndarray, sol: dict[str, Any], ctx: EvalContext | None = None
+        self, x: np.ndarray, sol: dict[str, Any], ctx: EvalContext
     ) -> dict[str, tuple[float, float]]:
         """Static T of the nodes that hold Pt = P while their gas moves (#782
         audit): a crossflow station (the segment's mean-flow state, as its
@@ -5046,12 +5094,11 @@ class NetworkSolver:
                 continue
             with contextlib.suppress(ValueError, RuntimeError):
                 report_T[nid] = float(static_T(self._get_node_state(node, x, ctx)))
-        if ctx is not None:
-            ctx.report_T = report_T
+        ctx.report_T = report_T
         return station_pt
 
     def _report_state(
-        self, node: NetworkNode, x: np.ndarray, ctx: EvalContext | None = None
+        self, node: NetworkNode, x: np.ndarray, ctx: EvalContext
     ) -> NetworkMixtureState:
         """``_get_node_state`` with the reported static T of a moving node
         that holds Pt = P (``_report_moving_nodes``), and the reported static
@@ -5061,14 +5108,13 @@ class NetworkSolver:
         bounded = getattr(node, "_choked_bounded", None)
         if bounded is not None:
             state.P = float(bounded["P"])
-        active = ctx if ctx is not None else self._last_solve_ctx
-        T_s = active.report_T.get(node.id) if active is not None else None
+        T_s = ctx.report_T.get(node.id)
         if T_s is not None:
             state.__dict__["_T_static"] = T_s
         return state
 
     def _choked_bounded_junction(
-        self, nid: str, x: np.ndarray, ctx: EvalContext | None = None
+        self, nid: str, x: np.ndarray, ctx: EvalContext
     ) -> tuple[dict[str, float] | None, str]:
         """(report, "") when momentum chamber ``nid``, at a root past its
         sonic limit, is a CHOKED-BOUNDED junction (#788); (None, why not)
@@ -5143,7 +5189,7 @@ class NetworkSolver:
             "Pt_sonic": float(c.Pt_sonic),
         }, ""
 
-    def _refuse_below_p_floor(self, node_id: str, P: float, ctx: EvalContext | None = None) -> None:
+    def _refuse_below_p_floor(self, node_id: str, P: float, ctx: EvalContext) -> None:
         """Refuse a node pressure below the kernels' floor (#1427).
 
         The static pressure is the iterate's own. A 1 kPa floor in
@@ -5161,21 +5207,21 @@ class NetworkSolver:
         with outcome ERROR, naming the node.
         """
         if not P >= cb.P_FLOOR:
-            if ctx is not None:
-                ctx.eval_where = f"node '{node_id}'"
-            else:
-                self._eval_where = f"node '{node_id}'"
-            raise ValueError(
+            where = f"node '{node_id}'"
+            ctx.eval_where = where
+            exc = ValueError(
                 f"node {node_id!r}: pressure {P:.6g} Pa is below the kernels' floor "
                 f"P_FLOOR = {cb.P_FLOOR:g} Pa (#1431)"
             )
+            self._tag_eval_where(exc, where)
+            raise exc
 
     def _refuse_vanishing_fuel(
         self,
         fnode: "FuelBoundary",
         ln_m: float,
         x: np.ndarray,
-        ctx: EvalContext | None = None,
+        ctx: EvalContext,
     ) -> None:
         """Refuse a probe whose fuel flow is outside ``_FUEL_FLOW_FLOOR_REL``
         of its combustor's throughput (either way), or whose ln(m_dot) is not
@@ -5189,12 +5235,12 @@ class NetworkSolver:
         shrinks. With no flow counted at the combustor (a zero-flow seed)
         there is no reference and nothing is refused but a non-finite value.
         """
+        where = f"node '{fnode.id}'"
         if not math.isfinite(ln_m):
-            if ctx is not None:
-                ctx.eval_where = f"node '{fnode.id}'"
-            else:
-                self._eval_where = f"node '{fnode.id}'"
-            raise ValueError(f"FuelBoundary {fnode.id!r}: ln(m_dot) = {ln_m} (#1115)")
+            ctx.eval_where = where
+            exc = ValueError(f"FuelBoundary {fnode.id!r}: ln(m_dot) = {ln_m} (#1115)")
+            self._tag_eval_where(exc, where)
+            raise exc
         # The flows of the combustor's own mass row (a tee's by its port).
         through = 0.0
         cid = fnode.combustor
@@ -5206,31 +5252,28 @@ class NetworkSolver:
             if indices:
                 through += abs(float(e.flow_at_node(cid, x, indices)))
         if through > 0.0 and ln_m < math.log(_FUEL_FLOW_FLOOR_REL * through):
-            if ctx is not None:
-                ctx.eval_where = f"node '{fnode.id}'"
-            else:
-                self._eval_where = f"node '{fnode.id}'"
-            raise ValueError(
+            ctx.eval_where = where
+            exc = ValueError(
                 f"FuelBoundary {fnode.id!r}: fuel flow exp({ln_m:.6g}) kg/s is below "
                 f"{_FUEL_FLOW_FLOOR_REL:g} of its combustor's throughput {through:.6g} kg/s (#1115)"
             )
+            self._tag_eval_where(exc, where)
+            raise exc
         if through > 0.0 and ln_m > math.log(through / _FUEL_FLOW_FLOOR_REL):
-            if ctx is not None:
-                ctx.eval_where = f"node '{fnode.id}'"
-            else:
-                self._eval_where = f"node '{fnode.id}'"
-            raise ValueError(
+            ctx.eval_where = where
+            exc = ValueError(
                 f"FuelBoundary {fnode.id!r}: fuel flow exp({ln_m:.6g}) kg/s is above "
                 f"1/{_FUEL_FLOW_FLOOR_REL:g} times its combustor's throughput {through:.6g} kg/s "
                 "(#1115)"
             )
+            self._tag_eval_where(exc, where)
+            raise exc
 
     def _get_node_state(
-        self, node: NetworkNode, x: np.ndarray, ctx: EvalContext | None = None
+        self, node: NetworkNode, x: np.ndarray, ctx: EvalContext
     ) -> NetworkMixtureState:
         """Constructs a NetworkMixtureState for a given node based on the current solver vector x."""
         default_Y = self._default_Y
-        active = ctx if ctx is not None else self._last_solve_ctx
 
         # Determine boundaries
         if isinstance(node, PressureBoundary):
@@ -5252,7 +5295,7 @@ class NetworkSolver:
             Y = getattr(node, "Y", None)
 
             # If this boundary has upstream connections (sink), use derived mixed state
-            derived = active.nodes.get(node.id) if active is not None else None
+            derived = ctx.nodes.get(node.id)
             if derived is not None:
                 T_tot = derived.Tt
                 Y = derived.Y
@@ -5281,11 +5324,9 @@ class NetworkSolver:
             if 0.0 < float(p_val) < cb.P_FLOOR:
                 self._refuse_below_p_floor(node.id, float(p_val), ctx=ctx)
 
-            state = NetworkMixtureState(
+            return NetworkMixtureState(
                 P=float(p_val), Pt=float(ptot_val), Tt=float(T_tot), m_dot=float(m), Y=Y
             )
-            state._derived = derived
-            return state
 
         # For interior nodes, unpack from x
         indices = self._unknown_indices.get(node.id, [])
@@ -5301,7 +5342,7 @@ class NetworkSolver:
         }
 
         # Override with derived state if available
-        derived = active.nodes.get(node.id) if active is not None else None
+        derived = ctx.nodes.get(node.id)
         if derived is not None:
             state_dict["Tt"] = derived.Tt
             state_dict["Y"] = derived.Y
@@ -5327,7 +5368,7 @@ class NetworkSolver:
 
         P = float(state_dict["P"])
         self._refuse_below_p_floor(node.id, P, ctx=ctx)
-        state = NetworkMixtureState(
+        return NetworkMixtureState(
             P=P,
             Pt=float(state_dict["Pt"]),
             Tt=float(state_dict["Tt"]),
@@ -5335,8 +5376,6 @@ class NetworkSolver:
             Y=Y_safe,
             incompressible=getattr(node, "regime", None) == "incompressible",
         )
-        state._derived = derived
-        return state
 
     def _residuals_and_jacobian(
         self, x: np.ndarray, *, compute_jacobian: bool = True
@@ -5505,8 +5544,8 @@ class NetworkSolver:
                         self._chain_main_face(elem_jac, node_out.id, face)
                 res.extend(elem_res)
                 terms.append((start_res_idx, elem_jac, True))
-        except BaseException:
-            self._eval_where = ctx.eval_where
+        except BaseException as exc:
+            self._tag_eval_where(exc, ctx.eval_where)
             raise
 
         n_res = len(res)
@@ -5518,8 +5557,8 @@ class NetworkSolver:
                 relay_ctx = EvalContext()
                 try:
                     relay = self._propagate_states(x, ctx=relay_ctx)
-                except BaseException:
-                    self._eval_where = relay_ctx.eval_where
+                except BaseException as exc:
+                    self._tag_eval_where(exc, relay_ctx.eval_where)
                     raise
             # Before any element Jacobian is read (LazyJacobians compute on
             # first read): for each node whose composition moves with x, the
@@ -5652,7 +5691,9 @@ class NetworkSolver:
             return bool(self.raise_internal_errors)
         return os.environ.get(SOLVER_STRICT_ENV, "") not in ("", "0")
 
-    def _record_exception(self, exc: BaseException, phase: str | None = None) -> None:
+    def _record_exception(
+        self, exc: BaseException, phase: str | None = None, where: str | None = None
+    ) -> None:
         """Keep a caught exception for ``__caught_exceptions__``: the phase
         (``start``: the attempt's first point; ``probe``: a trial point the
         root finder then rejected), the node or element being evaluated, the
@@ -5661,10 +5702,11 @@ class NetworkSolver:
         if len(self._caught_exceptions) >= _MAX_CAUGHT_RECORDS:
             return
         frames = traceback.extract_tb(exc.__traceback__)[-3:]
+        loc = where if where is not None else str(getattr(exc, "_eval_where", ""))
         self._caught_exceptions.append(
             {
                 "phase": phase or self._eval_phase,
-                "where": self._eval_where,
+                "where": loc,
                 "type": type(exc).__name__,
                 "message": str(exc)[:500],
                 "frames": [f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno} {f.name}" for f in frames],
@@ -5675,22 +5717,21 @@ class NetworkSolver:
         """Keep a diagnostics exception on a FAILED solve's final state
         (phase ``diagnostics``, ``where`` the node or element): that state
         reports no diagnostics for it instead of raising out of solve (#810)."""
-        saved = self._eval_where
-        self._eval_where = where
-        try:
-            self._record_exception(exc, phase="diagnostics")
-        finally:
-            self._eval_where = saved
+        self._record_exception(exc, phase="diagnostics", where=where)
 
-    def _failed_start_result(self, x0_use: np.ndarray, exc: BaseException) -> dict[str, Any]:
+    def _failed_start_result(
+        self, x0_use: np.ndarray, exc: BaseException, where: str = ""
+    ) -> dict[str, Any]:
         """The result of an attempt whose starting point could not be
         evaluated: not converged, outcome ERROR, nothing derived. The retries
         in ``solve`` then try their other starts."""
-        where = f" at {self._eval_where}" if self._eval_where else ""
+        self._last_solve_ctx = None
+        loc = where or str(getattr(exc, "_eval_where", ""))
+        at_where = f" at {loc}" if loc else ""
         return {
             "__success__": False,
             "__message__": (
-                f"The starting point could not be evaluated{where}: "
+                f"The starting point could not be evaluated{at_where}: "
                 f"{type(exc).__name__}: {str(exc)[:300]}"
             ),
             "__iterations__": 0,
@@ -5839,6 +5880,8 @@ class NetworkSolver:
             # A fuel controller's target proven unreachable (#1114): refused
             # without the Newton search and its retries (up to 8 s).
             refused = self._fuel_refused_before_solve() if depth == 0 else None
+            if refused is not None:
+                self._last_solve_ctx = None
             sol = refused or self._solve_entry(
                 method=method,
                 timeout=timeout,
@@ -5936,7 +5979,7 @@ class NetworkSolver:
                 x[two[e.id]] = f_out if e.from_node == nid else -f_out
         if timeout is not None and timeout < 0.5:
             return sol
-        saved = {k: getattr(self, k) for k in ("_last_x", "_diagnostic_data") if hasattr(self, k)}
+        saved = self._snapshot_solve_state()
         self._in_tee_forward_retry = True
         self._tee_forward_retried = True
         try:
@@ -5946,8 +5989,7 @@ class NetworkSolver:
         finally:
             self._in_tee_forward_retry = False
         if not retry.get("__success__", False):
-            for k, v in saved.items():
-                setattr(self, k, v)
+            self._restore_solve_state(saved)
             sol["__message__"] = (
                 f"{sol.get('__message__', '')} A retry from a forward start (every "
                 "legacy tee leg along its tee_type) did not converge."
@@ -6201,7 +6243,7 @@ class NetworkSolver:
         seed = self._wall_free_seed(method=method, timeout=remaining, use_jac=use_jac)
         if seed is None:
             return self._with_caught(sol)
-        _primary_diag = getattr(self, "_diagnostic_data", None)
+        saved = self._snapshot_solve_state()
         if timeout is not None:
             remaining = max(timeout - (time.time() - _t0), 0.0)
         retry = self._solve_impl(
@@ -6217,8 +6259,7 @@ class NetworkSolver:
         r_norm, p_norm = retry.get("__final_norm__"), sol.get("__final_norm__")
         if r_norm is not None and p_norm is not None and float(r_norm) < float(p_norm):
             return self._with_caught(retry)
-        if _primary_diag is not None:
-            self._diagnostic_data = _primary_diag
+        self._restore_solve_state(saved)
         sol["__message__"] = f"{primary_msg} [wall-free warm-start retry also failed]"
         return self._with_caught(sol)
 
@@ -6271,6 +6312,7 @@ class NetworkSolver:
 
         if timeout is not None and timeout - (time.time() - t0) <= 1.0:
             return None
+        saved = self._snapshot_solve_state()
         x_start = self._build_x0()
         idx = {n: i for i, n in enumerate(self.unknown_names)}
         self._in_fuel_fixed_stage = True
@@ -6284,20 +6326,26 @@ class NetworkSolver:
                 f._frozen_ln_m = v
             self._in_fuel_fixed_stage = False
         if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
+            self._restore_solve_state(saved)
             return None
         x = np.asarray(seed["__x_solution__"], dtype=float).copy()
         idx = {n: i for i, n in enumerate(self.unknown_names)}
-        # The node states at the seed, for the oxidizer each fuel burns with.
+        # Evaluate the residual at the Stage-1 root to prime model-held Fanno
+        # warm starts before Stage 2 (#1460 step 4 removes that), and propagate
+        # node states into a local context for the oxidizer each fuel burns with.
+        self._residuals_and_jacobian(x, compute_jacobian=False)
         seed_ctx = EvalContext()
         self._propagate_states(x, with_relay=False, ctx=seed_ctx)
         for f in fuels:
             streams, Y_f = self._fuel_inflows(f, x, ctx=seed_ctx)
             if not streams:
+                self._restore_solve_state(saved)
                 return None
             m_ox, T_ox, Y_ox = streams[0]
             try:
                 m = max(self._fuel_flow_for(f, m_ox, T_ox, Y_ox, Y_f), 1e-9 * m_ox)
             except (ValueError, RuntimeError):
+                self._restore_solve_state(saved)
                 return None  # no root on its branch: the primary's reason stands
             x[idx[f.m_dot_unknown]] = math.log(m)
             for eid in f._fuel_path_elements(self.network):
@@ -6306,6 +6354,7 @@ class NetworkSolver:
                     x[k] = m
         sol = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac, x0=x)
         if not sol.get("__success__", False):
+            self._restore_solve_state(saved)
             return None
         primary_msg = str(failed.get("__message__", "")).strip()
         why = f"; the primary attempt failed with: {primary_msg}" if primary_msg else ""
@@ -6347,6 +6396,7 @@ class NetworkSolver:
 
         if timeout is not None and timeout - (time.time() - t0) <= 1.0:
             return None
+        saved = self._snapshot_solve_state()
         self._in_constant_cd_stage = True
         was = [el._cd_crossflow_suspended for el in plates]
         try:
@@ -6358,6 +6408,7 @@ class NetworkSolver:
                 el._cd_crossflow_suspended = flag
             self._in_constant_cd_stage = False
         if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
+            self._restore_solve_state(saved)
             return None
         sol = self.solve(
             method=method,
@@ -6367,6 +6418,7 @@ class NetworkSolver:
             x0=np.asarray(seed["__x_solution__"]),
         )
         if not sol.get("__success__", False):
+            self._restore_solve_state(saved)
             return None
         primary_msg = str(failed.get("__message__", "")).strip()
         why = (
@@ -6483,7 +6535,7 @@ class NetworkSolver:
         def left() -> float | None:
             return None if timeout is None else timeout - (time.time() - t0)
 
-        saved = {k: getattr(self, k) for k in ("_last_x", "_diagnostic_data") if hasattr(self, k)}
+        saved = self._snapshot_solve_state()
         x: np.ndarray | None = None
         lam_ok, lam, step, solves = 0.0, BC_RAMP_LAM0, BC_RAMP_LAM0, 0
         self._in_bc_ramp = True
@@ -6544,8 +6596,7 @@ class NetworkSolver:
         finally:
             set_lam(1.0)
             self._in_bc_ramp = False
-        for k, v in saved.items():
-            setattr(self, k, v)
+        self._restore_solve_state(saved)
         return failed
 
     def _newton_homotopy_retry(
@@ -6591,7 +6642,7 @@ class NetworkSolver:
         x, lam_ok, step = x0, 0.0, 0.25
         # A failed homotopy leaves the solver as the cold solve left it: its
         # last iterate and diagnostics describe the attempt that is returned.
-        saved = {k: getattr(self, k) for k in ("_last_x", "_diagnostic_data") if hasattr(self, k)}
+        saved = self._snapshot_solve_state()
         self._in_homotopy = True
         try:
             while step >= 1.0 / 128:
@@ -6631,8 +6682,7 @@ class NetworkSolver:
         finally:
             self._homotopy_offset = None
             self._in_homotopy = False
-        for k, v in saved.items():
-            setattr(self, k, v)
+        self._restore_solve_state(saved)
         return failed
 
     def _wall_free_seed(
@@ -6723,7 +6773,7 @@ class NetworkSolver:
             # that floor even if the primary used the budget (the backend's hard
             # deadline has its own buffer on top).
             remaining = max(timeout - (time.time() - t0), 2.0)
-        primary_diag = getattr(self, "_diagnostic_data", None)
+        saved = self._snapshot_solve_state()
         retry = self._solve_impl(
             method=method, timeout=remaining, options=options, use_jac=use_jac, x0=seed
         )
@@ -6734,8 +6784,7 @@ class NetworkSolver:
                 f"({primary_msg[:120]}): the network has no net driving potential."
             )
             return retry
-        if primary_diag is not None:
-            self._diagnostic_data = primary_diag
+        self._restore_solve_state(saved)
         return None
 
     def _solve_flow_retries(
@@ -6873,12 +6922,11 @@ class NetworkSolver:
         proxy_timeout = 60.0 if timeout is None else max(min(0.3 * timeout, 60.0), 10.0)
         if not split_budget and left is not None:
             proxy_timeout = min(proxy_timeout, 0.5 * left)
-        _primary_diag = getattr(self, "_diagnostic_data", None)
+        _primary_state = self._snapshot_solve_state()
         if all_incompressible:
             seed_x0 = self._compressible_seed(use_jac=use_jac, timeout=proxy_timeout)
             if seed_x0 is None:
-                if _primary_diag is not None:
-                    self._diagnostic_data = _primary_diag
+                self._restore_solve_state(_primary_state)
                 if not primary_converged:
                     sol["__message__"] = (
                         f"{primary_msg} [compressible warm-start auto-retry "
@@ -6905,10 +6953,9 @@ class NetworkSolver:
                 else "inlet-referenced (outlet-ref proxy did not converge)"
             )
         if seed_x0 is None:
-            # Restore the primary attempt's diagnostics -- the failed proxy
-            # solves overwrote them, and we are returning the primary result.
-            if _primary_diag is not None:
-                self._diagnostic_data = _primary_diag
+            # Restore the primary attempt's state -- the failed proxy
+            # solves overwrote it, and we are returning the primary result.
+            self._restore_solve_state(_primary_state)
             # Skipped only matters to a solve that did not converge; on a
             # refused root it read as "did not converge" after "Converged,
             # but ..." (the no-cooling-path refusal, #998).
@@ -6985,8 +7032,7 @@ class NetworkSolver:
             and retry_norm is not None
             and float(retry_norm) > float(primary_norm)
         ):
-            if _primary_diag is not None:
-                self._diagnostic_data = _primary_diag
+            self._restore_solve_state(_primary_state)
             sol["__message__"] = (
                 f"{primary_msg} [{_seed_kind} warm-start auto-retry also "
                 f"failed, at |F|={float(retry_norm):.3e}, so the closer "
@@ -7488,26 +7534,24 @@ class NetworkSolver:
                 # something else in the compressible form (stress sweep,
                 # 2026-10-17).
                 bad = np.flatnonzero(~np.isfinite(res0))
-                try:
-                    kinds = self._row_kinds(x0_use)
-                    owners = sorted({kinds[i][0] for i in bad if i < len(kinds)})
-                except Exception:  # noqa: BLE001 -- naming only
-                    owners = []
-                self._eval_where = f"rows of {', '.join(owners[:4])}" if owners else ""
-                raise FloatingPointError(f"non-finite residual in {len(bad)} row(s) at the start")
+                where = self._nonfinite_rows_where(x0_use, res0)
+                exc = FloatingPointError(f"non-finite residual in {len(bad)} row(s) at the start")
+                self._tag_eval_where(exc, where)
+                raise exc
         except _STATE_EXCEPTIONS as exc:
-            self._record_exception(exc)
+            where = str(getattr(exc, "_eval_where", ""))
+            self._record_exception(exc, where=where)
             if self._strict():
                 raise
             warnings.warn(
                 f"NetworkSolver: the starting point could not be evaluated"
-                f"{' at ' + self._eval_where if self._eval_where else ''} "
+                f"{' at ' + where if where else ''} "
                 f"({type(exc).__name__}: {str(exc)[:200]}); this attempt ends "
                 "with outcome ERROR.",
                 RuntimeWarning,
                 stacklevel=2,
             )
-            return self._failed_start_result(x0_use, exc)
+            return self._failed_start_result(x0_use, exc, where=where)
         finally:
             self._eval_phase = "probe"
         if len(x0_use) != len(res0):
@@ -7522,6 +7566,7 @@ class NetworkSolver:
         D_x = np.abs(x0_use).copy()
         D_x[D_x < 1e-12] = 1.0  # avoid division by zero for near-zero guesses
         D_f = self._build_residual_scales(x0_use)
+        _solve_row_kinds = self._row_kinds(x0_use)
         inv_D_x = 1.0 / D_x
         inv_D_f = 1.0 / D_f
 
@@ -7669,7 +7714,11 @@ class NetworkSolver:
                 # Residuals only: the Jacobian is jacobian_wrapper's job.
                 res, _ = self._residuals_and_jacobian(x_real, compute_jacobian=False)
                 if not np.all(np.isfinite(res)):
-                    raise FloatingPointError("non-finite residual at a solver iterate")
+                    exc = FloatingPointError("non-finite residual at a solver iterate")
+                    self._tag_eval_where(
+                        exc, self._nonfinite_rows_where(x_real, res, _solve_row_kinds)
+                    )
+                    raise exc
 
                 # Track best iterate (in real space, unscaled residual)
                 res_norm = np.linalg.norm(res)
@@ -7794,11 +7843,13 @@ class NetworkSolver:
                     )
                     cols = sorted(set(coo.col[bad].tolist()))
                     names = self.unknown_names
-                    self._eval_where = (
+                    where = (
                         f"Jacobian rows {[names[i] for i in rows[:4]]} "
                         f"cols {[names[j] for j in cols[:4]]}"
                     )
-                    raise FloatingPointError("non-finite Jacobian at a solver iterate")
+                    exc = FloatingPointError("non-finite Jacobian at a solver iterate")
+                    self._tag_eval_where(exc, where)
+                    raise exc
                 # J_scaled = diag(inv_D_f) @ J @ diag(D_x)
                 jac_scaled = (inv_D_f[:, None] * jac.toarray()) * D_x[None, :]
                 # The root finder asks for J at the point it has ACCEPTED, so
@@ -8498,9 +8549,10 @@ class NetworkSolver:
         # is demoted, a failed one says why, and neither reports the iterate's
         # Q (it is NaN below).
         _target_stagnant: list[str] = []
+        _stagnant_ctx = ctx_check if ctx_check is not None else EvalContext()
         for nid, cols in self._target_q_columns.items():
             try:
-                m_in = sum(m for m, _, _ in self._node_inflows(nid, final_x, ctx=ctx_check))
+                m_in = sum(m for m, _, _ in self._node_inflows(nid, final_x, ctx=_stagnant_ctx))
             except Exception:  # noqa: BLE001 -- a diagnostic never breaks a solve
                 continue
             if not m_in >= cb.MIXER_HEAT_MDOT_FLOOR:

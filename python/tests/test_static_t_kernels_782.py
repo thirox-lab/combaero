@@ -114,8 +114,8 @@ def test_the_bleed_station_drops_use_the_static_density() -> None:
     entry = m_a * m_a / (2.0 * rho * A * A)
     x = np.array(r["__x_solution__"], dtype=float)
     el = s.network.elements["s0"]
-    a = s._get_node_state(s.network.nodes[el.from_node], x)
-    b = s._get_node_state(s.network.nodes[el.to_node], x)
+    a = s._get_node_state(s.network.nodes[el.from_node], x, s._last_solve_ctx)
+    b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
     a.m_dot = b.m_dot = float(m_a)
     terms = {t[5]: t[0].dP for t in el._momentum_terms(a, b, s._network_flows(el, x))}
     assert terms["entry"] == pytest.approx(entry, rel=1e-9)
@@ -175,8 +175,8 @@ def test_the_panel_crossflow_ratio_partials_match_finite_differences() -> None:
     x = np.array(r["__x_solution__"], dtype=float)
     plate = g.elements["ln__p2"]
     node = g.nodes["ln__b2"]
-    st_in = s._get_node_state(node, x)
-    st_out = s._get_node_state(g.nodes["gas"], x)
+    st_in = s._get_node_state(node, x, s._last_solve_ctx)
+    st_out = s._get_node_state(g.nodes["gas"], x, s._last_solve_ctx)
     flows = {"ln__s1": r["ln__s1.m_dot"], "ln__s2": r["ln__s2.m_dot"]}
     _, d = plate._hole_cd.supply_crossflow(st_in, st_out, flows)
 

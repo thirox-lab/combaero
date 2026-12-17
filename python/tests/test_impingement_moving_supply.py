@@ -205,8 +205,8 @@ def test_the_drive_is_the_stations_duct_total() -> None:
     s, r = _solve(_channel_net())
     x = np.array(r["__x_solution__"])
     el = s.network.elements["p2"]
-    si = s._get_node_state(s.network.nodes["s2"], x)
-    so = s._get_node_state(s.network.nodes["c2"], x)
+    si = s._get_node_state(s.network.nodes["s2"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["c2"], x, s._last_solve_ctx)
     flows = s._network_flows(el, x)
     pair = el._hole_cd.drive_pair(si, so, flows)
     station = s.network.nodes["s2"]._crossflow_station
@@ -235,8 +235,8 @@ def test_rogers_hersh_reads_the_kernels_referenced_state(f: float | None) -> Non
     assert acts == ([1, 2, 3] if f is None else [1])
     for i in acts:
         el = s.network.elements[f"p{i}"]
-        si = s._get_node_state(s.network.nodes[f"s{i}"], x)
-        so = s._get_node_state(s.network.nodes[f"c{i}"], x)
+        si = s._get_node_state(s.network.nodes[f"s{i}"], x, s._last_solve_ctx)
+        so = s._get_node_state(s.network.nodes[f"c{i}"], x, s._last_solve_ctx)
         flows = s._network_flows(el, x)
         pair = el._hole_cd.drive_pair(si, so, flows)
         T1 = el._crossflow_station.static_T(si, flows).T
@@ -306,8 +306,8 @@ def test_a_chamber_fed_row_drives_from_the_chambers_total_and_refuses_f() -> Non
     x = np.array(r["__x_solution__"])
     el = s.network.elements["p1"]
     assert el._crossflow_station is None and not el._hole_cd.duct_fed
-    si = s._get_node_state(s.network.nodes["ch"], x)
-    so = s._get_node_state(s.network.nodes["c1"], x)
+    si = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
+    so = s._get_node_state(s.network.nodes["c1"], x, s._last_solve_ctx)
     assert el._hole_cd.drive_pair(si, so, s._network_flows(el, x)) is None
     d = r["__element_diag__"]["p1"]
     assert d["Cd_supply_drive_applied"] == 0.0
