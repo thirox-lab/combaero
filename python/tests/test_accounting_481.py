@@ -412,7 +412,7 @@ def test_a_root_inside_the_heat_fade_is_refused_and_the_retry_finds_the_real_one
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r_cold = s.solve(auto_retry=False)
-    assert not r_cold["__success__"]
+    assert not r_cold["__converged__"] and not r_cold["__success__"]
     s_retry = NetworkSolver(g)
     s_retry.resistance_seed = False
     with warnings.catch_warnings():

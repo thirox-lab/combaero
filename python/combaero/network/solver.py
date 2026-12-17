@@ -258,40 +258,47 @@ _ROW_KIND_UNIT_TOL = 1e-3
 _ROOT_REACH_TOL = 1e-4
 _ROOT_REACH_ROW_FLOOR = 1e-6
 
-#: Maximum per-row scaled residual max |F_i / D_f[i]| accepted on a converged
-#: solve, and the tight xtol used for a single hybr polish pass when a root
-#: finder stops above it (#1462).
+#: Maximum per-row scaled residual max |F_i / D_f(x)[i]| accepted on a
+#: converged solve, and the tight xtol used for a single hybr polish pass
+#: when a root finder stops above it (#1462).
 #: - hybr reports success on its trust-region step test (delta <= xtol |x|) and
 #:   never checks |F|. When the scaled Jacobian is ~1e9 (a crossflow segment
 #:   at a 1e-3 Pa drive on 20 bar, stress jet_chain 8 and 15) the step test
-#:   stops at max |F / D_f| = 1.7-2.4 while unscaled |F| = 1.3e-4..2.6e-4 kg/s
+#:   stops at max |F / D_f(x)| = 1.35-1.72 while unscaled |F| = 1.3e-4..2.6e-4
 #:   passes _RESIDUAL_TOL (1e-3) and the exact linear model passes
 #:   _root_unreached.
-#: - Distribution on main (640 draws, all 16 stress families x seeds 0:40,
-#:   580 successes): 478 <= 1e-6, 61 in (1e-6, 1e-5], 22 in (1e-5, 1e-4],
-#:   7 in (1e-4, 1e-3], 12 > 1e-3 (worst: jet_chain 15 at 2.38, 8 at 2.26,
-#:   20 at 0.288; series 31 at 5.29e-2; jet_chain 18 at 1.51e-2, 14 at
-#:   3.50e-3, 31 at 3.44e-3).
-#: - Polish xtol scan over all 41 main-success draws with s > 1e-5:
-#:   - 1e-10: 41/41 ok (4-14 evals), worst s = 1.08e-5 (jet_chain 8),
-#:     series 31 = 7.51e-6.
-#:   - 1e-12: 41/41 ok (4-25 evals, 5-10 for s > 1e-4), worst s = 1.47e-6
-#:     (jet_chain 20), jet_chain 8 = 1.06e-6, jet_chain 15 = 9.51e-8.
-#:   - 1e-14: 18/41 hit MINPACK's "xtol is too small" (ok=False, 5-26 evals),
-#:     worst s = 9.53e-8.
-#: - Acceptance plateau (with xtol = 1e-12 polish, full solve incl. LM fallback):
-#:   - <= 1e-8: demotes genuine roots jet_chain 14 (2.4e-8), 15 (6.9e-8),
-#:     and 20 (4.2e-8) even after LM fallback.
-#:   - 1e-7..1e-6: jet_chain 8 (1.06e-6) and 20 (1.47e-6) fail primary polish
-#:     and spill into LM fallback.
-#:   - 1e-5 to 1e-3: flat primary plateau (0 genuine stress roots demoted;
-#:     all premature stops including jet_chain 8, 14, 15, 20, 31 polish to
-#:     <= 1.47e-6 without LM fallback).
-#:   - >= 1e-2: lets jet_chain 14 (3.50e-3) and 31 (3.44e-3) pass unpolished.
-#:   1e-4 sits at the geometric centre of [1e-5, 1e-3], matching
-#:   _ROOT_REACH_TOL, and triggers polish on only 19 of 580 stress successes.
-#: test_scaled_acceptance_1462.py binds both edges (1e-8, 1e-6, and 1e-2 fail).
-_SCALED_ACCEPT_TOL = 1e-4
+#: - The gate evaluates D_f at the candidate point x (via
+#:   _build_residual_scales(x)), not at x0, so acceptance is start-independent;
+#:   the solve itself keeps inv_D_f from x0.
+#: - This is an accuracy demand, not a gap between real and false roots:
+#:   on main (640 stress draws, 580 successes), s_sol = max |F / D_f(x)| is
+#:   continuous across 1e-5..1e-3 (480 <= 1e-6, 60 in (1e-6, 1e-5], 13 in
+#:   (1e-5, 3e-5], 9 in (3e-5, 1e-4], 4 in (1e-4, 3e-4], 3 in (3e-4, 1e-3],
+#:   11 > 1e-3), and every premature stop polishes to a root.
+#: - Polish xtol scan over all 41 main-success draws with s_x0 > 1e-5:
+#:   - 1e-10: 41/41 ok (4-14 evals), worst s = 1.08e-5 (jet_chain 8).
+#:   - 1e-12: 41/41 ok (4-25 evals, 5-10 for s > 1e-4), worst s = 1.63e-6
+#:     (jet_chain 20), jet_chain 8 = 6.04e-7, jet_chain 15 = 6.87e-8.
+#:   - 1e-14: 18/41 hit MINPACK's "xtol is too small" (ok=False, 5-26 evals).
+#: - Tolerance scan under solution scales (640 draws, --jobs 5 vs tol=inf
+#:   baseline at 68.7 s wall / 268.14 s sum-dt, 580 ok / 598 conv):
+#:   - 1e-6: 0 flips, 113 draws (141 polishes), 2 primary misses
+#:     (jet_chain 20 at 1.63e-6 spills to LM; bleed_station 28 at 3.51e-3
+#:     rescued by LM), 71.1 s wall (+3.5%), 279.52 s sum-dt (+4.2%).
+#:   - 1e-5: 0 flips, 47 draws (54 polishes), 1 primary miss (bleed_station 28
+#:     at 3.51e-3, rescued by LM at every tol), 69.5 s (+1.2%), 271.75 s (+1.3%).
+#:   - 3e-5: 0 flips, 31 draws (36 polishes), 1 miss, 69.3 s (+0.9%), 269.85 s (+0.6%).
+#:   - 1e-4: 0 flips, 20 draws (23 polishes), 1 miss, 69.2 s (+0.7%), 268.99 s (+0.3%).
+#:   - 3e-4: 1 flip (random 30 -> no_progress), 15 draws (18 polishes),
+#:     70.8 s (+3.1%), 285.14 s (+6.3%).
+#:   - 1e-3: 1 flip (random 30 -> no_progress), 12 draws (15 polishes),
+#:     70.9 s (+3.2%), 285.25 s (+6.4%).
+#: - 1e-5..1e-4 is the 0-flip, 0-LM-spill band (< 1.5% time). 1e-5 is the
+#:   tightest value in that band: below it (1e-6), jet_chain 20 spills into
+#:   LM fallback and cost exceeds 3%; above it, series 4 (1.88e-5) at 3e-5
+#:   and random 5 (1.79e-4) at 3e-4 pass unpolished, and random 30 flips at
+#:   >= 3e-4. test_scaled_acceptance_1462.py binds both edges.
+_SCALED_ACCEPT_TOL = 1e-5
 _SCALED_POLISH_XTOL = 1e-12
 
 #: A probe whose fuel flow is below this fraction of its combustor's
@@ -7446,11 +7453,9 @@ class NetworkSolver:
         # State for timeout and best iterate tracking (in real space)
         start_time = time.perf_counter()
         best_x = x0_use.copy()
+        best_res = res0.copy()
         best_res_norm = np.linalg.norm(res0)
-        _res0_scaled = np.abs(res0 * inv_D_f)
-        best_scaled_norm = float(np.linalg.norm(_res0_scaled))
-        best_scaled_row = int(np.argmax(_res0_scaled)) if len(_res0_scaled) else -1
-        best_scaled_max = float(_res0_scaled[best_scaled_row]) if best_scaled_row >= 0 else 0.0
+        best_scaled_norm = float(np.linalg.norm(res0 * inv_D_f))
         last_exception: Exception | None = None
         # Last PHYSICAL evaluation (scaled F, scaled J): what a rejected
         # probe is answered with (see the except branch below).
@@ -7483,8 +7488,7 @@ class NetworkSolver:
             return f
 
         def _residuals_scaled(x_scaled: np.ndarray) -> Any:
-            nonlocal best_x, best_res_norm, best_scaled_norm
-            nonlocal best_scaled_max, best_scaled_row, last_exception
+            nonlocal best_x, best_res, best_res_norm, best_scaled_norm, last_exception
 
             # Check timeout
             if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
@@ -7504,13 +7508,9 @@ class NetworkSolver:
                 _improved = res_norm < best_res_norm
                 if _improved:
                     best_res_norm = res_norm
-                    _res_scaled = np.abs(res * inv_D_f)
-                    best_scaled_norm = float(np.linalg.norm(_res_scaled))
-                    best_scaled_row = int(np.argmax(_res_scaled)) if len(_res_scaled) else -1
-                    best_scaled_max = (
-                        float(_res_scaled[best_scaled_row]) if best_scaled_row >= 0 else 0.0
-                    )
+                    best_scaled_norm = float(np.linalg.norm(res * inv_D_f))
                     best_x = x_real.copy()
+                    best_res = res.copy()
 
                 # Record convergence history point
                 _t = time.perf_counter() - start_time
@@ -7741,12 +7741,36 @@ class NetworkSolver:
                 pass
             return f"row {row_idx}"
 
+        def _candidate_scaled_residual(
+            x_cand: np.ndarray,
+            res_cand: np.ndarray,
+        ) -> tuple[float, int]:
+            """Return (max |F_i / D_f(x_cand)[i]|, argmax row) at x_cand.
+
+            Row scales are built at x_cand with _build_residual_scales (the
+            same routine as inv_D_f) so the acceptance gate is independent of
+            the start point x0 (#1462).
+            """
+            if not np.all(np.isfinite(res_cand)):
+                return math.inf, -1
+            if len(res_cand) == 0:
+                return 0.0, -1
+            try:
+                scales = self._build_residual_scales(x_cand)
+            except Exception:  # noqa: BLE001
+                return math.inf, -1
+            if len(scales) != len(res_cand) or not np.all(np.isfinite(scales)):
+                return math.inf, -1
+            res_sc = np.abs(res_cand / scales)
+            row = int(np.argmax(res_sc))
+            return float(res_sc[row]), row
+
         def _adopt_if_better_scaled(x_cand: np.ndarray) -> None:
             """Adopt x_cand when it satisfies the unscaled tolerance and has a
-            smaller max scaled residual than best_x (best_x tracks unscaled
-            |F|, which can stay larger on a Pa row while a kg/s row drops by
-            orders of magnitude during polish)."""
-            nonlocal best_x, best_res_norm, best_scaled_norm, best_scaled_max, best_scaled_row
+            smaller candidate-scaled max residual than best_x (best_x tracks
+            unscaled |F|, which can stay larger on a Pa row while a kg/s row
+            drops by orders of magnitude during polish)."""
+            nonlocal best_x, best_res, best_res_norm, best_scaled_norm
             if not np.all(np.isfinite(x_cand)) or np.array_equal(x_cand, best_x):
                 return
             try:
@@ -7756,24 +7780,28 @@ class NetworkSolver:
             except Exception:  # noqa: BLE001
                 return
             norm_c = float(np.linalg.norm(res_c))
-            res_sc = np.abs(res_c * inv_D_f)
-            row_c = int(np.argmax(res_sc)) if len(res_sc) else -1
-            s_c = float(res_sc[row_c]) if row_c >= 0 else 0.0
-            if norm_c <= _RESIDUAL_TOL and s_c < best_scaled_max:
+            if norm_c > _RESIDUAL_TOL:
+                return
+            s_c, _ = _candidate_scaled_residual(x_cand, res_c)
+            s_best, _ = _candidate_scaled_residual(best_x, best_res)
+            if s_c < s_best:
                 best_x = x_cand.copy()
+                best_res = res_c.copy()
                 best_res_norm = norm_c
-                best_scaled_norm = float(np.linalg.norm(res_sc))
-                best_scaled_max = s_c
-                best_scaled_row = row_c
+                best_scaled_norm = float(np.linalg.norm(res_c * inv_D_f))
 
-        def _polish_scaled() -> None:
-            """One tight-xtol hybr polish from best_x when its max scaled
-            residual exceeds _SCALED_ACCEPT_TOL (#1462). Runs within the
-            remaining solve timeout and skips a point already polished."""
-            if best_scaled_max <= _SCALED_ACCEPT_TOL:
-                return
+        def _polish_scaled() -> bool:
+            """One tight-xtol hybr polish from best_x when its candidate-scaled
+            max residual exceeds _SCALED_ACCEPT_TOL (#1462). Runs within the
+            remaining solve timeout and skips a point already polished.
+            Returns True if the polish was cut short by SolverTimeoutError."""
+            s_now, _ = _candidate_scaled_residual(best_x, best_res)
+            if s_now <= _SCALED_ACCEPT_TOL:
+                return False
             if _polished_x[0] is not None and np.array_equal(best_x, _polished_x[0]):
-                return
+                return False
+            if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
+                return True
             _polished_x[0] = best_x.copy()
             try:
                 sol_p = root(
@@ -7788,10 +7816,14 @@ class NetworkSolver:
                     jac=_jac_for("hybr"),
                 )
                 _adopt_if_better_scaled(sol_p.x * D_x)
-            except (SolverTimeoutError, SolverStallError):
-                pass
+                return False
+            except SolverStallError:
+                return False
+            except SolverTimeoutError:
+                return True
             except Exception as exc:  # noqa: BLE001
                 self._record_exception(exc, "probe")
+                return False
 
         solve_start_time = time.time()
         outcome: SolveOutcome = SolveOutcome.NOT_CONVERGED
@@ -7858,20 +7890,32 @@ class NetworkSolver:
                     f"Solver reported success but |F|={final_norm:.3e} "
                     f"exceeds residual tolerance ({_RESIDUAL_TOL})."
                 )
-            if success and not best_scaled_max <= _SCALED_ACCEPT_TOL:
-                _polish_scaled()
-                final_x = best_x
-                final_norm = float(best_res_norm)
-                self._wall_time = time.time() - solve_start_time
-                if not best_scaled_max <= _SCALED_ACCEPT_TOL:
-                    success = False
-                    outcome = SolveOutcome.RESIDUAL_TOO_LARGE
-                    message = (
-                        f"Solver reported success at |F|={final_norm:.3e}, but scaled "
-                        f"residual max|F/D_f|={best_scaled_max:.3e} exceeds tolerance "
-                        f"({_SCALED_ACCEPT_TOL:g}) at "
-                        f"{_scaled_row_label(best_scaled_row, final_x)}."
-                    )
+            if success:
+                _s_max, _s_row = _candidate_scaled_residual(final_x, best_res)
+                if not _s_max <= _SCALED_ACCEPT_TOL:
+                    _polish_timed_out = _polish_scaled()
+                    final_x = best_x
+                    final_norm = float(best_res_norm)
+                    self._wall_time = time.time() - solve_start_time
+                    _s_max, _s_row = _candidate_scaled_residual(final_x, best_res)
+                    if not _s_max <= _SCALED_ACCEPT_TOL:
+                        success = False
+                        if _polish_timed_out:
+                            outcome = SolveOutcome.TIMEOUT
+                            message = (
+                                f"Solver reported success at |F|={final_norm:.3e}, but scaled "
+                                f"residual polish was cut short by timeout at "
+                                f"max|F/D_f|={_s_max:.3e} (> {_SCALED_ACCEPT_TOL:g}) at "
+                                f"{_scaled_row_label(_s_row, final_x)}."
+                            )
+                        else:
+                            outcome = SolveOutcome.RESIDUAL_TOO_LARGE
+                            message = (
+                                f"Solver reported success at |F|={final_norm:.3e}, but scaled "
+                                f"residual max|F/D_f|={_s_max:.3e} exceeds tolerance "
+                                f"({_SCALED_ACCEPT_TOL:g}) at "
+                                f"{_scaled_row_label(_s_row, final_x)}."
+                            )
             if (
                 success
                 and (_unreached := _root_unreached(final_x, best_scaled_norm)) > _ROOT_REACH_TOL
@@ -7914,14 +7958,16 @@ class NetworkSolver:
         if not success and method != "hybr":
             try:
                 sol2 = root(residuals_wrapper, x0_scaled, method="hybr", jac=_jac_for("hybr"))
+                _fb_polish_timed_out = False
                 if sol2.success and float(best_res_norm) < _RESIDUAL_TOL:
-                    _polish_scaled()
+                    _fb_polish_timed_out = _polish_scaled()
                 fallback_x = best_x
                 fallback_norm = float(best_res_norm)
+                _fb_s_max, _fb_s_row = _candidate_scaled_residual(fallback_x, best_res)
                 if (
                     sol2.success
                     and fallback_norm < _RESIDUAL_TOL
-                    and best_scaled_max <= _SCALED_ACCEPT_TOL
+                    and _fb_s_max <= _SCALED_ACCEPT_TOL
                     and _root_unreached(fallback_x, best_scaled_norm) <= _ROOT_REACH_TOL
                 ):
                     final_x = fallback_x
@@ -7929,6 +7975,16 @@ class NetworkSolver:
                     outcome = SolveOutcome.CONVERGED
                     message = f"Converged after fallback to hybr (original {method} failed)."
                     final_norm = fallback_norm
+                elif _fb_polish_timed_out and _fb_s_max > _SCALED_ACCEPT_TOL:
+                    final_x = fallback_x
+                    final_norm = fallback_norm
+                    outcome = SolveOutcome.TIMEOUT
+                    message = (
+                        f"Fallback hybr reached |F|={fallback_norm:.3e}, but scaled "
+                        f"residual polish was cut short by timeout at "
+                        f"max|F/D_f|={_fb_s_max:.3e} (> {_SCALED_ACCEPT_TOL:g}) at "
+                        f"{_scaled_row_label(_fb_s_row, fallback_x)}."
+                    )
             except Exception:
                 pass  # keep original failure
 
@@ -7973,12 +8029,14 @@ class NetworkSolver:
                         jac=_jac_for("lm"),
                         options={"maxiter": _default_iters},
                     )
+                    _lm_polish_timed_out = False
                     if float(best_res_norm) < _RESIDUAL_TOL:
-                        _polish_scaled()
+                        _lm_polish_timed_out = _polish_scaled()
                     _lm_norm = float(best_res_norm)
+                    _lm_s_max, _lm_s_row = _candidate_scaled_residual(best_x, best_res)
                     if (
                         _lm_norm < _RESIDUAL_TOL
-                        and best_scaled_max <= _SCALED_ACCEPT_TOL
+                        and _lm_s_max <= _SCALED_ACCEPT_TOL
                         and _root_unreached(best_x, best_scaled_norm) <= _ROOT_REACH_TOL
                     ):
                         final_x = best_x
@@ -7991,6 +8049,16 @@ class NetworkSolver:
                             f"LM |F|={_lm_norm:.3e})."
                         )
                         final_norm = _lm_norm
+                    elif _lm_polish_timed_out and _lm_s_max > _SCALED_ACCEPT_TOL:
+                        final_x = best_x
+                        final_norm = _lm_norm
+                        outcome = SolveOutcome.TIMEOUT
+                        message = (
+                            f"LM fallback reached |F|={_lm_norm:.3e}, but scaled "
+                            f"residual polish was cut short by timeout at "
+                            f"max|F/D_f|={_lm_s_max:.3e} (> {_SCALED_ACCEPT_TOL:g}) at "
+                            f"{_scaled_row_label(_lm_s_row, best_x)}."
+                        )
                 except SolverTimeoutError:
                     pass
                 except Exception:
