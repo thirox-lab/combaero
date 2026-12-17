@@ -7,17 +7,23 @@ root at the boundary temperature, so the start fell back to ``0.01 * m_air``:
 the 2350 K rich case landed on the lean side and failed, and the 2350 K lean
 case converged only through the incompressible warm-start auto-retry.
 
-After ``x0`` is built, ``_seed_fuel_starts`` runs one state propagation on
-``x0`` and calls ``_fuel_inflows`` (via ``_node_inflow_streams``) to refine
-each controller's ``ln(m_dot)`` and fuel-only path flows, then restores all
-solver and model state touched by the probe propagation so ``F(x)`` is
-unchanged.
+After ``_solve_impl``'s own first evaluation of ``x0`` (where states are
+already legitimately propagated, with no probe propagation or snapshot/restore
+in ``_build_x0``), ``_refine_fuel_starts`` takes only the arriving oxidizer's
+``Tt`` and ``Y`` through ``_fuel_inflows`` / ``_node_inflow_streams``, keeps
+``_fuel_guess``'s guessed air flow, and updates ``x0``, ``node.m_dot``,
+``_start_oxidizer``, and ``_guess_note`` consistently before ``root()`` starts.
+When ``hybr`` reports success at a non-root local minimum and warm LM cannot
+escape it, the LM fallback also retries from ``x0_scaled``.
 """
 
 from __future__ import annotations
 
 import math
+import sys
 import warnings
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -32,16 +38,25 @@ _ORIFICE = {"Cd": 0.8, "correlation": "fixed", "in_pipe": False}
 
 
 def _compressor_fed_burner(
-    target: float, branch: str, m_dot_guess: float | None = None
+    target: float,
+    branch: str,
+    supply: str = "mass",
+    pr: float = 4.0,
+    m_dot_guess: float | None = None,
 ) -> cbn.FlowNetwork:
-    """MassFlowBoundary air (0.3 kg/s, 300 K) -> orifice -> plenum ->
-    CompressorElement (PR 4, eta 0.85) -> CombustorNode burner (complete) ->
-    orifice -> 3 bar; CH4 FuelBoundary (300 K) -> orifice (5 mm) -> burner."""
+    """Air (mass 0.3 kg/s or pressure 1.2 bar, 300 K) -> orifice -> plenum ->
+    CompressorElement (PR, eta 0.85) -> CombustorNode burner (complete) ->
+    orifice -> outlet; CH4 FuelBoundary (300 K) -> orifice (5 mm) -> burner."""
     g = cbn.FlowNetwork()
-    g.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=300.0, Y=_Y_AIR))
+    if supply == "mass":
+        g.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=300.0, Y=_Y_AIR))
+        p_out = 3e5
+    else:
+        g.add_node(cbn.PressureBoundary("air", Pt=1.2e5, Tt=300.0, Y=_Y_AIR))
+        p_out = 0.85 * pr * 1e5
     g.add_node(cbn.PlenumNode("airp"))
     g.add_node(cbn.CombustorNode("burner", method="complete"))
-    g.add_node(cbn.PressureBoundary("out", Pt=3e5, Tt=300.0, Y=_Y_AIR))
+    g.add_node(cbn.PressureBoundary("out", Pt=p_out, Tt=300.0, Y=_Y_AIR))
     g.add_node(
         cbn.FuelBoundary(
             "fuel",
@@ -54,7 +69,7 @@ def _compressor_fed_burner(
         )
     )
     g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.05, **_ORIFICE))
-    g.add_element(cbn.CompressorElement("comp", "airp", "burner", pressure_ratio=4.0, eta_is=0.85))
+    g.add_element(cbn.CompressorElement("comp", "airp", "burner", pressure_ratio=pr, eta_is=0.85))
     g.add_element(cbn.OrificeElement("inj", "fuel", "burner", diameter=0.005, **_ORIFICE))
     g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
     return g
@@ -81,13 +96,48 @@ def _preheated_burner(target: float, branch: str) -> cbn.FlowNetwork:
     return g
 
 
+def _walled_channel_burner() -> cbn.FlowNetwork:
+    """Two-stream wall-coupled channel network feeding a FuelBoundary combustor
+    (exercises ConvectiveSurface, WallLayer, and ChannelElement sub-objects)."""
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=300.0, Y=_Y_AIR))
+    g.add_node(cbn.PlenumNode("airp"))
+    g.add_node(cbn.CombustorNode("burner", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=3e5, Tt=300.0, Y=_Y_AIR))
+    g.add_node(
+        cbn.FuelBoundary(
+            "fuel", combustor="burner", Tt_target=2350.0, Tt=300.0, Y=_Y_CH4, branch="rich"
+        )
+    )
+    g.add_node(cbn.MassFlowBoundary("hot_in", m_dot=0.5, Tt=1200.0, Y=_Y_AIR))
+    g.add_node(cbn.PressureBoundary("hot_out", Pt=3e5, Tt=1200.0, Y=_Y_AIR))
+
+    g.add_element(
+        cbn.ChannelElement("ch_air", "air", "airp", length=0.5, diameter=0.05, roughness=1e-5)
+    )
+    g.add_element(
+        cbn.ChannelElement("ch_hot", "hot_in", "hot_out", length=0.5, diameter=0.05, roughness=1e-5)
+    )
+    g.add_element(cbn.CompressorElement("comp", "airp", "burner", pressure_ratio=4.0, eta_is=0.85))
+    g.add_element(cbn.OrificeElement("inj", "fuel", "burner", diameter=0.005, **_ORIFICE))
+    g.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
+    g.add_wall(
+        cbn.ThermalWall(
+            id="w_pre",
+            element_a="ch_air",
+            element_b="ch_hot",
+            layers=[cbn.WallLayer(thickness=0.003, conductivity=15.0, material="inconel718")],
+            contact_area=0.08,
+        )
+    )
+    return g
+
+
 def test_compressor_fed_rich_2350_lands_on_rich_root() -> None:
-    """#1458 reproducer: 2350 K rich behind a PR 4 compressor starts from the
+    """#1458 reproducer: 2350 K rich behind a PR 4 compressor refines to the
     470 K compressor outlet and converges directly onto its rich root."""
     g = _compressor_fed_burner(2350.0, "rich")
     s = NetworkSolver(g)
-    x0 = s._build_x0()  # noqa: SLF001
-    m_start = math.exp(x0[s._name_to_index["fuel.ln_m_dot"]])  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = s.solve(timeout=60.0)
@@ -95,35 +145,117 @@ def test_compressor_fed_rich_2350_lands_on_rich_root() -> None:
     assert r["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
     assert r["fuel.phi"] > 1.0
     assert r["comp.Tt_out"] == pytest.approx(470.053, abs=0.01)
-    assert m_start == pytest.approx(r["fuel.m_dot"], rel=1e-3)
-    assert x0[s._name_to_index["inj.m_dot"]] == pytest.approx(m_start, rel=1e-12)  # noqa: SLF001
 
 
-def test_compressor_fed_lean_2350_converges_without_auto_retry() -> None:
-    """#1458 reproducer: 2350 K lean behind the compressor starts at its lean
-    root and converges directly without auto-retry."""
-    g = _compressor_fed_burner(2350.0, "lean")
-    s = NetworkSolver(g)
+def test_compressor_fed_lean_2350_converges_directly() -> None:
+    """#1458 reproducer: 2350 K lean behind the compressor converges directly
+    without auto-retry (and with auto_retry=True takes no retry)."""
+    g_no = _compressor_fed_burner(2350.0, "lean")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = s.solve(timeout=60.0, auto_retry=False)
-    assert r["__success__"], r["__message__"]
-    assert r["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
-    assert r["fuel.phi"] < 1.0
-    assert "retry" not in str(r["__message__"]).lower()
+        r_no = NetworkSolver(g_no).solve(timeout=60.0, auto_retry=False)
+    assert r_no["__success__"], r_no["__message__"]
+    assert r_no["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
+    assert r_no["fuel.phi"] < 1.0
+
+    g_yes = _compressor_fed_burner(2350.0, "lean")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r_yes = NetworkSolver(g_yes).solve(timeout=60.0, auto_retry=True)
+    assert r_yes["__success__"], r_yes["__message__"]
+    assert "retry" not in str(r_yes["__message__"]).lower()
 
 
 def test_preheated_oxidizer_rich_2350_lands_on_rich_root() -> None:
     """Upstream heat addition raises the arriving oxidizer to ~470 K; the same
-    _fuel_inflows start path puts 2350 K rich on its rich root directly."""
+    arriving-state refinement puts 2350 K rich on its rich root directly."""
     g = _preheated_burner(2350.0, "rich")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=60.0, auto_retry=False)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
+    assert r["fuel.phi"] > 1.0
+
+
+def test_pressure_supplied_pr3_1900k_rich_no_auto_retry() -> None:
+    """#1465 review Bug 2: pressure-supplied PR 3 compressor, 1900 K rich,
+    auto_retry=False converges on its rich root (phi ~ 2.885)."""
+    g = _compressor_fed_burner(1900.0, "rich", supply="pressure", pr=3.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=60.0, auto_retry=False)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(1900.0, abs=1e-3)
+    assert r["fuel.phi"] == pytest.approx(2.885, abs=1e-2)
+
+
+@pytest.mark.parametrize("seed", [47, 128])
+def test_stress_fuel_controller_premix_near_peak_rich_seeds(seed: int) -> None:
+    """#1465 review Bug 1: premix mass-supply near-peak rich seeds 47 and 128
+    keep _fuel_guess's guessed air flow and stay on the rich root."""
+    stress_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "stress")
+    if stress_dir not in sys.path:
+        sys.path.insert(0, stress_dir)
+    import networks  # type: ignore[import-not-found]
+
+    g, _ = networks.fuel_controller(seed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=20.0)
+    assert r["__success__"], (seed, r["__message__"])
+    assert r["fuel.phi"] > 1.0
+
+
+def test_refined_start_updates_attrs_and_costs_at_most_one_extra_eval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refinement updates node.m_dot, _guess_note, and _start_oxidizer
+    consistently (clearing any stale 300 K note), and adds at most 1 start
+    evaluation when the start moves (0 when unchanged)."""
+    g = _compressor_fed_burner(2350.0, "rich")
     s = NetworkSolver(g)
+    start_evals = [0]
+    orig_res = NetworkSolver._residuals  # noqa: SLF001
+    snap_after_refine: dict[str, Any] = {}
+    orig_refine = NetworkSolver._refine_fuel_starts  # noqa: SLF001
+
+    def count_res(self: NetworkSolver, x: np.ndarray) -> np.ndarray:
+        if self._eval_phase == "start":  # noqa: SLF001
+            start_evals[0] += 1
+        return orig_res(self, x)
+
+    def spy_refine(self: NetworkSolver, x: np.ndarray) -> bool:
+        changed = orig_refine(self, x)
+        f = self.network.nodes["fuel"]
+        snap_after_refine["changed"] = changed
+        snap_after_refine["m_dot"] = float(f.m_dot)
+        snap_after_refine["exp_ln_m"] = math.exp(float(x[self._name_to_index[f.m_dot_unknown]]))  # noqa: SLF001
+        snap_after_refine["guess_note"] = f._guess_note  # noqa: SLF001
+        snap_after_refine["start_ox_T"] = f._start_oxidizer[0][1]  # noqa: SLF001
+        return changed
+
+    monkeypatch.setattr(NetworkSolver, "_residuals", count_res)
+    monkeypatch.setattr(NetworkSolver, "_refine_fuel_starts", spy_refine)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = s.solve(timeout=60.0, auto_retry=False)
     assert r["__success__"], r["__message__"]
-    assert r["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
-    assert r["fuel.phi"] > 1.0
+    assert snap_after_refine["changed"] is True
+    assert snap_after_refine["m_dot"] == pytest.approx(snap_after_refine["exp_ln_m"], rel=1e-12)
+    assert snap_after_refine["guess_note"] == ""
+    assert snap_after_refine["start_ox_T"] == pytest.approx(470.053, abs=0.05)
+    assert start_evals[0] == 2
+
+    # Unchanged start (no compressor/preheater): 0 extra start evaluations.
+    g_plain = _preheated_burner(1600.0, "lean")
+    g_plain.nodes["airp"].energy_boundaries.clear()
+    start_evals[0] = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r_plain = NetworkSolver(g_plain).solve(timeout=60.0, auto_retry=False)
+    assert r_plain["__success__"], r_plain["__message__"]
+    assert start_evals[0] == 1
 
 
 def test_explicit_m_dot_guess_is_not_overridden() -> None:
@@ -131,58 +263,105 @@ def test_explicit_m_dot_guess_is_not_overridden() -> None:
     g = _compressor_fed_burner(2350.0, "rich", m_dot_guess=0.025)
     s = NetworkSolver(g)
     x0 = s._build_x0()  # noqa: SLF001
+    s._residuals(x0)  # noqa: SLF001
+    assert not s._refine_fuel_starts(x0)  # noqa: SLF001
     assert math.exp(x0[s._name_to_index["fuel.ln_m_dot"]]) == pytest.approx(  # noqa: SLF001
         0.025, rel=1e-12
     )
     assert x0[s._name_to_index["inj.m_dot"]] == pytest.approx(0.025, rel=1e-12)  # noqa: SLF001
 
 
-def _model_attrs(net: cbn.FlowNetwork) -> dict[str, dict[str, object]]:
-    out: dict[str, dict[str, object]] = {}
-    for nid, n in net.nodes.items():
-        out[f"node:{nid}"] = {k: v for k, v in n.__dict__.items() if k != "energy_boundaries"}
-        for eb in getattr(n, "energy_boundaries", None) or ():
-            out[f"eb:{nid}:{eb.id}"] = dict(eb.__dict__)
-    for eid, e in net.elements.items():
-        out[f"elem:{eid}"] = dict(e.__dict__)
-    for wid, w in net.walls.items():
-        out[f"wall:{wid}"] = dict(w.__dict__)
+def _deep_snapshot(root: Any) -> dict[str, Any]:
+    """Recursively snapshot combaero objects and sub-objects (ConvectiveSurface,
+    WallLayer, EnergyBoundary, etc.) by value."""
+    prim = (int, float, str, bool, type(None), complex)
+    out: dict[str, Any] = {}
+    seen: set[int] = set()
+
+    def walk(v: Any, path: str, depth: int) -> None:
+        if isinstance(v, prim):
+            out[path] = ("v", repr(v))
+            return
+        if isinstance(v, np.ndarray):
+            out[path] = ("arr", v.dtype.str, v.shape, v.tobytes())
+            return
+        if isinstance(v, np.generic):
+            out[path] = ("v", repr(v))
+            return
+        if depth > 25:
+            return
+        if isinstance(v, (list, tuple)):
+            out[path] = (type(v).__name__, len(v))
+            for i, it in enumerate(v):
+                walk(it, f"{path}[{i}]", depth + 1)
+            return
+        if isinstance(v, (set, frozenset)):
+            out[path] = (type(v).__name__, tuple(sorted(repr(x) for x in v)))
+            return
+        if isinstance(v, dict):
+            out[path] = ("dict", tuple(sorted(repr(k) for k in v)))
+            for k, it in v.items():
+                walk(it, f"{path}[{k!r}]", depth + 1)
+            return
+        oid = id(v)
+        if oid in seen:
+            return
+        seen.add(oid)
+        d = getattr(v, "__dict__", None)
+        mod = type(v).__module__ or ""
+        if d is None or not mod.startswith("combaero"):
+            return
+        out[path] = ("obj", type(v).__name__, tuple(sorted(d)))
+        for k, it in d.items():
+            walk(it, f"{path}.{k}", depth + 1)
+
+    walk(root, "root", 0)
     return out
 
 
-def test_fuel_start_refinement_has_no_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refining x0 leaves every model attribute identical to an unrefined build
-    and produces the exact same residual function F(x) at any x."""
-    g_ref = _compressor_fed_burner(2350.0, "rich")
-    s_ref = NetworkSolver(g_ref)
-    x0_ref = s_ref._build_x0()  # noqa: SLF001
-    attrs_ref = _model_attrs(g_ref)
+def test_build_x0_leaves_no_subobject_side_effects_on_walled_channel_network() -> None:
+    """Building x0 on a wall-coupled channel + fuel controller network runs no
+    probe propagation and leaves channel surfaces, wall layers, and solver
+    derived states untouched (no ConvectiveSurface._flow_area or
+    WallLayer.in_range leak)."""
+    g = _walled_channel_burner()
+    g.resolve_all_topology()
+    before_surfaces = _deep_snapshot(
+        {eid: getattr(e, "surface", None) for eid, e in g.elements.items()}
+    )
+    before_walls = _deep_snapshot(g.walls)
+    before_caches = {
+        eid: (
+            getattr(e, "_last_G", None),
+            getattr(e, "_last_M_exit", None),
+            getattr(e, "_rayleigh_exit", None),
+        )
+        for eid, e in g.elements.items()
+    }
 
-    monkeypatch.setattr(NetworkSolver, "_seed_fuel_starts", lambda self, x0: None)
-    g_raw = _compressor_fed_burner(2350.0, "rich")
-    s_raw = NetworkSolver(g_raw)
-    x0_raw = s_raw._build_x0()  # noqa: SLF001
-    attrs_raw = _model_attrs(g_raw)
+    s = NetworkSolver(g)
+    x0 = s._build_x0()  # noqa: SLF001
 
-    assert s_ref.unknown_names == s_raw.unknown_names
-    fuel_names = {"fuel.ln_m_dot", "inj.m_dot"}
-    for i, name in enumerate(s_ref.unknown_names):
-        if name in fuel_names:
-            assert x0_ref[i] != x0_raw[i]
-        else:
-            assert x0_ref[i] == x0_raw[i], name
+    assert (
+        _deep_snapshot({eid: getattr(e, "surface", None) for eid, e in g.elements.items()})
+        == before_surfaces
+    )
+    assert _deep_snapshot(g.walls) == before_walls
+    assert {
+        eid: (
+            getattr(e, "_last_G", None),
+            getattr(e, "_last_M_exit", None),
+            getattr(e, "_rayleigh_exit", None),
+        )
+        for eid, e in g.elements.items()
+    } == before_caches
+    assert s._derived_states == {}  # noqa: SLF001
 
-    # Model attributes are identical (compare keys and values; skip object-identity refs).
-    assert attrs_ref.keys() == attrs_raw.keys()
-    for key in attrs_ref:
-        assert attrs_ref[key].keys() == attrs_raw[key].keys(), key
-        for attr, val_ref in attrs_ref[key].items():
-            val_raw = attrs_raw[key][attr]
-            if isinstance(val_ref, (int, float, str, bool, type(None))):
-                assert val_ref == val_raw, (key, attr, val_ref, val_raw)
-
-    # F(x) is bit-for-bit identical at both x0_raw and x0_ref.
-    for x_probe in (x0_raw, x0_ref):
-        F_ref, _ = s_ref._residuals_and_jacobian(x_probe, compute_jacobian=False)  # noqa: SLF001
-        F_raw, _ = s_raw._residuals_and_jacobian(x_probe, compute_jacobian=False)  # noqa: SLF001
-        assert np.array_equal(F_ref, F_raw)
+    # And the walled network solves cleanly to its 2350 K rich root.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(2350.0, abs=1e-3)
+    assert r["fuel.phi"] > 1.0
+    assert len(x0) == len(s.unknown_names)

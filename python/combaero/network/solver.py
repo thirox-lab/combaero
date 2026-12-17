@@ -2280,6 +2280,10 @@ class NetworkSolver:
             if node.Y is not None
             else list(cb.species.to_mass(cb.species.pure_species("CH4")))
         )
+        # Kept for _refine_fuel_starts (#1458): the guessed air flow from
+        # _fuel_guess, so arriving-state refinement takes only Tt and Y from
+        # _fuel_inflows and does not let premix non-closure move the flow scale.
+        self._fuel_guess_m_air[node.id] = (m_air, m_air_guessed, bool(sources))
         # Kept for the diagnosis of a failed solve: at a point where the mass
         # rows do not close (a premix plenum), the at-point oxidizer is not
         # the network's.
@@ -2692,6 +2696,7 @@ class NetworkSolver:
         self.network.resolve_all_topology()
         self.unknown_names = []
         self._unknown_indices = {}
+        self._fuel_guess_m_air: dict[str, tuple[float, float, bool]] = {}
         x0_list = []
 
         # --- Infer sensible defaults from boundary nodes ----------------
@@ -2872,7 +2877,6 @@ class NetworkSolver:
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)
-        self._seed_fuel_starts(x0)
         return x0
 
     def _seed_chambers_past_sonic(self, x0: np.ndarray) -> None:
@@ -2973,67 +2977,70 @@ class NetworkSolver:
                 continue
             x0[self._name_to_index[name]] = q if abs(q) >= floor else math.copysign(floor, q)
 
-    def _seed_fuel_starts(self, x0: np.ndarray) -> None:
+    def _refine_fuel_starts(self, x0: np.ndarray) -> bool:
         """Refine each FuelBoundary start from the oxidizer as it arrives (#1458).
 
-        ``_fuel_guess`` runs before ``x0`` is assembled and reads oxidizer
-        sources at their boundary ``Tt``, missing upstream work or heat (behind
-        a compressor: 300 K where the combustor receives 470 K, so a 2350 K
-        rich target falls outside the 300 K peak and starts lean at 0.01 m_air).
-        One state propagation on ``x0`` feeds ``_fuel_inflows`` (via
-        ``_node_inflow_streams``) so the start uses the same arriving-oxidizer
-        path as the solver. All solver and model state touched by the probe
-        propagation is restored before returning so ``F(x)`` is unchanged.
+        Runs right after ``_solve_impl``'s first evaluation of ``x0``, where
+        ``_derived_states`` is already populated legitimately (no probe
+        propagation or state snapshot/restore). Reads only the arriving
+        oxidizer's ``Tt`` and ``Y`` through ``_fuel_inflows`` /
+        ``_node_inflow_streams`` and keeps ``_fuel_guess``'s guessed air flow
+        so premix mass non-closure at ``x0`` does not bias the flow scale.
+        Updates ``x0``, ``node.m_dot``, ``_start_oxidizer``, and
+        ``_guess_note`` consistently; returns True if any entry of ``x0``
+        changed.
         """
         fuels = [
             node
             for node in self.network.nodes.values()
             if isinstance(node, FuelBoundary)
             and node.m_dot_guess is None
+            and node._frozen_ln_m is None
             and node.m_dot_unknown in self._name_to_index
             and node.m_dot_unknown not in getattr(node, "initial_guess", {})
             and node.m_dot_unknown not in self._init_overrides
         ]
         if not fuels:
-            return
-        saved_self = dict(self.__dict__)
-        model_objs: list[Any] = [
-            *self.network.nodes.values(),
-            *self.network.elements.values(),
-            *self.network.walls.values(),
-        ]
-        for node in self.network.nodes.values():
-            model_objs.extend(getattr(node, "energy_boundaries", None) or ())
-        saved_models = [(obj, dict(obj.__dict__)) for obj in model_objs]
+            return False
         updates: list[tuple[FuelBoundary, float, set[str]]] = []
-        try:
-            self._propagate_states(x0, with_relay=False)
-            for fnode in fuels:
-                streams, Y_f = self._fuel_inflows(fnode, x0)
-                if not streams:
-                    continue
-                m_ox, T_ox, Y_ox = streams[0]
-                if m_ox <= _FUEL_MIN_OXIDIZER_FLOW:
-                    continue
-                try:
-                    m = self._fuel_flow_for(fnode, m_ox, T_ox, Y_ox, Y_f)
-                except (ValueError, RuntimeError):
-                    continue
+        changed = False
+        for fnode in fuels:
+            streams, Y_f = self._fuel_inflows(fnode, x0)
+            if not streams:
+                continue
+            _, T_ox, Y_ox = streams[0]
+            saved = getattr(self, "_fuel_guess_m_air", {}).get(fnode.id)
+            if saved is None:
+                continue
+            m_air, m_air_guessed, has_sources = saved
+            fnode._start_oxidizer = (
+                [(m_air_guessed, T_ox, list(Y_ox))]
+                if has_sources and m_air_guessed > _FUEL_MIN_OXIDIZER_FLOW
+                else []
+            )
+            try:
+                m = self._fuel_flow_for(fnode, m_air, T_ox, list(Y_ox), list(Y_f))
                 if not (math.isfinite(m) and m > 0.0):
                     continue
-                m = max(m, 1e-9 * m_ox)
-                updates.append((fnode, m, self._fuel_only_nodes(fnode, x0)))
-        except Exception:  # noqa: BLE001 -- a start estimate never breaks a solve
-            return
-        finally:
-            for obj, snap in saved_models:
-                obj.__dict__.clear()
-                obj.__dict__.update(snap)
-            self.__dict__.clear()
-            self.__dict__.update(saved_self)
+                m = max(m, 1e-9 * m_air)
+                fnode._guess_note = ""
+            except (ValueError, RuntimeError) as exc:
+                method = getattr(self.network.nodes.get(fnode.combustor), "method", "complete")
+                fnode._guess_note = (
+                    f"No {fnode.branch} root at the start ({exc}; oxidizer {T_ox:.1f} K, "
+                    f"{method} combustion)."
+                )
+                m = 0.01 * m_air
+            idx_ln = self._name_to_index[fnode.m_dot_unknown]
+            m_old = math.exp(float(x0[idx_ln]))
+            if abs(m - m_old) <= 1e-12 * max(m, m_old):
+                continue
+            updates.append((fnode, m, self._fuel_only_nodes(fnode, x0)))
+            changed = True
 
         for fnode, m, fuel_nodes in updates:
             x0[self._name_to_index[fnode.m_dot_unknown]] = math.log(m)
+            fnode.m_dot = m
             for nid in fuel_nodes:
                 for e in self.network.get_downstream_elements(nid):
                     unk = f"{e.id}.m_dot"
@@ -3043,6 +3050,7 @@ class NetworkSolver:
                         and unk not in self._init_overrides
                     ):
                         x0[self._name_to_index[unk]] = m
+        return changed
 
     def _compute_topological_order(self) -> list[str]:
         """Simple topological sort starting from boundary nodes."""
@@ -7701,6 +7709,7 @@ class NetworkSolver:
             )
 
         # --- Initial guess: user-supplied (warm-start) or auto-built ----
+        auto_start = x0 is None and warmstart_x0 is None
         if x0 is not None:
             if len(x0) != len(x0_auto):
                 raise ValueError(
@@ -7711,7 +7720,7 @@ class NetworkSolver:
         elif warmstart_x0 is not None:
             x0_use = warmstart_x0 if len(warmstart_x0) == len(x0_auto) else x0_auto
         else:
-            x0_use = x0_auto
+            x0_use = x0_auto.copy()
 
         # Seed forward-propagated thermo/composition states once before the
         # first residual/scaling pass by ensuring the first residual evaluation
@@ -7724,6 +7733,8 @@ class NetworkSolver:
         self._eval_phase = "start"
         try:
             res0 = self._residuals(x0_use)
+            if auto_start and self._refine_fuel_starts(x0_use):
+                res0 = self._residuals(x0_use)
             if not np.all(np.isfinite(res0)):
                 # A NaN start raised nothing and was then reported converged:
                 # |F| = NaN fails every "<" in the best-iterate tracking and
