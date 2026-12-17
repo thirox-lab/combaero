@@ -479,6 +479,18 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
     // df/dr = 1 / (1 + e^(k1 (r - 1))), evaluated without overflow.
     const double z = k1 * (r - 1.0);
     df_dr = (z > 0.0) ? std::exp(-z) / (1.0 + std::exp(-z)) : 1.0 / (1.0 + std::exp(z));
+    // The softmin is -ln(1 + e^-k1) / k1 at r = 0: a negative burn fraction
+    // where k1 is small (k1 10: CO2 -4.5e-7 and O2 made from nothing as soon
+    // as any O2 was present; #1454). Adding c e^(-k1 r), c that value, makes
+    // f(0) = 0 for every k1, and f = r - (2 e^-k1 / k1) sinh(k1 r) below the
+    // transition, so 0 <= f <= min(1, r) still. At the default k1 = 2e4, c
+    // underflows to 0: the default is unchanged, bit for bit.
+    const double c = std::log1p(std::exp(-k1)) / k1;
+    if (c > 0.0) {
+      const double e = std::exp(-k1 * r);
+      f += c * e;
+      df_dr -= k1 * c * e;
+    }
   } else if (r < 1.0) {
     f = r;
     df_dr = 1.0;
