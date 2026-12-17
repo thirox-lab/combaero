@@ -164,8 +164,9 @@ def test_random_37_jacobian_matches_fd_at_the_fixed_point() -> None:
 
 
 def test_an_unsettled_propagation_warns_once() -> None:
-    """At the cap the residual depends on the previous evaluation: reported
-    as a RuntimeWarning, once per solver, like the penalty residual."""
+    """At the cap the residual is the last pass's, not that of settled
+    states: reported as a RuntimeWarning, once per solver, like the penalty
+    residual."""
     s = _fresh(_recirculating_combustor())
     s._MAX_PROPAGATION_PASSES = 3
     x = _recirculating_x()
@@ -176,6 +177,32 @@ def test_an_unsettled_propagation_warns_once() -> None:
     hits = [m for m in w if "did not settle" in str(m.message)]
     assert len(hits) == 1
     assert issubclass(hits[0].category, RuntimeWarning)
+
+
+def test_an_unsettled_propagation_does_not_depend_on_the_evaluation_before() -> None:
+    """What the warning above says: a propagation stopped at the cap returns
+    its last pass, which is a function of x alone. Every evaluation starts
+    from the fallback states (#1461), so the same x gives the same F after
+    any other evaluations (#1451)."""
+    x = _recirculating_x()
+
+    def capped() -> object:
+        s = _fresh(_recirculating_combustor())
+        s._MAX_PROPAGATION_PASSES = 3
+        return s
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s = capped()
+        first = s._residuals(x).copy()
+        s._residuals(x * (1.0 + 1e-2))
+        s._residuals(x * (1.0 - 3e-2))
+        again = s._residuals(x)
+        other = capped()
+        other._residuals(x * 1.05)
+        after_other = other._residuals(x)
+    np.testing.assert_array_equal(again, first)
+    np.testing.assert_array_equal(after_other, first)
 
 
 def test_a_contraction_too_slow_for_the_cap_stops_early() -> None:
