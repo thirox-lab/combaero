@@ -4,18 +4,17 @@ At phi = 0 with ``smooth_phi0=False``, ``complete_combustion_core`` returns the
 input mixture unchanged for ``n_req <= 1e-12`` (``dXb/dX = I``). Along a pure
 hydrocarbon direction ``dX_dir = e_HC - dry_air``, the burned state holds the
 unburned hydrocarbon without steam (H2O = CO = H2 = NH3 = 0). Inside the
-``n_req <= 1e-12`` plateau (``t <= 1e-12 / nu_HC``, well below
-``REFORMING_RICH_BASIS_HC_FRACTION = 1e-4``), ``solve_reforming_wgs_joint``
-converges with ``act = {}`` and leaves the hydrocarbon untouched; the exact
-one-sided limit of ``combustion_equilibrium(..., smooth_phi0=False)`` as
-``t -> 0+`` is therefore ``dT/dt = 0`` and ``dX_out/dt = dX_dir``.
+``n_req <= 1e-12`` plateau, ``solve_reforming_wgs_joint`` converges with
+``act = {}`` and leaves the hydrocarbon untouched; the exact one-sided limit of
+``combustion_equilibrium(..., smooth_phi0=False)`` as ``t -> 0+`` is therefore
+``dT/dt = 0`` and ``dX_out/dt = dX_dir``.
 
-Previously the trace ladder in ``combustion_equilibrium_and_jacobian`` saw
-every trace solve in ``[1e-20, 1e-12]`` converge with ``act2 == act`` (no new
-reaction active) and refused whenever ``has_hc`` was true. It now accepts the
-no-trace derivatives whenever every trace solve across the ladder converges
-with the same active set and leaves every fed absent species untouched without
-producing any other absent species.
+Acceptance is narrowed to that provably burn-free unsmooth plateau
+(``smooth_phi0=False``, ``X_O2 > 0``, stage 1 ``burn_fraction == 0`` on a trace
+step along ``dX_dir``, and every trace solve in the ladder frozen). States where
+complete combustion makes oxidation products only at second order along
+``dX_dir``, oxygen-free bases on the #1457 combined-reaction jump, and the
+cliff edge ``n_req == 1e-12`` stay refused with cause-specific messages.
 """
 
 from __future__ import annotations
@@ -36,7 +35,16 @@ def _vec(d: dict[str, float]) -> np.ndarray:
     return x / x.sum()
 
 
-# (hydrocarbon, O2 stoichiometric coefficient nu_HC, step t inside n_req <= 1e-12)
+def _c3h8_air_stoich() -> np.ndarray:
+    air = np.asarray(cb.species.dry_air(), dtype=float)
+    x_o2 = air[_NAMES.index("O2")]
+    f_stoich = x_o2 / (5.0 + x_o2)
+    mix = (1.0 - f_stoich) * air
+    mix[_NAMES.index("C3H8")] += f_stoich
+    return mix
+
+
+# (hydrocarbon, step t inside the n_req <= 1e-12 unsmooth plateau)
 _HC_STEPS = [
     ("CH4", 4.0e-13),
     ("C2H6", 2.0e-13),
@@ -96,54 +104,83 @@ def test_unsmooth_o2_n2_hc_direction(hc: str, step: float) -> None:
     assert np.max(np.abs(an_dX - d)) < 1e-12
 
 
-@pytest.mark.parametrize("hc", ["CH4", "C3H8", "NC7H16"])
-def test_unsmooth_humid_air_hc_still_reforms(hc: str) -> None:
+@pytest.mark.parametrize(
+    ("hc", "step"),
+    [("CH4", 4.0e-13), ("C3H8", 1.5e-13), ("NC7H16", 8.0e-14)],
+    ids=["CH4", "C3H8", "NC7H16"],
+)
+def test_unsmooth_humid_air_hc_still_reforms(hc: str, step: float) -> None:
     """Control: with steam present (1% H2O), smooth_phi0=False still activates reforming."""
     air = np.asarray(cb.species.dry_air(), dtype=float)
     humid = 0.99 * air
     humid[_NAMES.index("H2O")] += 0.01
     idx = _NAMES.index(hc)
+    i_h2 = _NAMES.index("H2")
     d = -humid.copy()
     d[idx] += 1.0
 
     jd = _core.combustion_equilibrium_and_jacobian(800.0, list(humid), 1e5, False, 50.0, list(d))
     an_dT = float(np.dot(jd.dT_dX, d))
+    an_dX = np.asarray(jd.dXout_dX) @ d
     assert an_dT < -1000.0  # endothermic steam reforming, not frozen
 
-    step = 1.0e-14
+    # Each step stays inside the n_req <= 1e-12 plateau while moving T by ~2e-9 K
+    # (~1.8e4 ulps of 800 K), giving rel_T <= 7e-5 (14x margin below 1e-3) and
+    # rel_H2 ~ 5e-9 (200x margin below 1e-6).
     r0 = _core.combustion_equilibrium(800.0, list(humid), 1e5, False, 50.0)
     rt = _core.combustion_equilibrium(800.0, list(humid + step * d), 1e5, False, 50.0)
     fd_dT = (rt.state.T - r0.state.T) / step
+    fd_dX_h2 = (rt.state.X[i_h2] - r0.state.X[i_h2]) / step
     assert abs(an_dT - fd_dT) / abs(fd_dT) < 1e-3
+    assert abs(an_dX[i_h2] - fd_dX_h2) / abs(fd_dX_h2) < 1e-6
+
+
+def test_second_order_burn_directions_stay_refused() -> None:
+    """PR #1455 review Bug 1: oxygen-free bases fed O2 + HC must stay refused."""
+    premix = _c3h8_air_stoich()
+    co = _vec({"CO": 1.0})
+    n2 = _vec({"N2": 1.0})
+    o2_nc7 = _vec({"O2": 0.5, "NC7H16": 0.5})
+
+    cases = [
+        (1200.0, co, premix - co, True, 20000.0),
+        (900.0, n2, premix - n2, True, 50.0),
+        (2357.0, co, o2_nc7 - co, False, 50.0),
+    ]
+    for T, base, d, smooth_phi0, k0 in cases:
+        with pytest.raises(RuntimeError, match="second order"):
+            _core.combustion_equilibrium_and_jacobian(T, list(base), 1e5, smooth_phi0, k0, list(d))
 
 
 @pytest.mark.parametrize(
-    ("name", "base_dict"),
+    ("base_dict", "smooth_phi0"),
     [
-        ("n2_h2_nh3", {"N2": 0.5, "H2": 0.4, "NH3": 0.1}),
-        ("pure_co", {"CO": 1.0}),
-        ("pure_h2", {"H2": 1.0}),
-        ("pure_co2", {"CO2": 1.0}),
+        ({"CO2": 1.0}, True),
+        ({"CO2": 1.0}, False),
+        ({"CO": 1.0}, True),
     ],
-    ids=["n2_h2_nh3", "pure_co", "pure_h2", "pure_co2"],
+    ids=["pure_co2_smooth", "pure_co2_unsmooth", "pure_co_smooth"],
 )
-def test_frozen_hc_direction_with_default_smoothing(name: str, base_dict: dict[str, float]) -> None:
-    """Oxygen- or steam-free mixtures with smooth_phi0=True and a CH4 direction match FD."""
-    _ = name
+def test_oxygen_free_combined_reaction_jump_states_stay_refused(
+    base_dict: dict[str, float], smooth_phi0: bool
+) -> None:
+    """#1457 states where HC only reacts via combined reactions above 1e-4 stay refused."""
     base = _vec(base_dict)
     d = -base.copy()
     d[_NAMES.index("CH4")] += 1.0
+    with pytest.raises(RuntimeError, match="without activating"):
+        _core.combustion_equilibrium_and_jacobian(
+            800.0, list(base), 1e5, smooth_phi0, 50.0, list(d)
+        )
 
-    jd = _core.combustion_equilibrium_and_jacobian(800.0, list(base), 1e5, True, 50.0, list(d))
-    an_dT = float(np.dot(jd.dT_dX, d))
-    an_dX = np.asarray(jd.dXout_dX) @ d
 
-    step = 1.0e-8
-    r0 = _core.combustion_equilibrium(800.0, list(base), 1e5, True, 50.0)
-    rt = _core.combustion_equilibrium(800.0, list(base + step * d), 1e5, True, 50.0)
-    assert rt.converged
-    fd_dT = (rt.state.T - r0.state.T) / step
-    fd_dX = (np.asarray(rt.state.X) - np.asarray(r0.state.X)) / step
-
-    assert abs(an_dT - fd_dT) < 1e-5 * max(abs(fd_dT), 1.0)
-    assert np.max(np.abs(an_dX - fd_dX)) < 1e-6
+def test_unsmooth_plateau_cliff_edge_is_refused() -> None:
+    """At n_req == 1e-12 with rising fuel demand, stage 1 activates on any t > 0."""
+    air = np.asarray(cb.species.dry_air(), dtype=float)
+    base = (1.0 - 5.0e-13) * air
+    base[_NAMES.index("CH4")] = 5.0e-13
+    assert _core.oxygen_required_per_mol_mixture(list(base)) == 1.0e-12
+    d = -base.copy()
+    d[_NAMES.index("C3H8")] += 1.0
+    with pytest.raises(RuntimeError, match="past the unsmooth phi = 0 plateau"):
+        _core.combustion_equilibrium_and_jacobian(800.0, list(base), 1e5, False, 50.0, list(d))

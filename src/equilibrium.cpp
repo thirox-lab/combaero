@@ -2614,6 +2614,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       // derivatives kept as a fallback were 34-45 % off for them (#1251
       // review 4). None converging is refused, as an unconverged solve.
       bool got = false;
+      bool all_converged = true;
       bool all_frozen = true;
       for (double trace = REFORMING_JACOBIAN_TRACE; trace <= REFORMING_JACOBIAN_TRACE_MAX;
            trace *= 100.0) {
@@ -2670,9 +2671,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           got = true;
           break;
         }
-        // Check whether this trace solve converged with the same active set
-        // and left every fed absent species untouched without creating any
-        // other absent species (#1293, #1351).
+        all_converged = all_converged && conv2;
         bool frozen = conv2 && act2.size() == act.size();
         for (std::size_t j = 0; j < ns && frozen; ++j) {
           if (n0v_fed[j]) {
@@ -2683,22 +2682,103 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         }
         all_frozen = all_frozen && frozen;
       }
-      if (!got && all_frozen) {
-        // Every trace solve in [REFORMING_JACOBIAN_TRACE, REFORMING_JACOBIAN_TRACE_MAX]
-        // converged with the same active set and left every fed absent species
-        // unreacted (and produced no other absent species): the value solver
-        // itself keeps those species frozen as the step goes to zero (#1293:
-        // shift-only burn lacking CO/H2 with only steam or CO2 fed; #1351:
-        // hydrocarbon fed into steam-free dry air at phi = 0 with
-        // smooth_phi0 = false, or into an oxygen-free mixture). The no-trace
-        // derivatives at (nv, rx, act) are therefore the exact one-sided limit.
-        got = true;
+      if (!got && !has_hc) {
+        // The shift alone (no hydrocarbon), left out, and unable to run either
+        // way with the fed species seeded at the solution (an absent species
+        // on each side): its extent is boxed at zero an instant later (CO =
+        // -xi >= 0 and H2 = xi >= 0), so the fed species stays as fed and the
+        // derivatives above are exact. A burn that lacks steam or CO2, lean,
+        // with only that carrier fed (#1293): pure CO fuel in dry air holds
+        // CO2 and none of CO, H2 or steam, and only steam is fed; H2 or NH3
+        // in O2/N2 likewise with CO2 fed. Every trace solve converged with the
+        // shift still left out, and was refused. With reforming, reactions can
+        // combine where none runs alone, so that stays refused below except on
+        // the unsmooth phi = 0 plateau (#1351).
+        bool runnable = false;
+        std::vector<double> nvs = nv;
+        for (std::size_t j = 0; j < ns; ++j) {
+          if (n0v_fed[j]) nvs[j] += REFORMING_JACOBIAN_TRACE * nt0 * seed_w[j];
+        }
+        for (std::size_t r = 0; r < rx.size() && !runnable; ++r) {
+          if (std::find(act.begin(), act.end(), r) != act.end()) continue;
+          bool fwd = true, bwd = true;
+          for (const auto &p : rx[r].nu) {
+            if (!(nvs[p.first] > 0.0)) (p.second < 0.0 ? fwd : bwd) = false;
+          }
+          runnable = fwd || bwd;
+        }
+        got = !runnable;
+      }
+      const std::size_t idx_O2 = species_index.at("O2");
+      bool stage1_burns_on_step = false;
+      if (!got && has_hc && !smooth_phi0 && dX_dir != nullptr && all_frozen &&
+          in.X[idx_O2] > 0.0) {
+        // #1351: at phi = 0 with smooth_phi0 = false, complete_combustion_core
+        // returns the reactant unchanged across its no-fuel plateau
+        // (n_req <= 1e-12), burning nothing at any order along dX_dir. Verify
+        // directly via stage 1 on a trace step along dX_dir that burn_fraction
+        // stays 0 (rejecting states above the plateau and the cliff edge
+        // n_req == 1e-12 with rising fuel demand). Requiring X_O2 > 0 keeps
+        // oxygen-free bases (e.g. pure CO2 + CH4, #1457) refused.
+        double d_scale = 0.0;
+        for (double v : *dX_dir) d_scale = std::max(d_scale, std::abs(v));
+        if (d_scale > 0.0) {
+          const double t_probe =
+              (w_max > 0.0) ? std::min(REFORMING_JACOBIAN_TRACE / w_max,
+                                       REFORMING_JACOBIAN_TRACE_MAX / d_scale)
+                            : (REFORMING_JACOBIAN_TRACE / d_scale);
+          std::vector<double> X_probe(ns);
+          double s_probe = 0.0;
+          for (std::size_t j = 0; j < ns; ++j) {
+            X_probe[j] = in.X[j] + t_probe * (*dX_dir)[j];
+            s_probe += X_probe[j];
+          }
+          if (s_probe > 0.0 && X_probe[idx_O2] > 0.0) {
+            for (double &v : X_probe) v /= s_probe;
+            double bf_probe = 0.0;
+            // smooth_phi0 = false, smooth_phi1 = true (matching stage 1 above)
+            complete_combustion_to_CO2_H2O(X_probe, bf_probe, false, true, k0, SMOOTHING_K_PHI1);
+            if (bf_probe == 0.0) {
+              got = true;
+            } else {
+              stage1_burns_on_step = true;
+            }
+          }
+        }
       }
       if (!got) {
+        const std::string state_info =
+            " (T_in = " + std::to_string(in.T) + " K, P = " + std::to_string(P) + " Pa)";
+        if (!all_converged) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: no converged trace state for the one-sided "
+              "derivative at an absent fed species" +
+              state_info);
+        }
+        if (stage1_burns_on_step) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: complete combustion activates along dX_dir "
+              "past the unsmooth phi = 0 plateau" +
+              state_info);
+        }
+        if (has_hc && dX_dir != nullptr && !(in.X[idx_O2] > 0.0) && (*dX_dir)[idx_O2] > 0.0) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: the fed hydrocarbon's reactions need "
+              "oxidation products that complete combustion only makes at second order along "
+              "dX_dir" +
+              state_info);
+        }
+        if (has_hc) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: trace ladder converged without activating the "
+              "fed hydrocarbon's reactions (combined reactions or absent co-reactants at trace "
+              "level)" +
+              state_info);
+        }
         throw std::runtime_error(
-            "combustion_equilibrium_and_jacobian: no converged trace state for the one-sided "
-            "derivative at an absent fed species (T_in = " +
-            std::to_string(in.T) + " K, P = " + std::to_string(P) + " Pa)");
+            "combustion_equilibrium_and_jacobian: trace ladder converged without activating a "
+            "runnable reaction at an absent fed species" +
+            state_info);
       }
     }
   }
