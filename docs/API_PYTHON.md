@@ -2085,6 +2085,19 @@ fluid. Three modes:
   unit heat and its derivative), so a dead end holds the temperature of what
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
   wall heat aimed at a `WallNode`.
+- **Custom node subclasses (`compute_derived_state`):** `PlenumNode`,
+  `MomentumChamberNode`, and `CombustorNode` accept keyword-only
+  `extra_Q: float = 0.0` (accumulated wall heat from the solver's evaluation
+  context) and `target_Q: Mapping[str, float] | None = None` (`Tt_target`
+  boundary heat unknowns keyed by boundary id) on
+  `compute_derived_state(self, upstream_states, *, extra_Q=0.0, target_Q=None)`.
+  A custom node subclass that overrides `compute_derived_state` on a
+  wall-coupled node or a node holding a `Tt_target` `EnergyBoundary` must
+  accept `extra_Q` and `target_Q` (or `**kwargs`) and forward them to
+  `super().compute_derived_state(...)` or `_applied_heat(...)`; otherwise
+  `NetworkSolver._build_x0()` refuses the node with `TypeError` instead of
+  silently dropping heat. Overrides on nodes with neither wall coupling nor
+  `Tt_target` boundaries continue to work unchanged.
 - **A `MassFlowBoundary` between elements** is an injection: its `m_dot`
   joins the node at its own `Tt` and `Y`.
 - **Where the network ends** is a property of the node class, read by graph

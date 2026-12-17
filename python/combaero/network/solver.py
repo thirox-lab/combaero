@@ -2793,21 +2793,37 @@ class NetworkSolver:
         if self.network.thermal_coupling_enabled and self.network.walls:
             self._setup_wall_coupled_nodes()
 
-        # Cache whether each node's compute_derived_state accepts extra_Q / target_Q
-        # so custom subclasses or test monkeypatches without those kwargs keep working.
-        self._derived_state_kwargs = {}
-        for nid, node in self.network.nodes.items():
-            params = inspect.signature(node.compute_derived_state).parameters
-            varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-            self._derived_state_kwargs[nid] = (
-                varkw or "extra_Q" in params,
-                varkw or "target_Q" in params,
-            )
-
         x0 = np.array(x0_list, dtype=float)
         self._target_q_columns = {
             nid: [(eb, self._name_to_index[name])] for name, (nid, eb) in target_q.items()
         }
+
+        # Cache whether each node's compute_derived_state accepts extra_Q / target_Q.
+        # Overrides without them keep working on nodes with neither wall heat nor
+        # Tt_target boundaries, but are refused when either applies so heat is never
+        # silently dropped (#1460).
+        self._derived_state_kwargs = {}
+        for nid, node in self.network.nodes.items():
+            params = inspect.signature(node.compute_derived_state).parameters
+            varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            acc_extra = varkw or "extra_Q" in params
+            acc_target = varkw or "target_Q" in params
+            self._derived_state_kwargs[nid] = (acc_extra, acc_target)
+            needs_wall = nid in self._wall_coupled_nodes
+            needs_target = nid in self._target_q_columns
+            if (needs_wall and not acc_extra) or (needs_target and not acc_target):
+                reasons = []
+                if needs_wall and not acc_extra:
+                    reasons.append("wall heat ('extra_Q')")
+                if needs_target and not acc_target:
+                    reasons.append("Tt_target heat ('target_Q')")
+                raise TypeError(
+                    f"Node '{nid}' ({type(node).__name__}): compute_derived_state() does not "
+                    f"accept {' or '.join(reasons)}; overrides on wall-coupled or Tt_target "
+                    "nodes must accept keyword arguments 'extra_Q' and 'target_Q' (or **kwargs) "
+                    "and forward them to super().compute_derived_state() or _applied_heat()."
+                )
+
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)

@@ -37,6 +37,7 @@ from combaero.network import (
     FlowNetwork,
     GasRadiation,
     HeatLoss,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
@@ -364,14 +365,23 @@ def test_applied_heat_preserves_bit_exact_summation_order() -> None:
 
 def test_wall_coupled_node_without_user_eb_reports_Q_withheld() -> None:
     """A wall-coupled interior node with no user EnergyBoundary still reports
-    Q_withheld and Q_fraction, and captures withheld wall heat when stagnant."""
+    Q_withheld and Q_fraction, and captures nonzero withheld wall heat when
+    stagnant."""
     net = FlowNetwork()
     net.add_node(PressureBoundary("h_in", Pt=2.0e5, Tt=1000.0, Y=AIR))
     net.add_node(PlenumNode("h_mid"))
     net.add_node(PressureBoundary("h_out", Pt=1.5e5, Tt=1000.0, Y=AIR))
-    # Zero pressure drop on the cold side -> stagnant cold channel & plenum c_mid.
+    # Zero pressure drop on the cold side -> stagnant cold MomentumChamberNode
+    # c_mid acting directly as wall side B (C_b = inf, nonzero wall Q > 0).
     net.add_node(PressureBoundary("c_in", Pt=1.5e5, Tt=300.0, Y=AIR))
-    net.add_node(PlenumNode("c_mid"))
+    net.add_node(
+        MomentumChamberNode(
+            "c_mid",
+            area=1.0e-3,
+            Dh=0.03,
+            surface=ConvectiveSurface(area=0.04, model=SmoothModel()),
+        )
+    )
     net.add_node(PressureBoundary("c_out", Pt=1.5e5, Tt=300.0, Y=AIR))
 
     for eid, a, b in (
@@ -394,7 +404,7 @@ def test_wall_coupled_node_without_user_eb_reports_Q_withheld() -> None:
         ThermalWall(
             "w",
             "hot1",
-            "cold1",
+            "c_mid",
             layers=[WallLayer(0.002, 20.0)],
             contact_area=0.04,
         )
@@ -403,14 +413,88 @@ def test_wall_coupled_node_without_user_eb_reports_Q_withheld() -> None:
         warnings.simplefilter("ignore")
         sol = NetworkSolver(net).solve()
     assert sol["__success__"], sol.get("__message__")
-    # Both wall-coupled plenums have no user EBs yet still report Q_withheld/Q_fraction.
+    # Both wall-coupled nodes have no user EBs yet still report Q_withheld/Q_fraction.
     for nid in ("h_mid", "c_mid"):
         assert not net.nodes[nid].energy_boundaries
         assert f"{nid}.Q_withheld" in sol
         assert f"{nid}.Q_fraction" in sol
         assert f"{nid}.Q" not in sol
-        assert sol[f"{nid}.Q_withheld"] == 0.0
         assert sol[f"{nid}.Q_fraction"] == 0.0
+    # Flowing h_mid absorbs all its wall heat; stagnant c_mid withholds w.Q > 0.
+    assert sol["h_mid.Q_withheld"] == 0.0
+    assert sol["w.Q"] > 50.0
+    assert sol["c_mid.Q_withheld"] == pytest.approx(sol["w.Q"], rel=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["wall", "target", "both"])
+def test_legacy_node_subclass_refused_on_walled_or_target_node(mode: str) -> None:
+    """A custom node overriding compute_derived_state without extra_Q/target_Q
+    or **kwargs is refused in _build_x0 with TypeError when wall-coupled or
+    holding a Tt_target boundary so heat is never silently dropped."""
+
+    class LegacyPlenum(PlenumNode):
+        def compute_derived_state(self, upstream_states: list) -> tuple[float, list[float], Any]:
+            return super().compute_derived_state(upstream_states)
+
+    net = FlowNetwork()
+    net.add_node(PressureBoundary("h_in", Pt=2.0e5, Tt=900.0, Y=AIR))
+    net.add_node(LegacyPlenum("h_mid"))
+    net.add_node(PressureBoundary("h_out", Pt=1.5e5, Tt=900.0, Y=AIR))
+    net.add_element(
+        ChannelElement(
+            "hot1",
+            "h_in",
+            "h_mid",
+            length=0.3,
+            diameter=0.03,
+            surface=ConvectiveSurface(model=SmoothModel()),
+        )
+    )
+    net.add_element(
+        ChannelElement(
+            "hot2",
+            "h_mid",
+            "h_out",
+            length=0.3,
+            diameter=0.03,
+            surface=ConvectiveSurface(model=SmoothModel()),
+        )
+    )
+    if mode in ("wall", "both"):
+        net.add_node(PressureBoundary("c_in", Pt=2.0e5, Tt=350.0, Y=AIR))
+        net.add_node(PlenumNode("c_mid"))
+        net.add_node(PressureBoundary("c_out", Pt=1.5e5, Tt=350.0, Y=AIR))
+        net.add_element(
+            ChannelElement(
+                "cold1",
+                "c_in",
+                "c_mid",
+                length=0.3,
+                diameter=0.03,
+                surface=ConvectiveSurface(model=SmoothModel()),
+            )
+        )
+        net.add_element(
+            ChannelElement(
+                "cold2",
+                "c_mid",
+                "c_out",
+                length=0.3,
+                diameter=0.03,
+                surface=ConvectiveSurface(model=SmoothModel()),
+            )
+        )
+        net.add_wall(
+            ThermalWall("w", "hot1", "cold1", layers=[WallLayer(0.002, 20.0)], contact_area=0.02)
+        )
+    if mode in ("target", "both"):
+        net.nodes["h_mid"].add_energy_boundary(EnergyBoundary("tq", Tt_target=1000.0))
+
+    with pytest.raises(
+        TypeError,
+        match=r"Node 'h_mid' \(LegacyPlenum\).*extra_Q.*target_Q",
+    ):
+        NetworkSolver(net).solve()
 
 
 def test_custom_node_subclass_without_extra_Q_works_in_solver() -> None:
