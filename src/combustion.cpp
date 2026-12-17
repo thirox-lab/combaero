@@ -400,7 +400,6 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
                                                 bool smooth_phi0, bool smooth_phi1,
                                                 double k0, double k1, bool with_jacobian) {
   const double tol_sum = 1.0e-5;
-  const double tol = 1.0e-12;
   require_finite_fractions(X, "complete_combustion");
   const double sum = std::accumulate(X.begin(), X.end(), 0.0);
   if (std::abs(sum - 1.0) > tol_sum) {
@@ -463,7 +462,7 @@ CompleteCombustionCore complete_combustion_core(const std::vector<double> &X,
     dnreq_da = z.dnreq_da;
     s = z.s;
     ds_da = z.ds_da;
-  } else if (n_req <= tol) {
+  } else if (n_req <= COMPLETE_COMBUSTION_NO_FUEL_TOL) {
     return unchanged();  // no fuel
   }
 

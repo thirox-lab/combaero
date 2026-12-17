@@ -2613,7 +2613,68 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       // (ethane, propane and blends from ~1e-22 up), and the no-trace
       // derivatives kept as a fallback were 34-45 % off for them (#1251
       // review 4). None converging is refused, as an unconverged solve.
+      // Stage 1's unsmooth (smooth_phi0 = false) no-fuel plateau along dX_dir:
+      // complete_combustion_core returns the reactant unchanged (burning
+      // nothing at any order) while X_O2(t) > 0 and n_req(t) = a0 + t da <=
+      // COMPLETE_COMBUSTION_NO_FUEL_TOL (1e-12). Matching stage 1's own
+      // X[i] > 0 rule gives a(t) = a0 + t da for small t > 0, so a positive
+      // plateau exists iff a0 < tol, or a0 <= tol and da <= 0. Requiring
+      // X_O2(t) > 0 (base or direction carries O2) separates stage 1's
+      // unsmooth cutoff from oxygen-free bases that exit on no_oxygen
+      // regardless of smooth_phi0 (e.g. pure CO2 + CH4, #1457).
+      const std::size_t idx_O2 = species_index.at("O2");
+      const bool has_O2_on_step =
+          (dX_dir != nullptr) && (in.X[idx_O2] > 0.0 || (*dX_dir)[idx_O2] > 0.0);
+      double a0 = 0.0;
+      double da = 0.0;
+      double t_plateau = 0.0;
+      bool on_unsmooth_plateau = false;
+      if (!smooth_phi0 && dX_dir != nullptr) {
+        double t_fuel_zero = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < ns; ++i) {
+          const auto &ms = molecular_structures[i];
+          if (ms.C == 0 && ms.H == 0) continue;
+          const double nu_i = oxygen_required_per_mol_fuel(i);
+          if (!(nu_i > 0.0)) continue;
+          if (in.X[i] > 0.0) {
+            a0 += nu_i * in.X[i];
+            da += nu_i * (*dX_dir)[i];
+            if ((*dX_dir)[i] < 0.0) {
+              t_fuel_zero = std::min(t_fuel_zero, -in.X[i] / (*dX_dir)[i]);
+            }
+          } else if (in.X[i] == 0.0 && (*dX_dir)[i] > 0.0) {
+            da += nu_i * (*dX_dir)[i];
+          }
+        }
+        on_unsmooth_plateau =
+            (a0 < COMPLETE_COMBUSTION_NO_FUEL_TOL) ||
+            (a0 <= COMPLETE_COMBUSTION_NO_FUEL_TOL && da <= 0.0);
+        if (on_unsmooth_plateau) {
+          t_plateau = (da > 0.0) ? ((COMPLETE_COMBUSTION_NO_FUEL_TOL - a0) / da)
+                                 : t_fuel_zero;
+          t_plateau = std::min(t_plateau, t_fuel_zero);
+        }
+      }
+      auto is_frozen_trace = [&](const std::vector<double> &n0_tr,
+                                 const std::vector<double> &nv_tr,
+                                 const std::vector<std::size_t> &act_tr) {
+        if (act_tr.size() != act.size()) return false;
+        for (std::size_t j = 0; j < ns; ++j) {
+          if (n0v_fed[j]) {
+            if (nv_tr[j] != n0_tr[j]) return false;
+          } else if (!(nv[j] > 0.0) && nv_tr[j] > 0.0) {
+            return false;
+          }
+        }
+        return true;
+      };
       bool got = false;
+      bool all_converged = true;
+      bool any_moved = false;
+      int n_in_plateau = 0;
+      bool all_in_plateau_frozen = true;
+      bool any_in_plateau_moved = false;
+      bool any_in_plateau_unconverged = false;
       for (double trace = REFORMING_JACOBIAN_TRACE; trace <= REFORMING_JACOBIAN_TRACE_MAX;
            trace *= 100.0) {
         std::vector<double> n0v = n0;
@@ -2623,8 +2684,9 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         std::vector<double> nv2;
         std::vector<JointReaction> rx2;
         std::vector<std::size_t> act2;
-        if (solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2) &&
-            act2.size() > act.size()) {
+        const bool conv2 =
+            solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2);
+        if (conv2 && act2.size() > act.size()) {
           // Then down by 100 until the next trace gives the same derivatives
           // (#1241): the first converging trace need not be in the limit's
           // regime. A trace of N2 reaching a fuel-only blend (burned H2 at
@@ -2668,8 +2730,21 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           got = true;
           break;
         }
+        all_converged = all_converged && conv2;
+        const bool frozen = conv2 && is_frozen_trace(n0v, nv2, act2);
+        const bool moved = conv2 && act2.size() == act.size() && !frozen;
+        any_moved = any_moved || moved;
+        if (on_unsmooth_plateau && w_max > 0.0) {
+          const double t_rung = trace * nt0 / w_max;
+          if (t_rung <= t_plateau) {
+            ++n_in_plateau;
+            all_in_plateau_frozen = all_in_plateau_frozen && frozen;
+            any_in_plateau_moved = any_in_plateau_moved || moved;
+            any_in_plateau_unconverged = any_in_plateau_unconverged || !conv2;
+          }
+        }
       }
-      if (!got) {
+      if (!got && !has_hc) {
         // The shift alone (no hydrocarbon), left out, and unable to run either
         // way with the fed species seeded at the solution (an absent species
         // on each side): its extent is boxed at zero an instant later (CO =
@@ -2679,29 +2754,115 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         // CO2 and none of CO, H2 or steam, and only steam is fed; H2 or NH3
         // in O2/N2 likewise with CO2 fed. Every trace solve converged with the
         // shift still left out, and was refused. With reforming, reactions can
-        // combine where none runs alone, so that stays refused.
-        bool runnable = has_hc;
-        if (!runnable) {
-          std::vector<double> nvs = nv;
-          for (std::size_t j = 0; j < ns; ++j) {
-            if (n0v_fed[j]) nvs[j] += REFORMING_JACOBIAN_TRACE * nt0 * seed_w[j];
+        // combine where none runs alone, so that stays refused below except on
+        // the unsmooth phi = 0 plateau (#1351).
+        bool runnable = false;
+        std::vector<double> nvs = nv;
+        for (std::size_t j = 0; j < ns; ++j) {
+          if (n0v_fed[j]) nvs[j] += REFORMING_JACOBIAN_TRACE * nt0 * seed_w[j];
+        }
+        for (std::size_t r = 0; r < rx.size() && !runnable; ++r) {
+          if (std::find(act.begin(), act.end(), r) != act.end()) continue;
+          bool fwd = true, bwd = true;
+          for (const auto &p : rx[r].nu) {
+            if (!(nvs[p.first] > 0.0)) (p.second < 0.0 ? fwd : bwd) = false;
           }
-          for (std::size_t r = 0; r < rx.size() && !runnable; ++r) {
-            if (std::find(act.begin(), act.end(), r) != act.end()) continue;
-            bool fwd = true, bwd = true;
-            for (const auto &p : rx[r].nu) {
-              if (!(nvs[p.first] > 0.0)) (p.second < 0.0 ? fwd : bwd) = false;
-            }
-            runnable = fwd || bwd;
-          }
+          runnable = fwd || bwd;
         }
         got = !runnable;
       }
+      if (!got && has_hc && on_unsmooth_plateau && has_O2_on_step) {
+        // #1351: stage 1 provably burns nothing at any order on (0, t_plateau].
+        // When every ladder rung exceeded t_plateau (narrow plateau or tiny
+        // fed hydrocarbon weight w_max), probe once strictly inside the plateau
+        // at REFORMING_PLATEAU_PROBE_FRACTION * t_plateau so states with base
+        // alkane traces that interconvert on the plateau are still caught and
+        // refused. Scan across fractions {1e-12, 1e-6, 1e-3, 0.1, 0.5, 0.999}
+        // gave identical verdicts on 23,988 plateau states; 0.5 sits on the
+        // plateau midpoint.
+        if (n_in_plateau == 0 && t_plateau > 0.0 && std::isfinite(t_plateau)) {
+          const double t_p = REFORMING_PLATEAU_PROBE_FRACTION * t_plateau;
+          if (t_p * w_max > 0.0) {
+            std::vector<double> n0p = n0;
+            for (std::size_t j = 0; j < ns; ++j) {
+              if (n0v_fed[j]) n0p[j] += t_p * dn0_dir[j];
+            }
+            std::vector<double> nvp;
+            std::vector<JointReaction> rxp;
+            std::vector<std::size_t> actp;
+            const bool convp =
+                solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp);
+            ++n_in_plateau;
+            const bool frozenp = convp && is_frozen_trace(n0p, nvp, actp);
+            all_in_plateau_frozen = frozenp;
+            any_in_plateau_moved = convp && actp.size() == act.size() && !frozenp;
+            any_in_plateau_unconverged = !convp;
+          }
+        }
+        if (n_in_plateau > 0 && all_in_plateau_frozen) {
+          got = true;
+        }
+      }
       if (!got) {
+        const std::string state_info =
+            " (T_in = " + std::to_string(in.T) + " K, P = " + std::to_string(P) + " Pa)";
+        if (has_hc && on_unsmooth_plateau && has_O2_on_step) {
+          if (any_in_plateau_unconverged) {
+            throw std::runtime_error(
+                "combustion_equilibrium_and_jacobian: no converged trace state for the one-sided "
+                "derivative at an absent fed species" +
+                state_info);
+          }
+          if (any_in_plateau_moved) {
+            throw std::runtime_error(
+                "combustion_equilibrium_and_jacobian: trace solves inside the unsmooth phi = 0 "
+                "plateau converged with the same active reaction set but moved fed species or "
+                "formed other absent species" +
+                state_info);
+          }
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: trace probe inside the unsmooth phi = 0 "
+              "plateau did not stay frozen at the base active reaction set" +
+              state_info);
+        }
+        if (!all_converged) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: no converged trace state for the one-sided "
+              "derivative at an absent fed species" +
+              state_info);
+        }
+        if (has_hc && !smooth_phi0 && dX_dir != nullptr && has_O2_on_step &&
+            !on_unsmooth_plateau && a0 <= COMPLETE_COMBUSTION_NO_FUEL_TOL) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: complete combustion activates along dX_dir "
+              "past the unsmooth phi = 0 plateau" +
+              state_info);
+        }
+        if (has_hc && dX_dir != nullptr && !on_unsmooth_plateau && !(in.X[idx_O2] > 0.0) &&
+            (*dX_dir)[idx_O2] > 0.0) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: the fed hydrocarbon's reactions need "
+              "oxidation products that complete combustion only makes at second order along "
+              "dX_dir" +
+              state_info);
+        }
+        if (any_moved) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: trace solves converged with the same active "
+              "reaction set but moved fed species or formed other absent species" +
+              state_info);
+        }
+        if (has_hc) {
+          throw std::runtime_error(
+              "combustion_equilibrium_and_jacobian: trace ladder converged without activating the "
+              "fed hydrocarbon's reactions (combined reactions or absent co-reactants at trace "
+              "level)" +
+              state_info);
+        }
         throw std::runtime_error(
-            "combustion_equilibrium_and_jacobian: no converged trace state for the one-sided "
-            "derivative at an absent fed species (T_in = " +
-            std::to_string(in.T) + " K, P = " + std::to_string(P) + " Pa)");
+            "combustion_equilibrium_and_jacobian: trace ladder converged without activating a "
+            "runnable reaction at an absent fed species" +
+            state_info);
       }
     }
   }
