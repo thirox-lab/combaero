@@ -5396,8 +5396,8 @@ class NetworkSolver:
         # rebuilds it at the same x if J is asked for.
         ctx = EvalContext()
         res: list[float] = []
-        # (first row, {eq_idx: {unknown: d}}, chains "Pt" relays)
-        terms: list[tuple[int, dict, bool]] = []
+        # (first row, {eq_idx: {unknown: d}}, chains "Pt" relays, owner label)
+        terms: list[tuple[int, dict, bool, str]] = []
         # (row, element, node id, unknown indices, sign) for the mass rows
         mass_terms: list[tuple[int, Any, str, list[int], float]] = []
         # (row, column, coefficient) for a FuelBoundary's own m_dot unknown (#892)
@@ -5423,7 +5423,7 @@ class NetworkSolver:
                     )
                 node_res, node_jac = node.residuals(state)
                 res.extend(node_res)
-                terms.append((start_res_idx, node_jac, False))
+                terms.append((start_res_idx, node_jac, False, ctx.eval_where))
 
                 # Mass Conservation: Sum(m_dot_in) - Sum(m_dot_out) = 0
                 #
@@ -5543,7 +5543,7 @@ class NetworkSolver:
                     if face is not None:
                         self._chain_main_face(elem_jac, node_out.id, face)
                 res.extend(elem_res)
-                terms.append((start_res_idx, elem_jac, True))
+                terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
         except BaseException as exc:
             self._tag_eval_where(exc, ctx.eval_where)
             raise
@@ -5571,48 +5571,52 @@ class NetworkSolver:
             cols: list[int] = []
             data: list[float] = []
             name_to_index = self._name_to_index
-            for start, jac_dict, chain_pt in terms:
-                for eq_idx, var_derivs in jac_dict.items():
-                    row = start + eq_idx
-                    for unk_name, deriv in var_derivs.items():
-                        if unk_name in name_to_index:
-                            rows.append(row)
-                            cols.append(name_to_index[unk_name])
-                            data.append(deriv)
-                        elif "." in unk_name:
-                            # Relay for derived properties (T, Y, Pt_mix; and
-                            # Pt for element residuals)
-                            parts = unk_name.split(".")
-                            nid, prop = parts[0], parts[1]
-                            if prop == "T":
-                                # The 0.7 name of the stagnation-T column
-                                # (#782); relayed with a warning in 0.8.
-                                raise KeyError(
-                                    f"Jacobian key {unk_name!r}: the stagnation-T "
-                                    f"column is {nid + '.Tt'!r} since 0.8; the "
-                                    "'.T' spelling was removed in 0.9.0"
-                                )
-                            if nid in relay:
-                                for unk_idx, sens_pkg in relay[nid].items():
-                                    if prop == "Tt" and "T" in sens_pkg:
-                                        rows.append(row)
-                                        cols.append(unk_idx)
-                                        data.append(deriv * sens_pkg["T"])
-                                    elif prop.startswith("Y") and "Y" in sens_pkg:
-                                        # Handle species composition relay
-                                        if "[" in prop:
-                                            s_idx = int(prop.split("[")[1].replace("]", ""))
+            for start, jac_dict, chain_pt, where in terms:
+                try:
+                    for eq_idx, var_derivs in jac_dict.items():
+                        row = start + eq_idx
+                        for unk_name, deriv in var_derivs.items():
+                            if unk_name in name_to_index:
+                                rows.append(row)
+                                cols.append(name_to_index[unk_name])
+                                data.append(deriv)
+                            elif "." in unk_name:
+                                # Relay for derived properties (T, Y, Pt_mix; and
+                                # Pt for element residuals)
+                                parts = unk_name.split(".")
+                                nid, prop = parts[0], parts[1]
+                                if prop == "T":
+                                    # The 0.7 name of the stagnation-T column
+                                    # (#782); relayed with a warning in 0.8.
+                                    raise KeyError(
+                                        f"Jacobian key {unk_name!r}: the stagnation-T "
+                                        f"column is {nid + '.Tt'!r} since 0.8; the "
+                                        "'.T' spelling was removed in 0.9.0"
+                                    )
+                                if nid in relay:
+                                    for unk_idx, sens_pkg in relay[nid].items():
+                                        if prop == "Tt" and "T" in sens_pkg:
                                             rows.append(row)
                                             cols.append(unk_idx)
-                                            data.append(deriv * sens_pkg["Y"][s_idx])
-                                    elif prop == "Pt_mix" and "Pt_mix" in sens_pkg:
-                                        rows.append(row)
-                                        cols.append(unk_idx)
-                                        data.append(deriv * sens_pkg["Pt_mix"])
-                                    elif chain_pt and prop == "Pt" and "Pt" in sens_pkg:
-                                        rows.append(row)
-                                        cols.append(unk_idx)
-                                        data.append(deriv * sens_pkg["Pt"])
+                                            data.append(deriv * sens_pkg["T"])
+                                        elif prop.startswith("Y") and "Y" in sens_pkg:
+                                            # Handle species composition relay
+                                            if "[" in prop:
+                                                s_idx = int(prop.split("[")[1].replace("]", ""))
+                                                rows.append(row)
+                                                cols.append(unk_idx)
+                                                data.append(deriv * sens_pkg["Y"][s_idx])
+                                        elif prop == "Pt_mix" and "Pt_mix" in sens_pkg:
+                                            rows.append(row)
+                                            cols.append(unk_idx)
+                                            data.append(deriv * sens_pkg["Pt_mix"])
+                                        elif chain_pt and prop == "Pt" and "Pt" in sens_pkg:
+                                            rows.append(row)
+                                            cols.append(unk_idx)
+                                            data.append(deriv * sens_pkg["Pt"])
+                except BaseException as exc:
+                    self._tag_eval_where(exc, where)
+                    raise
             for row, elem, node_id, indices, sign in mass_terms:
                 for col, coeff in elem.flow_jac_at_node(node_id, indices).items():
                     rows.append(row)

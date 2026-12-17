@@ -201,3 +201,59 @@ def test_ejector_2_reuse_locations_match_fresh_solver() -> None:
     ]
     assert nan_probes, "ejector/2 reproducer should exercise non-finite residual probes"
     assert all(e["where"].startswith("rows of ") for e in nan_probes), nan_probes
+
+
+@pytest.mark.parametrize(("family", "seed"), [("ejector", 1), ("ejector", 2), ("tee3", 1)])
+def test_failed_solve_with_retries_restores_last_solve_ctx_and_last_x(
+    family: str, seed: int
+) -> None:
+    """After a FAILED solve that ran and discarded retries, _last_x and
+    _derived_states (backed by _last_solve_ctx) must match a fresh propagation
+    at the returned __x_solution__."""
+    from combaero.network._eval_context import EvalContext
+
+    net, _ = FAMILIES[family](seed)
+    s = NetworkSolver(net)
+    s.homotopy_retry = True
+    s.bc_ramp_retry = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sol = s.solve(timeout=20.0)
+    assert not sol["__success__"]
+
+    x_ret = np.asarray(sol["__x_solution__"], dtype=float)
+    assert np.array_equal(s._last_x, x_ret)
+
+    fresh_ctx = EvalContext()
+    s._propagate_states(x_ret, with_relay=False, ctx=fresh_ctx)
+    derived = s._derived_states
+    assert set(derived) == set(fresh_ctx.nodes)
+    for nid, nd in fresh_ctx.nodes.items():
+        T_saved, Y_saved, _ = derived[nid]
+        assert T_saved == pytest.approx(nd.Tt, rel=1e-12, abs=1e-12), (family, seed, nid)
+        assert np.allclose(Y_saved, nd.Y, rtol=1e-12, atol=1e-12), (family, seed, nid)
+
+
+def test_lazy_jacobian_exception_is_tagged_with_owner_where() -> None:
+    """An exception raised when assembling a deferred/lazy Jacobian carries
+    its owning element's location on _eval_where rather than ''."""
+    net, _ = FAMILIES["series"](0)
+    s = NetworkSolver(net)
+    s.network.resolve_all_topology()
+    x0 = s._build_x0()
+    eid, elem = next(iter(s.network.elements.items()))
+    orig_res = elem.residuals
+
+    class _BoomJac(dict):
+        def items(self):
+            raise ValueError("boom in lazy jacobian")
+
+    def boom_residuals(*args: Any, **kwargs: Any) -> tuple[list[float], dict[Any, Any]]:
+        r, _ = orig_res(*args, **kwargs)
+        return r, _BoomJac()
+
+    elem.residuals = boom_residuals  # type: ignore[method-assign]
+    s._residuals_and_jacobian(x0, compute_jacobian=False)
+    with pytest.raises(ValueError, match="boom in lazy jacobian") as exc_info:
+        s._jacobian_at_last(x0)
+    assert getattr(exc_info.value, "_eval_where", "") == f"element '{eid}'"

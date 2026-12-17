@@ -541,10 +541,13 @@ def test_a_still_chamber_is_unchanged() -> None:
     g.resolve_all_topology()
     el = g.elements["eff"]
     assert el._hole_cd.exit_static is False
+    from combaero.network._eval_context import EvalContext
+
     s = NetworkSolver(g)
     x = np.array(s._build_x0(), dtype=float)
-    si = s._get_node_state(g.nodes["cool"], x, s._last_solve_ctx)
-    so = s._get_node_state(g.nodes["ch"], x, s._last_solve_ctx)
+    ctx = EvalContext()
+    si = s._get_node_state(g.nodes["cool"], x, ctx)
+    so = s._get_node_state(g.nodes["ch"], x, ctx)
     assert el._hole_cd.drive_pair(si, so, None) is None
 
 

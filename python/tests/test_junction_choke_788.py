@@ -266,15 +266,16 @@ def test_the_network_jacobian_at_a_choked_bounded_root_matches_central_differenc
     x_root = np.array(r["__x_solution__"])
     rng = np.random.default_rng(788)
     i_P = s.unknown_names.index(f"{JCT}.P")
+    from combaero.network._eval_context import EvalContext
+
     for x in (x_root, x_root * (1.0 + 0.003 * rng.standard_normal(x_root.size))):
         F, J = s._residuals_and_jacobian(x)
         J = J.toarray() if hasattr(J, "toarray") else np.asarray(J)
-        assert x[i_P] == s._get_node_state(s.network.nodes[JCT], x, s._last_solve_ctx).P
-        assert (
-            s.network.nodes[JCT]
-            ._closure(s._get_node_state(s.network.nodes[JCT], x, s._last_solve_ctx))
-            .bounded
-        )
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx)
+        st = s._get_node_state(s.network.nodes[JCT], x, ctx)
+        assert x[i_P] == st.P
+        assert s.network.nodes[JCT]._closure(st).bounded
         Jfd = fd_jacobian(s, x)
         for i in range(J.shape[0]):
             scale = max(np.max(np.abs(J[i])), 1e-12)

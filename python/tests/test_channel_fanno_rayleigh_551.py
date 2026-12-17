@@ -381,10 +381,20 @@ def test_across_a_flow_sign_and_pt_mismatch_the_rise_is_carried_and_differentiat
     s._residuals(x)
     cold = s.network.elements["cold"]
     assert cold._rayleigh_exit[0] == "cold_in"  # by flow sign
-    st_in = s._get_node_state(s.network.nodes["cold_in"], x, s._last_solve_ctx)
-    st_out = s._get_node_state(s.network.nodes["cold_p"], x, s._last_solve_ctx)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    st_in = s._get_node_state(s.network.nodes["cold_in"], x, ctx)
+    st_out = s._get_node_state(s.network.nodes["cold_p"], x, ctx)
     state = cold._rayleigh_exit_state("cold_p", st_out, "cold_in", st_in)
     assert state is not None and len(state[1]) == 3
+    # At the reversed iterate cold_p is fed from the bleed (~416 K) rather than
+    # the root's heated discharge (~495 K), so the Rayleigh exit state carries
+    # ~607 K rather than the root context's ~528 K.
+    expected_T = float(st_in.Tt) + (float(cold._rayleigh_exit[1]) - float(ctx.nodes["cold_p"].Tt))
+    assert state[0] == pytest.approx(expected_T, rel=1e-12)
+    assert state[0] > 580.0
     _, J = s._residuals_and_jacobian(x)
     fd = fd_jacobian(s, x)
     cols = np.maximum(np.abs(x), 1e-12)[None, :]
