@@ -3478,8 +3478,11 @@ class NetworkSolver:
         Streams follow the SIGN of the flow: a reversed element feeds its
         from_node from its to_node (#481). When a pass reads a state ahead of
         its order (a wall back-edge, a recirculation loop) the pass is
-        repeated from its own result until the temperatures settle, so the
-        residual depends on x alone and not on the previous evaluation.
+        repeated from its own result until the temperatures settle. Every
+        evaluation starts from the nodes' fallback states, so the residual
+        depends on x alone. A propagation stopped unsettled (the pass cap, or
+        a change that stops contracting) returns its last pass: still a
+        function of x alone, but not the settled states (#1451).
 
         The relay iterates with them: a node read ahead of its order takes
         that node's sensitivities from the previous pass, and the passes go on
@@ -3560,7 +3563,8 @@ class NetworkSolver:
             )
             if strikes >= self._PROPAGATION_RATE_STRIKES:
                 break
-        # Not settled: this evaluation depends on the one before it (#1162).
+        # Not settled: F is the last pass's, a function of x (each evaluation
+        # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
         if not getattr(self, "_propagation_cap_warned", False):
             self._propagation_cap_warned = True
@@ -3570,7 +3574,7 @@ class NetworkSolver:
                 f"change {change:.2e}"
                 + ("" if relay_settled else ", sensitivities unsettled")
                 + f"{' at ' + self._eval_where if self._eval_where else ''}); the "
-                "residual at this point depends on the previous evaluation.",
+                "residual at this point is the last pass's, not that of settled states.",
                 RuntimeWarning,
                 stacklevel=2,
             )

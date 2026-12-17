@@ -1,0 +1,1 @@
+- The network solver's warning for a state propagation that does not settle no longer says the residual depends on the previous evaluation. Since every evaluation starts from the same states, the residual is a function of the point alone; the warning now says it is the last pass's, not that of settled states (#1451).
