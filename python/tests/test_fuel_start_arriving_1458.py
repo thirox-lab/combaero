@@ -7,14 +7,14 @@ root at the boundary temperature, so the start fell back to ``0.01 * m_air``:
 the 2350 K rich case landed on the lean side and failed, and the 2350 K lean
 case converged only through the incompressible warm-start auto-retry.
 
-After ``_solve_impl``'s own first evaluation of ``x0`` (where states are
-already legitimately propagated, with no probe propagation or snapshot/restore
-in ``_build_x0``), ``_refine_fuel_starts`` takes only the arriving oxidizer's
+After ``_solve_impl``'s own first evaluation of ``x0`` (using that evaluation's
+``EvalContext``, with no probe propagation or snapshot/restore in
+``_build_x0``), ``_refine_fuel_starts`` takes only the arriving oxidizer's
 ``Tt`` and ``Y`` through ``_fuel_inflows`` / ``_node_inflow_streams``, keeps
-``_fuel_guess``'s guessed air flow, and updates ``x0``, ``node.m_dot``,
-``_start_oxidizer``, and ``_guess_note`` consistently before ``root()`` starts.
-When ``hybr`` reports success at a non-root local minimum and warm LM cannot
-escape it, the LM fallback also retries from ``x0_scaled``.
+``_fuel_guess``'s guessed air flow, updates ``x0``, ``node.m_dot``,
+``_start_oxidizer``, and ``_guess_note`` consistently, and closes a refined
+combustor's single 2-port outflow to the updated total inflow before ``root()``
+starts.
 """
 
 from __future__ import annotations
@@ -30,7 +30,8 @@ import pytest
 
 import combaero as cb
 import combaero.network as cbn
-from combaero.network import NetworkSolver
+from combaero.network import NetworkSolver, SolveOutcome
+from combaero.network._eval_context import EvalContext
 
 _Y_AIR = list(cb.species.dry_air_mass())
 _Y_CH4 = list(cb.species.to_mass(cb.species.pure_species("CH4")))
@@ -43,6 +44,7 @@ def _compressor_fed_burner(
     supply: str = "mass",
     pr: float = 4.0,
     m_dot_guess: float | None = None,
+    air_pt_scale: float = 1.0,
 ) -> cbn.FlowNetwork:
     """Air (mass 0.3 kg/s or pressure 1.2 bar, 300 K) -> orifice -> plenum ->
     CompressorElement (PR, eta 0.85) -> CombustorNode burner (complete) ->
@@ -52,7 +54,7 @@ def _compressor_fed_burner(
         g.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=300.0, Y=_Y_AIR))
         p_out = 3e5
     else:
-        g.add_node(cbn.PressureBoundary("air", Pt=1.2e5, Tt=300.0, Y=_Y_AIR))
+        g.add_node(cbn.PressureBoundary("air", Pt=1.2e5 * air_pt_scale, Tt=300.0, Y=_Y_AIR))
         p_out = 0.85 * pr * 1e5
     g.add_node(cbn.PlenumNode("airp"))
     g.add_node(cbn.CombustorNode("burner", method="complete"))
@@ -178,16 +180,23 @@ def test_preheated_oxidizer_rich_2350_lands_on_rich_root() -> None:
     assert r["fuel.phi"] > 1.0
 
 
-def test_pressure_supplied_pr3_1900k_rich_no_auto_retry() -> None:
-    """#1465 review Bug 2: pressure-supplied PR 3 compressor, 1900 K rich,
-    auto_retry=False converges on its rich root (phi ~ 2.885)."""
-    g = _compressor_fed_burner(1900.0, "rich", supply="pressure", pr=3.0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        r = NetworkSolver(g).solve(timeout=60.0, auto_retry=False)
-    assert r["__success__"], r["__message__"]
-    assert r["burner.Tt"] == pytest.approx(1900.0, abs=1e-3)
-    assert r["fuel.phi"] == pytest.approx(2.885, abs=1e-2)
+def test_pressure_supplied_pr3_1900k_rich_no_auto_retry_nudge_set() -> None:
+    """#1465 review round 2 bug: pressure-supplied PR 3 compressor, 1900 K
+    rich, auto_retry=False must converge cleanly across all 13 Pt nudges
+    (1 + k * 1e-13 for k = -6..6), matching main's 13/13."""
+    converged = 0
+    for k in range(-6, 7):
+        g = _compressor_fed_burner(
+            1900.0, "rich", supply="pressure", pr=3.0, air_pt_scale=1.0 + k * 1e-13
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = NetworkSolver(g).solve(timeout=60.0, auto_retry=False)
+        assert r["__success__"], (k, r["__message__"])
+        assert r["burner.Tt"] == pytest.approx(1900.0, abs=1e-3)
+        assert r["fuel.phi"] == pytest.approx(2.885, abs=1e-2)
+        converged += 1
+    assert converged == 13
 
 
 @pytest.mark.parametrize("seed", [47, 128])
@@ -216,17 +225,23 @@ def test_refined_start_updates_attrs_and_costs_at_most_one_extra_eval(
     g = _compressor_fed_burner(2350.0, "rich")
     s = NetworkSolver(g)
     start_evals = [0]
-    orig_res = NetworkSolver._residuals  # noqa: SLF001
+    orig_raj = NetworkSolver._residuals_and_jacobian  # noqa: SLF001
     snap_after_refine: dict[str, Any] = {}
     orig_refine = NetworkSolver._refine_fuel_starts  # noqa: SLF001
 
-    def count_res(self: NetworkSolver, x: np.ndarray) -> np.ndarray:
+    def count_raj(
+        self: NetworkSolver,
+        x: np.ndarray,
+        *,
+        compute_jacobian: bool = True,
+        ctx: EvalContext | None = None,
+    ) -> tuple[np.ndarray, Any]:
         if self._eval_phase == "start":  # noqa: SLF001
             start_evals[0] += 1
-        return orig_res(self, x)
+        return orig_raj(self, x, compute_jacobian=compute_jacobian, ctx=ctx)
 
-    def spy_refine(self: NetworkSolver, x: np.ndarray) -> bool:
-        changed = orig_refine(self, x)
+    def spy_refine(self: NetworkSolver, x: np.ndarray, *, ctx: EvalContext) -> bool:
+        changed = orig_refine(self, x, ctx=ctx)
         f = self.network.nodes["fuel"]
         snap_after_refine["changed"] = changed
         snap_after_refine["m_dot"] = float(f.m_dot)
@@ -235,7 +250,7 @@ def test_refined_start_updates_attrs_and_costs_at_most_one_extra_eval(
         snap_after_refine["start_ox_T"] = f._start_oxidizer[0][1]  # noqa: SLF001
         return changed
 
-    monkeypatch.setattr(NetworkSolver, "_residuals", count_res)
+    monkeypatch.setattr(NetworkSolver, "_residuals_and_jacobian", count_raj)
     monkeypatch.setattr(NetworkSolver, "_refine_fuel_starts", spy_refine)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -263,12 +278,83 @@ def test_explicit_m_dot_guess_is_not_overridden() -> None:
     g = _compressor_fed_burner(2350.0, "rich", m_dot_guess=0.025)
     s = NetworkSolver(g)
     x0 = s._build_x0()  # noqa: SLF001
-    s._residuals(x0)  # noqa: SLF001
-    assert not s._refine_fuel_starts(x0)  # noqa: SLF001
+    start_ctx = EvalContext()
+    s._residuals_and_jacobian(x0, compute_jacobian=False, ctx=start_ctx)  # noqa: SLF001
+    assert not s._refine_fuel_starts(x0, ctx=start_ctx)  # noqa: SLF001
     assert math.exp(x0[s._name_to_index["fuel.ln_m_dot"]]) == pytest.approx(  # noqa: SLF001
         0.025, rel=1e-12
     )
     assert x0[s._name_to_index["inj.m_dot"]] == pytest.approx(0.025, rel=1e-12)  # noqa: SLF001
+
+
+def test_raising_fuel_inflows_during_refinement_leaves_x0_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1465 review robustness: if _fuel_inflows raises a _STATE_EXCEPTIONS
+    error during start refinement, x0 is left unchanged for that fuel and the
+    solve proceeds instead of ending as ERROR."""
+    g = _compressor_fed_burner(1900.0, "lean", supply="mass", pr=4.0)
+    s = NetworkSolver(g)
+    orig_inflows = NetworkSolver._fuel_inflows  # noqa: SLF001
+    raised_once = [False]
+
+    def fail_at_start(
+        self: NetworkSolver, fnode: cbn.FuelBoundary, x: np.ndarray, ctx: EvalContext
+    ) -> Any:
+        if self._eval_phase == "start" and not raised_once[0]:  # noqa: SLF001
+            raised_once[0] = True
+            raise RuntimeError("injected start-refinement failure")
+        return orig_inflows(self, fnode, x, ctx=ctx)
+
+    monkeypatch.setattr(NetworkSolver, "_fuel_inflows", fail_at_start)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0, auto_retry=False)
+    assert raised_once[0]
+    assert r["__success__"], r["__message__"]
+    assert r["burner.Tt"] == pytest.approx(1900.0, abs=1e-3)
+    assert r["fuel.phi"] < 1.0
+
+
+def test_nonfinite_first_evaluation_is_not_masked_by_refinement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1465 review robustness: a non-finite residual from the first evaluation
+    at x0 must fail at the start (SolveOutcome.ERROR) rather than being
+    silently overwritten by _refine_fuel_starts."""
+    g = _compressor_fed_burner(2350.0, "rich")
+    s = NetworkSolver(g)
+    s.raise_internal_errors = False
+    orig_raj = NetworkSolver._residuals_and_jacobian  # noqa: SLF001
+    refine_called = [False]
+    orig_refine = NetworkSolver._refine_fuel_starts  # noqa: SLF001
+
+    def nan_first_raj(
+        self: NetworkSolver,
+        x: np.ndarray,
+        *,
+        compute_jacobian: bool = True,
+        ctx: EvalContext | None = None,
+    ) -> tuple[np.ndarray, Any]:
+        res, jac = orig_raj(self, x, compute_jacobian=compute_jacobian, ctx=ctx)
+        if self._eval_phase == "start":  # noqa: SLF001
+            res = res.copy()
+            res[0] = float("nan")
+        return res, jac
+
+    def spy_refine(self: NetworkSolver, x: np.ndarray, *, ctx: EvalContext) -> bool:
+        refine_called[0] = True
+        return orig_refine(self, x, ctx=ctx)
+
+    monkeypatch.setattr(NetworkSolver, "_residuals_and_jacobian", nan_first_raj)
+    monkeypatch.setattr(NetworkSolver, "_refine_fuel_starts", spy_refine)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=60.0, auto_retry=False)
+    assert not r["__success__"]
+    assert r["__outcome__"] == SolveOutcome.ERROR
+    assert "non-finite residual" in str(r["__message__"])
+    assert not refine_called[0]
 
 
 def _deep_snapshot(root: Any) -> dict[str, Any]:

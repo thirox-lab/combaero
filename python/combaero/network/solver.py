@@ -2977,20 +2977,9 @@ class NetworkSolver:
                 continue
             x0[self._name_to_index[name]] = q if abs(q) >= floor else math.copysign(floor, q)
 
-    def _refine_fuel_starts(self, x0: np.ndarray) -> bool:
-        """Refine each FuelBoundary start from the oxidizer as it arrives (#1458).
-
-        Runs right after ``_solve_impl``'s first evaluation of ``x0``, where
-        ``_derived_states`` is already populated legitimately (no probe
-        propagation or state snapshot/restore). Reads only the arriving
-        oxidizer's ``Tt`` and ``Y`` through ``_fuel_inflows`` /
-        ``_node_inflow_streams`` and keeps ``_fuel_guess``'s guessed air flow
-        so premix mass non-closure at ``x0`` does not bias the flow scale.
-        Updates ``x0``, ``node.m_dot``, ``_start_oxidizer``, and
-        ``_guess_note`` consistently; returns True if any entry of ``x0``
-        changed.
-        """
-        fuels = [
+    def _refinable_fuel_nodes(self) -> list[FuelBoundary]:
+        """FuelBoundary controllers eligible for arriving-oxidizer start refinement."""
+        return [
             node
             for node in self.network.nodes.values()
             if isinstance(node, FuelBoundary)
@@ -3000,47 +2989,69 @@ class NetworkSolver:
             and node.m_dot_unknown not in getattr(node, "initial_guess", {})
             and node.m_dot_unknown not in self._init_overrides
         ]
+
+    def _refine_fuel_starts(self, x0: np.ndarray, *, ctx: EvalContext) -> bool:
+        """Refine each FuelBoundary start from the oxidizer as it arrives (#1458).
+
+        Runs right after ``_solve_impl``'s first evaluation of ``x0``, using
+        that evaluation's ``EvalContext`` (no probe propagation or state
+        snapshot/restore). Reads only the arriving oxidizer's ``Tt`` and ``Y``
+        through ``_fuel_inflows`` / ``_node_inflow_streams`` and keeps
+        ``_fuel_guess``'s guessed air flow so premix mass non-closure at
+        ``x0`` does not bias the flow scale. Updates ``x0``, ``node.m_dot``,
+        ``_start_oxidizer``, and ``_guess_note`` consistently; returns True if
+        any entry of ``x0`` changed.
+        """
+        fuels = self._refinable_fuel_nodes()
         if not fuels:
             return False
         updates: list[tuple[FuelBoundary, float, set[str]]] = []
         changed = False
         for fnode in fuels:
-            streams, Y_f = self._fuel_inflows(fnode, x0)
-            if not streams:
-                continue
-            _, T_ox, Y_ox = streams[0]
-            saved = getattr(self, "_fuel_guess_m_air", {}).get(fnode.id)
-            if saved is None:
-                continue
-            m_air, m_air_guessed, has_sources = saved
-            fnode._start_oxidizer = (
-                [(m_air_guessed, T_ox, list(Y_ox))]
-                if has_sources and m_air_guessed > _FUEL_MIN_OXIDIZER_FLOW
-                else []
-            )
             try:
-                m = self._fuel_flow_for(fnode, m_air, T_ox, list(Y_ox), list(Y_f))
-                if not (math.isfinite(m) and m > 0.0):
+                streams, Y_f = self._fuel_inflows(fnode, x0, ctx=ctx)
+                if not streams:
                     continue
-                m = max(m, 1e-9 * m_air)
-                fnode._guess_note = ""
-            except (ValueError, RuntimeError) as exc:
-                method = getattr(self.network.nodes.get(fnode.combustor), "method", "complete")
-                fnode._guess_note = (
-                    f"No {fnode.branch} root at the start ({exc}; oxidizer {T_ox:.1f} K, "
-                    f"{method} combustion)."
+                _, T_ox, Y_ox = streams[0]
+                saved = getattr(self, "_fuel_guess_m_air", {}).get(fnode.id)
+                if saved is None:
+                    continue
+                m_air, m_air_guessed, has_sources = saved
+                start_ox = (
+                    [(m_air_guessed, T_ox, list(Y_ox))]
+                    if has_sources and m_air_guessed > _FUEL_MIN_OXIDIZER_FLOW
+                    else []
                 )
-                m = 0.01 * m_air
+                try:
+                    m = self._fuel_flow_for(fnode, m_air, T_ox, list(Y_ox), list(Y_f))
+                    if not (math.isfinite(m) and m > 0.0):
+                        continue
+                    m = max(m, 1e-9 * m_air)
+                    guess_note = ""
+                except (ValueError, RuntimeError) as exc:
+                    method = getattr(self.network.nodes.get(fnode.combustor), "method", "complete")
+                    guess_note = (
+                        f"No {fnode.branch} root at the start ({exc}; oxidizer {T_ox:.1f} K, "
+                        f"{method} combustion)."
+                    )
+                    m = 0.01 * m_air
+                fuel_nodes = self._fuel_only_nodes(fnode, x0, ctx=ctx)
+            except _STATE_EXCEPTIONS:
+                continue
+            fnode._start_oxidizer = start_ox
+            fnode._guess_note = guess_note
             idx_ln = self._name_to_index[fnode.m_dot_unknown]
             m_old = math.exp(float(x0[idx_ln]))
             if abs(m - m_old) <= 1e-12 * max(m, m_old):
                 continue
-            updates.append((fnode, m, self._fuel_only_nodes(fnode, x0)))
+            updates.append((fnode, m, fuel_nodes))
             changed = True
 
+        updated_combustors: set[str] = set()
         for fnode, m, fuel_nodes in updates:
             x0[self._name_to_index[fnode.m_dot_unknown]] = math.log(m)
             fnode.m_dot = m
+            updated_combustors.add(fnode.combustor)
             for nid in fuel_nodes:
                 for e in self.network.get_downstream_elements(nid):
                     unk = f"{e.id}.m_dot"
@@ -3050,6 +3061,33 @@ class NetworkSolver:
                         and unk not in self._init_overrides
                     ):
                         x0[self._name_to_index[unk]] = m
+        # Close mass balance at each refined combustor when it exits through a
+        # single 2-port element: on pressure-supplied compressor networks
+        # _propagate_pressure_guess leaves the combustor outflow far below the
+        # guessed inflow, so updating fuel alone pushes the start onto hybr's
+        # reversed-outlet local minimum (#1458 review round 2).
+        for comb in updated_combustors:
+            out_elems = self.network.get_downstream_elements(comb)
+            if len(out_elems) != 1:
+                continue
+            e_out = out_elems[0]
+            unk = f"{e_out.id}.m_dot"
+            if (
+                unk not in self._name_to_index
+                or unk in getattr(e_out, "initial_guess", {})
+                or unk in self._init_overrides
+            ):
+                continue
+            try:
+                m_comb_in = sum(
+                    m_s
+                    for m_s, _, _, _ in self._node_inflow_streams(comb, x0, ctx=ctx)
+                    if m_s > 0.0
+                )
+            except _STATE_EXCEPTIONS:
+                continue
+            if math.isfinite(m_comb_in) and m_comb_in > 0.0:
+                x0[self._name_to_index[unk]] = m_comb_in
         return changed
 
     def _compute_topological_order(self) -> list[str]:
@@ -5539,7 +5577,11 @@ class NetworkSolver:
         )
 
     def _residuals_and_jacobian(
-        self, x: np.ndarray, *, compute_jacobian: bool = True
+        self,
+        x: np.ndarray,
+        *,
+        compute_jacobian: bool = True,
+        ctx: EvalContext | None = None,
     ) -> tuple[np.ndarray, Any]:
         """
         Evaluates the global residual vector and its sparse Jacobian.
@@ -5555,7 +5597,8 @@ class NetworkSolver:
         # Pure Pressure-Flow: Propagate states forward first. The relay
         # (state sensitivities) only for an immediate assembly; a deferred one
         # rebuilds it at the same x if J is asked for.
-        ctx = EvalContext()
+        if ctx is None:
+            ctx = EvalContext()
         res: list[float] = []
         # (first row, {eq_idx: {unknown: d}}, chains "Pt" relays, owner label)
         terms: list[tuple[int, dict, bool, str]] = []
@@ -7732,8 +7775,14 @@ class NetworkSolver:
         # refusing a heat withdrawal larger than the stream holds).
         self._eval_phase = "start"
         try:
-            res0 = self._residuals(x0_use)
-            if auto_start and self._refine_fuel_starts(x0_use):
+            refine_fuels = auto_start and bool(self._refinable_fuel_nodes())
+            if refine_fuels:
+                start_ctx = EvalContext()
+                res0, _ = self._residuals_and_jacobian(
+                    x0_use, compute_jacobian=False, ctx=start_ctx
+                )
+            else:
+                start_ctx = None
                 res0 = self._residuals(x0_use)
             if not np.all(np.isfinite(res0)):
                 # A NaN start raised nothing and was then reported converged:
@@ -7747,6 +7796,16 @@ class NetworkSolver:
                 exc = FloatingPointError(f"non-finite residual in {len(bad)} row(s) at the start")
                 self._tag_eval_where(exc, where)
                 raise exc
+            if start_ctx is not None and self._refine_fuel_starts(x0_use, ctx=start_ctx):
+                res0, _ = self._residuals_and_jacobian(x0_use, compute_jacobian=False)
+                if not np.all(np.isfinite(res0)):
+                    bad = np.flatnonzero(~np.isfinite(res0))
+                    where = self._nonfinite_rows_where(x0_use, res0)
+                    exc = FloatingPointError(
+                        f"non-finite residual in {len(bad)} row(s) at the start"
+                    )
+                    self._tag_eval_where(exc, where)
+                    raise exc
         except _STATE_EXCEPTIONS as exc:
             where = str(getattr(exc, "_eval_where", ""))
             self._record_exception(exc, where=where)
