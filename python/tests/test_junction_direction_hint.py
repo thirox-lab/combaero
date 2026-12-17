@@ -46,7 +46,9 @@ def test_a_port_against_its_declared_direction_is_named(seed: int, kind: str) ->
     i = jct._port_outer_mdot_idx[oid]
     x[i] = -abs(x[i]) - 0.01
     hint = s._declared_direction_hints(x)
-    assert f"{kind} 'jct'" in hint and "['ps']" in hint
+    # The reversed port is named (seed 31's root, reached since #1131, holds
+    # pb at zero too, so the list can name more).
+    assert f"{kind} 'jct'" in hint and "'ps'" in hint
     assert "IdealMomentumTeeElement" in hint
 
 

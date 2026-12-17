@@ -172,7 +172,11 @@ def test_a_stagnant_chamber_with_no_coolant_is_refused() -> None:
     # Converged, so nothing may call it unconverged: the auto-retry's
     # "skipped: neither ... proxy solve converged" note was appended here.
     assert r["__converged__"]
-    assert "converge" not in r["__message__"].replace("Converged, but", "")
+    # The retry's note may say the primary attempt "converged to a refused
+    # root" (it ran from the proxy root, #1131): that is no unconverged claim.
+    assert "converge" not in r["__message__"].replace("Converged, but", "").replace(
+        "converged to a refused root", ""
+    )
 
 
 def _liner_net(P_cin: float, P_cout: float, P_gas_in: float) -> tuple[FlowNetwork, EffusionLiner]:

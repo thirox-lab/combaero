@@ -622,7 +622,9 @@ def test_a_stalled_first_solve_also_moves_the_reference() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s._in_reference_swap = True  # the plain solve, no swap: it stalls
-        stalled = s.solve()
+        # auto_retry=False: the warm-start retry seeds from the proxy root
+        # (#1131) and reaches the refused root, which is the other branch.
+        stalled = s.solve(auto_retry=False)
         s._in_reference_swap = False
         r = s.solve()
     assert not stalled["__converged__"]
