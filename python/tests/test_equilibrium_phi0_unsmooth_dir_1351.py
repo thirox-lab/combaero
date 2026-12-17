@@ -242,6 +242,34 @@ def test_plateau_reacting_alkanes_stay_refused() -> None:
         )
 
 
+def test_narrow_plateau_base_alkanes_reacting_stay_refused() -> None:
+    """Narrow plateau (t_plateau ~ 7.3e-22) with base alkane traces must be probed and refused."""
+    base = np.zeros(len(_NAMES))
+    base[_NAMES.index("O2")] = 0.6840361149328406
+    base[_NAMES.index("AR")] = 0.31596388506687917
+    base[_NAMES.index("C2H6")] = 2.6723641715984194e-13
+    base[_NAMES.index("C3H8")] = 1.293450729466227e-14
+    d = (
+        _vec(
+            {
+                "IC4H10": 0.25410646448448043,
+                "NC5H12": 0.360317336717269,
+                "H2": 0.38557619879825056,
+            }
+        )
+        - base
+    )
+    with pytest.raises(RuntimeError, match="moved fed species or formed other absent species"):
+        _core.combustion_equilibrium_and_jacobian(
+            1906.6012660806407,
+            list(base),
+            6505984.06907647,
+            False,
+            20000.0,
+            list(d),
+        )
+
+
 def test_second_order_burn_directions_stay_refused() -> None:
     """Oxygen-free bases fed O2 + HC off the plateau burn at second order and must stay refused."""
     premix = _hc_air_stoich("C3H8", 5.0)

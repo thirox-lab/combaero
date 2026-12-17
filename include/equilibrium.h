@@ -131,6 +131,12 @@ constexpr double REFORMING_ELEMENT_RTOL = 1e-12;
 // none means refused.
 constexpr double REFORMING_JACOBIAN_TRACE = 1e-20;
 constexpr double REFORMING_JACOBIAN_TRACE_MAX = 1e-12;
+// Fraction of stage 1's unsmooth no-fuel plateau (0, t_plateau] probed when
+// every trace ladder rung lies beyond t_plateau (#1351). Scan across
+// {1e-12, 1e-6, 1e-3, 0.1, 0.5, 0.999} gave identical verdicts on 23,988
+// plateau states (flat across the open interval (0, 1)); 0.5 sits at the
+// midpoint.
+constexpr double REFORMING_PLATEAU_PROBE_FRACTION = 0.5;
 // From the first converging trace the ladder steps down by 100 until the
 // next trace's derivatives agree with it to this, relative to each
 // quantity's size (#1241): the trace is then in the one-sided limit's regime
