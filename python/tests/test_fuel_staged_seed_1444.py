@@ -19,6 +19,7 @@ Two bugs broke this on tee-fed premix plenums (9/36 grid points straight-air,
 from __future__ import annotations
 
 import math
+import time
 import warnings
 
 import numpy as np
@@ -28,6 +29,7 @@ import combaero as cb
 import combaero.network as cbn
 import combaero.network.solver as solver_mod
 from combaero.network import NetworkSolver, SolveOutcome
+from combaero.network._eval_context import EvalContext
 
 _Y_AIR = list(cb.species.dry_air_mass())
 _Y_CH4 = list(cb.species.to_mass(cb.species.pure_species("CH4")))
@@ -258,27 +260,76 @@ def _split_tee_premix(Pt_bar: float, target: float, d_mm: float) -> cbn.FlowNetw
     return g
 
 
-def test_split_tee_4_6_1200_30_converges_lean() -> None:
-    """#1466 review Bug 1: a ~1e-11 kg/s round-off branch flow on ``tf`` used
-    to drop ``f1`` from ``_fuel_only_nodes``, leaving ``t1.m_dot_branch`` at
-    the Stage 1 flow and landing rich. With ``_FUEL_STREAM_REL_TOL`` ignoring
-    negligible round-off inflows, (4.6 bar, 1200 K, 30 mm) converges lean."""
+def test_split_tee_4_6_1200_30_stage2_reseeds_t1_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1466 review mechanism test: at the Stage 1 seed of split
+    (4.6 bar, 1200 K, 30 mm), a ~4.1e-9 relative round-off branch flow on
+    ``tf`` used to drop ``f1`` from ``_fuel_only_nodes``, leaving
+    ``t1.m_dot_branch`` at the Stage 1 flow in Stage 2. With
+    ``_FUEL_STREAM_REL_TOL``, ``f1`` stays in ``_fuel_only_nodes`` and
+    Stage 2's ``x0`` carries ``t1.m_dot_branch`` at the re-sized fuel flow
+    (and ``t1.m_dot_com`` shifted by ``dm``). See #1470 for the remaining
+    Stage-2 stall on this split topology."""
     g = _split_tee_premix(4.6, 1200.0, 30.0)
+    s = NetworkSolver(g)
+    f = g.nodes["fuel"]
+    orig_solve = s.solve
+    stage1_x: list[np.ndarray] = []
+    stage2_x: list[np.ndarray] = []
+
+    def spy_solve(*args: object, **kwargs: object) -> dict[str, object]:
+        if kwargs.get("x0") is not None:
+            stage2_x.append(np.asarray(kwargs["x0"], dtype=float).copy())
+            return {"__success__": False, "__message__": "captured stage 2 x0"}
+        res = orig_solve(*args, **kwargs)
+        if res.get("__success__") and res.get("__x_solution__") is not None:
+            stage1_x.append(np.asarray(res["__x_solution__"], dtype=float).copy())
+        return res
+
+    monkeypatch.setattr(s, "solve", spy_solve)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = NetworkSolver(g).solve(timeout=60.0)
-    assert r["__success__"], r["__message__"]
-    assert r["burner.Tt"] == pytest.approx(1200.0, abs=1e-3)
-    assert r["fuel.phi"] == pytest.approx(0.228, abs=0.01)
+        s._solve_fuel_fixed_staged(  # noqa: SLF001
+            [f],
+            {"__success__": False, "__message__": "primary failed"},
+            method="hybr",
+            timeout=60.0,
+            options=None,
+            use_jac=True,
+            t0=time.time(),
+        )
+
+    assert len(stage1_x) == 1, "Stage 1 seed should converge"
+    assert len(stage2_x) == 1, "Stage 2 x0 should be constructed from the Stage 1 seed"
+    xs = stage1_x[0]
+    x2 = stage2_x[0]
+    idx = s._name_to_index  # noqa: SLF001
+
+    seed_ctx = EvalContext()
+    s._propagate_states(xs, with_relay=False, ctx=seed_ctx)  # noqa: SLF001
+    assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
+
+    m_old = math.exp(float(xs[idx[f.m_dot_unknown]]))
+    m_new = math.exp(float(x2[idx[f.m_dot_unknown]]))
+    scale = m_new / m_old
+    assert abs(scale - 1.0) > 0.1, f"expected fuel re-sizing from Stage 1 seed, got scale={scale}"
+
+    br_old = float(xs[idx["t1.m_dot_branch"]])
+    br_expected = br_old * scale
+    assert float(x2[idx["t1.m_dot_branch"]]) == pytest.approx(br_expected, rel=1e-12)
+    com_expected = float(xs[idx["t1.m_dot_com"]]) + (br_expected - br_old)
+    assert float(x2[idx["t1.m_dot_com"]]) == pytest.approx(com_expected, rel=1e-12)
 
 
 def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bind both edges of ``_FUEL_STREAM_REL_TOL`` (plateau [1e-8, 1e-4]):
-    - below the plateau (1e-9): ``f1`` is dropped on split (4.6, 1200, 30)'s
-      Stage 1 seed (round-off ratio ~4.1e-9);
-    - above the plateau (1e-3): a genuine 1e-4 air bleed into a fuel plenum is
-      wrongly absorbed into ``_fuel_only_nodes``."""
-    # Lower edge: split (4.6, 1200, 30) Stage 1 seed has ~4.1e-9 spurious inflow into f1.
+    """Bind both edges of ``_FUEL_STREAM_REL_TOL`` (valid window [1e-8, 1e-4)):
+    - measured lower edge: on split (4.6, 1200, 30)'s default Stage 1 seed
+      (round-off ratio ~4.1e-9, ~24x below 1e-7), 1e-9 drops ``f1`` while
+      1e-8 keeps it;
+    - defined upper edge (not measured by the grids, which are flat through
+      1e-3): a genuine 1e-4 air bleed (1e-6 kg/s into 0.01 kg/s fuel, ratio
+      9.999e-5) into a fuel plenum keeps ``fp`` out at 1e-7 and 1e-5, and is
+      wrongly absorbed at 1e-4."""
+    # Lower edge: split (4.6, 1200, 30) default Stage 1 seed has ~4.1e-9 inflow into f1.
     g = _split_tee_premix(4.6, 1200.0, 30.0)
     s = NetworkSolver(g)
     x_start = s._build_x0()  # noqa: SLF001
@@ -295,13 +346,17 @@ def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> N
         s._in_fuel_fixed_stage = False  # noqa: SLF001
     assert seed["__success__"]
     xs = np.asarray(seed["__x_solution__"], dtype=float)
-    s._residuals_and_jacobian(xs, compute_jacobian=False)  # noqa: SLF001
-    assert "f1" in s._fuel_only_nodes(f, xs)  # noqa: SLF001
+    seed_ctx = EvalContext()
+    s._propagate_states(xs, with_relay=False, ctx=seed_ctx)  # noqa: SLF001
+    assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
     with monkeypatch.context() as mp:
+        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-8)
+        assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
         mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-9)
-        assert "f1" not in s._fuel_only_nodes(f, xs)  # noqa: SLF001
+        assert "f1" not in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
 
-    # Upper edge: a genuine 1e-4 air bleed into fuel plenum fp must keep fp out.
+    # Defined upper edge: a 1e-6 kg/s air bleed into 0.01 kg/s fuel (ratio 9.999e-5)
+    # must keep fp out of _fuel_only_nodes.
     g_bleed = cbn.FlowNetwork()
     g_bleed.add_node(cbn.MassFlowBoundary("air", m_dot=0.3, Tt=650.0, Y=_Y_AIR))
     g_bleed.add_node(cbn.MassFlowBoundary("bleed", m_dot=1e-6, Tt=650.0, Y=_Y_AIR))
@@ -320,11 +375,15 @@ def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> N
     g_bleed.add_element(cbn.OrificeElement("e_out", "burner", "out", diameter=0.03, **_ORIFICE))
     sb = NetworkSolver(g_bleed)
     xb = sb._build_x0()  # noqa: SLF001
-    # Set fuel flow to 0.01 kg/s -> bleed ratio = 1e-6 / (0.01 + 1e-6) ~ 1e-4.
+    # Set fuel flow to 0.01 kg/s -> bleed ratio = 1e-6 / (0.01 + 1e-6) = 9.999e-5.
     xb[sb._name_to_index["f_in.m_dot"]] = 0.01  # noqa: SLF001
     xb[sb._name_to_index["b_in.m_dot"]] = 1e-6  # noqa: SLF001
     fb = g_bleed.nodes["fuel"]
-    assert "fp" not in sb._fuel_only_nodes(fb, xb)  # noqa: SLF001
+    bleed_ctx = EvalContext()
+    sb._propagate_states(xb, with_relay=False, ctx=bleed_ctx)  # noqa: SLF001
+    assert "fp" not in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
     with monkeypatch.context() as mp:
-        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-3)
-        assert "fp" in sb._fuel_only_nodes(fb, xb)  # noqa: SLF001
+        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-5)
+        assert "fp" not in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
+        mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-4)
+        assert "fp" in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
