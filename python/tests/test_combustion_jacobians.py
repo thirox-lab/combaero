@@ -558,21 +558,23 @@ def test_trace_oxygen_equilibrium_jacobian_is_exact() -> None:
 def test_an_unconverged_equilibrium_is_refused() -> None:
     """The combustor never takes a state, or its Jacobian, the solve did not
     converge to (#1262): combustion_equilibrium_and_jacobian raises there,
-    which the network takes as an unphysical probe. Heptane with 3e-25 of
-    isobutane, 1.5e-22 of CO2 and 2e-37 of air at 1300 K is one state the
-    solve still misses (#1446). Very lean methane at 208.5 K (#1285), heptane
-    with 1e-20 of air (#1287) and with 1e-22 (#1290, since the representable
-    bound of #1241), and CO with 2e-5 H2 and 3e-40 of air at 277 K (#1343),
-    the states this used before, converge."""
+    which the network takes as an unphysical probe. N2 with 4.0e-5 CO2, CO
+    and C3H8 traces and 7.7e-29 H2 at 1347 K and 23.5 bar (smooth_phi0
+    off) is one state the solve still misses (one of 12 in a 30,000-state
+    random sweep, #1473 review). Heptane with traces and 2e-37 of air at
+    1300 K (#1446), very lean methane at 208.5 K (#1285), heptane with 1e-20
+    of air (#1287) and with 1e-22 (#1290), and CO with 2e-5 H2 and 3e-40 of
+    air at 277 K (#1343), the states this used before, converge."""
     X = np.zeros(_cb.num_species())
-    X[_cb.species_index_from_name("NC7H16")] = 1.0
-    X[_cb.species_index_from_name("IC4H10")] = 3e-25
-    X[_cb.species_index_from_name("CO2")] = 1.5e-22
-    X /= X.sum()
-    X = (1.0 - 2e-37) * X + 2e-37 * np.array(_X_AIR)
-    assert not _cb._core.combustion_equilibrium(1300.0, X, 1.5e5).converged
+    X[_cb.species_index_from_name("N2")] = 0.9999599469616041
+    X[_cb.species_index_from_name("CO2")] = 4.005303836636728e-05
+    X[_cb.species_index_from_name("C3H8")] = 1.594351819283836e-15
+    X[_cb.species_index_from_name("CO")] = 2.796946328369077e-14
+    X[_cb.species_index_from_name("H2")] = 7.65419342919032e-29
+    T, P = 1347.2498828300593, 2352395.632593158
+    assert not _cb._core.combustion_equilibrium(T, X, P, False).converged
     with pytest.raises(RuntimeError, match="did not converge"):
-        _cb._core.combustion_equilibrium_and_jacobian(1300.0, X, 1.5e5)
+        _cb._core.combustion_equilibrium_and_jacobian(T, X, P, False)
 
 
 @pytest.mark.parametrize("x_air", [3e-21, 1e-22, 1e-30, 1e-60, 1e-100])

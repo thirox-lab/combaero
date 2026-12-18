@@ -1373,6 +1373,10 @@ static bool joint_newton(std::vector<double> &n, double P, const std::vector<Joi
 // write-back takes each non-key amount as n plus the extents' changes, so a
 // key chosen at the start can leave a carrier the difference of larger
 // changes (steam at 9e-15 came back as -7e-15 from 4e-3; #1262).
+// Defined below with drop_unrepresentable_keys (#1241).
+static bool joint_key_unrepresentable(const JointReaction &r, const std::vector<double> &n,
+                                      double P, double lnK);
+
 static bool element_potential_start(
     std::vector<double> &n, double T, double P, const std::vector<JointReaction> &rx,
     const std::vector<std::size_t> &act,
@@ -1648,12 +1652,34 @@ static bool element_potential_start(
     const double xi = (std::exp(lnn[qk]) - n[kp.first]) / kp.second;
     for (const auto &p : rx[a].nu) n_new[p.first] += p.second * xi;
   }
+  // A key whose amount exp(ln n) underflows to 0 is kept at exactly 0 (its
+  // reaction run to completion away from it by the extent above) where its
+  // equilibrium amount at the written-back state is one no double holds
+  // (joint_key_unrepresentable, the test drop_unrepresentable_keys boxes on,
+  // #1241); the solve then leaves that reaction out. Rejecting the start for
+  // it refused near-pure n-heptane with traces of CO2, isobutane and 2e-37 of
+  // air at 1250-1400 K, whose steam key underflowed beside the heptane
+  // (#1446). A key that underflows only in this sub-problem (the active
+  // reactions' species, the rest held as inerts) but is representable in the
+  // full solve rejects the start as before (#1446 review: CO at ln n -1150 ..
+  // -1630 in NH3-major states, e^-44 .. e^-56 at the solution). Any other
+  // amount must stay positive.
+  std::vector<bool> underflow_key(n.size(), false);
   for (std::size_t a : act) {
     const std::size_t j = rx[a].nu[rx[a].key].first;
-    n_new[j] = std::exp(lnn[static_cast<std::size_t>(std::find(sp.begin(), sp.end(), j) -
-                                                     sp.begin())]);
+    const double lnk = lnn[static_cast<std::size_t>(std::find(sp.begin(), sp.end(), j) -
+                                                     sp.begin())];
+    n_new[j] = std::exp(lnk);
+    if (n_new[j] == 0.0 && std::isfinite(lnk)) underflow_key[j] = true;
+  }
+  for (std::size_t a : act) {
+    const std::size_t j = rx[a].nu[rx[a].key].first;
+    if (underflow_key[j] && !joint_key_unrepresentable(rx[a], n_new, P, joint_lnK(rx[a], T))) {
+      return false;
+    }
   }
   for (std::size_t j : sp) {
+    if (underflow_key[j]) continue;
     if (!(n_new[j] > 0.0)) return false;
   }
   n = n_new;
