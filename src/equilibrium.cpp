@@ -1648,12 +1648,23 @@ static bool element_potential_start(
     const double xi = (std::exp(lnn[qk]) - n[kp.first]) / kp.second;
     for (const auto &p : rx[a].nu) n_new[p.first] += p.second * xi;
   }
+  // A key whose amount exp(ln n) underflows to 0 has an equilibrium amount
+  // no double holds (#1241): its reaction is run to completion away from it
+  // (the extent above takes it to exactly 0), as drop_unrepresentable_keys
+  // boxes such a key; the solve then leaves that reaction out. Rejecting the
+  // start for it refused near-pure n-heptane with traces of CO2, isobutane
+  // and 2e-37 of air at 1250-1400 K, whose steam key underflowed beside the
+  // heptane (#1446). Any other amount must stay positive.
+  std::vector<bool> underflow_key(n.size(), false);
   for (std::size_t a : act) {
     const std::size_t j = rx[a].nu[rx[a].key].first;
-    n_new[j] = std::exp(lnn[static_cast<std::size_t>(std::find(sp.begin(), sp.end(), j) -
-                                                     sp.begin())]);
+    const double lnk = lnn[static_cast<std::size_t>(std::find(sp.begin(), sp.end(), j) -
+                                                     sp.begin())];
+    n_new[j] = std::exp(lnk);
+    if (n_new[j] == 0.0 && std::isfinite(lnk)) underflow_key[j] = true;
   }
   for (std::size_t j : sp) {
+    if (underflow_key[j]) continue;
     if (!(n_new[j] > 0.0)) return false;
   }
   n = n_new;
