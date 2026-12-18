@@ -2813,12 +2813,14 @@ class NetworkSolver:
         # node's and element's own: a loop's temperature closes in the solve,
         # not by repeated passes. Refined from the first pass below.
         self._tear_index = {}
+        self._tear_cut_edges = set()
         tears = self._compute_tear_nodes()
         for nid in tears:
             unk = f"{nid}{TEAR_SUFFIX}"
             self._tear_index[nid] = len(x0_list)
             self.unknown_names.append(unk)
-            x0_list.append(self._init_overrides.get(unk, ref_of.get(nid, ref)["T"]))
+            guess = getattr(self.network.nodes[nid], "initial_guess", {})
+            x0_list.append(guess.get(unk, self._init_overrides.get(unk, ref_of.get(nid, ref)["T"])))
 
         # One unknown per name (#1472): two EnergyBoundaries with one id on two
         # nodes gave two "<id>.Q" columns, the name-to-index map kept one, and
@@ -2948,7 +2950,9 @@ class NetworkSolver:
     def _flow_digraph(self) -> dict[str, set[str]]:
         """Successors of each interior node along the DECLARED flow direction
         (each element's sources to its sinks). Flow boundaries are left out:
-        their state is fixed, never read from a previous pass."""
+        they are never read from a previous pass (an inline MassFlowBoundary
+        reads its own mixed state or, before the pass reaches it, its set
+        Tt; a loop through one is not torn yet, #1490)."""
         nodes = self.network.nodes
         succ: dict[str, set[str]] = {
             n: set() for n, node in nodes.items() if not node.is_flow_boundary
@@ -3080,7 +3084,8 @@ class NetworkSolver:
         """Start each tear's Tt unknown at the Tt the first pass derives at its
         node from the start (one fixed-point step from the reference T), so
         the start is no further from the root than the lagged passes' first
-        pass was. A user guess (``initial_guess`` override) is kept."""
+        pass was. A guess the node's ``initial_guess`` (or an internal
+        override) gives for ``<nid>.Tt_loop`` is kept."""
         if not self._tear_index:
             return
         ctx = EvalContext()
@@ -3096,7 +3101,10 @@ class NetworkSolver:
         finally:
             self._propagation_cap_warned = warned
         for nid, i in self._tear_index.items():
-            if f"{nid}{TEAR_SUFFIX}" in self._init_overrides:
+            unk = f"{nid}{TEAR_SUFFIX}"
+            if unk in self._init_overrides or unk in getattr(
+                self.network.nodes[nid], "initial_guess", {}
+            ):
                 continue
             nd = ctx.nodes.get(nid)
             if nd is not None and float(nd.Tt) > 0.0:
@@ -4616,10 +4624,13 @@ class NetworkSolver:
                 # the residual has no such dependence (#1253).
                 return self._boundary_seed_relay(n)
             i_tear = self._tear_index.get(n)
-            if i_tear is not None and n not in done:
-                # A tear read ahead of the order (#1451): its Tt is the
-                # unknown's (d/d itself = 1), its composition and pressure
-                # sensitivities the previous pass's, as its Y is.
+            if i_tear is not None and (n not in done or n == current[0]):
+                # A tear read ahead of the order (#1451), or by itself through
+                # its own walls (#1451 review: a walled tear chamber's row was
+                # 20 % off, its state the unknown's and its relay the lagged
+                # one): its Tt is the unknown's (d/d itself = 1), its
+                # composition and pressure sensitivities the previous pass's,
+                # as its Y is.
                 pass_state.relay_torn.add(n)
                 torn = {idx: {**pkg, "T": 0.0} for idx, pkg in prev_relay.get(n, {}).items()}
                 torn[i_tear] = {

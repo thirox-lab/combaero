@@ -185,3 +185,81 @@ def test_a_loop_running_backwards_still_needs_no_repeated_passes() -> None:
         warnings.simplefilter("ignore")
         s._residuals(x)  # noqa: SLF001
     assert passes[0] <= 2, passes[0]
+
+
+def _walled_loop(wall_on: str) -> FlowNetwork:
+    """#1451's loop with its return chamber A3 a MomentumChamberNode (the
+    tear: most in- x out-edges) and a wall from ``wall_on`` to a coolant
+    channel (#1451 review)."""
+    from combaero.network import ConvectiveSurface, MomentumChamberNode, ThermalWall, WallLayer
+    from combaero.network.components import SmoothModel
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("tank", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("N1"))
+    g.add_node(PlenumNode("N2"))
+    g.add_node(
+        MomentumChamberNode(
+            "A3",
+            area=3.1416e-4,
+            Dh=0.02,
+            surface=ConvectiveSurface(model=SmoothModel(), area=0.05),
+        )
+    )
+    g.add_element(OrificeElement("et", "tank", "N1", Cd=0.7, diameter=0.002, correlation="fixed"))
+    g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(
+        ChannelElement(
+            "hx",
+            "N2",
+            "A3",
+            length=2.0,
+            diameter=0.02,
+            surface=ConvectiveSurface(area=0.05) if wall_on == "hx" else None,
+        )
+    )
+    g.add_element(OrificeElement("r", "A3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_node(PressureBoundary("cin", Pt=1.5e5, Tt=250.0, Y=_AIR))
+    g.add_node(PressureBoundary("cout", Pt=1.0e5, Tt=250.0, Y=_AIR))
+    g.add_element(
+        ChannelElement(
+            "cool", "cin", "cout", length=0.5, diameter=0.02, surface=ConvectiveSurface(area=0.05)
+        )
+    )
+    g.add_wall(
+        ThermalWall(id="w", element_a=wall_on, element_b="cool", layers=[WallLayer(0.002, 25.0)])
+    )
+    return g
+
+
+@pytest.mark.parametrize("wall_on", ["A3", "hx"])
+def test_a_walled_tear_reads_its_own_unknown_in_its_jacobian(wall_on: str) -> None:
+    """A tear chamber read by its own wall takes the unknown's Tt (F) and must
+    take its relay too (J): with the lagged relay the tear's row and column
+    were 20 % off central differences (#1451 review)."""
+    s = NetworkSolver(_walled_loop(wall_on))
+    x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    assert list(s._tear_index) == ["A3"]  # noqa: SLF001
+    tears = list(s._tear_index.values())  # noqa: SLF001
+    rng = np.random.default_rng(1)
+    for x in (x0, x0 * (1.0 + 0.02 * rng.normal(size=x0.size))):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _clear_warm_starts(s.network)
+            _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+            fd = fd_jacobian(s, x)
+        cols = np.maximum(np.abs(x), 1e-12)[None, :]
+        Js, fds = J.toarray() * cols, fd * cols
+        scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
+        err = np.abs(Js - fds) / scale
+        assert float(err[:, tears].max()) < 1e-6
+        assert float(err[-len(tears) :, :].max()) < 1e-6
+
+
+def test_a_node_guess_for_the_tear_is_kept() -> None:
+    """``initial_guess`` on the tear node holds its Tt_loop start."""
+    g = _loop(-60.0)
+    g.nodes["N1"].initial_guess = {f"N1{TEAR_SUFFIX}": 444.0}
+    s = NetworkSolver(g)
+    x0 = s._build_x0()  # noqa: SLF001
+    assert x0[s.unknown_names.index(f"N1{TEAR_SUFFIX}")] == 444.0
