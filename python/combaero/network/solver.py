@@ -2101,8 +2101,82 @@ class NetworkSolver:
         Y_ox = [y / total for y in Y_ox]
         X_ox = list(cb.mass_to_mole(Y_ox))
         H_ox = H_u - m_f * float(cb.h_mass(float(fnode.Tt), X_f))
+        if m_f > 0.0:
+            H_alone = self._oxidizer_enthalpy_alone(fnode, x, fuel_nodes, m_f, Y_f, ctx)
+            if H_alone is not None:
+                H_ox = H_alone
         T_ox = float(cb.calc_T_from_h_mass(H_ox / m_ox, X_ox, T_guess=float(fnode.Tt)))
         return [(m_ox, T_ox, Y_ox)], Y_f
+
+    def _oxidizer_enthalpy_alone(
+        self,
+        fnode: "FuelBoundary",
+        x: np.ndarray,
+        fuel_nodes: set[str],
+        m_f: float,
+        Y_f: list[float],
+        ctx: EvalContext,
+    ) -> float | None:
+        """The oxidizer's enthalpy flow into the combustor along its own path,
+        where a turbomachine works on a stream it shares with premixed fuel
+        (#1459); None elsewhere (the subtraction at the fuel's Tt is exact
+        through adiabatic mixing).
+
+        Taking the fuel out at the combustor counted all of a shared
+        machine's work to the oxidizer: air and CH4 premixed and compressed
+        at PR 4 read 478 K lean and 558 K rich, air compressed alone 470 K.
+        A turbomachine's outlet Tt depends on its inlet Tt and composition
+        only, so the oxidizer's own arrival is the propagation with the fuel's
+        injections (the streams from a fuel-only node into any other) at zero
+        flow, the other flows as at x. Each arriving stream then carries the
+        oxidizer's own Tt; its oxidizer mass is its flow less its share of
+        the premixed fuel, in proportion to the fuel's main species it
+        carries at x. Heat on a shared stream is still all the oxidizer's."""
+        k_f = int(np.argmax(Y_f))
+        two = self._two_port_mdot_indices()
+        shared = False
+        for el in self.network.elements.values():
+            if not isinstance(el, TurbomachineElement) or el.from_node in fuel_nodes:
+                continue
+            i_m = two.get(el.id)
+            if i_m is None or not float(x[i_m]) > 0.0:
+                continue
+            st = self._get_node_state(self.network.nodes[el.from_node], x, ctx)
+            if float(st.Y[k_f]) > 0.0:
+                shared = True
+        if not shared:
+            return None
+        xp = np.array(x, dtype=float)
+        for el in self.network.elements.values():
+            i_m = two.get(el.id)
+            if i_m is None:
+                if any(n in fuel_nodes for n in el.all_source_nodes()):
+                    return None  # an injection through a junction: not split here
+                continue
+            m = float(x[i_m])
+            src, dst = (el.from_node, el.to_node) if m >= 0.0 else (el.to_node, el.from_node)
+            if src in fuel_nodes and dst not in fuel_nodes:
+                xp[i_m] = 0.0
+        ctx_alone = EvalContext()
+        try:
+            self._propagate_states(xp, with_relay=False, ctx=ctx_alone)
+            alone = self._node_inflow_streams(fnode.combustor, xp, ctx=ctx_alone)
+            mixed = self._node_inflow_streams(fnode.combustor, x, ctx=ctx)
+        except (ValueError, RuntimeError):
+            return None
+        alone = [s for s in alone if s[0] > 0.0 and (s[3] is None or s[3] not in fuel_nodes)]
+        mixed = [s for s in mixed if s[0] > 0.0 and (s[3] is None or s[3] not in fuel_nodes)]
+        if len(alone) != len(mixed) or any(a[3] != b[3] for a, b in zip(alone, mixed, strict=True)):
+            return None
+        carried = [m * float(Y[k_f]) for m, _, Y, _ in mixed]
+        total = sum(carried)
+        if not total > 0.0:
+            return None
+        H = 0.0
+        for (m, _, _, _), c, (_, Tt_a, Y_a, _) in zip(mixed, carried, alone, strict=True):
+            m_ox_i = max(m - m_f * c / total, 0.0)
+            H += m_ox_i * float(cb.h_mass(float(Tt_a), list(cb.mass_to_mole(Y_a))))
+        return H
 
     def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext) -> set[str]:
         """The fuel boundary and the nodes whose every positive inflow at x
