@@ -82,6 +82,9 @@ class EvalContext:
     eval_where: str = ""
     # Post-solve reporting overlay (empty during residual/Jacobian evals)
     report_T: dict[str, float] = field(default_factory=dict)
+    #: A converged root's choked-bounded junctions (#788): node id -> the
+    #: reported static state (``NetworkSolver._choked_bounded_junction``).
+    choked_bounded: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass

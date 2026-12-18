@@ -163,8 +163,6 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
         # solved (#576); drho_dp includes the static-T shift with P.
         dens = self.port_densities(states)
         rho = [r for r, _ in dens]
-        # For the energy check: the densities the rows used (#588).
-        self._last_port_rho = list(rho)
         # outer_mdot: the connecting elements' own flows; port flow = sign * outer.
         outer = [float(m) * float(s) for m, s in zip(port_mdots, self._port_signs, strict=True)]
         drho_dp = [
@@ -250,6 +248,7 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
         self,
         sol: dict[str, float],
         energy_rel_tol: float = 1e-9,
+        port_states: list[Any] | None = None,
     ) -> bool:
         """Post-solve check that the junction did not create flow work.
 
@@ -266,11 +265,14 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
 
         Measured as the closure's guarantee is stated: volumetrically,
         ``sum f_k (Pt_k - p_jn) / rho_k``, with the port densities the rows
-        used. Mass-weighted Pt (the fallback, when no densities are cached) is
-        not conserved by a lossless split whose ports differ in density: with
-        incompressible ports the f = 0 split sits exactly at zero dissipation
-        and their 1e-3 density spread put mass-weighted Pt 1.1e-7 POSITIVE,
-        refused at 1e-9 (#588). The scale stays the mass-weighted Pt's, so
+        used: the port chambers' static densities at the root -- from
+        ``port_states`` when given (the solver passes the ports' states at
+        the root it checks), else from a solve result's ``<port>.rho`` (a
+        caller re-checking ``solve()``'s result). Mass-weighted Pt (the
+        fallback, with neither) is not conserved by a lossless split whose
+        ports differ in density: with incompressible ports the f = 0 split
+        sits exactly at zero dissipation and their 1e-3 density spread put
+        mass-weighted Pt 1.1e-7 POSITIVE, refused at 1e-9 (#588). The scale stays the mass-weighted Pt's, so
         the bound is no looser.
         """
         flows: list[float] = []
@@ -283,7 +285,11 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
             flows.append(float(self._port_signs[i]) * float(sol[m_key]))
             pts.append(float(sol[pt_key]))
         scale = sum(abs(f) for f in flows) * max(abs(pt) for pt in pts)
-        rho = getattr(self, "_last_port_rho", None)
+        rho: list[float] | None = None
+        if port_states is not None:
+            rho = [r for r, _ in self.port_densities(port_states)]
+        elif all(f"{p}.rho" in sol for p in self.port_nodes):
+            rho = [float(sol[f"{p}.rho"]) for p in self.port_nodes]
         p_jn = sol.get(f"{self.id}.P_jct")
         if rho is not None and len(rho) == self.N and p_jn is not None and min(rho) > 0.0:
             p_jn = float(p_jn)

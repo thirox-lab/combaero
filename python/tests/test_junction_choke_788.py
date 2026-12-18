@@ -403,3 +403,14 @@ def test_a_bore_equal_to_the_pipe_under_auto_coupling_matches_plain_channel() ->
     assert r[f"{JCT}.Pt"] == pytest.approx(4871106.0, rel=1e-3)
     assert r[f"{JCT}.P"] > 1.2 * P_OUT
     assert r["__choked_bounded_junctions__"] == []
+
+
+def test_the_choked_bounded_state_is_the_solves_not_the_nodes() -> None:
+    """#1460: the junction's reported static state is kept in the solve's root
+    context and handed to its report state, never written onto the node (a
+    later evaluation or solve of the same network cannot read it)."""
+    s, r = _solve(_net(0.099, correlation="fixed", in_pipe=True))
+    assert r["__choked_bounded_junctions__"] == [JCT]
+    assert "_choked_bounded" not in vars(s.network.nodes[JCT])
+    assert set(s._last_solve_ctx.choked_bounded) == {JCT}
+    assert s._last_solve_ctx.choked_bounded[JCT]["P"] == r[f"{JCT}.P"]
