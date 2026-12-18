@@ -216,6 +216,75 @@ def test_stress_fuel_controller_premix_near_peak_rich_seeds(seed: int) -> None:
     assert r["fuel.phi"] > 1.0
 
 
+def _stress_fuel_controller(seed: int) -> cbn.FlowNetwork:
+    stress_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "stress")
+    if stress_dir not in sys.path:
+        sys.path.insert(0, stress_dir)
+    import networks  # type: ignore[import-not-found]
+
+    return networks.fuel_controller(seed)[0]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", [1370, 1721])
+def test_a_premix_route_keeps_the_guessed_start(seed: int) -> None:
+    """#1465 review round 3: on a premix route the oxidizer read behind the
+    fuel's share at x0 is 16-95 K hot (the mixed node's mass rows do not
+    close), and these two premix, pressure-supplied, near-peak lean seeds
+    (main 13/13) failed at every nudge of the air Pt (rich root). A premix
+    route now keeps _fuel_guess's start: 13/13 again."""
+    ok = 0
+    for k in range(-6, 7):
+        g = _stress_fuel_controller(seed)
+        air = next(
+            n for n in g.nodes.values() if isinstance(n, cbn.PressureBoundary) and n.Pt > 0.0
+        )
+        air.Pt *= 1.0 + k * 1e-13
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ok += bool(NetworkSolver(g).solve(timeout=20.0)["__success__"])
+    assert ok == 13
+
+
+def _two_burners_in_series() -> cbn.FlowNetwork:
+    """Air -> compressor -> c1 (fuel f1, 1100 K) -> e_mid -> c2 (fuel f2,
+    1600 K) -> e_out -> outlet: two refined combustors in series."""
+    orf: dict[str, Any] = {"Cd": 0.8, "correlation": "fixed"}
+    g = cbn.FlowNetwork()
+    g.add_node(cbn.PressureBoundary("air", Pt=1.2e5, Tt=300.0, Y=_Y_AIR))
+    g.add_node(cbn.PlenumNode("airp"))
+    g.add_node(cbn.CombustorNode("c1", method="complete"))
+    g.add_node(cbn.CombustorNode("c2", method="complete"))
+    g.add_node(cbn.PressureBoundary("out", Pt=2.5e5, Tt=300.0, Y=_Y_AIR))
+    g.add_node(cbn.FuelBoundary("f1", combustor="c1", Tt_target=1100.0, Tt=300.0, Y=_Y_CH4))
+    g.add_node(cbn.FuelBoundary("f2", combustor="c2", Tt_target=1600.0, Tt=300.0, Y=_Y_CH4))
+    g.add_element(cbn.OrificeElement("a_in", "air", "airp", diameter=0.05, **orf))
+    g.add_element(cbn.CompressorElement("comp", "airp", "c1", pressure_ratio=3.0, eta_is=0.85))
+    g.add_element(cbn.OrificeElement("i1", "f1", "c1", diameter=0.005, **orf))
+    g.add_element(cbn.OrificeElement("e_mid", "c1", "c2", diameter=0.04, **orf))
+    g.add_element(cbn.OrificeElement("i2", "f2", "c2", diameter=0.005, **orf))
+    g.add_element(cbn.OrificeElement("e_out", "c2", "out", diameter=0.03, **orf))
+    return g
+
+
+def test_combustors_in_series_close_upstream_first() -> None:
+    """#1465 review round 3: the outflow closure ran over a set in hash
+    order, so with c2 closed before c1 its outflow summed c1's unclosed one
+    (e_out started at 0.2278 or 0.1442 kg/s by PYTHONHASHSEED). Upstream
+    first, e_out starts at c2's inflow after c1's outflow is closed."""
+    s = NetworkSolver(_two_burners_in_series())
+    x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    ctx = EvalContext()
+    s._residuals_and_jacobian(x0, compute_jacobian=False, ctx=ctx)  # noqa: SLF001
+    assert s._refine_fuel_starts(x0, ctx=ctx)  # noqa: SLF001
+    idx = s._name_to_index  # noqa: SLF001
+    c2_in = x0[idx["e_mid.m_dot"]] + math.exp(float(x0[idx["f2.ln_m_dot"]]))
+    assert x0[idx["e_mid.m_dot"]] == pytest.approx(
+        x0[idx["comp.m_dot"]] + math.exp(float(x0[idx["f1.ln_m_dot"]])), rel=1e-12
+    )
+    assert x0[idx["e_out.m_dot"]] == pytest.approx(c2_in, rel=1e-12)
+
+
 def test_refined_start_updates_attrs_and_costs_at_most_one_extra_eval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

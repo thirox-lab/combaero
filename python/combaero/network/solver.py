@@ -3038,6 +3038,16 @@ class NetworkSolver:
                 fuel_nodes = self._fuel_only_nodes(fnode, x0, ctx=ctx)
             except _STATE_EXCEPTIONS:
                 continue
+            # A premix route (the fuel meets air before the combustor) keeps
+            # _fuel_guess's start: at x0 the mixed node's mass rows do not
+            # close, so the oxidizer _fuel_inflows reads behind the fuel's
+            # share comes out 16-95 K hot (stress fuel_controller 47, 19,
+            # 52), and four points main solves (fuel_controller 1370, 1721;
+            # topo1444 split 6.0 bar 2100 K 30 mm, 8.0 / 2100 / 40) failed at
+            # every nudge (#1458 review round 3). Main's start sits on the root
+            # there (|d ln m| <= 2e-6 on 16 of 18 mass-supplied premixes).
+            if not self._fuel_route_is_direct(fnode, fuel_nodes):
+                continue
             fnode._start_oxidizer = start_ox
             fnode._guess_note = guess_note
             idx_ln = self._name_to_index[fnode.m_dot_unknown]
@@ -3047,11 +3057,12 @@ class NetworkSolver:
             updates.append((fnode, m, fuel_nodes))
             changed = True
 
-        updated_combustors: set[str] = set()
+        updated_combustors: list[str] = []
         for fnode, m, fuel_nodes in updates:
             x0[self._name_to_index[fnode.m_dot_unknown]] = math.log(m)
             fnode.m_dot = m
-            updated_combustors.add(fnode.combustor)
+            if fnode.combustor not in updated_combustors:
+                updated_combustors.append(fnode.combustor)
             for nid in fuel_nodes:
                 for e in self.network.get_downstream_elements(nid):
                     unk = f"{e.id}.m_dot"
@@ -3065,7 +3076,13 @@ class NetworkSolver:
         # single 2-port element: on pressure-supplied compressor networks
         # _propagate_pressure_guess leaves the combustor outflow far below the
         # guessed inflow, so updating fuel alone pushes the start onto hybr's
-        # reversed-outlet local minimum (#1458 review round 2).
+        # reversed-outlet local minimum (#1458 review round 2). Upstream first,
+        # so a combustor in series sums its inflow from the one before it
+        # already closed (in set order the start depended on PYTHONHASHSEED:
+        # 0.2278 vs 0.1442 kg/s at the second of two combustors, #1458
+        # review round 3).
+        rank = {nid: i for i, nid in enumerate(self._topological_order)}
+        updated_combustors.sort(key=lambda nid: rank.get(nid, len(rank)))
         for comb in updated_combustors:
             out_elems = self.network.get_downstream_elements(comb)
             if len(out_elems) != 1:
@@ -3089,6 +3106,26 @@ class NetworkSolver:
             if math.isfinite(m_comb_in) and m_comb_in > 0.0:
                 x0[self._name_to_index[unk]] = m_comb_in
         return changed
+
+    def _fuel_route_is_direct(self, fnode: "FuelBoundary", fuel_nodes: set[str]) -> bool:
+        """Whether every node the fuel can reach before its combustor holds
+        fuel alone (``fuel_nodes``, _fuel_only_nodes): the fuel arrives whole
+        on its own path, meeting no air before the combustor."""
+        g = self.network
+        seen = {fnode.id}
+        stack = [fnode.id]
+        while stack:
+            for e in g.get_downstream_elements(stack.pop()):
+                for nid in e.all_sink_nodes():
+                    if nid in seen or nid == fnode.combustor:
+                        continue
+                    seen.add(nid)
+                    if g.nodes[nid].is_flow_boundary:
+                        continue
+                    if nid not in fuel_nodes:
+                        return False
+                    stack.append(nid)
+        return True
 
     def _compute_topological_order(self) -> list[str]:
         """Simple topological sort starting from boundary nodes."""
