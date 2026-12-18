@@ -269,11 +269,10 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
         ``port_states`` when given (the solver passes the ports' states at
         the root it checks), else from a solve result's ``<port>.rho`` (a
         caller re-checking ``solve()``'s result). Mass-weighted Pt (the
-        fallback, with neither) is
-        not conserved by a lossless split whose ports differ in density: with
-        incompressible ports the f = 0 split sits exactly at zero dissipation
-        and their 1e-3 density spread put mass-weighted Pt 1.1e-7 POSITIVE,
-        refused at 1e-9 (#588). The scale stays the mass-weighted Pt's, so
+        fallback, with neither) is not conserved by a lossless split whose
+        ports differ in density: with incompressible ports the f = 0 split
+        sits exactly at zero dissipation and their 1e-3 density spread put
+        mass-weighted Pt 1.1e-7 POSITIVE, refused at 1e-9 (#588). The scale stays the mass-weighted Pt's, so
         the bound is no looser.
         """
         flows: list[float] = []
