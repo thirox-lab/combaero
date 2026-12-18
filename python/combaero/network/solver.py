@@ -131,6 +131,31 @@ _STATE_EXCEPTIONS = (RuntimeError, ValueError, ArithmeticError)
 # undetermined state, so such a "root" is refused, never returned.
 _FUEL_MIN_OXIDIZER_FLOW = 1e-9
 
+# A stream entering a candidate fuel-only node whose mass flow is at most this
+# fraction of the node's total positive inflow is treated as absent (#1444 /
+# #1466 review). Using strict ``m > 0.0`` admitted solver round-off flows
+# (e.g. a closed dividing-tee branch at -8.6e-12 kg/s against a 2.1e-3 kg/s
+# fuel leg on split (4.6, 1200, 30), ratio 4.1e-9), causing _fuel_only_nodes
+# to drop a fuel plenum and Stage 2 to leave a merging tee's fuel leg at the
+# Stage 1 flow.
+# - Measured lower edge: on split (4.6, 1200, 30)'s default Stage 1 path the
+#   round-off ratio is 4.11-4.15e-9 across input nudges (1e-9 drops f1, 1e-8
+#   keeps it). 1e-7 sits ~24x above 4.1e-9. The round-off magnitude is
+#   path-dependent (-2e-15 to +8.6e-8 kg/s from perturbed Stage 1 starts),
+#   but _solve_fuel_fixed_staged always runs Stage 1 from _build_x0()'s
+#   default start, so the default path's value is the one that governs.
+# - Scan over split (48 pts), serial (48 pts), #1444 core (108 pts), and
+#   stress fuel_controller 0:180 (100 converged seeds, _fuel_inflows diffs vs
+#   0.0): 0.0..1e-10 split 29/48, 1e-9 split 30/48, 1e-8..1e-3 flat plateau
+#   (split 31/48, serial 48/48, #1444 core 108/108, #1444 wide 504/504 at
+#   1e-7, 0 _fuel_inflows diffs across 1e-14..1e-6 on fuel_controller 0:180).
+# - Upper edge is a definition, not a measurement (grids are flat through
+#   1e-3): a genuine air bleed at 1e-4 of a fuel plenum's flow (1e-6 kg/s
+#   into 0.01 kg/s fuel, ratio 9.999e-5) must keep the plenum out of
+#   _fuel_only_nodes. Valid window: [1e-8, 1e-4) (passes at 1e-8 and 1e-5;
+#   fails at 1e-9 and 1e-4). Pinned in test_fuel_staged_seed_1444.py.
+_FUEL_STREAM_REL_TOL = 1e-7
+
 # A fuel controller's target proven unreachable before the solve (#1114) must
 # lie at least this far [K] outside the window its fixed oxidizer allows; one
 # at the window's ends is left to the solve. The smoothing at zero fuel moves
@@ -2084,10 +2109,14 @@ class NetworkSolver:
                     if not g.nodes[nid].is_flow_boundary:
                         cand.append(nid)
                         stack.append(nid)
-        inflow_src = {
-            nid: [src for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx) if m > 0.0]
-            for nid in cand
-        }
+        inflow_src: dict[str, list[str | None]] = {}
+        for nid in cand:
+            pos = [
+                (m, src) for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx) if m > 0.0
+            ]
+            m_tot = sum(m for m, _ in pos)
+            cut = _FUEL_STREAM_REL_TOL * m_tot
+            inflow_src[nid] = [src for m, src in pos if m > cut]
         fuel = {fnode.id}
         changed = True
         while changed:
@@ -6368,16 +6397,18 @@ class NetworkSolver:
         if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
             self._restore_solve_state(saved)
             return None
-        x = np.asarray(seed["__x_solution__"], dtype=float).copy()
+        x_seed = np.asarray(seed["__x_solution__"], dtype=float)
+        x = x_seed.copy()
         idx = {n: i for i, n in enumerate(self.unknown_names)}
         # Evaluate the residual at the Stage-1 root to prime model-held Fanno
         # warm starts before Stage 2 (#1460 step 4 removes that), and propagate
         # node states into a local context for the oxidizer each fuel burns with.
-        self._residuals_and_jacobian(x, compute_jacobian=False)
+        self._residuals_and_jacobian(x_seed, compute_jacobian=False)
         seed_ctx = EvalContext()
-        self._propagate_states(x, with_relay=False, ctx=seed_ctx)
+        self._propagate_states(x_seed, with_relay=False, ctx=seed_ctx)
+        reseed: list[tuple[FuelBoundary, float, float, set[str]]] = []
         for f in fuels:
-            streams, Y_f = self._fuel_inflows(f, x, ctx=seed_ctx)
+            streams, Y_f = self._fuel_inflows(f, x_seed, ctx=seed_ctx)
             if not streams:
                 self._restore_solve_state(saved)
                 return None
@@ -6387,11 +6418,52 @@ class NetworkSolver:
             except (ValueError, RuntimeError):
                 self._restore_solve_state(saved)
                 return None  # no root on its branch: the primary's reason stands
+            m_old = math.exp(float(x_seed[idx[f.m_dot_unknown]]))
+            reseed.append((f, m, m_old, self._fuel_only_nodes(f, x_seed, ctx=seed_ctx)))
+
+        from .components import TeeJunctionElement as _TeeJE
+
+        # Re-seed each controller's fuel-only path from the converged Stage 1
+        # flows (#1444): scale fuel-only 2-port elements and update a merging
+        # tee's fuel leg (adjusting m_dot_com by dm) without clobbering mixed
+        # elements downstream of the merge.
+        for f, m, m_old, fuel_nodes in reseed:
+            scale = m / m_old if m_old > 0.0 else 1.0
             x[idx[f.m_dot_unknown]] = math.log(m)
-            for eid in f._fuel_path_elements(self.network):
-                k = idx.get(f"{eid}.m_dot")
-                if k is not None:
-                    x[k] = m
+            seen_elems: set[str] = set()
+            for nid in fuel_nodes:
+                for e in self.network.get_downstream_elements(nid):
+                    if e.id in seen_elems:
+                        continue
+                    seen_elems.add(e.id)
+                    k = idx.get(f"{e.id}.m_dot")
+                    if k is not None:
+                        x[k] = float(x_seed[k]) * scale if m_old > 0.0 else m
+                        continue
+                    if not isinstance(e, _TeeJE):
+                        continue
+                    k_com = idx.get(f"{e.id}.m_dot_com")
+                    k_br = idx.get(f"{e.id}.m_dot_branch")
+                    if k_com is None or k_br is None:
+                        continue
+                    if e.tee_type == "merging":
+                        br_fuel = e.branch_node in fuel_nodes
+                        str_fuel = e.straight_node in fuel_nodes
+                        if br_fuel and str_fuel:
+                            x[k_com] = float(x_seed[k_com]) * scale
+                            x[k_br] = float(x_seed[k_br]) * scale
+                        elif br_fuel:
+                            m_br_old = float(x_seed[k_br])
+                            m_br_new = m_br_old * scale
+                            x[k_br] = m_br_new
+                            x[k_com] = float(x_seed[k_com]) + (m_br_new - m_br_old)
+                        elif str_fuel:
+                            m_str_old = float(x_seed[k_com]) - float(x_seed[k_br])
+                            m_str_new = m_str_old * scale
+                            x[k_com] = float(x_seed[k_com]) + (m_str_new - m_str_old)
+                    elif e.common_node in fuel_nodes:
+                        x[k_com] = float(x_seed[k_com]) * scale
+                        x[k_br] = float(x_seed[k_br]) * scale
         sol = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac, x0=x)
         if not sol.get("__success__", False):
             self._restore_solve_state(saved)
@@ -9212,8 +9284,13 @@ class NetworkSolver:
             sol_dict[f"{fid}.Tt_target"] = float(fnode.Tt_target)
             sol_dict[f"{fid}.Tt_without_fuel"] = T_without
             sol_dict[f"{fid}.rich_branch"] = 1.0 if fnode.branch == "rich" else 0.0
-            other = (fnode.branch == "lean" and phi > 1.0 + 1e-6) or (
-                fnode.branch == "rich" and phi < 1.0 - 1e-6
+            # Inside Stage 1 of _solve_fuel_fixed_staged the fuel flow is held
+            # fixed only to measure the network's oxidizer flow (#1444): skip
+            # the target-branch refusals there, never on the final solve.
+            frozen = getattr(self, "_in_fuel_fixed_stage", False) and fnode._frozen_ln_m is not None
+            other = not frozen and (
+                (fnode.branch == "lean" and phi > 1.0 + 1e-6)
+                or (fnode.branch == "rich" and phi < 1.0 - 1e-6)
             )
             if success and not other:
                 streams, _ = self._fuel_inflows(fnode, final_x, ctx=ctx_root)
@@ -9227,7 +9304,7 @@ class NetworkSolver:
                         "the target is met only by vanishing flows."
                     )
                     warnings.warn(f"NetworkSolver: {message}", stacklevel=2)
-                elif fnode.branch == "rich" and fnode.Tt_target <= T_without:
+                elif not frozen and fnode.branch == "rich" and fnode.Tt_target <= T_without:
                     # The fuel-as-coolant root: rich, at or below the
                     # oxidizer's Tt at this root. Refused by rule, as before the
                     # solve, so the outcome does not depend on Newton finding
