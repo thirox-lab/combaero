@@ -44,9 +44,16 @@ Control volumes
 ---------------
 * A two-port element. The stream enters at its upstream node's state and
   leaves at the downstream node's total pressure (a merge chamber's main
-  inlet: at the chamber's main face, which is what it delivers), with the upstream
+  inlet: at the chamber's main face, either direction, #1477), with the upstream
   composition and the enthalpy its walls added (the solver deposits wall
   heat on the downstream node, so the node's own temperature is a mix).
+* A merge chamber (``main_inlet`` declared, side streams present) with its
+  side streams (#1480): each side stream at its own volume's inflow (its
+  supply, a hole's drive pair) with its heat, the main at the main face in
+  either direction, any other element leaving at the chamber's mixed state,
+  the chamber's own heat as a station's. No element's volume holds the
+  chamber, so with weak side jets it could raise the total pressure of the
+  flow through it unrefused. Its verdict is keyed by the chamber node.
 * A multi-port junction, the legacy ``TeeJunctionElement`` included (#1231).
   A stream into it at its port node's state; a stream out of it at the mix it
   delivers there, at the port node's total pressure (``_ports``).
@@ -583,6 +590,77 @@ class SecondLawReport:
 
     # -- reports -----------------------------------------------------------
 
+    def _merge_chambers(self) -> list[str]:
+        """Merge chambers (a declared ``main_inlet``) with side streams at this
+        root: the nodes whose own control volume is checked (#1480)."""
+        out = []
+        for nid, node in self.net.nodes.items():
+            if getattr(node, "main_inlet", None) is None:
+                continue
+            if getattr(node, "has_side_streams", lambda: False)():
+                out.append(nid)
+        return out
+
+    def _merge_chamber(self, nid: str) -> _Volume | str:
+        """A merge chamber with its side streams as one control volume (#1480).
+
+        No element's own volume holds the chamber: its side streams are booked
+        out at the chamber static, its main at the main face (#471, #1477),
+        its outlet from the mixed state. With weak side jets (large holes, or
+        holes aimed at the face) the impulse balance puts the face above the
+        jets' supply, so the chamber raised the total pressure of the flow
+        through it unrefused (side 120,100 Pa, gas 120,130 Pa, exit 120,050
+        Pa, 4 x 43 mm holes at 90 deg: sigma_norm -1.8e-4). Here each side
+        stream enters at its own volume's inflow (its supply, a hole's drive
+        pair; the most lenient choice, the holes' own losses included) with
+        its heat, the main enters or leaves at the face, any other element
+        leaves at the chamber's mixed state, and the chamber's own heat is
+        booked as a station's (_chain).
+        """
+        node = self.net.nodes[nid]
+        cv = _Volume()
+        for eid, element in self.net.elements.items():
+            if nid not in (element.from_node, element.to_node):
+                continue
+            m = self._flow(eid)
+            if m is None:
+                return f"element {eid} at the chamber has no solved flow"
+            into = (element.to_node == nid) == (m > 0.0)
+            m = abs(m)
+            if m < cb.MIXER_HEAT_MDOT_FLOOR:
+                continue
+            if eid == node.main_inlet:
+                # At the main face, in either direction: arriving with the
+                # main's own gas, leaving with the chamber's.
+                face = self._main_face_Pt(eid, nid, m if into else -m)
+                src = element.from_node if (into and element.to_node == nid) else nid
+                (cv.inflows if into else cv.outflows).append(
+                    self._stream_at(src, m, Pt=face, pt_node=nid)
+                )
+            elif into:
+                part = self._two_port(eid, element)
+                if isinstance(part, str):
+                    return f"side stream {eid}: {part}"
+                cv.inflows.extend(part.inflows)
+                cv.heat.extend(part.heat)
+            else:
+                cv.outflows.append(self._stream_at(nid, m))
+        wall_q = self.ctx.wall_Q.get(nid, 0.0) if nid in self.solver._wall_coupled_nodes else 0.0
+        q = _applied_heat(node, extra_Q=wall_q, target_Q=self.ctx.target_Q)
+        q -= float(self.sol.get(f"{nid}.Q_withheld", 0.0))
+        m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
+        if q and m_thru > 0.0:
+            st = self._state(nid)
+            X = _X(st.Y)
+            T0_out = float(st.Tt)
+            h_before = float(cb.h_mass(T0_out, X)) - q / m_thru
+            T0_in = float(cb.calc_T_from_h_mass(h_before, X, T0_out))
+            M = self._mach(nid)
+            cv.heat.append(self._heat_entropy(m_thru, T0_in, T0_out, st.Y, M, M))
+        if sum(st.m for st in cv.inflows) < cb.MIXER_HEAT_MDOT_FLOOR:
+            return "no flow"
+        return cv
+
     def element_verdicts(self) -> dict[str, dict[str, Any]]:
         from .components import MultiPortChamberBase, TeeJunctionElement
 
@@ -638,6 +716,10 @@ class SecondLawReport:
                 record([eid], lambda element=element: self._junction(element), None)
             else:
                 record([eid], lambda eid=eid, element=element: self._two_port(eid, element), None)
+        # Each merge chamber with its side streams, keyed by the chamber node
+        # (#1480): no element's verdict is replaced.
+        for nid in self._merge_chambers():
+            record([nid], lambda nid=nid: self._merge_chamber(nid), f"chamber:{nid}")
         return out
 
     def _wall_side_entropy(self, eid: str, Q_in: float) -> tuple[float, float, float]:
