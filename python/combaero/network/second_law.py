@@ -285,27 +285,39 @@ class SecondLawReport:
                 f"({inflow.m:.4g} kg/s at {inflow.Tt:.1f} K)"
             ) from err
 
-    def _outlet_Pt(self, eid: str, dn: str, m: float, forward: bool) -> float:
-        """Total pressure the element delivers at its outlet node.
+    def _main_face_Pt(self, eid: str, nid: str, m_into: float) -> float | None:
+        """The total pressure at merge chamber ``nid``'s main face, where
+        ``eid`` is its declared main inlet with side streams (else None);
+        ``m_into`` is the element's signed flow into the chamber.
 
-        A merge chamber's declared main inlet arrives at the chamber's main
-        FACE, not at its mixed outlet state (#471): the side jets can lift the
-        chamber's Pt above the main duct's own inlet Pt without the duct
-        manufacturing anything, so closing the duct's control volume at the
-        chamber Pt would charge it with the jets' momentum. The face is the
-        one the solver hands the element (NetworkSolver._main_face).
+        A merge chamber's declared main inlet meets the chamber at its main
+        FACE, not at its mixed outlet state (#471), in either direction (the
+        face is kept for a reversed main, #493): the face is the one the
+        solver hands the element (NetworkSolver._main_face). Forward, the side
+        jets can lift the chamber's Pt above the main duct's own inlet Pt
+        without the duct manufacturing anything. Reversed, the duct draws from
+        the face: with the jets entering at 90 deg and leaving both ends, the
+        impulse balance puts the stagnant main end above the tail's static by
+        about rho u^2, above the tail's Pt (#1477: 120,330 Pa at the face
+        against 120,289 Pa mixed; booked at the mixed Pt, the duct's 30 Pa
+        friction loss read as an 11 Pa gain and the root was refused).
         """
-        node = self.net.nodes[dn]
-        st = self._state(dn)
-        if (
-            forward
-            and getattr(node, "main_inlet", None) == eid
+        node = self.net.nodes[nid]
+        if not (
+            getattr(node, "main_inlet", None) == eid
             and getattr(node, "has_side_streams", lambda: False)()
         ):
-            face_in = copy.copy(st)
-            face_in.m_dot = m
-            return float(node.main_face_state(face_in, m_main=m)[1])
-        return float(st.Pt)
+            return None
+        face_in = copy.copy(self._state(nid))
+        face_in.m_dot = m_into
+        return float(node.main_face_state(face_in, m_main=m_into)[1])
+
+    def _outlet_Pt(self, eid: str, dn: str, m: float, forward: bool) -> float:
+        """Total pressure the element delivers at its outlet node: a merge
+        chamber's main face where it arrives forward as the declared main
+        inlet (_main_face_Pt), else the node's Pt."""
+        face = self._main_face_Pt(eid, dn, m) if forward else None
+        return float(self._state(dn).Pt) if face is None else face
 
     # -- control volumes ---------------------------------------------------
 
@@ -335,6 +347,11 @@ class SecondLawReport:
             return "no flow"
         forward = up == element.from_node
         inflow = self._stream_at(up, m)
+        if not forward:
+            # A reversed main inlet draws from its chamber's main face (#1477).
+            face = self._main_face_Pt(eid, up, -m)
+            if face is not None:
+                inflow.Pt = face
         Q = self._wall_heat_into(eid)
         Tt_out = self._heated(inflow, Q)
         if getattr(element, "outlet_stagnation", None) is not None and forward:
