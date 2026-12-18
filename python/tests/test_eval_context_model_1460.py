@@ -11,9 +11,10 @@ point: no node, element, wall, layer or boundary attribute changes, through
 an eager F+J, a residual-only F and its deferred J; and that deferred J is
 bitwise the direct one.
 
-Still written, each with its own step: the Fanno kernels' warm starts (step 4)
-and the ideal tee's port densities kept for its post-solve energy check
-(2d-ii).
+The ideal tee no longer keeps the port densities of the last point evaluated
+for its post-solve energy check (``_last_port_rho``): the solver hands it the
+ports' states at the root it checks. Still written: the Fanno kernels' warm
+starts (step 4).
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ from combaero.network.solver import _KERNEL_WARM_STARTS
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
 
-#: Model attributes an evaluation may still write, each owned by a later step.
-STILL_WRITTEN: frozenset[str] = frozenset({*_KERNEL_WARM_STARTS, "_last_port_rho"})
+#: Model attributes an evaluation may still write: the Fanno warm starts (step 4).
+STILL_WRITTEN: frozenset[str] = frozenset(_KERNEL_WARM_STARTS)
 
 
 def _model_objects(net: Any) -> list[tuple[str, Any]]:

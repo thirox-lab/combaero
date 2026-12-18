@@ -46,6 +46,7 @@ from .components import (
     target_energy_boundaries,
 )
 from .graph import FlowNetwork
+from .ideal_tee_element import IdealMomentumTeeElement
 
 # Relay key of the gas a film's holes discharge into, before their coolant
 # mixes in (#694): FILM_INF_PREFIX + provider id.
@@ -5291,6 +5292,30 @@ class NetworkSolver:
         ctx.report_T = report_T
         return station_pt
 
+    def _verify_consistent(
+        self, element: Any, sol: dict[str, float], x: np.ndarray, root_ctx: list[EvalContext]
+    ) -> bool:
+        """``element.verify_solution_consistent(sol)`` at the root ``x``. An
+        ideal tee's energy check is volumetric, with its ports' static
+        densities at that root (#588), so it is handed the ports' states
+        there; an override without ``port_states`` gets the solution only.
+        Before #1460 the tee read the densities of the last point evaluated,
+        which need not be the root. ``root_ctx`` holds the one propagation at
+        ``x`` the tees share, built on first use."""
+        if isinstance(element, IdealMomentumTeeElement):
+            params = inspect.signature(element.verify_solution_consistent).parameters
+            if "port_states" in params or any(
+                q.kind is inspect.Parameter.VAR_KEYWORD for q in params.values()
+            ):
+                if not root_ctx:
+                    root_ctx.append(EvalContext())
+                    self._propagate_states(x, with_relay=False, ctx=root_ctx[0])
+                ctx = root_ctx[0]
+                nodes = self.network.nodes
+                port_states = [self._get_node_state(nodes[p], x, ctx) for p in element.port_nodes]
+                return bool(element.verify_solution_consistent(sol, port_states=port_states))
+        return bool(element.verify_solution_consistent(sol))
+
     def _report_state(
         self, node: NetworkNode, x: np.ndarray, ctx: EvalContext
     ) -> NetworkMixtureState:
@@ -5299,9 +5324,10 @@ class NetworkSolver:
         P of a choked-bounded junction (#788, ``_choked_bounded_junction``).
         For diagnostics only: no residual reads either."""
         state = self._get_node_state(node, x, ctx)
-        bounded = getattr(node, "_choked_bounded", None)
+        bounded = ctx.choked_bounded.get(node.id)
         if bounded is not None:
             state.P = float(bounded["P"])
+            state.__dict__["_choked_bounded"] = bounded
         T_s = ctx.report_T.get(node.id)
         if T_s is not None:
             state.__dict__["_T_static"] = T_s
@@ -8672,11 +8698,12 @@ class NetworkSolver:
         consistent: bool | None = None
         if success:
             _sol_names = dict(zip(self.unknown_names, final_x, strict=False))
+            _root_ctx: list[EvalContext] = []
             _bad_junctions = [
                 eid
                 for eid, element in self.network.elements.items()
                 if hasattr(element, "verify_solution_consistent")
-                and not element.verify_solution_consistent(_sol_names)
+                and not self._verify_consistent(element, _sol_names, final_x, _root_ctx)
             ]
             if _checkable:
                 consistent = not _bad_junctions
@@ -8850,9 +8877,6 @@ class NetworkSolver:
         _supersonic: list[str] = []
         _supersonic_notes: list[str] = []
         _choked_bounded: list[str] = []
-        for node in self.network.nodes.values():
-            if isinstance(node, MomentumChamberNode):
-                node._choked_bounded = None
         if success:
             assert ctx_check is not None
             for nid, node in self.network.nodes.items():
@@ -8868,7 +8892,7 @@ class NetworkSolver:
                     bounded, why = self._choked_bounded_junction(nid, final_x, ctx=ctx_check)
                     if bounded is not None:
                         _choked_bounded.append(nid)
-                        node._choked_bounded = bounded
+                        ctx_check.choked_bounded[nid] = bounded
                         continue
                     _supersonic.append(nid)
                     _supersonic_notes.append(f"'{nid}' ({why})")
@@ -8950,7 +8974,8 @@ class NetworkSolver:
         # its P unknown is the closure's continuation past the sonic point
         # (#788), which no other row reads. __x_solution__ keeps the unknown.
         for nid in _choked_bounded:
-            sol_dict[f"{nid}.P"] = float(self.network.nodes[nid]._choked_bounded["P"])
+            assert ctx_check is not None
+            sol_dict[f"{nid}.P"] = float(ctx_check.choked_bounded[nid]["P"])
 
         # Propagate once at final_x (best iterate) into ctx_root, not the
         # last trial point the solver happened to evaluate.  This is cheap:
@@ -8964,6 +8989,8 @@ class NetworkSolver:
         # where its solve does not converge.
         ctx_root = EvalContext()
         self._propagate_states(final_x, ctx=ctx_root, record_boundary_arrivals=True)
+        if ctx_check is not None:
+            ctx_root.choked_bounded = dict(ctx_check.choked_bounded)
         from combaero import mass_to_mole
 
         station_pt = self._report_moving_nodes(final_x, sol_dict, ctx=ctx_root)

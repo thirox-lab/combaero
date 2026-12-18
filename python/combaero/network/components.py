@@ -4263,10 +4263,6 @@ class MomentumChamberNode(NetworkNode):
         self.t_hot = t_hot
         self.upstream_elements = []
         self.energy_boundaries: list[EnergyBoundary] = []
-        #: Set by the solver on a converged root where this chamber is a
-        #: choked-bounded junction (#788): the reported static state, else
-        #: None. Reporting only; no residual reads it.
-        self._choked_bounded: dict[str, float] | None = None
 
     @property
     def has_convective_surface(self) -> bool:
@@ -4588,9 +4584,10 @@ class MomentumChamberNode(NetworkNode):
         m_dot_total = _state_total_m_dot(self, state)
         if self.area <= 0 or m_dot_total <= 1e-12:
             return 0.0
-        if getattr(self, "_choked_bounded", None) is not None:
+        if getattr(state, "_choked_bounded", None) is not None:
             # A choked-bounded junction (#788) is reported as the plenum its
             # root is: the choked jet's excess lost in it, the gas at rest.
+            # The solver's report state carries it (``_report_state``).
             return 0.0
 
         # The closure solves the static state from the chamber's stagnation
@@ -4638,7 +4635,7 @@ class MomentumChamberNode(NetworkNode):
         # Properties at the STATIC state the closure solved from the
         # chamber's stagnation state.Tt (#576).
         T_static = float(state.Tt)
-        bounded = getattr(self, "_choked_bounded", None)
+        bounded = getattr(state, "_choked_bounded", None)
         if bounded is None and self.area > 0:
             T_static = float(self._closure(state, m_dot_total).T_static)
         # A choked-bounded junction (#788) is reported as the plenum its root
@@ -12463,9 +12460,10 @@ class ChannelElement(NetworkElement):
         nodes = (getattr(self, "_upstream_node", None), getattr(self, "_downstream_node", None))
         # A choked-bounded junction (#788) is reported as a plenum (at rest):
         # that end reads the duct's own Fanno exit, as at a node at rest.
+        bounded = eval_ctx.choked_bounded if eval_ctx is not None else {}
         at_rest = [
             bool(getattr(n, "state_at_rest", False))
-            or getattr(n, "_choked_bounded", None) is not None
+            or (n is not None and getattr(n, "id", None) in bounded)
             for n in nodes
         ]
         m = float(state_in.m_dot)
