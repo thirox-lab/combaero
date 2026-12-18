@@ -1055,8 +1055,8 @@ class NetworkSolver:
                 if Y is not None:
                     compositions.append(list(Y))
                 # A FuelBoundary's flow is solved, not given (#892): its
-                # m_dot here is whatever the last start left in it, and
-                # counted it set the reference from that (#899): the C3X
+                # m_dot is no flow of this solve, and counted it set the
+                # reference from it (#899; then the last start's): the C3X
                 # burner's cold solve 21 s, without it 15 s.
                 if not isinstance(node, FuelBoundary):
                     total_mdot += getattr(node, "m_dot", 0.0)
@@ -6974,8 +6974,8 @@ class NetworkSolver:
         for node in self.network.nodes.values():
             # A fuel controller imposes a flow: its unknown is ln(m_dot), a
             # positive flow by construction. Its m_dot is not read: it is the
-            # last iterate (#1163), 0 on a fresh one without m_dot_guess, and
-            # exp() underflows to 0 below ln m_dot -745.
+            # given value, not this solve's flow (#1163, #1460), and exp()
+            # underflows to 0 below ln m_dot -745.
             if isinstance(node, FuelBoundary):
                 return False
             if isinstance(node, MassFlowBoundary) and abs(float(node.m_dot)) > 0.0:

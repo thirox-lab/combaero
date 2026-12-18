@@ -5058,7 +5058,6 @@ class FuelBoundary(MassFlowBoundary):
         self.Tt_target = float(Tt_target)
         self.branch: FuelBranchLiteral = branch
         self.m_dot_guess = m_dot_guess
-        #: The combustor's current Tt, written by the solver before residuals.
         #: Why the start could not be put on the requested branch, if it could not.
         self._guess_note = ""
         #: The oxidizer at the start state [(m_dot, Tt, Y)], for diagnosing a failed solve.
@@ -5070,9 +5069,9 @@ class FuelBoundary(MassFlowBoundary):
     def _given_m_dot(self) -> float:
         """The held flow while the solver's fuel-fixed stage holds it;
         otherwise ``m_dot_guess``, 0 without one: what a fresh one holds.
-        ``m_dot`` itself holds the solver's current iterate of the unknown,
-        whatever was evaluated last; a start estimate that read it depended
-        on the evaluation history (#1163). The held flow is the stage's own
+        ``m_dot`` itself is the given value; the solver's iterate lives in
+        its evaluation (#1460), and a start estimate that read the last
+        iterate depended on the evaluation history (#1163). The held flow is the stage's own
         fresh start, so the stage's start seeds the flows downstream of the
         combustor with the fuel it holds, not with none."""
         if self._frozen_ln_m is not None:
