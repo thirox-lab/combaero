@@ -2749,6 +2749,14 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
       const std::size_t idx_O2 = species_index.at("O2");
       const bool has_O2_on_step =
           (dX_dir != nullptr) && (in.X[idx_O2] > 0.0 || (*dX_dir)[idx_O2] > 0.0);
+      // The ladder's trace states seed the absent fed species only, never
+      // O2 (no joint reaction holds it): they hold O2 exactly where the
+      // burned state does. Pair seeding is gated on that (#1474), not on
+      // O2 along the step: an oxygen-free reforming state fed O2 + N2
+      // converged every trace with no reaction active and was refused,
+      // while the same step without N2 (O2 + Ar, no ladder) returned the
+      // slope a difference gives.
+      const bool trace_seed_pairs = !(n0[idx_O2] > 0.0);
       double a0 = 0.0;
       double da = 0.0;
       double t_plateau = 0.0;
@@ -2810,7 +2818,45 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         std::vector<std::size_t> act2;
         const bool conv2 =
             solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2, true,
-                                      false, !has_O2_on_step);
+                                      false, trace_seed_pairs);
+        // NH3 synthesis switched on by a fed N2 alone (#1475): the derivatives
+        // at a practical trace of it, not the sqrt limit below. Only when the
+        // one reaction this trace adds is NH3's and N2 is fed.
+        bool nh3_only = false;
+        if (conv2 && act2.size() == act.size() + 1 && dX_dir != nullptr &&
+            n0v_fed[cfg.i_N2]) {
+          // The reaction bases key their rows differently (the shift on CO2
+          // or CO, NH3's on NH3 or N2), so the added reaction is recognised
+          // as the one that holds NH3.
+          auto nh3_active = [&](const std::vector<JointReaction> &r_set,
+                                const std::vector<std::size_t> &a_set) {
+            for (std::size_t a : a_set) {
+              for (const auto &p : r_set[a].nu) {
+                if (p.first == cfg.i_NH3) return true;
+              }
+            }
+            return false;
+          };
+          nh3_only = nh3_active(rx2, act2) && !nh3_active(rx, act);
+        }
+        if (nh3_only) {
+          std::vector<double> n0p = n0;
+          for (std::size_t j = 0; j < ns; ++j) {
+            if (n0v_fed[j]) n0p[j] += REFORMING_NH3_PRACTICAL_TRACE * nt0 * seed_w[j];
+          }
+          std::vector<double> nvp;
+          std::vector<JointReaction> rxp;
+          std::vector<std::size_t> actp;
+          if (solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp, true, false,
+                                        trace_seed_pairs) &&
+              actp.size() == act2.size()) {
+            nv = nvp;
+            rx = rxp;
+            act = actp;
+            got = true;
+            break;
+          }
+        }
         if (conv2 && act2.size() > act.size()) {
           // Then down by 100 until the next trace gives the same derivatives
           // (#1241): the first converging trace need not be in the limit's
@@ -2838,7 +2884,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
             std::vector<JointReaction> rx3;
             std::vector<std::size_t> act3;
             if (!solve_reforming_wgs_joint(n0w, T_ad, P, cfg, has_hc, nv3, &rx3, &act3, true,
-                                           false, !has_O2_on_step) ||
+                                           false, trace_seed_pairs) ||
                 act3.size() != act2.size()) {
               break;  // the smallest trace solved is the best estimate
             }
