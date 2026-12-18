@@ -204,6 +204,11 @@ BC_RAMP_MAX_SOLVES = 40
 #: Fanno and Fanno-Rayleigh march). A retry that starts cold drops them.
 _KERNEL_WARM_STARTS = ("_last_G", "_last_M_exit")
 
+#: Name suffix of a recirculation tear node's Tt unknown (#1451):
+#: ``<node id>.Tt_loop``, the node's mixed Tt as the readers ahead of the
+#: propagation order take it; its row closes it on the Tt the pass derives.
+TEAR_SUFFIX = ".Tt_loop"
+
 #: Resistance-network cold start (``NetworkSolver.resistance_seed``): the
 #: damped fixed-point iteration's cap and relaxation, the flow floor [kg/s]
 #: that keeps a zero-flow element's conductance finite, and the fraction of
@@ -766,6 +771,8 @@ class NetworkSolver:
             label = f"{type(element).__name__} '{element.id}'"
             rows.extend((label, k) for k in declared_row_kinds(element))
 
+        # Recirculation tears (#1451): Tt_loop - Tt, a temperature row.
+        rows.extend((f"node '{nid}' tear", "T") for nid in self._tear_index)
         return rows
 
     def check_row_kinds(self, x: np.ndarray) -> list[dict[str, Any]]:
@@ -876,6 +883,10 @@ class NetworkSolver:
         self._default_Y: list[float] = list(cb.species.dry_air_mass())
         self._n_species: int = len(self._default_Y)
         self._topological_order: list[str] = []
+        # Recirculation tears (#1451): node id -> index of its <nid>.Tt_loop
+        # unknown, and the (tear, reader) edges the propagation order cuts.
+        self._tear_index: dict[str, int] = {}
+        self._tear_cut_edges: set[tuple[str, str]] = set()
         # Context of the returned solve() result at final_x (#1460). Updated
         # and restored alongside _last_x and _diagnostic_data across retries,
         # cleared to None when a solve returns without derived states (before
@@ -2798,6 +2809,17 @@ class NetworkSolver:
                         x0_list.append(1.0)
                 self._unknown_indices[elem_id] = list(range(start_idx, len(x0_list)))
 
+        # One Tt unknown per recirculation tear node (#1451), after every
+        # node's and element's own: a loop's temperature closes in the solve,
+        # not by repeated passes. Refined from the first pass below.
+        self._tear_index = {}
+        tears = self._compute_tear_nodes()
+        for nid in tears:
+            unk = f"{nid}{TEAR_SUFFIX}"
+            self._tear_index[nid] = len(x0_list)
+            self.unknown_names.append(unk)
+            x0_list.append(self._init_overrides.get(unk, ref_of.get(nid, ref)["T"]))
+
         # One unknown per name (#1472): two EnergyBoundaries with one id on two
         # nodes gave two "<id>.Q" columns, the name-to-index map kept one, and
         # the solve stalled (no_progress) instead of refusing the network.
@@ -2834,7 +2856,9 @@ class NetworkSolver:
                 }
 
         # Pre-compute topological order for forward state propagation
-        self._topological_order = self._compute_topological_order()
+        self._topological_order = (
+            self._torn_order(tears) if tears else self._compute_topological_order()
+        )
 
         # Identify interior nodes that can receive thermal-wall heat (topology-only;
         # per-evaluation wall heat lives in EvalContext.wall_Q, #1460).
@@ -2915,10 +2939,168 @@ class NetworkSolver:
                         "(or **kwargs) and forward it."
                     )
 
+        self._seed_tears(x0)
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)
         return x0
+
+    def _flow_digraph(self) -> dict[str, set[str]]:
+        """Successors of each interior node along the DECLARED flow direction
+        (each element's sources to its sinks). Flow boundaries are left out:
+        their state is fixed, never read from a previous pass."""
+        nodes = self.network.nodes
+        succ: dict[str, set[str]] = {
+            n: set() for n, node in nodes.items() if not node.is_flow_boundary
+        }
+        for e in self.network.elements.values():
+            for a in e.all_source_nodes():
+                if a not in succ:
+                    continue
+                for b in e.all_sink_nodes():
+                    if b in succ and b != a:
+                        succ[a].add(b)
+        return succ
+
+    @staticmethod
+    def _strong_components(succ: dict[str, set[str]]) -> list[list[str]]:
+        """Tarjan's strongly connected components, iteratively, in the
+        insertion order of ``succ`` (deterministic)."""
+        index: dict[str, int] = {}
+        low: dict[str, int] = {}
+        on_stack: set[str] = set()
+        stack: list[str] = []
+        comps: list[list[str]] = []
+        counter = 0
+        for start in succ:
+            if start in index:
+                continue
+            work = [(start, iter(sorted(succ[start])))]
+            index[start] = low[start] = counter
+            counter += 1
+            stack.append(start)
+            on_stack.add(start)
+            while work:
+                v, it = work[-1]
+                advanced = False
+                for w in it:
+                    if w not in index:
+                        index[w] = low[w] = counter
+                        counter += 1
+                        stack.append(w)
+                        on_stack.add(w)
+                        work.append((w, iter(sorted(succ[w]))))
+                        advanced = True
+                        break
+                    if w in on_stack:
+                        low[v] = min(low[v], index[w])
+                if advanced:
+                    continue
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[v])
+                if low[v] == index[v]:
+                    comp: list[str] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack.discard(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    comps.append(comp)
+        return comps
+
+    def _compute_tear_nodes(self) -> list[str]:
+        """The recirculation tear nodes (#1451), fixed at build from the
+        declared flow digraph: per cycle (strongly connected component of
+        more than one node) a small feedback vertex set, chosen greedily --
+        the node with the most in-component in- times out-edges, ties by id --
+        until no cycle is left. Each gets a Tt unknown that its readers ahead
+        of the propagation order take, so the pass needs no lagged Tt. A
+        cycle that only a reversed element creates keeps the lagged passes."""
+        succ = self._flow_digraph()
+        tears: list[str] = []
+        pending = [c for c in self._strong_components(succ) if len(c) > 1]
+        while pending:
+            comp = set(pending.pop())
+            sub = {n: succ[n] & comp for n in comp}
+            indeg = dict.fromkeys(comp, 0)
+            for a in comp:
+                for b in sub[a]:
+                    indeg[b] += 1
+            pick = min(comp, key=lambda n: (-(indeg[n] * len(sub[n])), n))
+            tears.append(pick)
+            rest = {n: {m for m in sub[n] if m != pick} for n in comp if n != pick}
+            pending.extend(c for c in self._strong_components(rest) if len(c) > 1)
+        order = list(self.network.nodes)
+        return sorted(tears, key=order.index)
+
+    def _torn_order(self, tears: list[str]) -> list[str]:
+        """Propagation order with each tear node's edges to the nodes of its
+        own cycle cut (``_tear_cut_edges``, in both directions): those readers
+        take its Tt unknown and may come first. Kahn's order on what is left, in network order;
+        any node still in a cycle follows in network order."""
+        succ = self._flow_digraph()
+        comp_of: dict[str, int] = {}
+        for i, comp in enumerate(self._strong_components(succ)):
+            for n in comp:
+                comp_of[n] = i
+        # Every edge from a tear to a node of its own cycle is cut, whichever
+        # way the flow runs: a loop whose flows all reverse (a trial point of
+        # #1451 ran N1 -> N3 -> N2 -> N1) still reads its tear's Tt, and the
+        # signed order (_signed_order) cuts the same edges.
+        self._tear_cut_edges = {
+            (a, b) for a in tears for b in comp_of if b != a and comp_of[b] == comp_of[a]
+        }
+        nodes = list(self.network.nodes)
+        preds: dict[str, set[str]] = {n: set() for n in nodes}
+        out: dict[str, set[str]] = {n: set() for n in nodes}
+        for e in self.network.elements.values():
+            for a in e.all_source_nodes():
+                for b in e.all_sink_nodes():
+                    if a != b and (a, b) not in self._tear_cut_edges:
+                        preds[b].add(a)
+                        out[a].add(b)
+        order: list[str] = []
+        done: set[str] = set()
+        queue = [n for n in nodes if not preds[n]]
+        while queue:
+            n = queue.pop(0)
+            if n in done:
+                continue
+            done.add(n)
+            order.append(n)
+            for m in sorted(out[n], key=nodes.index):
+                if m not in done and preds[m] <= done:
+                    queue.append(m)
+        order += [n for n in nodes if n not in done]
+        return order
+
+    def _seed_tears(self, x0: np.ndarray) -> None:
+        """Start each tear's Tt unknown at the Tt the first pass derives at its
+        node from the start (one fixed-point step from the reference T), so
+        the start is no further from the root than the lagged passes' first
+        pass was. A user guess (``initial_guess`` override) is kept."""
+        if not self._tear_index:
+            return
+        ctx = EvalContext()
+        # A start estimate: it neither warns nor uses up the solver's one
+        # "did not settle" warning, which belongs to the solve's evaluations.
+        warned = getattr(self, "_propagation_cap_warned", False)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self._propagate_states(x0, with_relay=False, ctx=ctx)
+        except (ValueError, RuntimeError):
+            return
+        finally:
+            self._propagation_cap_warned = warned
+        for nid, i in self._tear_index.items():
+            if f"{nid}{TEAR_SUFFIX}" in self._init_overrides:
+                continue
+            nd = ctx.nodes.get(nid)
+            if nd is not None and float(nd.Tt) > 0.0:
+                x0[i] = float(nd.Tt)
 
     def _seed_chambers_past_sonic(self, x0: np.ndarray) -> None:
         """Start a compressible momentum chamber whose start lies past its
@@ -3684,7 +3866,7 @@ class NetworkSolver:
                 srcs, sinks = e.all_source_nodes(), e.all_sink_nodes()
             for a in srcs:
                 for b in sinks:
-                    if a != b:
+                    if a != b and (a, b) not in self._tear_cut_edges:
                         preds[b].add(a)
                         succ[a].add(b)
         order: list[str] = []
@@ -3765,6 +3947,7 @@ class NetworkSolver:
         for n_pass in range(1, cap + 1):
             pass_state.lagged_read = False
             pass_state.relay_borrowed = set()
+            pass_state.relay_torn = set()
             m_read = {
                 nid: (
                     prev.total_m_dot
@@ -3805,7 +3988,7 @@ class NetworkSolver:
             # Junction networks read ahead nearly every evaluation through
             # chains that carry nothing: they settle in the first pass.
             relay_settled = not with_relay or self._relay_settled(
-                relay, prev_relay, pass_state.relay_borrowed, x, ctx
+                relay, prev_relay, pass_state.relay_borrowed, x, ctx, pass_state.relay_torn
             )
             if change < self._PROPAGATION_SETTLE_TOL and relay_settled:
                 return relay
@@ -4035,6 +4218,7 @@ class NetworkSolver:
         borrowed: set[str],
         x: np.ndarray,
         ctx: EvalContext,
+        torn: set[str] | None = None,
     ) -> bool:
         """Each BORROWED node's relayed T and Pt sensitivities equal what the
         pass used for it (the previous pass's; missing = 0) to 1e-9 -- the
@@ -4046,12 +4230,16 @@ class NetworkSolver:
         sensitivities iterate with the same contraction and are not
         compared."""
         ref_mdot: list[float] = []
-        for nid in borrowed:
+        # A tear read ahead (#1451) borrows no T sensitivity (its Tt is an
+        # unknown): only its Pt ones are compared.
+        torn_only = (torn or set()) - borrowed
+        for nid in (*borrowed, *sorted(torn_only)):
+            keys = ("Pt", "Pt_mix") if nid in torn_only else ("T", "Pt", "Pt_mix")
             cols = relay.get(nid, {})
             pcols = prev.get(nid, {})
             for idx in cols.keys() | pcols.keys():
                 pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                for key in ("T", "Pt", "Pt_mix"):
+                for key in keys:
                     a, b = pkg.get(key, 0.0), ppkg.get(key, 0.0)
                     d = abs(a - b)
                     if d <= 1e-9 * max(abs(a), abs(b)):
@@ -4427,6 +4615,18 @@ class NetworkSolver:
                 # borrowed mix put 1.85e12 on a splitter outlet's row where
                 # the residual has no such dependence (#1253).
                 return self._boundary_seed_relay(n)
+            i_tear = self._tear_index.get(n)
+            if i_tear is not None and n not in done:
+                # A tear read ahead of the order (#1451): its Tt is the
+                # unknown's (d/d itself = 1), its composition and pressure
+                # sensitivities the previous pass's, as its Y is.
+                pass_state.relay_torn.add(n)
+                torn = {idx: {**pkg, "T": 0.0} for idx, pkg in prev_relay.get(n, {}).items()}
+                torn[i_tear] = {
+                    **torn.get(i_tear, {"Y": np.zeros(self._n_species), "Pt_mix": 0.0}),
+                    "T": 1.0,
+                }
+                return torn
             pass_state.relay_borrowed.add(n)
             return prev_relay.get(n, {})
 
@@ -5254,6 +5454,22 @@ class NetworkSolver:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
             state._derived = prev  # type: ignore[attr-defined]
+        i_tear = self._tear_index.get(node.id)
+        if i_tear is not None:
+            # A recirculation tear (#1451): its Tt is the unknown, not the
+            # previous pass's; only its composition still lags. A trial point
+            # with it at or below 0 K (or not finite) is not a gas state: a
+            # trust-region step through a near-singular dead end put it at
+            # -5.5e7 K and the kernels failed deep inside. Refused here, by
+            # name, as a pressure below the floor is.
+            Tt = float(x[i_tear])
+            if not Tt > 0.0 or not math.isfinite(Tt):
+                ctx.eval_where = f"node '{node.id}' tear"
+                raise ValueError(
+                    f"node '{node.id}': its recirculation temperature unknown "
+                    f"{node.id}{TEAR_SUFFIX} = {Tt:.6g} K is not a gas state (#1451)"
+                )
+            state.Tt = Tt
         return state
 
     def _report_moving_nodes(
@@ -5784,6 +6000,21 @@ class NetworkSolver:
                         main_faces[len(terms)] = (node_out.id, face)
                 res.extend(elem_res)
                 terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
+
+            # 3. Recirculation tears (#1451): each tear's Tt unknown equals the
+            # Tt the pass derived at its node from its inflows.
+            for nid, i_tear in self._tear_index.items():
+                ctx.eval_where = f"node '{nid}' tear"
+                start_res_idx = len(res)
+                res.append(float(x[i_tear]) - float(ctx.nodes[nid].Tt))
+                terms.append(
+                    (
+                        start_res_idx,
+                        {0: {f"{nid}{TEAR_SUFFIX}": 1.0, f"{nid}.Tt": -1.0}},
+                        False,
+                        ctx.eval_where,
+                    )
+                )
         except BaseException as exc:
             self._tag_eval_where(exc, ctx.eval_where)
             raise
@@ -8974,6 +9205,10 @@ class NetworkSolver:
         }
 
         sol_dict = dict(zip(self.unknown_names, final_x, strict=False))
+        # A recirculation tear's Tt unknown is internal (#1451): the node
+        # reports its own Tt, as any node; __x_solution__ keeps the unknown.
+        for nid in self._tear_index:
+            sol_dict.pop(f"{nid}{TEAR_SUFFIX}", None)
         # A choked-bounded junction reports as the plenum its root is (P = Pt);
         # its P unknown is the closure's continuation past the sonic point
         # (#788), which no other row reads. __x_solution__ keeps the unknown.

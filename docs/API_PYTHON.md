@@ -1974,8 +1974,12 @@ solver = NetworkSolver(graph)
 # residual ten times the last physical one, so the trust region rejects
 # the step and shrinks; a failed solve lists the rejected probes in its
 # message. Each evaluation repeats the state propagation until states read
-# ahead of its order (wall back-edges, recirculation) settle, so the
-# residual is a function of x alone.
+# ahead of its order (wall back-edges, a recirculating composition) settle,
+# so the residual is a function of x alone. A recirculation loop's
+# temperature is an unknown instead (#1451): per cycle of the declared flow
+# a tear node, chosen at build, gets "<node>.Tt_loop" in unknown_names and
+# __x_solution__ (not in the result's keys; the node reports its own Tt), a
+# temperature row closing it on the node's mixed Tt, and its readers take it.
 # Stall detection ends doomed phases early: when hybr's best |F|
 # plateaus far from tolerance it hands over to the LM fallback, and
 # when the LM fallback plateaus too the attempt fails fast so the

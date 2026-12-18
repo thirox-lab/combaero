@@ -79,10 +79,12 @@ _UNKNOWNS = [
     "e3.m_dot",
     "e5.m_dot",
     "e4.m_dot",
+    "D.Tt_loop",  # the loop's tear temperature (#1451)
 ]
 _X_CLOSED = [
     1.19270678e5, 1.15729421e5, 1.15729421e5, 1.15729421e5,
     -1.29618720e-4, 4.00066510e-4, 5.95966300e-6, 1.19170820e-5, -1.29619582e-4,
+    500.0,
 ]  # fmt: skip
 
 
@@ -192,6 +194,10 @@ def _closed(s: NetworkSolver) -> np.ndarray:
         "e5.m_dot": 1e-3,
     }.items():
         x[s.unknown_names.index(name)] = v
+    # The loop's tear temperature (#1451) at a gas state for 1 kW at 1 g/s.
+    for i, name in enumerate(s.unknown_names):
+        if name.endswith(".Tt_loop"):
+            x[i] = 1300.0
     return x
 
 

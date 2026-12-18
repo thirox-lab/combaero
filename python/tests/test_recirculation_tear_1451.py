@@ -1,0 +1,187 @@
+"""A recirculation loop's temperature is an unknown (#1451).
+
+A loop's Tt was closed by repeating the propagation pass, each pass reading
+the previous pass's return state: a fixed-point iteration whose rate is the
+recirculated fraction times (1 + dW/dh). With a compressor in the loop that
+exceeds 1 (0.986 x 1.018 here), the passes diverged, the rate test stopped
+them, and the solve closed F on unsettled states: over Q = -20 .. -160 W
+nothing converged (17 inconsistent, 10 error, 1 residual_too_large,
+1 no_progress on 29 loads).
+
+Now each recirculation cycle of the declared flow digraph gets a tear node
+(a greedy feedback vertex set, fixed at build) with a Tt unknown,
+``<node>.Tt_loop``: the readers ahead of the propagation order take it, and
+its row closes it on the Tt the pass derives at the node. Composition and
+wall back-edges keep the lagged passes (decided on #1451).
+
+Ground truth: in a closed loop (no tank flow at the root) the compressor's
+work is exactly the heat taken out, and the ledger closes.
+"""
+
+from __future__ import annotations
+
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+from _fd_jacobian import fd_jacobian
+
+import combaero as cb
+from combaero.network import (
+    ChannelElement,
+    CompressorElement,
+    EnergyBoundary,
+    FlowNetwork,
+    NetworkSolver,
+    OrificeElement,
+    PlenumNode,
+    PressureBoundary,
+)
+from combaero.network.solver import _KERNEL_WARM_STARTS, TEAR_SUFFIX
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
+from networks import FAMILIES  # noqa: E402
+
+_AIR = list(cb.mole_to_mass(cb.species.dry_air()))
+
+
+def _loop(Q: float) -> FlowNetwork:
+    """#1451: a tank holds the pressure of a closed loop N1 -> compressor ->
+    N2 -> channel -> N3 -> orifice -> N1, cooled at N3 by a fixed Q."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("tank", Pt=2e5, Tt=300.0, Y=_AIR))
+    for n in ("N1", "N2", "N3"):
+        g.add_node(PlenumNode(n))
+    g.add_element(OrificeElement("et", "tank", "N1", Cd=0.7, diameter=0.002, correlation="fixed"))
+    g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(ChannelElement("hx", "N2", "N3", length=2.0, diameter=0.02))
+    g.add_element(OrificeElement("r", "N3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.nodes["N3"].energy_boundaries.append(EnergyBoundary("cool", Q=Q))
+    return g
+
+
+def _clear_warm_starts(net: FlowNetwork) -> None:
+    for el in net.elements.values():
+        for attr in _KERNEL_WARM_STARTS:
+            if attr in vars(el):
+                delattr(el, attr)
+
+
+@pytest.mark.parametrize("Q", [-30.0, -50.0, -60.0, -100.0, -120.0])
+def test_the_compressor_loop_converges_to_its_energy_balance(Q: float) -> None:
+    """Converged (it was never, on any load), the loop closed (no tank flow)
+    with the compressor's work equal to the heat taken out, and no
+    unsettled-propagation warning: the loop needs no repeated passes."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = NetworkSolver(_loop(Q)).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    assert abs(r["et.m_dot"]) < 1e-9 * r["c.m_dot"]
+    assert r["c.power"] == pytest.approx(-Q, rel=1e-7)
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+    assert not [w for w in caught if "did not settle" in str(w.message)]
+
+
+def test_more_cooling_holds_a_hotter_loop() -> None:
+    """The compressor's work grows with the loop temperature (W ~ m T with
+    m ~ T^-1/2 at a fixed pressure ratio, so W ~ T^1/2): the root moves up
+    with the heat taken out, about as Q^2."""
+    T = {Q: NetworkSolver(_loop(Q)).solve(timeout=30)["N1.Tt"] for Q in (-50.0, -100.0)}
+    assert 3.5 < T[-100.0] / T[-50.0] < 4.5
+
+
+def test_the_tear_is_chosen_at_build_and_kept_internal() -> None:
+    """One tear for the one cycle, its readers placed first; the unknown is
+    in the solve vector but not among the result's keys, where the node
+    reports its own Tt (equal to the unknown at the root)."""
+    s = NetworkSolver(_loop(-60.0))
+    s._build_x0()  # noqa: SLF001
+    assert list(s._tear_index) == ["N1"]  # noqa: SLF001
+    assert s._topological_order == ["tank", "N2", "N3", "N1"]  # noqa: SLF001
+    r = s.solve(timeout=30)
+    assert f"N1{TEAR_SUFFIX}" not in r
+    x = np.asarray(r["__x_solution__"])
+    assert x[s.unknown_names.index(f"N1{TEAR_SUFFIX}")] == pytest.approx(r["N1.Tt"], rel=1e-9)
+
+
+def test_networks_without_a_declared_cycle_get_no_tear() -> None:
+    """Only the stress family with declared recirculation (random) has tears:
+    every other network's unknowns, order and F/J are unchanged."""
+    for fam, build in FAMILIES.items():
+        if fam == "random":
+            continue
+        for seed in range(3):
+            net, _ = build(seed)
+            s = NetworkSolver(net)
+            s._build_x0()  # noqa: SLF001
+            assert not s._tear_index, (fam, seed)  # noqa: SLF001
+            assert not any(n.endswith(TEAR_SUFFIX) for n in s.unknown_names)
+
+
+@pytest.mark.parametrize(
+    "make", [lambda: _loop(-50.0), lambda: FAMILIES["random"](18)[0]], ids=["loop", "random18"]
+)
+def test_the_tear_columns_and_rows_match_finite_differences(make) -> None:
+    """The tear's column (its readers' relay seed) and its row (Tt_loop minus
+    the node's relayed Tt), at the start and a perturbed point, against
+    central differences scaled by |x_j| and the row's largest entry."""
+    s = NetworkSolver(make())
+    x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    rng = np.random.default_rng(1)
+    tears = list(s._tear_index.values())  # noqa: SLF001
+    assert tears
+    for x in (x0, x0 * (1.0 + 0.02 * rng.normal(size=x0.size))):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _clear_warm_starts(s.network)
+            _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+            fd = fd_jacobian(s, x)
+        cols = np.maximum(np.abs(x), 1e-12)[None, :]
+        Js, fds = J.toarray() * cols, fd * cols
+        scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
+        err = np.abs(Js - fds) / scale
+        assert float(err[:, tears].max()) < 1e-6
+        assert float(err[-len(tears) :, :].max()) < 1e-6
+
+
+def test_the_residual_is_history_free_with_a_tear() -> None:
+    """F at a point is the same fresh, twice, and after F elsewhere (#1461)."""
+    s = NetworkSolver(_loop(-60.0))
+    x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    y = x0 * 1.03
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _clear_warm_starts(s.network)
+        a = s._residuals(x0)  # noqa: SLF001
+        _clear_warm_starts(s.network)
+        s._residuals(y)  # noqa: SLF001
+        _clear_warm_starts(s.network)
+        b = s._residuals(x0)  # noqa: SLF001
+    assert a.tobytes() == b.tobytes()
+
+
+def test_a_loop_running_backwards_still_needs_no_repeated_passes() -> None:
+    """A trial point with every loop flow reversed (N1 -> N3 -> N2 -> N1, met
+    on the -30 W solve's path): the tear's edges are cut both ways, so its
+    readers take the unknown and the propagation takes at most two passes
+    (the second only for the lagged composition). Cut along the declared
+    direction alone, this point ran the passes out (103) unsettled."""
+    s = NetworkSolver(_loop(-30.0))
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for name in ("et.m_dot", "c.m_dot", "hx.m_dot", "r.m_dot"):
+        i = s.unknown_names.index(name)
+        x[i] = -abs(x[i]) - 1e-3
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*args: object, **kwargs: object) -> object:
+        passes[0] += 1
+        return inner(*args, **kwargs)
+
+    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s._residuals(x)  # noqa: SLF001
+    assert passes[0] <= 2, passes[0]
