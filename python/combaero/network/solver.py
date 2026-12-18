@@ -2132,10 +2132,28 @@ class NetworkSolver:
         nothing, and each node mixes its oxidizer streams by their own flows
         (#1493 review: zeroing the injections alone kept the fuel's mass in
         every flow downstream and mis-weighted a bypass joining a compressed
-        premix by up to 17 K). Heat on a node the fuel passes is counted to
-        the oxidizer."""
+        premix by up to 17 K). A fixed heat (an EnergyBoundary's Q) on a node
+        the fuel passes is counted to the oxidizer; a wall's heat is the one
+        the oxidizer alone takes there."""
         try:
-            z = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
+            z, inflow = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
+            # The combustor's own products reaching the fuel's path (exhaust
+            # recirculated into the premix): the oxidizer-only propagation
+            # burns nothing and would return them cold (#1493 review round 2:
+            # 564 K against 600 K, main 605 K). The subtraction is kept there.
+            succ: dict[str, set[str]] = {}
+            for nid, streams in inflow.items():
+                for _, src in streams:
+                    if src is not None:
+                        succ.setdefault(src, set()).add(nid)
+            seen, stack = {fnode.combustor}, [fnode.combustor]
+            while stack:
+                for nid in succ.get(stack.pop(), ()):
+                    if nid not in seen:
+                        if z.get(nid, 0.0) > 0.0:
+                            return None
+                        seen.add(nid)
+                        stack.append(nid)
             two = self._two_port_mdot_indices()
             shared = False
             for el in self.network.elements.values():
@@ -2182,35 +2200,48 @@ class NetworkSolver:
 
     def _premixed_fuel_fraction(
         self, fnode: "FuelBoundary", x: np.ndarray, fuel_nodes: set[str], ctx: EvalContext
-    ) -> dict[str, float]:
-        """The mass fraction of this controller's fuel in each node's gas at x,
-        up to its combustor (#1459): 1 on the nodes that hold fuel alone,
-        0 at every other boundary, and each other node the flow-weighted mean
-        of what arrives (an inline injection at 0), carried as a passive
-        scalar along the streams the propagation mixes. Not from the
-        composition: a fuel's main species can be in the oxidizer too (N2 in
-        a H2/N2 blend, CO2 in biogas; #1493 review). Iterated until it
-        settles, for a loop."""
-        z = dict.fromkeys(fuel_nodes, 1.0)
+    ) -> tuple[dict[str, float], dict[str, list[tuple[float, str | None]]]]:
+        """The mass fraction z of this controller's fuel in each node's gas at
+        x, up to its combustor (#1459), and the positive streams into each
+        node it was taken from.
+
+        z is 1 on the nodes that hold fuel alone and 0 at a pressure boundary
+        or an inline injection (a stream with no source node); every other
+        node takes the flow-weighted mean of what arrives: a passive scalar
+        along the streams the propagation mixes. Not from the composition: a
+        fuel's main species can be in the oxidizer too (N2 in a H2/N2 blend,
+        CO2 in biogas; #1493 review). Solved as one linear system, so a loop
+        around the premix is settled exactly (#1493 review round 2: a sweep
+        capped at the node count stopped short at the loop's recirculation
+        ratio per sweep, z 0.2941 against 0.3013)."""
+        nodes = self.network.nodes
         inflow: dict[str, list[tuple[float, str | None]]] = {}
-        for nid in self.network.nodes:
-            if nid in fuel_nodes or nid == fnode.combustor:
+        for nid, node in nodes.items():
+            if nid in fuel_nodes or nid == fnode.combustor or isinstance(node, PressureBoundary):
                 continue
             streams = [
                 (m, src) for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx) if m > 0.0
             ]
             if streams:
                 inflow[nid] = streams
-        for _ in range(len(inflow) + 2):
-            change = 0.0
-            for nid, streams in inflow.items():
-                m_tot = sum(m for m, _ in streams)
-                v = sum(m * z.get(src, 0.0) for m, src in streams if src is not None) / m_tot
-                change = max(change, abs(v - z.get(nid, 0.0)))
-                z[nid] = v
-            if change <= 1e-15:
-                break
-        return z
+        order = list(inflow)
+        at = {nid: k for k, nid in enumerate(order)}
+        A = np.eye(len(order))
+        b = np.zeros(len(order))
+        for nid, streams in inflow.items():
+            m_tot = sum(m for m, _ in streams)
+            for m, src in streams:
+                if src in fuel_nodes:
+                    b[at[nid]] += m / m_tot
+                elif src in at:
+                    A[at[nid], at[src]] -= m / m_tot
+        z = dict.fromkeys(fuel_nodes, 1.0)
+        if order:
+            sol = np.linalg.solve(A, b)
+            if not np.all(np.isfinite(sol)):
+                raise ValueError("premixed fuel fraction: no solution")
+            z.update({nid: float(min(max(v, 0.0), 1.0)) for nid, v in zip(order, sol, strict=True)})
+        return z, inflow
 
     def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext) -> set[str]:
         """The fuel boundary and the nodes whose every positive inflow at x
