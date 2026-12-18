@@ -68,6 +68,8 @@ class EvalContext:
     wall_Q: dict[str, float] = field(default_factory=dict)
     target_Q: dict[str, float] = field(default_factory=dict)
     wall_results: dict[str, Any] = field(default_factory=dict)
+    #: A FuelBoundary's flow at this x, exp of its ln m_dot unknown (#1460).
+    fuel_m_dot: dict[str, float] = field(default_factory=dict)
     eval_where: str = ""
     # Post-solve reporting overlay (empty during residual/Jacobian evals)
     report_T: dict[str, float] = field(default_factory=dict)

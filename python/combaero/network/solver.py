@@ -2604,7 +2604,6 @@ class NetworkSolver:
             if isinstance(node, FuelBoundary):
                 g = self._fuel_guess(node, mdot_guess, ref)
                 fuel_start[nid] = g
-                node.m_dot = g
                 for eid in node._fuel_path_elements(self.network):
                     mdot_guess[eid] = g
 
@@ -3739,7 +3738,7 @@ class NetworkSolver:
             if isinstance(node, FuelBoundary):
                 ln_m = float(x[self._name_to_index[node.m_dot_unknown]])
                 self._refuse_vanishing_fuel(node, ln_m, x, ctx=ctx)
-                node.m_dot = math.exp(ln_m)
+                ctx.fuel_m_dot[node.id] = math.exp(ln_m)
         # Every evaluation starts from the same state, whatever was evaluated
         # before: a state read ahead of the order in the first pass is the
         # node's fallback, not the previous evaluation's (which made F depend
@@ -4561,7 +4560,7 @@ class NetworkSolver:
                     P=own.P,
                     Pt=own.Pt,
                     Tt=float(node.Tt),
-                    m_dot=float(node.m_dot),
+                    m_dot=self._boundary_m_dot(node, ctx),
                     Y=node.Y if node.Y is not None else self._default_Y,
                 )
                 stream_info.append((inj, None, nid, {}))
@@ -4828,6 +4827,15 @@ class NetworkSolver:
         """(m_dot, Tt, Y) of every stream INTO nid; see _node_inflow_streams."""
         return [(m, Tt, Y) for m, Tt, Y, _ in self._node_inflow_streams(nid, x, ctx=ctx)]
 
+    @staticmethod
+    def _boundary_m_dot(node: Any, ctx: EvalContext | None) -> float:
+        """A flow boundary's flow at the evaluation: a FuelBoundary's from the
+        context (exp of its ln m_dot unknown at this x, #1460), any other its
+        given m_dot."""
+        if isinstance(node, FuelBoundary) and ctx is not None and node.id in ctx.fuel_m_dot:
+            return float(ctx.fuel_m_dot[node.id])
+        return float(getattr(node, "m_dot", 0.0))
+
     def _node_inflow_streams(
         self, nid: str, x: np.ndarray, ctx: EvalContext
     ) -> list[tuple[float, float, list[float], str | None]]:
@@ -4884,7 +4892,7 @@ class NetworkSolver:
             and self.network.get_downstream_elements(nid)
         ):
             Y = node.Y if node.Y is not None else self._default_Y
-            out.append((float(node.m_dot), float(node.Tt), list(Y), None))
+            out.append((self._boundary_m_dot(node, ctx), float(node.Tt), list(Y), None))
         return out
 
     def _htc_mdot_sign(self, obj: Any, x: np.ndarray) -> float:
@@ -5610,10 +5618,13 @@ class NetworkSolver:
                 # Node thermodynamic/stagnation constraints
                 state = self._get_node_state(node, x, ctx)
                 if isinstance(node, FuelBoundary):
-                    # The combustor's derived Tt, for the fuel controller's row (#892).
-                    node._target_Tt = float(
+                    # The combustor's derived Tt, for the fuel controller's row
+                    # (#892), and the fuel's flow at this x, on the evaluation's
+                    # state, not the node (#1460).
+                    state._target_Tt = float(  # type: ignore[attr-defined]
                         self._get_node_state(self.network.nodes[node.combustor], x, ctx).Tt
                     )
+                    state.m_dot = self._boundary_m_dot(node, ctx)
                 node_res, node_jac = node.residuals(state)
                 res.extend(node_res)
                 terms.append((start_res_idx, node_jac, False, ctx.eval_where))
@@ -5639,16 +5650,16 @@ class NetworkSolver:
                     # Otherwise (source or injection) add to balance.
                     sink = bool(upstream_elems and not downstream_elems)
                     if sink:
-                        m_dot_out += getattr(node, "m_dot", 0.0)
+                        m_dot_out += self._boundary_m_dot(node, ctx)
                     else:
-                        m_dot_in += getattr(node, "m_dot", 0.0)
+                        m_dot_in += self._boundary_m_dot(node, ctx)
                     if isinstance(node, FuelBoundary):
                         # d(m_dot)/d(ln m_dot) = m_dot
                         fuel_terms.append(
                             (
                                 mass_res_idx,
                                 self._name_to_index[node.m_dot_unknown],
-                                (-1.0 if sink else 1.0) * float(node.m_dot),
+                                (-1.0 if sink else 1.0) * self._boundary_m_dot(node, ctx),
                             )
                         )
 
@@ -5659,13 +5670,13 @@ class NetworkSolver:
                         mass_terms.append((mass_res_idx, elem, node_id, indices, 1.0))
                     else:
                         from_node = self.network.nodes[elem.from_node]
-                        m_dot_in += getattr(from_node, "m_dot", 0.0)
+                        m_dot_in += self._boundary_m_dot(from_node, ctx)
                         if isinstance(from_node, FuelBoundary):
                             fuel_terms.append(
                                 (
                                     mass_res_idx,
                                     self._name_to_index[from_node.m_dot_unknown],
-                                    float(from_node.m_dot),
+                                    self._boundary_m_dot(from_node, ctx),
                                 )
                             )
 
@@ -9409,7 +9420,8 @@ class NetworkSolver:
             if not isinstance(fnode, FuelBoundary):
                 continue
             phi, T_without = self._fuel_reactant_view(fnode, final_x, sol_dict, ctx=ctx_root)
-            sol_dict[f"{fid}.m_dot"] = float(fnode.m_dot)
+            m_fuel = self._boundary_m_dot(fnode, ctx_root)
+            sol_dict[f"{fid}.m_dot"] = m_fuel
             sol_dict[f"{fid}.phi"] = phi
             sol_dict[f"{fid}.Tt_target"] = float(fnode.Tt_target)
             sol_dict[f"{fid}.Tt_without_fuel"] = T_without
@@ -9467,7 +9479,7 @@ class NetworkSolver:
                 m_ox = sum(m for m, _, _ in streams)
                 where = ""
                 start_ox = getattr(fnode, "_start_oxidizer", [])
-                if m_ox <= max(_FUEL_MIN_OXIDIZER_FLOW, 1e-6 * float(fnode.m_dot)) and start_ox:
+                if m_ox <= max(_FUEL_MIN_OXIDIZER_FLOW, 1e-6 * m_fuel) and start_ox:
                     # No oxidizer at this point, but the network has one: the
                     # point is far from closing its mass rows. Diagnose with
                     # the oxidizer at the start state.
@@ -9477,7 +9489,7 @@ class NetworkSolver:
                         T_without = self._fuel_T_without(streams)
                     except (ValueError, RuntimeError):
                         T_without = float("nan")
-                if m_ox <= max(_FUEL_MIN_OXIDIZER_FLOW, 1e-6 * float(fnode.m_dot)):
+                if m_ox <= max(_FUEL_MIN_OXIDIZER_FLOW, 1e-6 * m_fuel):
                     message = (
                         f"{message} FuelBoundary '{fid}': the combustor {fnode.combustor!r} gets no "
                         "oxidizer flow at this point: the fuel has nothing to burn with."
