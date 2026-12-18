@@ -24,6 +24,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
+from combaero.network._eval_context import EvalContext
 
 X = cb.species.dry_air()
 Y = list(cb.mole_to_mass(X))
@@ -260,10 +261,13 @@ def test_only_a_moving_composition_is_differentiated() -> None:
         assert set(dirs) == expected
         # Two gases mix: one direction, Y_air - Y_co2 normalised.
         assert all(len(v) == 1 for v in dirs.values())
-        s._residuals_and_jacobian(x)
+        ctx = EvalContext()
+        s._propagate_states(x, ctx=ctx)
+        ctx.composition_directions = dirs
         jac = s.network.elements["c"].residuals(
-            s._get_node_state(s.network.nodes["p"], x, s._last_solve_ctx),
-            s._get_node_state(s.network.nodes["out"], x, s._last_solve_ctx),
+            s._get_node_state(s.network.nodes["p"], x, ctx),
+            s._get_node_state(s.network.nodes["out"], x, ctx),
+            eval_ctx=ctx,
         )[1]
         has_y = any(".Y[" in k for k in jac[0])
         assert has_y == bool(expected)

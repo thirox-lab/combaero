@@ -70,6 +70,15 @@ class EvalContext:
     wall_results: dict[str, Any] = field(default_factory=dict)
     #: A FuelBoundary's flow at this x, exp of its ln m_dot unknown (#1460).
     fuel_m_dot: dict[str, float] = field(default_factory=dict)
+    #: A wall-heated duct's own exit state into a node that mixes (#672):
+    #: element id -> (node the flow enters, exit Tt, node it comes from).
+    #: Absent where no pass took the duct's flow into such a node (adiabatic).
+    rayleigh_exit: dict[str, tuple[str, float, str]] = field(default_factory=dict)
+    #: Per node whose composition moves with x, an orthonormal basis of the
+    #: directions it moves in (``NetworkSolver._composition_directions``). Set
+    #: when the Jacobian is assembled, before any element Jacobian is read;
+    #: None until then (a residual reads no d/dY).
+    composition_directions: dict[str, list[Any]] | None = None
     eval_where: str = ""
     # Post-solve reporting overlay (empty during residual/Jacobian evals)
     report_T: dict[str, float] = field(default_factory=dict)

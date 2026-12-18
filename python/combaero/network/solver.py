@@ -2873,16 +2873,17 @@ class NetworkSolver:
                 )
 
         # Cache which element residuals() / diagnostics() take eval_ctx: only
-        # PressureLossElement's (its theta source's split, #1460 2c), so a
-        # subclass of another element that forwards **kwargs to its base is
-        # never handed a keyword the base does not take (#1484 review). A
-        # PressureLossElement subclass with a resolved theta source must
-        # accept eval_ctx (or **kwargs) so theta / unburned_streams are never
-        # silently dropped.
+        # PressureLossElement's (its theta source's split, #1460 2c) and
+        # ChannelElement's (its Rayleigh exit and composition directions,
+        # #1460 2d), so a subclass of another element that forwards **kwargs
+        # to its base is never handed a keyword the base does not take (#1484
+        # review). A PressureLossElement subclass with a resolved theta source,
+        # and any ChannelElement subclass, must accept eval_ctx (or **kwargs)
+        # so what it reads from the evaluation is never silently dropped.
         self._elem_residuals_eval_ctx = set()
         self._elem_diagnostics_eval_ctx = set()
         for eid, elem in self.network.elements.items():
-            if not isinstance(elem, PressureLossElement):
+            if not isinstance(elem, (PressureLossElement, ChannelElement)):
                 continue
             res_params = inspect.signature(elem.residuals).parameters
             res_ok = "eval_ctx" in res_params or any(
@@ -2899,18 +2900,18 @@ class NetworkSolver:
                 )
                 if diag_ok:
                     self._elem_diagnostics_eval_ctx.add(eid)
-            if getattr(elem, "_theta_source_resolved", None) is not None:
-                if not res_ok:
+            if isinstance(elem, ChannelElement):
+                needs = "ChannelElement overrides"
+            elif getattr(elem, "_theta_source_resolved", None) is not None:
+                needs = "PressureLossElement overrides with a theta source"
+            else:
+                continue
+            for method, ok in (("residuals", res_ok), ("diagnostics", diag_ok)):
+                if not ok and (method == "residuals" or diag_fn is not None):
                     raise TypeError(
-                        f"Element '{eid}' ({type(elem).__name__}): residuals() does not accept "
-                        "'eval_ctx'; PressureLossElement overrides with a theta source must "
-                        "accept keyword argument 'eval_ctx' (or **kwargs) and forward it."
-                    )
-                if diag_fn is not None and not diag_ok:
-                    raise TypeError(
-                        f"Element '{eid}' ({type(elem).__name__}): diagnostics() does not accept "
-                        "'eval_ctx'; PressureLossElement overrides with a theta source must "
-                        "accept keyword argument 'eval_ctx' (or **kwargs) and forward it."
+                        f"Element '{eid}' ({type(elem).__name__}): {method}() does not accept "
+                        f"'eval_ctx'; {needs} must accept keyword argument 'eval_ctx' "
+                        "(or **kwargs) and forward it."
                     )
 
         self._seed_chambers_past_sonic(x0)
@@ -4432,9 +4433,7 @@ class NetworkSolver:
         film_discharges = self._film_discharges() if has_walls else {}
         # Each pass derives the heated ducts' exit states afresh (#672): one
         # that no node takes this pass (no flow into it) reads as adiabatic.
-        for el in self.network.elements.values():
-            if getattr(el, "_rayleigh_mix_ends", None):
-                el._rayleigh_exit = None
+        ctx.rayleigh_exit.clear()
 
         for nid in order:
             ctx.eval_where = f"node '{nid}'"
@@ -4704,7 +4703,7 @@ class NetworkSolver:
                     Q=sum(float(wc[1]) for wc in own),
                     fraction=0.0,
                 )
-                elem._rayleigh_exit = (nid, float(exit_mix.Tt_mix), src_nid)
+                ctx.rayleigh_exit[elem.id] = (nid, float(exit_mix.Tt_mix), src_nid)
                 if with_relay:
                     key = f"{RAYLEIGH_EXIT_PREFIX}{elem.id}"
                     relay[key] = {}
@@ -5356,7 +5355,11 @@ class NetworkSolver:
         st_in = self._get_node_state(self.network.nodes[feed.from_node], x, ctx)
         st_out = self._get_node_state(self.network.nodes[feed.to_node], x, ctx)
         st_in.m_dot = st_out.m_dot = float(x[two[feed.id]])
-        why = feed.choked_discharge_into(nid, st_in, st_out)
+        why = (
+            feed.choked_discharge_into(nid, st_in, st_out, eval_ctx=ctx)
+            if type(feed) is ChannelElement
+            else feed.choked_discharge_into(nid, st_in, st_out)
+        )
         if why:
             return None, why
         if not float(feed.area or 0.0) <= node.area * (1.0 + 1e-9):
@@ -5603,6 +5606,11 @@ class NetworkSolver:
         mass_terms: list[tuple[int, Any, str, list[int], float]] = []
         # (row, column, coefficient) for a FuelBoundary's own m_dot unknown (#892)
         fuel_terms: list[tuple[int, int, float]] = []
+        # terms index -> (chamber id, face) for an element feeding a merge
+        # chamber's main face: its Jacobian is chained onto the face in
+        # assemble(), once, after the composition directions are set -- not
+        # here, where reading it would resolve a LazyJacobian without them.
+        main_faces: dict[int, tuple[str, Any]] = {}
 
         try:
             relay = self._propagate_states(x, with_relay=compute_jacobian, ctx=ctx)
@@ -5747,7 +5755,7 @@ class NetworkSolver:
                         res_kw["eval_ctx"] = ctx
                     elem_res, elem_jac = element.residuals(state_in, state_out, **res_kw)
                     if face is not None:
-                        self._chain_main_face(elem_jac, node_out.id, face)
+                        main_faces[len(terms)] = (node_out.id, face)
                 res.extend(elem_res)
                 terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
         except BaseException as exc:
@@ -5770,15 +5778,16 @@ class NetworkSolver:
             # first read): for each node whose composition moves with x, the
             # directions it moves in -- where a costly d/dY is worth computing,
             # and the only directions it is needed along.
-            directions = self._composition_directions(relay, x)
-            for element in self.network.elements.values():
-                element._composition_directions = directions
+            ctx.composition_directions = self._composition_directions(relay, x)
             rows: list[int] = []
             cols: list[int] = []
             data: list[float] = []
             name_to_index = self._name_to_index
-            for start, jac_dict, chain_pt, where in terms:
+            for t_idx, (start, jac_dict, chain_pt, where) in enumerate(terms):
                 try:
+                    main_face = main_faces.pop(t_idx, None)
+                    if main_face is not None:
+                        self._chain_main_face(jac_dict, *main_face)
                     for eq_idx, var_derivs in jac_dict.items():
                         row = start + eq_idx
                         for unk_name, deriv in var_derivs.items():

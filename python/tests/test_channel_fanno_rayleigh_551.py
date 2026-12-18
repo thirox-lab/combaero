@@ -165,7 +165,7 @@ def test_into_a_mixing_node_the_duct_derives_its_own_exit_state() -> None:
     assert d["hot"]["rayleigh_in_momentum"] == 1.0
     assert d["cold"]["rayleigh_in_momentum"] == 1.0
     assert "rayleigh_omitted" not in d["cold"]
-    exit_T = s.network.elements["cold"]._rayleigh_exit[1]
+    exit_T = s._last_solve_ctx.rayleigh_exit["cold"][1]
     _, ref = _solve(_pair(mix_into_cold=True, cold_exit_plenum=True))
     assert exit_T == pytest.approx(ref["cold_x.Tt"], rel=1e-6)
     for key in ("cold.m_dot", "hot.m_dot", "cold_p.Tt", "hot_p.Tt"):
@@ -357,7 +357,7 @@ def test_into_a_boundary_the_duct_carries_its_heat_and_its_jacobian_holds() -> N
     d = r["__element_diag__"]
     for name in ("hot", "cold"):
         assert d[name]["rayleigh_in_momentum"] == 1.0
-    T_hot, T_cold = (s.network.elements[n]._rayleigh_exit[1] for n in ("hot", "cold"))
+    T_hot, T_cold = (s._last_solve_ctx.rayleigh_exit[n][1] for n in ("hot", "cold"))
     assert T_hot < 1200.0 - 1.0 and T_cold > 400.0 + 1.0
     assert r["__second_law_failures__"] == []
     x = np.array(r["__x_solution__"])
@@ -378,21 +378,21 @@ def test_across_a_flow_sign_and_pt_mismatch_the_rise_is_carried_and_differentiat
     x = np.array(r["__x_solution__"])
     i = s.unknown_names.index("cold.m_dot")
     x[i] = -0.3 * x[i]
-    s._residuals(x)
     cold = s.network.elements["cold"]
-    assert cold._rayleigh_exit[0] == "cold_in"  # by flow sign
     from combaero.network._eval_context import EvalContext
 
     ctx = EvalContext()
     s._propagate_states(x, with_relay=False, ctx=ctx)
+    rx = ctx.rayleigh_exit["cold"]
+    assert rx[0] == "cold_in"  # by flow sign
     st_in = s._get_node_state(s.network.nodes["cold_in"], x, ctx)
     st_out = s._get_node_state(s.network.nodes["cold_p"], x, ctx)
-    state = cold._rayleigh_exit_state("cold_p", st_out, "cold_in", st_in)
+    state = cold._rayleigh_exit_state("cold_p", st_out, "cold_in", st_in, eval_ctx=ctx)
     assert state is not None and len(state[1]) == 3
     # At the reversed iterate cold_p is fed from the bleed (~416 K) rather than
     # the root's heated discharge (~495 K), so the Rayleigh exit state carries
     # ~607 K rather than the root context's ~528 K.
-    expected_T = float(st_in.Tt) + (float(cold._rayleigh_exit[1]) - float(ctx.nodes["cold_p"].Tt))
+    expected_T = float(st_in.Tt) + (float(rx[1]) - float(ctx.nodes["cold_p"].Tt))
     assert state[0] == pytest.approx(expected_T, rel=1e-12)
     assert state[0] > 580.0
     _, J = s._residuals_and_jacobian(x)

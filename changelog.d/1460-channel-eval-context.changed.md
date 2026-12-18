@@ -1,0 +1,2 @@
+- **A `ChannelElement` no longer stores per-evaluation results on itself (#1460).** A wall-heated duct's own exit state (`_rayleigh_exit`) and the composition directions its Jacobian is taken along (`_composition_directions`, formerly set on every element) are kept in the solver's evaluation context, passed to the duct as keyword `eval_ctx`.
+  - **`ChannelElement` subclasses:** an override of `residuals()` or `diagnostics()` must accept `eval_ctx` (or `**kwargs`) and forward it; one that does not is refused with `TypeError` (the duct would otherwise read as adiabatic).
