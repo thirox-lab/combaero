@@ -479,11 +479,11 @@ def test_a_held_fuel_row_holds_the_flow() -> None:
     import math
 
     f = FuelBoundary("f", combustor="c", Tt_target=1500.0)
-    f.m_dot = 0.02
     f._frozen_ln_m = math.log(0.01)
     from types import SimpleNamespace
 
-    res, jac = f.residuals(SimpleNamespace(Pt=2.0e5, P=2.0e5))  # type: ignore[arg-type]
+    # The flow at this x rides on the state the solver hands the row (#1460).
+    res, jac = f.residuals(SimpleNamespace(Pt=2.0e5, P=2.0e5, m_dot=0.02))  # type: ignore[arg-type]
     assert res[-1] == pytest.approx(math.log(2.0) * 1500.0)
     assert jac[len(res) - 1] == {"f.ln_m_dot": 1500.0}
 

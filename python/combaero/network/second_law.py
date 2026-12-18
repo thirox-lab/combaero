@@ -830,7 +830,7 @@ class SecondLawReport:
             if ups and downs:
                 # an injection: only its own stream crosses here
                 Y_inj = node.Y if node.Y is not None else self.solver._default_Y
-                add(nid, nid, float(node.m_dot), float(node.Tt), Y_inj)
+                add(nid, nid, self.solver._boundary_m_dot(node, self.ctx), float(node.Tt), Y_inj)
                 continue
             for element in {e.id: e for e in [*ups, *downs]}.values():
                 ind = self.solver._unknown_indices.get(element.id, [])
