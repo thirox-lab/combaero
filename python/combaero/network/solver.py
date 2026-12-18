@@ -7049,29 +7049,6 @@ class NetworkSolver:
             return sol
         return retry_sol
 
-    def _proxy_root_as_seed(self, proxy_sol: dict[str, Any]) -> np.ndarray | None:
-        """The warm start a proxy solve gives the real one: its root, if it
-        converged, whether or not the checks accepted it (#1131).
-
-        The proxy is another model (incompressible elements, or compressible
-        ones for an incompressible network), solved only for a start. The
-        second law and the ledger judge the real solve's root; judged on the
-        proxy's own, they refused starts the real solve then converged from:
-        an incompressible channel into a merge chamber books sigma_norm
-        -1.19e-3 / -5.24e-4 at the proxy root of a 12-segment effusion liner
-        whose compressible root passes. As the homotopy takes its
-        intermediate roots on __converged__ (lambda < 1).
-        """
-        if bool(proxy_sol.get("__success__", False)):
-            candidate = getattr(self, "_last_x", None)
-            return None if candidate is None else np.asarray(candidate, dtype=float)
-        if (
-            bool(proxy_sol.get("__converged__", False))
-            and proxy_sol.get("__x_solution__") is not None
-        ):
-            return np.asarray(proxy_sol["__x_solution__"], dtype=float)
-        return None
-
     def _record_proxy_refusal(self, kind: str, proxy_sol: dict[str, Any]) -> None:
         """Keep a warm-start proxy root the second-law check refused (the
         root converged, its __second_law_failures__ name the elements) for
@@ -7169,7 +7146,10 @@ class NetworkSolver:
                 x0=None,
                 init_strategy="default",
             )
-            seed = self._proxy_root_as_seed(proxy_sol)
+            if bool(proxy_sol.get("__success__", False)):
+                candidate = getattr(self, "_last_x", None)
+                if candidate is not None:
+                    seed = np.asarray(candidate, dtype=float)
         except Exception as e:
             warnings.warn(
                 f"Compressible proxy solve raised; skipping warm-start auto-retry: {e}",
@@ -7239,8 +7219,11 @@ class NetworkSolver:
                 x0=None,
                 init_strategy="default",
             )
-            seed = self._proxy_root_as_seed(proxy_sol)
-            if not bool(proxy_sol.get("__success__", False)):
+            if bool(proxy_sol.get("__success__", False)):
+                candidate = getattr(self, "_last_x", None)
+                if candidate is not None:
+                    seed = np.asarray(candidate, dtype=float)
+            else:
                 self._record_proxy_refusal(f"{p_ref}-referenced", proxy_sol)
         except Exception as e:
             warnings.warn(
@@ -9126,7 +9109,13 @@ class NetworkSolver:
         # momentum on purpose -- the very sigma < 0 of #551 -- and is only the
         # seed of the exact stage, which is judged in full. Refusing it sent
         # that stage through the whole retry chain (a grid example 3.5 -> 14 s).
-        _seed_stage = any(
+        # Nor inside the incompressible warm-start proxy (#1131): another model,
+        # solved only for the real solve's start, which is judged in full. On a
+        # 12-segment effusion liner into a merge chamber both proxy roots booked
+        # sigma_norm -1.19e-3 / -5.24e-4 at the incompressible gas duct; refused,
+        # they were discarded and the solve failed, though the compressible root
+        # passes. The proxy's other checks still refuse.
+        _seed_stage = getattr(self, "_in_warmstart_proxy", False) or any(
             getattr(el, "_rayleigh_suspended", False) for el in self.network.elements.values()
         )
         _sigma_bad = list(sol_dict["__second_law_failures__"])
