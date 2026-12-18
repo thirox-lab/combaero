@@ -5606,6 +5606,11 @@ class NetworkSolver:
         mass_terms: list[tuple[int, Any, str, list[int], float]] = []
         # (row, column, coefficient) for a FuelBoundary's own m_dot unknown (#892)
         fuel_terms: list[tuple[int, int, float]] = []
+        # terms index -> (chamber id, face) for an element feeding a merge
+        # chamber's main face: its Jacobian is chained onto the face in
+        # assemble(), once, after the composition directions are set -- not
+        # here, where reading it would resolve a LazyJacobian without them.
+        main_faces: dict[int, tuple[str, Any]] = {}
 
         try:
             relay = self._propagate_states(x, with_relay=compute_jacobian, ctx=ctx)
@@ -5750,7 +5755,7 @@ class NetworkSolver:
                         res_kw["eval_ctx"] = ctx
                     elem_res, elem_jac = element.residuals(state_in, state_out, **res_kw)
                     if face is not None:
-                        self._chain_main_face(elem_jac, node_out.id, face)
+                        main_faces[len(terms)] = (node_out.id, face)
                 res.extend(elem_res)
                 terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
         except BaseException as exc:
@@ -5778,8 +5783,11 @@ class NetworkSolver:
             cols: list[int] = []
             data: list[float] = []
             name_to_index = self._name_to_index
-            for start, jac_dict, chain_pt, where in terms:
+            for t_idx, (start, jac_dict, chain_pt, where) in enumerate(terms):
                 try:
+                    main_face = main_faces.pop(t_idx, None)
+                    if main_face is not None:
+                        self._chain_main_face(jac_dict, *main_face)
                     for eq_idx, var_derivs in jac_dict.items():
                         row = start + eq_idx
                         for unk_name, deriv in var_derivs.items():

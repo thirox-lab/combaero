@@ -202,3 +202,70 @@ def test_a_channel_override_forwarding_kwargs_is_bitwise_the_base() -> None:
         Fb, Jb = sub._residuals_and_jacobian(x)  # noqa: SLF001
     assert Fa.tobytes() == Fb.tobytes()
     assert (Ja != Jb).nnz == 0
+
+
+def _main_face_net() -> Any:
+    """Air and CH4 mix in a plenum (its composition moves with the flows);
+    channel 'oa' carries the mix into a momentum chamber as its main inlet,
+    so its Jacobian is chained onto the chamber's main face (#743)."""
+    import combaero as cb
+    from combaero.network import (
+        ChannelElement,
+        FlowNetwork,
+        MomentumChamberNode,
+        PlenumNode,
+        PressureBoundary,
+    )
+
+    n = len(cb.species.dry_air())
+    y_fuel = [0.0] * n
+    y_fuel[cb.species_index_from_name("CH4")] = 1.0
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("ai", Pt=1.6e5, Tt=700.0))
+    g.add_node(PressureBoundary("fi", Pt=1.6e5, Tt=300.0, Y=y_fuel))
+    g.add_node(PressureBoundary("si", Pt=1.6e5, Tt=400.0))
+    g.add_node(PressureBoundary("ho", Pt=1.0e5, Tt=300.0))
+    g.add_node(PlenumNode("mx"))
+    g.add_node(MomentumChamberNode("hn", Dh=0.02, main_inlet="oa"))
+    for eid, a, b, d in (
+        ("ca", "ai", "mx", 0.02),
+        ("cf", "fi", "mx", 0.004),
+        ("oa", "mx", "hn", 0.02),
+        ("os", "si", "hn", 0.006),
+        ("hout", "hn", "ho", 0.02),
+    ):
+        g.add_element(ChannelElement(eid, a, b, length=0.3, diameter=d, regime="compressible"))
+    return g
+
+
+@pytest.mark.parametrize("deferred", [False, True], ids=["eager", "deferred"])
+def test_every_channel_jacobian_is_read_with_the_composition_directions(
+    deferred: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The solver sets the directions before any element Jacobian is read, on
+    both paths -- including a main-face channel, whose Jacobian is chained
+    onto the face (#1487 review: it was resolved before the directions were
+    set, and took the per-species path at about 13 % more F+J time)."""
+    from combaero.network import ChannelElement
+
+    seen: list[tuple[str, bool]] = []
+    base = ChannelElement._compressible_flow
+
+    def spy(self: Any, *args: Any, **kw: Any) -> Any:
+        if kw.get("derivatives", True):
+            ctx = kw.get("eval_ctx")
+            seen.append((self.id, ctx is not None and ctx.composition_directions is not None))
+        return base(self, *args, **kw)
+
+    monkeypatch.setattr(ChannelElement, "_compressible_flow", spy)
+    s = NetworkSolver(_main_face_net())
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if deferred:
+            s._residuals_and_jacobian(x, compute_jacobian=False)  # noqa: SLF001
+            assert s._jacobian_at_last(x) is not None  # noqa: SLF001
+        else:
+            s._residuals_and_jacobian(x)  # noqa: SLF001
+    assert {eid for eid, _ in seen} == {"ca", "cf", "oa", "os", "hout"}
+    assert [eid for eid, ok in seen if not ok] == []
