@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 import combaero as cb
@@ -77,8 +78,8 @@ def test_a_chamber_discharge_takes_its_gas_side_from_the_chamber() -> None:
     s, r = _liner()
     d = r["__element_diag__"]["eff"]
     ch = s.network.nodes["ch"]
-    T, P = s._derived_states["ch"][0], r["ch.P"]
-    state = NetworkMixtureState(P=P, Pt=r["ch.Pt"], Tt=T, m_dot=0.0, Y=Y_AIR)
+    assert s._last_solve_ctx is not None
+    state = s._get_node_state(ch, np.asarray(r["__x_solution__"], dtype=float), s._last_solve_ctx)
     # The plate owns the wall; the chamber supplies only its h per unit area,
     # with or without a wetted area of its own (#1022: this chamber has none,
     # so its own htc_and_T, gated on surface.area, returns None).

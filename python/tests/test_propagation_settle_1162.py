@@ -16,6 +16,7 @@ import math
 import sys
 import warnings
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -258,7 +259,15 @@ def test_a_nan_state_stops_the_propagation_at_once() -> None:
         g.add_element(e)
     p = g.nodes["p"]
     orig = p.compute_derived_state
-    p.compute_derived_state = lambda st: (math.nan, *tuple(orig(st))[1:])  # type: ignore[method-assign]
+
+    def nan_state(st: Any) -> Any:
+        # The base result (it carries the plenum's aggregates, #1460 2c),
+        # its temperature NaN.
+        r = orig(st)
+        r.derived.Tt = math.nan
+        return r
+
+    p.compute_derived_state = nan_state  # type: ignore[method-assign]
     s = _fresh(g)
     x0, names0 = _recirculating_x(), _fresh(_recirculating_combustor()).unknown_names
     x = np.array(s._build_x0(), float)

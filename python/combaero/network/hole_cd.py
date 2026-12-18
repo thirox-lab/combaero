@@ -1078,8 +1078,10 @@ class _HoleCdChain:
         """A MomentumChamberNode station's static T (its own closure at its
         through-flow, as MomentumChamberNode.static_density reads it), its
         derivatives by name added to ``terms``."""
+        from .components import _state_total_m_dot, _state_upstream_m_dot_jac
+
         node = self.station_node
-        r = node._closure(state_in, float(getattr(node, "_total_m_dot", 0.0)))
+        r = node._closure(state_in, _state_total_m_dot(node, state_in))
 
         def add(key: str, v: float) -> None:
             if v != 0.0:
@@ -1091,7 +1093,7 @@ class _HoleCdChain:
             add(f"{node.id}.Y[{k}]", float(v))
         dm = float(r.dT_static_dmdot)
         if dm != 0.0:
-            for var, coeff in getattr(node, "_upstream_m_dot_jac", {}).items():
+            for var, coeff in _state_upstream_m_dot_jac(node, state_in).items():
                 add(var, dm * coeff)
         return float(r.T_static)
 
@@ -1727,14 +1729,14 @@ class _HoleCdChain:
         mixed outlet's, holes included. d/d(own m_dot) through the face
         (the outlet flow and the side streams' impulse include this hole's)
         is keyed _DCD_DM_VIA_CHAMBER (see there)."""
-        from .components import MomentumChamberNode
+        from .components import MomentumChamberNode, _state_inflows
 
         node = self.exit_node
         if not isinstance(node, MomentumChamberNode) or not node.area > 0.0:
             return 0.0, {}
         main = getattr(node, "main_inlet", None)
         main_st, dm = None, {}
-        for eid, st, names in getattr(node, "_inflows", []):
+        for eid, st, names in _state_inflows(node, state_out):
             if eid == main:
                 main_st, dm = st, names
         if main_st is None or float(main_st.m_dot) == 0.0:

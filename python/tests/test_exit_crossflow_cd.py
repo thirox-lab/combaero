@@ -428,14 +428,16 @@ def test_accuracy_before_and_after() -> None:
 def test_no_mainstream_momentum_returns_the_no_crossflow_cd() -> None:
     # The authors' no-crossflow prediction is Cd,no by definition (Fig. 9,
     # "Predict Mm = 0"), and the faded Eq. 8 tends to it.
+    from combaero.network._eval_context import NodeDerived
+
     s, r = _solve(_net(_film(hole_cd=ROWBURY)))
     e = s.network.elements["eff"]
-    e._hole_cd.exit_node._inflows = [
-        (eid, _Probe(0.0, 1500.0, Y_AIR), {}) for eid, _, _ in e._hole_cd.exit_node._inflows
-    ]
-    r, _ = e._hole_cd._evaluate(
-        _Probe(1e-3, 600.0, Y_AIR), _Probe(0.0, 1500.0, Y_AIR), {}, jet=False
-    )
+    assert s._last_solve_ctx is not None
+    exit_nd = s._last_solve_ctx.nodes[e._hole_cd.exit_node.id]
+    zero_inflows = [(eid, _Probe(0.0, 1500.0, Y_AIR), {}) for eid, _, _ in exit_nd.inflows]
+    st_out = _Probe(0.0, 1500.0, Y_AIR)
+    st_out._derived = NodeDerived(Tt=1500.0, Y=Y_AIR, total_m_dot=0.0, inflows=zero_inflows)
+    r, _ = e._hole_cd._evaluate(_Probe(1e-3, 600.0, Y_AIR), st_out, {}, jet=False)
     assert not r.exit_active
     assert r.cd_hole == r.cd_base
     assert r.dCd_dG_h == r.dCd_drho_h == r.dCd_drho_m_u_m2 == 0.0

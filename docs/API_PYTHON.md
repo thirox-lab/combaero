@@ -2096,8 +2096,20 @@ fluid. Three modes:
   accept `extra_Q` and `target_Q` (or `**kwargs`) and forward them to
   `super().compute_derived_state(...)` or `_applied_heat(...)`; otherwise
   `NetworkSolver._build_x0()` refuses the node with `TypeError` instead of
-  silently dropping heat. Overrides on nodes with neither wall coupling nor
-  `Tt_target` boundaries continue to work unchanged.
+  silently dropping heat. An override must also return the base method's
+  result (`super().compute_derived_state(...)`): it carries the node's
+  per-evaluation inflows, throughput and, for a `CombustorNode`, the burned /
+  unburned split, which the node no longer stores on itself; a bare
+  `(Tt, Y, mix)` tuple is refused with `TypeError` during the propagation.
+  A custom `NetworkNode` (not one of these three) may still return a tuple.
+- **`PressureLossElement` subclasses with a theta source:** the element reads
+  its theta source's burned / unburned split from the solver's evaluation
+  context, passed as keyword `eval_ctx` to `residuals()` and `diagnostics()`.
+  An override of either on an element with a resolved theta source must
+  accept `eval_ctx` (or `**kwargs`) and forward it to the base method;
+  otherwise `NetworkSolver` refuses it with `TypeError` (theta would read 0).
+  No other element is passed `eval_ctx`, so a `**kwargs`-forwarding override
+  of any other element is unaffected.
 - **A `MassFlowBoundary` between elements** is an injection: its `m_dot`
   joins the node at its own `Tt` and `Y`.
 - **Where the network ends** is a property of the node class, read by graph

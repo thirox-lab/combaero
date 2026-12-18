@@ -736,7 +736,8 @@ def test_mpce_collector_port_carries_dynamic_head():
     node = net.nodes["mc_com"]
     m_out = sol["ch_out.m_dot"]
     assert m_out == pytest.approx(0.4, abs=1e-4)
-    assert node._total_m_dot == pytest.approx(m_out, rel=1e-6)
+    assert solver._last_solve_ctx is not None
+    assert solver._last_solve_ctx.nodes["mc_com"].total_m_dot == pytest.approx(m_out, rel=1e-6)
 
     T0_com, _, _ = solver._derived_states["mc_com"]
     P_com = sol["mc_com.P"]

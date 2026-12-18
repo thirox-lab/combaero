@@ -45,13 +45,16 @@ def test_each_outlet_chamber_carries_its_own_flow(seed: int) -> None:
     assert r["__converged__"], r["__message__"]
     if seed == 13:
         assert not r["__success__"] and "second law" in r["__message__"]
-    s._residuals_and_jacobian(np.array(r["__x_solution__"]), compute_jacobian=False)
+    from combaero.network._eval_context import EvalContext
+
+    ctx = EvalContext()
+    s._propagate_states(np.array(r["__x_solution__"]), with_relay=False, ctx=ctx)
     outs = sorted(n for n in net.nodes if n.startswith("po"))
     assert len(outs) >= 2
     for n in outs:
         own = r[f"co{n[2:]}.m_dot"]
         assert own > 0.0
-        assert net.nodes[n]._total_m_dot == pytest.approx(own, rel=1e-12)
+        assert ctx.nodes[n].total_m_dot == pytest.approx(own, rel=1e-12)
     m_in = sum(r[f"{e}.m_dot"] for e in net.elements if e.startswith("ci"))
     assert sum(r[f"co{n[2:]}.m_dot"] for n in outs) == pytest.approx(m_in, rel=1e-9)
 
@@ -67,6 +70,8 @@ def test_an_outlet_chamber_flow_is_continuous_through_zero() -> None:
     """At seed 7's stalled iterate, the outlet chamber's flow on either side
     of its port flow's zero: about 0 both ways (it was the 0.069 kg/s
     throughput on one side)."""
+    from combaero.network._eval_context import EvalContext
+
     net, s, _ = _solve(7)
     i = list(s.unknown_names).index("co0.m_dot")
     x0 = np.array(s._last_x, dtype=float)
@@ -74,6 +79,7 @@ def test_an_outlet_chamber_flow_is_continuous_through_zero() -> None:
     for m in (-1e-8, 0.0, 1e-8):
         xx = x0.copy()
         xx[i] = m
-        s._residuals_and_jacobian(xx, compute_jacobian=False)
-        totals.append(net.nodes["po0"]._total_m_dot)
+        ctx = EvalContext()
+        s._propagate_states(xx, with_relay=False, ctx=ctx)
+        totals.append(ctx.nodes["po0"].total_m_dot)
     assert max(abs(t) for t in totals) < 1e-6, totals

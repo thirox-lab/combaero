@@ -8,16 +8,49 @@ the solver or model objects. Remaining model-side carriers move here in later
 PRs of #1460.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
 
 @dataclass
 class NodeDerived:
-    """Derived stagnation temperature and mass-fraction vector of one node."""
+    """Derived state and per-evaluation aggregates of one node (#1460).
+
+    Pure Python (never holds C++ ``MixerResult``) so ``EvalContext`` stays
+    picklable and deep-copyable (#1164).
+    """
 
     Tt: float
     Y: list[float]
+    total_m_dot: float | None = None
+    inflows: list[tuple[Any, ...]] = field(default_factory=list)
+    upstream_m_dot_jac: dict[str, float] = field(default_factory=dict)
+    T_unburned: float | None = None
+    T_burned: float | None = None
+    unburned_streams: list[tuple[Any, ...]] = field(default_factory=list)
+
+
+class _DerivedStateReturn:
+    """3-tuple-unpackable return of ``compute_derived_state``: ``(Tt, Y, mix_res)``
+    plus ``derived: NodeDerived`` without storing C++ ``mix_res`` on ``EvalContext``."""
+
+    __slots__ = ("derived", "mix_res")
+
+    def __init__(self, derived: NodeDerived, mix_res: Any = None) -> None:
+        self.derived = derived
+        self.mix_res = mix_res
+
+    def __iter__(self) -> Iterator[Any]:
+        yield self.derived.Tt
+        yield self.derived.Y
+        yield self.mix_res
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, idx: int) -> Any:
+        return (self.derived.Tt, self.derived.Y, self.mix_res)[idx]
 
 
 @dataclass
