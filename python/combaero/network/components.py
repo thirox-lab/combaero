@@ -13283,7 +13283,8 @@ class CrossflowSegmentElement(ChannelElement):
         segment of the chain is not a side stream.
 
         ``node`` is a PlenumNode (``_station_node_error`` refuses any other
-        station at validate), whose ``_inflows`` are (element id, state).
+        station at validate), whose inflows (``_state_inflows``: element id,
+        state) the station's state carries in the evaluation context.
         """
         J, dJ = 0.0, {}
         elements = getattr(self, "_elements", {})

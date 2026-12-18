@@ -145,3 +145,103 @@ def test_the_last_solve_context_copies_and_pickles_with_a_combustor() -> None:
     clone = pickle.loads(pickle.dumps(ctx))
     assert clone.nodes[comb].T_burned == ctx.nodes[comb].T_burned
     assert copy.deepcopy(ctx).nodes[comb].T_unburned == ctx.nodes[comb].T_unburned
+
+
+def _liner_net(liner_cls: type) -> Any:
+    """combustor_pressure_loss_example's network, the liner of ``liner_cls``."""
+    import combaero as cb
+    from combaero.network import (
+        FlowNetwork,
+        LinearThetaFractionLoss,
+        LosslessConnectionElement,
+        MassFlowBoundary,
+        OrificeElement,
+        PressureBoundary,
+    )
+
+    net = FlowNetwork()
+    net.add_node(MassFlowBoundary("Inlet", m_dot=10.0, Tt=700.0, Y=list(cb.species.dry_air_mass())))
+    net.add_node(
+        MassFlowBoundary("Fuel", m_dot=0.5, Tt=300.0, Y=list(cb.species.pure_species("CH4")))
+    )
+    net.add_node(CombustorNode("MainBurner"))
+    net.add_node(PlenumNode("PreOutlet"))
+    net.add_node(PressureBoundary("Outlet", Pt=450000.0))
+    net.add_element(LosslessConnectionElement("Air", from_node="Inlet", to_node="MainBurner"))
+    net.add_element(LosslessConnectionElement("FuelLine", from_node="Fuel", to_node="MainBurner"))
+    net.add_element(
+        liner_cls(
+            "Liner",
+            from_node="MainBurner",
+            to_node="PreOutlet",
+            correlation=LinearThetaFractionLoss(k=0.005, xi0=0.03),
+        )
+    )
+    net.add_element(
+        OrificeElement(
+            "Exit",
+            from_node="PreOutlet",
+            to_node="Outlet",
+            Cd=0.8,
+            correlation="fixed",
+            diameter=0.356825,
+        )
+    )
+    return net
+
+
+def test_a_kwargs_forwarding_element_subclass_gets_no_eval_ctx() -> None:
+    """eval_ctx goes to PressureLossElement only: a subclass of another
+    element that forwards **kwargs to its base would hand the base a keyword
+    it does not take (#1484 review: OrificeElement.residuals() got an
+    unexpected keyword argument 'eval_ctx', and solve() aborted)."""
+    net, _ = FAMILIES["series"](0)
+    eid = next(iter(net.elements))
+    base = type(net.elements[eid])
+
+    class Fwd(base):  # type: ignore[valid-type, misc]
+        residual_scale_kind = base.residual_scale_kind
+
+        def residuals(self, state_in: Any, state_out: Any, **kw: Any) -> Any:
+            return super().residuals(state_in, state_out, **kw)
+
+        def diagnostics(self, state_in: Any, state_out: Any, **kw: Any) -> Any:
+            return super().diagnostics(state_in, state_out, **kw)
+
+    net.elements[eid].__class__ = Fwd
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(net).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+
+
+def test_a_theta_liner_subclass_must_take_eval_ctx() -> None:
+    """A PressureLossElement subclass with a theta source reads the source's
+    burned / unburned split from the context, so its residuals() must take
+    eval_ctx (or **kwargs): one that does not is refused (theta would read 0
+    otherwise); one that forwards **kwargs gets the base's theta."""
+    from combaero.network import PressureLossElement
+
+    class Plain(PressureLossElement):
+        residual_scale_kind = PressureLossElement.residual_scale_kind
+
+        def residuals(self, state_in: Any, state_out: Any) -> Any:
+            return super().residuals(state_in, state_out)
+
+    class Fwd(PressureLossElement):
+        residual_scale_kind = PressureLossElement.residual_scale_kind
+
+        def residuals(self, state_in: Any, state_out: Any, **kw: Any) -> Any:
+            return super().residuals(state_in, state_out, **kw)
+
+    with pytest.raises(
+        TypeError, match=r"Element 'Liner' \(Plain\): residuals\(\) does not accept"
+    ):
+        NetworkSolver(_liner_net(Plain)).solve()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ref = NetworkSolver(_liner_net(PressureLossElement)).solve()
+        got = NetworkSolver(_liner_net(Fwd)).solve()
+    assert ref["__success__"] and got["__success__"]
+    assert got["MainBurner.theta"] == ref["MainBurner.theta"]
+    assert got["PreOutlet.Pt"] == ref["PreOutlet.Pt"]

@@ -2873,13 +2873,18 @@ class NetworkSolver:
                     "and forward them to super().compute_derived_state() or _applied_heat()."
                 )
 
-        # Cache which element residuals() / diagnostics() accept eval_ctx.
-        # A PressureLossElement subclass with a resolved theta source must
+        # Cache which element residuals() / diagnostics() take eval_ctx: only
+        # PressureLossElement's (its theta source's split, #1460 2c), so a
+        # subclass of another element that forwards **kwargs to its base is
+        # never handed a keyword the base does not take (#1484 review). A
+        # PressureLossElement subclass with a resolved theta source must
         # accept eval_ctx (or **kwargs) so theta / unburned_streams are never
-        # silently dropped (#1460).
+        # silently dropped.
         self._elem_residuals_eval_ctx = set()
         self._elem_diagnostics_eval_ctx = set()
         for eid, elem in self.network.elements.items():
+            if not isinstance(elem, PressureLossElement):
+                continue
             res_params = inspect.signature(elem.residuals).parameters
             res_ok = "eval_ctx" in res_params or any(
                 p.kind is inspect.Parameter.VAR_KEYWORD for p in res_params.values()
@@ -2895,10 +2900,7 @@ class NetworkSolver:
                 )
                 if diag_ok:
                     self._elem_diagnostics_eval_ctx.add(eid)
-            if (
-                isinstance(elem, PressureLossElement)
-                and getattr(elem, "_theta_source_resolved", None) is not None
-            ):
+            if getattr(elem, "_theta_source_resolved", None) is not None:
                 if not res_ok:
                     raise TypeError(
                         f"Element '{eid}' ({type(elem).__name__}): residuals() does not accept "
@@ -3959,8 +3961,9 @@ class NetworkSolver:
 
     def _wall_endpoint_nodes(self) -> list[str]:
         """Nodes that are a wall's side: their htc reads the node's
-        ``_total_m_dot``, which a pass sets only when it reaches the node, so
-        a wall read ahead of it takes the previous pass's (a lagged read)."""
+        throughput (its NodeDerived ``total_m_dot`` in the context), which a
+        pass sets only when it reaches the node, so a wall read ahead of it
+        takes the previous pass's (a lagged read)."""
         if not (self.network.thermal_coupling_enabled and self.network.walls):
             return []
         nodes = self.network.nodes
@@ -3980,7 +3983,7 @@ class NetworkSolver:
         """The largest change, over everything a pass reads lagged, between
         this pass's result and the previous pass's (what this pass read): each
         node's and film gas's T (relative) and Y (absolute), and the wall
-        nodes' ``_total_m_dot`` (relative) as the pass found them (#1162). A
+        nodes' throughput (``total_m_dot``, relative) as the pass found them (#1162). A
         state present on one side only -- a first pass with no previous
         state -- is unsettled (inf); a NaN state returns NaN, on which the
         propagation stops at once (it cannot settle). T alone settled after two
@@ -4494,7 +4497,7 @@ class NetworkSolver:
                     if indices:
                         # For single-source elements (channels, branching tees) use the
                         # flow INTO the current sink node (nid) so that each sink's
-                        # _total_m_dot reflects its actual partial flow, not the
+                        # throughput reflects its actual partial flow, not the
                         # supplier's total.  For multi-source elements (merging tees) each
                         # source contributes its own partial flow, so keep flow_at_node
                         # called with src_nid.
