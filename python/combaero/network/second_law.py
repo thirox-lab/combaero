@@ -597,7 +597,7 @@ class SecondLawReport:
         for nid, node in self.net.nodes.items():
             if getattr(node, "main_inlet", None) is None:
                 continue
-            if getattr(node, "has_side_streams", lambda: False)():
+            if getattr(node, "has_side_streams", lambda _st=None: False)(self._state(nid)):
                 out.append(nid)
         return out
 
