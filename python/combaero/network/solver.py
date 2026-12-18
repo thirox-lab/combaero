@@ -9366,7 +9366,12 @@ class NetworkSolver:
             message = (
                 "Converged to a root that violates the second law at "
                 + ", ".join(f"{eid} (sigma_norm_high {s:+.2e})" for eid, s in _worst_sigma.items())
-                + f": the element creates flow work (bound -{SIGMA_TOL:.0e}). "
+                + (
+                    ": the element creates flow work"
+                    if all(eid in self.network.elements for eid in _sigma_bad)
+                    else ": the control volume creates flow work"
+                )
+                + f" (bound -{SIGMA_TOL:.0e}). "
                 "See __second_law__."
             )
             # An element that knows why its own closure creates flow work at
