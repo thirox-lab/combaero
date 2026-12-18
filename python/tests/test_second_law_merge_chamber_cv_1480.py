@@ -16,14 +16,19 @@ from __future__ import annotations
 
 import warnings
 
+import pytest
+
 import combaero as cb
 from combaero.network import (
     ChannelElement,
     FlowNetwork,
+    HeatLoss,
     MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PressureBoundary,
+    ThermalWall,
+    WallLayer,
 )
 
 _Y = list(cb.mole_to_mass(cb.species.dry_air()))
@@ -82,4 +87,39 @@ def test_strong_jets_into_a_chamber_pass() -> None:
     g.nodes["side"].Pt = 2.0e5
     r = _solve(g)
     assert r["__success__"], r["__message__"]
+    assert r["__second_law__"]["ch"]["verdict"] == "pass"
+
+
+def _walled_side_channel(T_ext: float) -> FlowNetwork:
+    """A side channel with a wall (HeatLoss to T_ext) into the chamber: side
+    125,000 Pa, gas 120,130 Pa, exit 119,000 Pa, 600 K."""
+    g = FlowNetwork()
+    g.add_node(_pb("side", 125_000.0))
+    g.add_node(_pb("gas_in", 120_130.0))
+    g.add_node(_pb("exit", 119_000.0))
+    g.add_node(MomentumChamberNode("ch", main_inlet="duct"))
+    g.add_element(ChannelElement("duct", "gas_in", "ch", length=0.2, diameter=0.08))
+    g.add_element(ChannelElement("tail", "ch", "exit", length=0.2, diameter=0.08))
+    g.add_element(ChannelElement("sc", "side", "ch", length=1.0, diameter=0.03))
+    g.add_wall(
+        ThermalWall(
+            "w",
+            "sc",
+            None,
+            side_b=HeatLoss(T_ext=T_ext, h=200.0),
+            layers=[WallLayer(0.002, 20.0)],
+        )
+    )
+    return g
+
+
+@pytest.mark.parametrize("T_ext", [1500.0, 300.0])
+def test_a_side_streams_wall_heat_counts_once(T_ext: float) -> None:
+    """The solver deposits a side stream's wall heat on the chamber; booked
+    in the side stream's own volume too, it counted twice (#1485 review:
+    8.4 kW into the side channel refused this genuine root at -0.29; it
+    passes at +0.02 counted once). Heated and cooled side both pass."""
+    r = _solve(_walled_side_channel(T_ext))
+    assert r["__success__"], r["__message__"]
+    assert abs(r["w.Q"]) > 1e3
     assert r["__second_law__"]["ch"]["verdict"] == "pass"

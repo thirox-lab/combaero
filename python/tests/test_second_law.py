@@ -132,11 +132,11 @@ def test_every_element_of_a_working_network_passes(name: str) -> None:
     r = _solve(net)
     assert r["__converged__"], r["__message__"]
     verdicts = r["__second_law__"]
-    # Every element, and each merge chamber with side streams as its own
-    # control volume, keyed by the chamber node (#1480).
+    # Every element, and each merge chamber (these networks' all have side
+    # streams) as its own control volume, keyed by the chamber node (#1480):
+    # exactly, so a chamber's verdict can never go missing.
     chambers = {nid for nid, n in net.nodes.items() if getattr(n, "main_inlet", None)}
-    assert set(verdicts) - chambers == set(net.elements)
-    assert set(verdicts) <= set(net.elements) | chambers
+    assert set(verdicts) == set(net.elements) | chambers
     assert r["__second_law_failures__"] == []
     for eid, v in verdicts.items():
         if v["verdict"] == "not_checked":

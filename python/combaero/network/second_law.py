@@ -619,8 +619,16 @@ class SecondLawReport:
         """
         node = self.net.nodes[nid]
         cv = _Volume()
+        side_q = 0.0  # wall heat of the side streams, in their own volumes
         for eid, element in self.net.elements.items():
-            if nid not in (element.from_node, element.to_node):
+            ends = (element.from_node, element.to_node)
+            if nid not in ends:
+                ports = set(element.all_source_nodes()) | set(element.all_sink_nodes())
+                if nid in ports:
+                    # A port that is neither end (a branching tee's branch):
+                    # its flow is not this two-port's, so the volume would not
+                    # close in mass (#1485 review).
+                    return f"element {eid} meets the chamber at a port that is not an end"
                 continue
             m = self._flow(eid)
             if m is None:
@@ -643,11 +651,18 @@ class SecondLawReport:
                     return f"side stream {eid}: {part}"
                 cv.inflows.extend(part.inflows)
                 cv.heat.extend(part.heat)
+                side_q += self._wall_heat_into(eid)
             else:
                 cv.outflows.append(self._stream_at(nid, m))
         wall_q = self.ctx.wall_Q.get(nid, 0.0) if nid in self.solver._wall_coupled_nodes else 0.0
         q = _applied_heat(node, extra_Q=wall_q, target_Q=self.ctx.target_Q)
         q -= float(self.sol.get(f"{nid}.Q_withheld", 0.0))
+        # The solver deposits a side stream's wall heat on the chamber (its
+        # downstream node), so the chamber's wall heat holds it; it is booked
+        # once, in the side stream's own volume above, with its Mach path
+        # (#1485 review: counted twice, 8.4 kW into a side channel refused a
+        # genuine root at -0.29).
+        q -= side_q
         m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
         if q and m_thru > 0.0:
             st = self._state(nid)
