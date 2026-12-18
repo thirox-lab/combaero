@@ -8696,9 +8696,11 @@ class NetworkSolver:
             if hasattr(element, "verify_solution_consistent")
         ]
         consistent: bool | None = None
+        # One propagation at final_x, shared by the ideal tees' energy check
+        # and the root checks below (ctx_check); built on first use.
+        _root_ctx: list[EvalContext] = []
         if success:
             _sol_names = dict(zip(self.unknown_names, final_x, strict=False))
-            _root_ctx: list[EvalContext] = []
             _bad_junctions = [
                 eid
                 for eid, element in self.network.elements.items()
@@ -8779,8 +8781,10 @@ class NetworkSolver:
         _T_clamped: list[str] = []
         ctx_check: EvalContext | None = None
         if success:
-            ctx_check = EvalContext()
-            self._propagate_states(final_x, with_relay=False, ctx=ctx_check)
+            if not _root_ctx:
+                _root_ctx.append(EvalContext())
+                self._propagate_states(final_x, with_relay=False, ctx=_root_ctx[0])
+            ctx_check = _root_ctx[0]
             _T_clamped = [
                 nid
                 for nid in ctx_check.nodes

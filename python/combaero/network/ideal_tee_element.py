@@ -265,9 +265,11 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
 
         Measured as the closure's guarantee is stated: volumetrically,
         ``sum f_k (Pt_k - p_jn) / rho_k``, with the port densities the rows
-        used: the port chambers' static densities at the root, from
-        ``port_states`` (the solver passes the ports' states at the root it
-        checks). Mass-weighted Pt (the fallback, without port states) is
+        used: the port chambers' static densities at the root -- from
+        ``port_states`` when given (the solver passes the ports' states at
+        the root it checks), else from a solve result's ``<port>.rho`` (a
+        caller re-checking ``solve()``'s result). Mass-weighted Pt (the
+        fallback, with neither) is
         not conserved by a lossless split whose ports differ in density: with
         incompressible ports the f = 0 split sits exactly at zero dissipation
         and their 1e-3 density spread put mass-weighted Pt 1.1e-7 POSITIVE,
@@ -284,7 +286,11 @@ class IdealMomentumTeeElement(MultiPortChamberBase):
             flows.append(float(self._port_signs[i]) * float(sol[m_key]))
             pts.append(float(sol[pt_key]))
         scale = sum(abs(f) for f in flows) * max(abs(pt) for pt in pts)
-        rho = [r for r, _ in self.port_densities(port_states)] if port_states is not None else None
+        rho: list[float] | None = None
+        if port_states is not None:
+            rho = [r for r, _ in self.port_densities(port_states)]
+        elif all(f"{p}.rho" in sol for p in self.port_nodes):
+            rho = [float(sol[f"{p}.rho"]) for p in self.port_nodes]
         p_jn = sol.get(f"{self.id}.P_jct")
         if rho is not None and len(rho) == self.N and p_jn is not None and min(rho) > 0.0:
             p_jn = float(p_jn)

@@ -606,3 +606,20 @@ def test_lossless_split_with_incompressible_ports_is_consistent() -> None:
     sol = NetworkSolver(net).solve(timeout=60.0, auto_retry=False)
     assert sol["__converged__"], sol.get("__message__")
     assert sol["__consistent__"] is True, sol.get("__message__")
+
+
+def test_rechecking_a_solve_result_uses_its_port_densities() -> None:
+    """A caller re-checking solve()'s result (the validation junction harness
+    passes ``verify_solution_consistent`` as its verifier) gets the volumetric
+    check from the result's ``<port>.rho``, as the solver's own check does:
+    on the #588 split the mass-weighted fallback refuses this exact root."""
+    net = _branch_net(theta=60.0, loss_factor=0.0)
+    for node in net.nodes.values():
+        if isinstance(node, MomentumChamberNode):
+            node.regime = "incompressible"
+    sol = NetworkSolver(net).solve(timeout=60.0, auto_retry=False)
+    assert sol["__consistent__"] is True, sol.get("__message__")
+    el = net.elements["jct"]
+    assert el.verify_solution_consistent(sol) is True
+    without_rho = {k: v for k, v in sol.items() if not k.endswith(".rho")}
+    assert el.verify_solution_consistent(without_rho) is False
