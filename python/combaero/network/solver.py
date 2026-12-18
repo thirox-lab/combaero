@@ -2794,6 +2794,22 @@ class NetworkSolver:
                         x0_list.append(1.0)
                 self._unknown_indices[elem_id] = list(range(start_idx, len(x0_list)))
 
+        # One unknown per name (#1472): two EnergyBoundaries with one id on two
+        # nodes gave two "<id>.Q" columns, the name-to-index map kept one, and
+        # the solve stalled (no_progress) instead of refusing the network.
+        seen: dict[str, list[str]] = {}
+        for owner, idxs in self._unknown_indices.items():
+            for i in idxs:
+                seen.setdefault(self.unknown_names[i], []).append(owner)
+        dup = {name: owners for name, owners in seen.items() if len(owners) > 1}
+        if dup:
+            raise ValueError(
+                "NetworkSolver: unknown names must be unique; "
+                + "; ".join(f"{name!r} from {', '.join(owners)}" for name, owners in dup.items())
+                + " (an EnergyBoundary's heat unknown is '<boundary id>.Q': give each "
+                "boundary its own id)"
+            )
+
         # Build name to index mapping
         self._name_to_index = {name: i for i, name in enumerate(self.unknown_names)}
 
