@@ -100,7 +100,7 @@ def test_a_trace_near_1e_9_converges(hc: str, f: float, T: float) -> None:
 @pytest.mark.parametrize("co2", [1e-6, 1e-5, 1e-4])
 def test_a_co2_trace_beside_an_alkane_trace_in_n2_converges(co2: float, hc: str, T: float) -> None:
     """A pair seed alone left steam and CH4 absent here, every basis
-    reaction holding one, and the next Newton failed (review: 7 of these 18
+    reaction holding one, and the next Newton failed (review: 9 of these 18
     refused, main converged with the trace frozen). The single seed right
     after the pair makes the steam."""
     X = np.zeros(ca.num_species())
