@@ -187,25 +187,31 @@ def test_a_loop_running_backwards_still_needs_no_repeated_passes() -> None:
     assert passes[0] <= 2, passes[0]
 
 
-def _walled_loop(wall_on: str) -> FlowNetwork:
-    """#1451's loop with its return chamber A3 a MomentumChamberNode (the
-    tear: most in- x out-edges) and a wall from ``wall_on`` to a coolant
-    channel (#1451 review)."""
+def _walled_loop(layout: str) -> FlowNetwork:
+    """#1451's loop with its return node A3 the tear (in the tie on in- x
+    out-edges, the first id) and a wall that reads it in its own pass
+    (#1451 review): ``chamber``, A3 a MomentumChamberNode walled to a coolant
+    channel; ``recuperator``, A3 a plenum, a wall between its outflow duct r
+    and its inflow duct hx (a recuperator) and r walled to the coolant."""
     from combaero.network import ConvectiveSurface, MomentumChamberNode, ThermalWall, WallLayer
     from combaero.network.components import SmoothModel
 
+    recup = layout == "recuperator"
     g = FlowNetwork()
     g.add_node(PressureBoundary("tank", Pt=2e5, Tt=300.0, Y=_AIR))
     g.add_node(PlenumNode("N1"))
     g.add_node(PlenumNode("N2"))
-    g.add_node(
-        MomentumChamberNode(
-            "A3",
-            area=3.1416e-4,
-            Dh=0.02,
-            surface=ConvectiveSurface(model=SmoothModel(), area=0.05),
+    if recup:
+        g.add_node(PlenumNode("A3"))
+    else:
+        g.add_node(
+            MomentumChamberNode(
+                "A3",
+                area=3.1416e-4,
+                Dh=0.02,
+                surface=ConvectiveSurface(model=SmoothModel(), area=0.05),
+            )
         )
-    )
     g.add_element(OrificeElement("et", "tank", "N1", Cd=0.7, diameter=0.002, correlation="fixed"))
     g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
     g.add_element(
@@ -215,10 +221,17 @@ def _walled_loop(wall_on: str) -> FlowNetwork:
             "A3",
             length=2.0,
             diameter=0.02,
-            surface=ConvectiveSurface(area=0.05) if wall_on == "hx" else None,
+            surface=ConvectiveSurface(area=0.05) if recup else None,
         )
     )
-    g.add_element(OrificeElement("r", "A3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    if recup:
+        g.add_element(
+            ChannelElement(
+                "r", "A3", "N1", length=0.5, diameter=0.02, surface=ConvectiveSurface(area=0.05)
+            )
+        )
+    else:
+        g.add_element(OrificeElement("r", "A3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
     g.add_node(PressureBoundary("cin", Pt=1.5e5, Tt=250.0, Y=_AIR))
     g.add_node(PressureBoundary("cout", Pt=1.0e5, Tt=250.0, Y=_AIR))
     g.add_element(
@@ -226,18 +239,22 @@ def _walled_loop(wall_on: str) -> FlowNetwork:
             "cool", "cin", "cout", length=0.5, diameter=0.02, surface=ConvectiveSurface(area=0.05)
         )
     )
-    g.add_wall(
-        ThermalWall(id="w", element_a=wall_on, element_b="cool", layers=[WallLayer(0.002, 25.0)])
-    )
+    layers = [WallLayer(0.002, 25.0)]
+    if recup:
+        g.add_wall(ThermalWall(id="w2", element_a="r", element_b="hx", layers=layers))
+        g.add_wall(ThermalWall(id="w", element_a="r", element_b="cool", layers=layers))
+    else:
+        g.add_wall(ThermalWall(id="w", element_a="A3", element_b="cool", layers=layers))
     return g
 
 
-@pytest.mark.parametrize("wall_on", ["A3", "hx"])
-def test_a_walled_tear_reads_its_own_unknown_in_its_jacobian(wall_on: str) -> None:
-    """A tear chamber read by its own wall takes the unknown's Tt (F) and must
-    take its relay too (J): with the lagged relay the tear's row and column
-    were 20 % off central differences (#1451 review)."""
-    s = NetworkSolver(_walled_loop(wall_on))
+@pytest.mark.parametrize("layout", ["chamber", "recuperator"])
+def test_a_walled_tear_reads_its_own_unknown_in_its_jacobian(layout: str) -> None:
+    """A tear read by a wall in its own pass takes the unknown's Tt (F) and
+    must take its relay too (J): with the lagged relay the tear's row and
+    column were 0.20 (chamber) and 0.18 (recuperator) off central
+    differences (#1451 review)."""
+    s = NetworkSolver(_walled_loop(layout))
     x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
     assert list(s._tear_index) == ["A3"]  # noqa: SLF001
     tears = list(s._tear_index.values())  # noqa: SLF001
@@ -254,6 +271,24 @@ def test_a_walled_tear_reads_its_own_unknown_in_its_jacobian(wall_on: str) -> No
         err = np.abs(Js - fds) / scale
         assert float(err[:, tears].max()) < 1e-6
         assert float(err[-len(tears) :, :].max()) < 1e-6
+
+
+def test_a_rebuild_without_a_cycle_keeps_no_cut_edges() -> None:
+    """The cut edges are the build's: a solver rebuilt on a network without a
+    cycle keeps none of the earlier loop's (they would cut its signed order)."""
+    s = NetworkSolver(_loop(-60.0))
+    s._build_x0()  # noqa: SLF001
+    assert s._tear_cut_edges  # noqa: SLF001
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("N1"))
+    g.add_node(PressureBoundary("b", Pt=1e5, Tt=300.0, Y=_AIR))
+    g.add_element(OrificeElement("e1", "a", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_element(OrificeElement("e2", "N1", "b", Cd=0.7, diameter=0.01, correlation="fixed"))
+    s.network = g
+    s._build_x0()  # noqa: SLF001
+    assert not s._tear_index  # noqa: SLF001
+    assert s._tear_cut_edges == set()  # noqa: SLF001
 
 
 def test_a_node_guess_for_the_tear_is_kept() -> None:
