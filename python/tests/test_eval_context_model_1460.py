@@ -269,3 +269,21 @@ def test_every_channel_jacobian_is_read_with_the_composition_directions(
             s._residuals_and_jacobian(x)  # noqa: SLF001
     assert {eid for eid, _ in seen} == {"ca", "cf", "oa", "os", "hout"}
     assert [eid for eid, ok in seen if not ok] == []
+
+
+def test_a_main_face_jacobian_assembled_twice_is_chained_once() -> None:
+    """The deferred Jacobian chains a main-face element onto its face once:
+    assembled twice at the same x it is the same, and the eager one (#1487
+    round 2: chained on every assembly, the second differed by 98 %)."""
+    s = NetworkSolver(_main_face_net())
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _clear_warm_starts(s.network)
+        _, J_eager = s._residuals_and_jacobian(x)  # noqa: SLF001
+        _clear_warm_starts(s.network)
+        s._residuals_and_jacobian(x, compute_jacobian=False)  # noqa: SLF001
+        J1 = s._jacobian_at_last(x)  # noqa: SLF001
+        J2 = s._jacobian_at_last(x)  # noqa: SLF001
+    assert (J1 != J2).nnz == 0
+    assert (J_eager != J1).nnz == 0
