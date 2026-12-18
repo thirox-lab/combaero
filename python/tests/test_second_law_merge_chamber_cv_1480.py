@@ -118,8 +118,10 @@ def test_a_side_streams_wall_heat_counts_once(T_ext: float) -> None:
     """The solver deposits a side stream's wall heat on the chamber; booked
     in the side stream's own volume too, it counted twice (#1485 review:
     8.4 kW into the side channel refused this genuine root at -0.29; it
-    passes at +0.02 counted once). Heated and cooled side both pass."""
+    passes at +0.035 counted once). Heated and cooled side both pass, and
+    the cooled one is not lenient (0.029 counted once, 0.150 twice)."""
     r = _solve(_walled_side_channel(T_ext))
     assert r["__success__"], r["__message__"]
     assert abs(r["w.Q"]) > 1e3
     assert r["__second_law__"]["ch"]["verdict"] == "pass"
+    assert r["__second_law__"]["ch"]["sigma_norm_high"] < 0.05
