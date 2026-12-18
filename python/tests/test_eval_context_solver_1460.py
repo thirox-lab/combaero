@@ -30,7 +30,8 @@ from combaero.network.solver import _KERNEL_WARM_STARTS
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
 
-# The only solver attribute still mutated by _residuals_and_jacobian until step 2d.
+# The one solver attribute _residuals_and_jacobian writes: the deferred Jacobian,
+# a memo keyed on the exact x of the residual it belongs to (#1460 2d).
 ALLOWED_SOLVER_MUTATIONS: frozenset[str] = frozenset({"_deferred_jacobian"})
 
 SNAPSHOT_CASES: list[tuple[str, int]] = [

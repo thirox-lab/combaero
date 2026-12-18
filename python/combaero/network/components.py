@@ -12080,6 +12080,7 @@ class ChannelElement(NetworkElement):
         f_mult: float,
         derivatives: bool = True,
         forward: bool | None = None,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, dict[str, float], Any]:
         """Fanno mass flow m_calc and d(m_calc)/d(node unknowns) (#481).
 
@@ -12093,8 +12094,9 @@ class ChannelElement(NetworkElement):
         derivatives=False returns m_calc only (empty derivs): the kernel then
         skips its implicit derivatives. With derivatives, d/dY of the feeding
         node is included where its composition moves with the solve: the
-        solver sets _composition_directions -- per such node, an orthonormal
-        basis of the directions it moves in -- before it reads a Jacobian.
+        solver sets ``eval_ctx.composition_directions`` -- per such node, an
+        orthonormal basis of the directions it moves in -- before it reads a
+        Jacobian.
         The kernel differentiates along that basis and the gradient is
         projected back onto per-species keys, exact for every relay column.
         Standalone (unset): per species present, other fractions fixed.
@@ -12111,7 +12113,7 @@ class ChannelElement(NetworkElement):
         """
         if forward is None:
             if derivatives and state_in.Pt == state_out.Pt:
-                return self._zero_drive_flow(state_in, state_out, f_mult)
+                return self._zero_drive_flow(state_in, state_out, f_mult, eval_ctx=eval_ctx)
             forward = state_in.Pt >= state_out.Pt
         A = self.area
         src, dst = (state_in, state_out) if forward else (state_out, state_in)
@@ -12119,7 +12121,7 @@ class ChannelElement(NetworkElement):
             (self.from_node, self.to_node) if forward else (self.to_node, self.from_node)
         )
         lost = self._exit_head_lost(1.0 if forward else -1.0)
-        known = getattr(self, "_composition_directions", None)
+        known = eval_ctx.composition_directions if eval_ctx is not None else None
         if not derivatives:
             dirs: list[Any] = []
         elif known is None:
@@ -12132,7 +12134,7 @@ class ChannelElement(NetworkElement):
         exit_state = (
             None
             if getattr(self, "_rayleigh_suspended", False)
-            else self._rayleigh_exit_state(dst_id, dst, src_id, src)
+            else self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
         )
         heated = exit_state is not None
         if heated:
@@ -12202,20 +12204,32 @@ class ChannelElement(NetworkElement):
         return sign * A * flow.G, derivs, flow
 
     def _zero_drive_flow(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, f_mult: float
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        f_mult: float,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, dict[str, float], Any]:
         """_compressible_flow at exactly zero drive: no flow, and the mean of
         the forward and reverse kernels' one-sided partials (#1209). The
         reverse call runs second, so the warm starts it leaves are those of a
         reversed duct at zero flow: the same as the forward one's."""
-        m_f, d_f, flow = self._compressible_flow(state_in, state_out, f_mult, forward=True)
-        m_r, d_r, _ = self._compressible_flow(state_in, state_out, f_mult, forward=False)
+        m_f, d_f, flow = self._compressible_flow(
+            state_in, state_out, f_mult, forward=True, eval_ctx=eval_ctx
+        )
+        m_r, d_r, _ = self._compressible_flow(
+            state_in, state_out, f_mult, forward=False, eval_ctx=eval_ctx
+        )
         # dict.fromkeys keeps the key order deterministic (see _flow_and_partials).
         derivs = {k: 0.5 * (d_f.get(k, 0.0) + d_r.get(k, 0.0)) for k in dict.fromkeys([*d_f, *d_r])}
         return 0.5 * (m_f + m_r), derivs, flow
 
     def choked_discharge_into(
-        self, nid: str, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        nid: str,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None = None,
     ) -> str:
         """The empty string when this channel discharges CHOKED into node ``nid`` -- its
         Fanno flow at the choked flux, independent of the pressure it
@@ -12230,7 +12244,9 @@ class ChannelElement(NetworkElement):
         if self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
             return f"'{self.id}' carries a ribbed or pin-fin drop, not a Fanno flow"
         f_mult = self.surface.f_multiplier if self.surface else 1.0
-        _, _, flow = self._compressible_flow(state_in, state_out, f_mult, derivatives=False)
+        _, _, flow = self._compressible_flow(
+            state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
+        )
         into = self.to_node if state_in.Pt >= state_out.Pt else self.from_node
         if into != nid:
             return f"'{self.id}' does not discharge into it"
@@ -12239,7 +12255,11 @@ class ChannelElement(NetworkElement):
         return ""
 
     def residuals(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> list[float]:
 
         m_dot = state_in.m_dot
@@ -12263,10 +12283,14 @@ class ChannelElement(NetworkElement):
             # their choked flow.
             # The residual needs the flow only; its implicit derivatives are
             # computed if and when the Jacobian is read (LazyJacobian, #489).
-            m_calc, _, _ = self._compressible_flow(state_in, state_out, f_mult, derivatives=False)
+            m_calc, _, _ = self._compressible_flow(
+                state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
+            )
 
             def jacobian() -> dict[int, dict[str, float]]:
-                _, derivs, _ = self._compressible_flow(state_in, state_out, f_mult)
+                _, derivs, _ = self._compressible_flow(
+                    state_in, state_out, f_mult, eval_ctx=eval_ctx
+                )
                 jac_c: dict[str, float] = {f"{self.id}.m_dot": 1.0}
                 for name, d in derivs.items():
                     jac_c[name] = jac_c.get(name, 0.0) - d
@@ -12405,6 +12429,7 @@ class ChannelElement(NetworkElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         flow: Any,
+        eval_ctx: EvalContext | None = None,
     ) -> list[tuple[float, float, list[float]] | None]:
         """The duct's own static (T, P, X) at each end on a node at rest
         (#888): [from end, to end], None where the end keeps its node state.
@@ -12467,7 +12492,7 @@ class ChannelElement(NetworkElement):
             )
             exit_Tt = float(src.Tt)
             if not getattr(self, "_rayleigh_suspended", False):
-                rx = self._rayleigh_exit_state(dst_id, dst, src_id, src)
+                rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
                 if rx is not None:
                     exit_Tt = float(rx[0])
             X = list(src.X)
@@ -12496,15 +12521,21 @@ class ChannelElement(NetworkElement):
         return ends
 
     def diagnostics(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> dict[str, float | str]:
         # The duct's own Fanno solution (compressible): its end states at a
         # node at rest (#888) and the M_in/M_exit_duct keys below.
         flow = None
         if self.regime == "compressible":
             f_mult = self.surface.f_multiplier if self.surface else 1.0
-            _, _, flow = self._compressible_flow(state_in, state_out, f_mult, derivatives=False)
-        end_in, end_out = self._rest_end_states(state_in, state_out, flow)
+            _, _, flow = self._compressible_flow(
+                state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
+            )
+        end_in, end_out = self._rest_end_states(state_in, state_out, flow, eval_ctx=eval_ctx)
         cs_in = (
             cb.complete_state(*end_in)
             if end_in is not None
@@ -12618,7 +12649,12 @@ class ChannelElement(NetworkElement):
                     if into == self.to_node
                     else (state_in, self.to_node, state_out)
                 )
-                if self._rayleigh_exit_state(into, into_state, from_id, from_state) is not None:
+                if (
+                    self._rayleigh_exit_state(
+                        into, into_state, from_id, from_state, eval_ctx=eval_ctx
+                    )
+                    is not None
+                ):
                     # The heat is in the momentum: nothing omitted (#551, #672).
                     duct["rayleigh_in_momentum"] = 1.0
                 else:
@@ -12655,6 +12691,7 @@ class ChannelElement(NetworkElement):
         dst: NetworkMixtureState,
         src_id: str,
         src: NetworkMixtureState,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, list[tuple[str, float]]] | None:
         """This wall-heated duct's exit Tt into ``dst_id``, with the relay keys
         its derivatives chain through (key, coefficient), or ``None``
@@ -12664,8 +12701,9 @@ class ChannelElement(NetworkElement):
         own, that node's Tt IS the exit Tt (#551). Into any other node (one
         mixing other streams, one with its own wall, a boundary) the solver
         derives the exit state from this duct's stream and its own wall heat
-        alone, through the same mixer and relay (#672): ``_rayleigh_exit`` =
-        (node the flow enters, exit Tt, node it comes from), keyed
+        alone, through the same mixer and relay (#672):
+        ``eval_ctx.rayleigh_exit[id]`` = (node the flow enters, exit Tt, node
+        it comes from), keyed
         ``RAYLEIGH_EXIT_PREFIX + id``. The solver sets it where the flow goes
         in by its SIGN; the kernel's exit is the lower-Pt end. Where the two
         disagree (an iterate on its way through reversal) the duct's own
@@ -12677,7 +12715,7 @@ class ChannelElement(NetworkElement):
             return (float(dst.Tt), [(f"{dst_id}.Tt", 1.0)]) if float(dst.Tt) > 0.0 else None
         if dst_id not in getattr(self, "_rayleigh_mix_ends", ()):
             return None
-        rx = getattr(self, "_rayleigh_exit", None)
+        rx = eval_ctx.rayleigh_exit.get(self.id) if eval_ctx is not None else None
         if rx is None or not rx[1] > 0.0:
             return None
         key = f"{RAYLEIGH_EXIT_PREFIX}{self.id}.Tt"
@@ -12903,7 +12941,6 @@ class ChannelElement(NetworkElement):
             self._rayleigh_mix_ends = {self.from_node, self.to_node} - self._rayleigh_ends
         else:
             self._rayleigh_mix_ends = set()
-        self._rayleigh_exit = None
         if self.diameter is not None:
             self._fill_convective_area()
             return
@@ -13663,10 +13700,14 @@ class CrossflowSegmentElement(ChannelElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         flows: dict[str, float] | None = None,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         if self.residual_scale_kind == "mdot":
-            return self._compressible_station_residuals(state_in, state_out, flows)
-        res, jac = super().residuals(state_in, state_out)
+            return self._compressible_station_residuals(
+                state_in, state_out, flows, eval_ctx=eval_ctx
+            )
+        res, jac = super().residuals(state_in, state_out, eval_ctx=eval_ctx)
         row = jac[0]
         own = f"{self.id}.m_dot"
         for r, node, own_side, nb_node, nb, _ in self._momentum_terms(state_in, state_out, flows):
@@ -13689,6 +13730,7 @@ class CrossflowSegmentElement(ChannelElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         flows: dict[str, float] | None,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], "LazyJacobian"]:
         """m - m_calc: the Fanno flow between the duct's own end states.
 
@@ -13706,10 +13748,12 @@ class CrossflowSegmentElement(ChannelElement):
         f_mult = self.surface.f_multiplier if self.surface else 1.0
         terms = self._momentum_terms(state_in, state_out, flows)
         src, dst, d_in, d_out = self._duct_ends(state_in, state_out, terms)
-        m_calc, _, _ = self._compressible_flow(src, dst, f_mult, derivatives=False)
+        m_calc, _, _ = self._compressible_flow(
+            src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
+        )
 
         def jacobian() -> dict[int, dict[str, float]]:
-            _, derivs, _ = self._compressible_flow(src, dst, f_mult)
+            _, derivs, _ = self._compressible_flow(src, dst, f_mult, eval_ctx=eval_ctx)
             # The kernel's two end Pt are the duct ends', chained below.
             k_in = derivs.pop(f"{self.from_node}.Pt", 0.0)
             k_out = derivs.pop(f"{self.to_node}.Pt", 0.0)
@@ -13917,8 +13961,10 @@ class CrossflowSegmentElement(ChannelElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         flows: dict[str, float] | None = None,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> dict[str, float | str]:
-        out = super().diagnostics(state_in, state_out)
+        out = super().diagnostics(state_in, state_out, eval_ctx=eval_ctx)
         terms = self._momentum_terms(state_in, state_out, flows)
         out["dP_momentum"] = self._applied_momentum_drop(terms)
         if self.regime == "compressible":
@@ -13926,7 +13972,9 @@ class CrossflowSegmentElement(ChannelElement):
             # ChannelElement's node-to-node one.
             src, dst, _, _ = self._duct_ends(state_in, state_out, terms)
             f_mult = self.surface.f_multiplier if self.surface else 1.0
-            _, _, flow = self._compressible_flow(src, dst, f_mult, derivatives=False)
+            _, _, flow = self._compressible_flow(
+                src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
+            )
             out["choked"] = float(flow.choked)
             out["M_in_duct"] = float(flow.M_in)
             out["M_exit_duct"] = float(flow.M_exit)

@@ -2108,8 +2108,13 @@ fluid. Three modes:
   An override of either on an element with a resolved theta source must
   accept `eval_ctx` (or `**kwargs`) and forward it to the base method;
   otherwise `NetworkSolver` refuses it with `TypeError` (theta would read 0).
-  No other element is passed `eval_ctx`, so a `**kwargs`-forwarding override
-  of any other element is unaffected.
+- **`ChannelElement` subclasses** (`CrossflowSegmentElement` among them): the
+  duct reads a wall-heated exit state (#672) and the composition directions
+  of its Jacobian from the same context. An override of `residuals()` or
+  `diagnostics()` must accept `eval_ctx` (or `**kwargs`) and forward it;
+  otherwise `NetworkSolver` refuses it with `TypeError` (the duct would read
+  as adiabatic). No other element is passed `eval_ctx`, so a
+  `**kwargs`-forwarding override of any other element is unaffected.
 - **A `MassFlowBoundary` between elements** is an injection: its `m_dot`
   joins the node at its own `Tt` and `Y`.
 - **Where the network ends** is a property of the node class, read by graph
