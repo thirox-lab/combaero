@@ -1780,6 +1780,7 @@ static bool seed_absent_species(std::vector<double> &n, const std::vector<JointR
   // the fed species but not the O2 the step also brings (no reaction holds
   // O2), so they would reform what the real state along the step keeps.
   static const std::size_t i_O2 = species_index.at("O2");
+  bool pair_seeded = false;
   if (pairs && !can && !(n[i_O2] > 0.0)) {
     for (std::size_t ia = 0; ia < rx.size() && !(can && runnable != nullptr); ++ia) {
       for (std::size_t ib = ia + 1; ib < rx.size(); ++ib) {
@@ -1844,11 +1845,19 @@ static bool seed_absent_species(std::vector<double> &n, const std::vector<JointR
             n[q.first] = std::max(0.0, n[q.first]) + dir * q.second * xi;
           }
           seeded = true;
+          pair_seeded = true;
         }
         if (can && runnable != nullptr) break;
       }
     }
   }
+  // The species a pair made let a single reaction run that could not before
+  // (dry reforming's CO and H2 drive the reverse shift to steam): seeded at
+  // once. Otherwise, with CO2 a trace beside a C3-C6 alkane in N2 (CO2 and
+  // C3H8 at 1e-5, 1500 K), the next Newton started with steam and CH4 still
+  // absent, every reaction of the basis holding one, and failed (#1457
+  // review: 414 of 8,000 such states refused, none after this).
+  if (pair_seeded && runnable == nullptr) seed_absent_species(n, rx, nullptr, P, lnK, false);
   if (runnable != nullptr) *runnable = can;
   return seeded;
 }

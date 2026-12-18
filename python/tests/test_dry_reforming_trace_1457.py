@@ -93,3 +93,35 @@ def test_a_trace_near_1e_9_converges(hc: str, f: float, T: float) -> None:
     X[ca.species_index_from_name("CO2")] = 1.0 - f
     X[ca.species_index_from_name(hc)] = f
     assert ca.combustion_equilibrium(T, list(X), 1e4).converged
+
+
+@pytest.mark.parametrize("T", [1000.0, 1500.0, 2000.0])
+@pytest.mark.parametrize("hc", ["C3H8", "NC6H14"])
+@pytest.mark.parametrize("co2", [1e-6, 1e-5, 1e-4])
+def test_a_co2_trace_beside_an_alkane_trace_in_n2_converges(co2: float, hc: str, T: float) -> None:
+    """A pair seed alone left steam and CH4 absent here, every basis
+    reaction holding one, and the next Newton failed (review: 7 of these 18
+    refused, main converged with the trace frozen). The single seed right
+    after the pair makes the steam."""
+    X = np.zeros(ca.num_species())
+    X[ca.species_index_from_name("N2")] = 1.0
+    X[ca.species_index_from_name("CO2")] = co2
+    X[ca.species_index_from_name(hc)] = 1e-5
+    X /= X.sum()
+    assert ca.combustion_equilibrium(T, list(X), 1e5).converged
+
+
+def test_the_review_reproducer_matches_cantera() -> None:
+    """N2 with CO2 and C3H8 at 1e-5, 1500 K, 1e5 Pa. Cantera 3 (nasa_gas
+    restricted to these species, O2 out): dT -0.0358 K, CH4 1.78e-5,
+    C3H8 1.31e-7."""
+    X = np.zeros(ca.num_species())
+    X[ca.species_index_from_name("N2")] = 1.0
+    X[ca.species_index_from_name("CO2")] = 1e-5
+    X[ca.species_index_from_name("C3H8")] = 1e-5
+    X /= X.sum()
+    got = ca.combustion_equilibrium(1500.0, list(X), 1e5)
+    assert got.converged
+    assert pytest.approx(1500.0 - 0.0358, abs=2e-3) == got.state.T
+    assert pytest.approx(1.78e-5, rel=1e-2) == got.state.X[ca.species_index_from_name("CH4")]
+    assert pytest.approx(1.31e-7, rel=3e-2) == got.state.X[ca.species_index_from_name("C3H8")]
