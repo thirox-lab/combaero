@@ -15,6 +15,7 @@ from scipy.optimize import brentq as _brentq
 import combaero as cb
 from combaero import _solver_tools
 
+from ._eval_context import EvalContext, NodeDerived, _DerivedStateReturn
 from .hole_cd import (
     _METERING_SELECTORS,
     HoleCd,
@@ -2678,6 +2679,45 @@ def _applied_heat(
     return total
 
 
+def _state_total_m_dot(node: Any, state: "NetworkMixtureState | None" = None) -> float:
+    """Throughput [kg/s] for *node*, reading ``state._derived`` during solver
+    evaluations and falling back to ``node._total_m_dot`` only when standalone."""
+    derived = getattr(state, "_derived", None) if state is not None else None
+    if derived is not None and derived.total_m_dot is not None:
+        return float(derived.total_m_dot)
+    return float(getattr(node, "_total_m_dot", 0.0))
+
+
+def _state_inflows(node: Any, state: "NetworkMixtureState | None" = None) -> list[tuple[Any, ...]]:
+    """Inflow stream tuples for *node*, reading ``state._derived`` during solver
+    evaluations and falling back to ``node._inflows`` only when standalone."""
+    derived = getattr(state, "_derived", None) if state is not None else None
+    if derived is not None:
+        return derived.inflows
+    return list(getattr(node, "_inflows", ()))
+
+
+def _state_upstream_m_dot_jac(
+    node: Any, state: "NetworkMixtureState | None" = None
+) -> dict[str, float]:
+    """Named d(m_total)/d(unknown) map for *node*, reading ``state._derived``
+    during solver evaluations and falling back to ``node._upstream_m_dot_jac``
+    only when standalone."""
+    derived = getattr(state, "_derived", None) if state is not None else None
+    if derived is not None:
+        return derived.upstream_m_dot_jac
+    return dict(getattr(node, "_upstream_m_dot_jac", {}))
+
+
+def _state_T_unburned(node: Any, state: "NetworkMixtureState") -> float:
+    """Unburned reactant temperature [K] for *node*, reading ``state._derived``
+    during solver evaluations and falling back to ``node._T_unburned``."""
+    derived = getattr(state, "_derived", None)
+    if derived is not None and derived.T_unburned is not None:
+        return float(derived.T_unburned)
+    return float(getattr(node, "_T_unburned", state.Tt))
+
+
 @dataclass(init=False)
 class NetworkMixtureState:
     """A node's gas state as the residuals see it.
@@ -3570,9 +3610,12 @@ class NetworkNode(ABC):
     #: True when this node supplies a meaningful temperature-rise ratio theta
     #: (T_burned / T_unburned - 1).  Read by ``PressureLossElement`` with
     #: theta-aware correlations.  Overridden on combustion-capable nodes
-    #: (``CombustorNode``).  Nodes advertising ``has_theta = True`` must
-    #: expose ``_T_unburned`` and ``_T_burned`` float attributes after
-    #: ``compute_derived_state`` has been called.
+    #: (``CombustorNode``).  Built-in ``has_theta = True`` nodes return
+    #: ``NodeDerived(T_unburned=..., T_burned=..., unburned_streams=...)``
+    #: through ``_DerivedStateReturn`` from ``compute_derived_state`` so no
+    #: attributes are written to the node during evaluations (#1460).  Custom
+    #: subclasses returning a plain 3-tuple may still expose ``_T_unburned``
+    #: and ``_T_burned`` attributes as a compatibility fallback.
     has_theta: bool = False
 
     #: The network ends here, so the node may be a dead end: one connected
@@ -4092,16 +4135,25 @@ class PlenumNode(NetworkNode):
         *,
         extra_Q: float = 0.0,
         target_Q: Mapping[str, float] | None = None,
-    ) -> tuple[float, list[float], Any]:
+    ) -> _DerivedStateReturn:
         """Derived T and Y for a plenum (simple mixing + energy boundaries)."""
 
         # Each inflow's supply state: a crossflow station reads the axial
         # momentum its joining jets bring from it (#813), as a merge chamber
         # does.
-        self._inflows = [(getattr(s, "_element_id", None), s) for s in upstream_states]
+        inflows: list[tuple[Any, ...]] = [
+            (getattr(s, "_element_id", None), s) for s in upstream_states
+        ]
 
         if not upstream_states:
-            return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
+            return _DerivedStateReturn(
+                NodeDerived(
+                    Tt=300.0,
+                    Y=list(cb.mole_to_mass(cb.species.dry_air())),
+                    inflows=inflows,
+                ),
+                None,
+            )
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
         Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
@@ -4111,7 +4163,10 @@ class PlenumNode(NetworkNode):
             streams, Q=Q_total, fraction=fraction_total
         )
 
-        return mix_res.Tt_mix, mix_res.Y_mix, mix_res
+        return _DerivedStateReturn(
+            NodeDerived(Tt=float(mix_res.Tt_mix), Y=mix_res.Y_mix, inflows=inflows),
+            mix_res,
+        )
 
     def residuals(
         self, state: NetworkMixtureState
@@ -4242,24 +4297,33 @@ class MomentumChamberNode(NetworkNode):
         *,
         extra_Q: float = 0.0,
         target_Q: Mapping[str, float] | None = None,
-    ) -> tuple[float, list[float], Any]:
+    ) -> _DerivedStateReturn:
         """Derived T and Y for a momentum chamber (simple mixing + energy boundaries)."""
 
-        # Store total mass flow for use in residuals
-        self._total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
+        # Total mass flow for use in residuals (carried on NodeDerived, #1460)
+        total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
 
         # Named m_dot Jacobian: {var_name: d(m_total)/d(var)}.
-        self._upstream_element_ids, self._upstream_m_dot_jac = _summed_inflow_jac(upstream_states)
+        _, upstream_m_dot_jac = _summed_inflow_jac(upstream_states)
 
         # Merge chamber: keep each inflow's supply state for the main-face
         # offset, which needs the chamber's own state (main_face_offset).
-        self._inflows = [
+        inflows: list[tuple[Any, ...]] = [
             (getattr(s, "_element_id", None), s, dict(getattr(s, "_m_dot_jac_names", {})))
             for s in upstream_states
         ]
 
         if not upstream_states:
-            return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
+            return _DerivedStateReturn(
+                NodeDerived(
+                    Tt=300.0,
+                    Y=list(cb.mole_to_mass(cb.species.dry_air())),
+                    total_m_dot=float(total_m_dot),
+                    inflows=inflows,
+                    upstream_m_dot_jac=upstream_m_dot_jac,
+                ),
+                None,
+            )
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
         Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
@@ -4269,11 +4333,20 @@ class MomentumChamberNode(NetworkNode):
             streams, Q=Q_total, fraction=fraction_total
         )
 
-        return mix_res.Tt_mix, mix_res.Y_mix, mix_res
+        return _DerivedStateReturn(
+            NodeDerived(
+                Tt=float(mix_res.Tt_mix),
+                Y=mix_res.Y_mix,
+                total_m_dot=float(total_m_dot),
+                inflows=inflows,
+                upstream_m_dot_jac=upstream_m_dot_jac,
+            ),
+            mix_res,
+        )
 
     def _closure(self, state: NetworkMixtureState, m_dot: float | None = None) -> Any:
         """The chamber closure at ``state`` in this chamber's regime (#588)."""
-        m = float(getattr(self, "_total_m_dot", 0.0)) if m_dot is None else m_dot
+        m = _state_total_m_dot(self, state) if m_dot is None else m_dot
         return _solver_tools.momentum_chamber_residual_and_jacobian(
             state.P,
             state.Pt,
@@ -4307,7 +4380,7 @@ class MomentumChamberNode(NetworkNode):
 
     def _surface_htc_and_T(self, state: NetworkMixtureState, surface: ConvectiveSurface):
         T_hot = self.t_hot if self.t_hot is not None else math.nan
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
         # The correlation takes the BULK STATIC state; state.Tt is the
         # chamber's stagnation T, so use the static state its closure solved
         # (#578). T_aw then sits between T_static and Tt by the recovery
@@ -4345,7 +4418,7 @@ class MomentumChamberNode(NetworkNode):
 
         # Momentum chamber: Pt = P_static + 0.5 * rho * v^2
         # Use total mass flow computed during compute_derived_state
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
 
         # Use C++ function for residual and analytical Jacobian
         result = self._closure(state, m_dot_total)
@@ -4374,20 +4447,20 @@ class MomentumChamberNode(NetworkNode):
         # multi-unknown elements (e.g. TeeJunctionElement with m_dot_com /
         # m_dot_branch) by mapping d(residual)/d(m_total) through the chain
         # d(m_total)/d(each_unknown) provided by flow_jac_at_node.
-        for var_name, coeff in getattr(self, "_upstream_m_dot_jac", {}).items():
+        for var_name, coeff in _state_upstream_m_dot_jac(self, state).items():
             if coeff != 0.0:
                 jac[0][var_name] = jac[0].get(var_name, 0.0) + result.d_res_dmdot * coeff
 
         _energy_target_rows(self, state, res, jac)
         return res, jac
 
-    def has_side_streams(self) -> bool:
+    def has_side_streams(self, state: NetworkMixtureState | None = None) -> bool:
         """A merge: a declared main inlet and at least one OTHER inflow. The
         main itself need not be flowing in -- a reversed main keeps its face
         (#493)."""
         if self.main_inlet is None:
             return False
-        return any(eid != self.main_inlet for eid, _, _ in getattr(self, "_inflows", []))
+        return any(eid != self.main_inlet for eid, _, _ in _state_inflows(self, state))
 
     def main_face_state(
         self, state: NetworkMixtureState, m_main: float | None = None
@@ -4411,7 +4484,7 @@ class MomentumChamberNode(NetworkNode):
         elems = {e.id: e for e in self.upstream_elements}
         main_state, main_names = None, {}
         S, dS = 0.0, {}
-        for eid, st, names in getattr(self, "_inflows", []):
+        for eid, st, names in _state_inflows(self, state):
             if eid == self.main_inlet:
                 main_state, main_names = st, names
                 continue
@@ -4422,8 +4495,8 @@ class MomentumChamberNode(NetworkNode):
             S += J
             for k, v in dJ.items():
                 dS[k] = dS.get(k, 0.0) + v
-        out_names = dict(getattr(self, "_upstream_m_dot_jac", {}))
-        m_out = float(getattr(self, "_total_m_dot", 0.0))
+        out_names = dict(_state_upstream_m_dot_jac(self, state))
+        m_out = _state_total_m_dot(self, state)
         main_T_key = None
         if main_state is not None:
             m_main = float(main_state.m_dot)
@@ -4512,7 +4585,7 @@ class MomentumChamberNode(NetworkNode):
     def mach(self, state: NetworkMixtureState) -> float:
         """Computes Mach number using internal total mass flow and area."""
 
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
         if self.area <= 0 or m_dot_total <= 1e-12:
             return 0.0
         if getattr(self, "_choked_bounded", None) is not None:
@@ -4548,20 +4621,20 @@ class MomentumChamberNode(NetworkNode):
                 if y > 0.0:
                     d0[f"{self.id}.Y[{k}]"] = -rho * W / float(cb.species_molar_mass(k))
             return rho, d0
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
         r = self._closure(state, m_dot_total)
         d: dict[str, float] = {f"{self.id}.P": r.drho_dP, f"{self.id}.Tt": r.drho_dT}
         for k, v in enumerate(r.drho_dY):
             if v != 0.0:
                 d[f"{self.id}.Y[{k}]"] = v
         if r.drho_dmdot != 0.0:
-            for var, coeff in getattr(self, "_upstream_m_dot_jac", {}).items():
+            for var, coeff in _state_upstream_m_dot_jac(self, state).items():
                 if coeff != 0.0:
                     d[var] = d.get(var, 0.0) + r.drho_dmdot * coeff
         return float(r.rho_static), d
 
     def diagnostics(self, state: NetworkMixtureState) -> dict[str, float | str]:
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
         # Properties at the STATIC state the closure solved from the
         # chamber's stagnation state.Tt (#576).
         T_static = float(state.Tt)
@@ -5172,7 +5245,8 @@ class CombustorNode(NetworkNode):
     :class:`PressureLossElement` on an adjacent edge (upstream diffuser or
     downstream liner exit) to apply combustor pressure loss; theta-aware
     correlations (``LinearThetaFractionLoss`` / ``LinearThetaHeadLoss``)
-    automatically pick up ``_T_unburned`` / ``_T_burned`` from this node.
+    automatically pick up ``T_unburned`` / ``T_burned`` from this node's
+    per-evaluation ``NodeDerived`` record.
     """
 
     state_at_rest: bool = True  # Pt = P by definition
@@ -5217,9 +5291,6 @@ class CombustorNode(NetworkNode):
         self.t_hot = t_hot
         self.upstream_elements = []
         self.energy_boundaries: list[EnergyBoundary] = []
-        # Populated by compute_derived_state so PressureLossElement can read theta.
-        self._T_unburned: float = 300.0
-        self._T_burned: float = 300.0
 
     @property
     def has_convective_surface(self) -> bool:
@@ -5242,29 +5313,29 @@ class CombustorNode(NetworkNode):
         *,
         extra_Q: float = 0.0,
         target_Q: Mapping[str, float] | None = None,
-    ) -> tuple[float, list[float], Any]:
+    ) -> _DerivedStateReturn:
         """Derived T and Y for a combustor (Reaction + Mixing + energy boundaries)."""
 
-        # Store total mass flow and unburned temperature for use in diagnostics.
+        # Total mass flow and unburned temperature (carried on NodeDerived, #1460).
         # The streams all arrive (the solver points them by sign, #1239;
         # #1301 is the one known exception), so this is the flow the kernel
         # burns and the exit flow alike.
-        self._total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
+        total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
         # T_unburned is the ENTHALPY-mixed reactant temperature (#718), the
         # same mix the C++ combustor context defines theta with; a mass-weighted
         # Tt read ~4% off in theta for air at 700 K with CH4 at 300 K.
-        self._T_unburned = 300.0
-        self._unburned_streams = []
-        if upstream_states and self._total_m_dot > 0:
+        T_unburned = 300.0
+        unburned_streams: list[tuple[Any, ...]] = []
+        if upstream_states and total_m_dot > 0:
             mix_u = _solver_tools.mixer_from_streams_and_jacobians(
                 [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
             )
-            self._T_unburned = float(mix_u.Tt_mix)
+            T_unburned = float(mix_u.Tt_mix)
             # The streams behind T_unburned, for its Jacobian in a theta-sourced
             # PressureLossElement: ({unknown: dm/d(unknown)}, source node,
             # dT_u/dm, dT_u/dTt, dT_u/dY). T_u is not a relayed node property
             # (#481 C1).
-            self._unburned_streams = [
+            unburned_streams = [
                 (
                     dict(getattr(s, "_m_dot_jac_names", {})),
                     getattr(s, "_src_node", None),
@@ -5275,13 +5346,24 @@ class CombustorNode(NetworkNode):
                 for s, d in zip(upstream_states, mix_u.dTt_mix_d_stream, strict=True)
             ]
 
-        # Upstream element ids, and d(throughput)/d(unknown) for the wall
-        # relay of the node's own htc, which reads the throughput.
-        self._upstream_element_ids, self._upstream_m_dot_jac = _summed_inflow_jac(upstream_states)
+        # d(throughput)/d(unknown) for the wall relay of the node's own htc,
+        # which reads the throughput.
+        _, upstream_m_dot_jac = _summed_inflow_jac(upstream_states)
 
         if not upstream_states:
             # Default fallback
-            return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
+            return _DerivedStateReturn(
+                NodeDerived(
+                    Tt=300.0,
+                    Y=list(cb.mole_to_mass(cb.species.dry_air())),
+                    total_m_dot=float(total_m_dot),
+                    upstream_m_dot_jac=upstream_m_dot_jac,
+                    T_unburned=T_unburned,
+                    T_burned=300.0,
+                    unburned_streams=unburned_streams,
+                ),
+                None,
+            )
 
         streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
         Q_total = _applied_heat(self, extra_Q=extra_Q, target_Q=target_Q)
@@ -5303,12 +5385,21 @@ class CombustorNode(NetworkNode):
             # Unphysical intermediate state during Newton iteration (e.g. extreme phi).
             # Re-raise so the solver penalty path can guide the step back to physics.
             raise RuntimeError(
-                f"CombustorNode '{self.id}': combustion call failed "
-                f"(T_unburned={self._T_unburned:.1f} K)"
+                f"CombustorNode '{self.id}': combustion call failed (T_unburned={T_unburned:.1f} K)"
             ) from exc
-        # Expose burned temperature for adjacent PressureLossElement (theta source).
-        self._T_burned = float(mix_res.Tt_mix)
-        return mix_res.Tt_mix, mix_res.Y_mix, mix_res
+        T_burned = float(mix_res.Tt_mix)
+        return _DerivedStateReturn(
+            NodeDerived(
+                Tt=T_burned,
+                Y=mix_res.Y_mix,
+                total_m_dot=float(total_m_dot),
+                upstream_m_dot_jac=upstream_m_dot_jac,
+                T_unburned=T_unburned,
+                T_burned=T_burned,
+                unburned_streams=unburned_streams,
+            ),
+            mix_res,
+        )
 
     def residuals(
         self, state: NetworkMixtureState
@@ -5327,7 +5418,7 @@ class CombustorNode(NetworkNode):
         node holds Pt = P (a large, slow volume), so its own isentrope gives
         Tt; with an area, the duct closure at G = |m| / area does. Tt with no
         area or no flow. Reporting only."""
-        m = abs(float(getattr(self, "_total_m_dot", 0.0)))
+        m = abs(_state_total_m_dot(self, state))
         if not (self.area > 0.0 and m > 0.0 and state.Tt > 0.0 and state.Pt > 0.0):
             return float(state.Tt)
         s = cb.duct_htc_static_state(float(state.Tt), float(state.Pt), m / self.area, state.X)
@@ -5338,7 +5429,7 @@ class CombustorNode(NetworkNode):
             return {}
         cs = cb.complete_state(state.T, state.P, state.X)
 
-        m_dot_total = getattr(self, "_total_m_dot", 0.0)
+        m_dot_total = _state_total_m_dot(self, state)
         rho = cs.thermo.rho
         u = (abs(m_dot_total)) / ((rho) * (self.area)) if rho > 0 and self.area > 0 else 0.0
         diameter = self.Dh if self.Dh is not None else math.sqrt(4.0 * self.area / math.pi)
@@ -5373,7 +5464,7 @@ class CombustorNode(NetworkNode):
             )
             phi = 0.0
 
-        T_u = getattr(self, "_T_unburned", state.Tt)
+        T_u = _state_T_unburned(self, state)
         theta = (state.Tt / T_u) - 1.0 if T_u > 0 else 0.0
 
         return {
@@ -5433,7 +5524,7 @@ class CombustorNode(NetworkNode):
         # the correlation as static put T_aw above Tt: +4.7 K at Mach 0.15,
         # +46 K at Mach 0.49 for a 1430 K stream.
         s = copy.copy(state)
-        s.m_dot = float(getattr(self, "_total_m_dot", 0.0))
+        s.m_dot = _state_total_m_dot(self, state)
         return _duct_htc(self.surface, s, self.area, diameter, length, T_hot)
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
@@ -7407,7 +7498,8 @@ def _chamber_gas_side(node: Any, state: "NetworkMixtureState") -> dict[str, Any]
     # No gas flow below the network's no-through-flow floor (#792, #998): a
     # zero-flow root leaves ~1e-13 kg/s in the chamber, whose coefficient
     # would make a stagnant chamber an adiabatic gas side.
-    if not abs(float(getattr(node, "_total_m_dot", 0.0))) >= cb.MIXER_HEAT_MDOT_FLOOR:
+    m_dot_total = _state_total_m_dot(node, state)
+    if not abs(m_dot_total) >= cb.MIXER_HEAT_MDOT_FLOOR:
         return None
     gas = node._gas_side_htc_and_T(state)
     if gas is None:
@@ -7415,8 +7507,8 @@ def _chamber_gas_side(node: Any, state: "NetworkMixtureState") -> dict[str, Any]
     # The chamber's static density (#578), from its closure on state.Tt.
     rho_g, _ = _safe_rho(node.static_density(state)[0])
     T_gas, from_main, Y_gas = float(gas.T_aw), False, list(state.Y)
-    if node.main_inlet is not None and node.has_side_streams():
-        for eid, st, _names in getattr(node, "_inflows", []):
+    if node.main_inlet is not None and node.has_side_streams(state):
+        for eid, st, _names in _state_inflows(node, state):
             if eid == node.main_inlet:
                 T_gas, from_main, Y_gas = float(st.Tt), True, list(st.Y)
     model = node.surface.model
@@ -7433,7 +7525,7 @@ def _chamber_gas_side(node: Any, state: "NetworkMixtureState") -> dict[str, Any]
         "T_gas": T_gas,
         "T_from_main_inlet": from_main,
         "Y_gas": Y_gas,
-        "U_gas": abs(getattr(node, "_total_m_dot", 0.0)) / (rho_g * node.area),
+        "U_gas": abs(m_dot_total) / (rho_g * node.area),
         "rho_gas": rho_g,
     }
 
@@ -8418,7 +8510,7 @@ class EffusionPlateElement(OrificeElement):
         surface correlation (#578)."""
         L = float(self.panel_length)
         x0 = float(self.gas_start_length)
-        T_static = float(node._closure(state, node._total_m_dot).T_static)
+        T_static = float(node._closure(state, _state_total_m_dot(node, state)).T_static)
         ts = cb.transport_state(T_static, state.P, state.X)
         re_L = gas["rho_gas"] * gas["U_gas"] * L / ts.mu
         fp = cb.flat_plate_turbulent_panel_nusselt(re_L, ts.Pr, x0 / L)
@@ -11080,17 +11172,28 @@ class PressureLossElement(NetworkElement):
             )
 
     def _theta_temperatures(
-        self, state_in: NetworkMixtureState, graph: "FlowNetwork | None"
+        self,
+        state_in: NetworkMixtureState,
+        graph: "FlowNetwork | None",
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, float, float]:
         """(theta, T_in, T_ad) the loss reads: the theta source's burned and
         unburned temperatures, T_in the unburned one; without a theta source
         theta = 0 and T_in = T_ad = the inlet's Tt."""
-        if self._theta_source_resolved is not None and graph is not None:
-            src = graph.nodes[self._theta_source_resolved]
-            T_unburned = float(getattr(src, "_T_unburned", state_in.Tt))
-            T_burned = float(getattr(src, "_T_burned", state_in.Tt))
-            theta = (T_burned / T_unburned - 1.0) if T_unburned > 0 else 0.0
-            return theta, T_unburned, T_burned
+        if self._theta_source_resolved is not None:
+            if eval_ctx is not None:
+                nd = eval_ctx.nodes.get(self._theta_source_resolved)
+                if nd is not None and nd.T_unburned is not None and nd.T_burned is not None:
+                    T_unburned = float(nd.T_unburned)
+                    T_burned = float(nd.T_burned)
+                    theta = (T_burned / T_unburned - 1.0) if T_unburned > 0 else 0.0
+                    return theta, T_unburned, T_burned
+            if graph is not None:
+                src = graph.nodes[self._theta_source_resolved]
+                T_unburned = float(getattr(src, "_T_unburned", state_in.Tt))
+                T_burned = float(getattr(src, "_T_burned", state_in.Tt))
+                theta = (T_burned / T_unburned - 1.0) if T_unburned > 0 else 0.0
+                return theta, T_unburned, T_burned
         T = float(state_in.Tt)
         return 0.0, T, T
 
@@ -11099,10 +11202,11 @@ class PressureLossElement(NetworkElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         graph: "FlowNetwork | None",
+        eval_ctx: EvalContext | None = None,
     ) -> SimpleNamespace:
         """Build a duck-typed PressureLossContext from the current states (for
         a user callable; a built-in model reads ``_composed``)."""
-        theta, T_ctx, T_ad = self._theta_temperatures(state_in, graph)
+        theta, T_ctx, T_ad = self._theta_temperatures(state_in, graph, eval_ctx=eval_ctx)
         # The inlet STAGNATION state: Lefebvre's loss factor is total-total
         # (#782 audit); until 0.8 P_in was the static P.
         return PressureLossContext(
@@ -11144,11 +11248,12 @@ class PressureLossElement(NetworkElement):
         up_id: str,
         dn_id: str,
         m_dot: float,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, Callable[[], dict[str, float]]]:
         """Residual and lazy Jacobian row of the loss with the flow up -> dn."""
         graph = getattr(self, "_graph_ref", None)
         model_of = getattr(self.correlation, "pressure_loss_model", None)
-        theta, T_in, T_ad = self._theta_temperatures(up, graph)
+        theta, T_in, T_ad = self._theta_temperatures(up, graph, eval_ctx=eval_ctx)
         ctx: SimpleNamespace | None = None
         partials: Any = None
         try:
@@ -11156,7 +11261,7 @@ class PressureLossElement(NetworkElement):
                 partials = self._composed(model_of(), up, theta, T_in, abs(float(m_dot)))
                 xi, dxi_dtheta = partials.xi, partials.dxi_dtheta
             else:
-                ctx = self._build_ctx(up, dn, graph)
+                ctx = self._build_ctx(up, dn, graph, eval_ctx=eval_ctx)
                 ctx.mdot_total = abs(float(m_dot))
                 xi, dxi_dtheta = self.correlation(ctx)
         except Exception as exc:
@@ -11194,24 +11299,33 @@ class PressureLossElement(NetworkElement):
                 ctx,
                 dt,
                 exit_area,
+                eval_ctx=eval_ctx,
             )[0]
 
         return res, row
 
     def residuals(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         m = float(state_in.m_dot)
         w, dw_dm = _flow_blend(m)
         parts: list[tuple[float, float, Callable[[], dict[str, float]]]] = []
         if w > 0.0:
-            r_f, j_f = self._directed(state_in, state_out, self.from_node, self.to_node, m)
+            r_f, j_f = self._directed(
+                state_in, state_out, self.from_node, self.to_node, m, eval_ctx=eval_ctx
+            )
             parts.append((w, r_f, j_f))
         if w < 1.0:
             # Written in the forward orientation (Pt_to - Pt_from - xi Pt_to):
             # blended as Pt_from - Pt_to (1 - xi), the Pt difference cancels at
             # w = 1/2 and the row loses its pressures.
-            r_r, j_r = self._directed(state_out, state_in, self.to_node, self.from_node, m)
+            r_r, j_r = self._directed(
+                state_out, state_in, self.to_node, self.from_node, m, eval_ctx=eval_ctx
+            )
 
             def j_rev(j_r: Callable[[], dict[str, float]] = j_r) -> dict[str, float]:
                 return {k: -v for k, v in j_r().items()}
@@ -11249,6 +11363,7 @@ class PressureLossElement(NetworkElement):
         ctx: SimpleNamespace | None,
         dt: Any = None,
         exit_area: float | None = None,
+        eval_ctx: EvalContext | None = None,
     ) -> dict[int, dict[str, float]]:
         """d(Pt_exit_req - Pt_up (1 - xi))/dx with ``state_in`` the flow-upstream
         node's state; the correlation saw ``|m_dot|``, so its m column carries
@@ -11323,9 +11438,9 @@ class PressureLossElement(NetworkElement):
             if dxi_dTt_in != 0.0:
                 key = f"{up_id}.Tt"
                 jac[0][key] = jac[0].get(key, 0.0) + state_in.Pt * dxi_dTt_in
-        elif graph is not None and T_in > 0:
+        elif (eval_ctx is not None or graph is not None) and T_in > 0:
             self._add_unburned_jacobian(
-                jac[0], graph, T_in, T_ad, state_in.Pt, dxi_dtheta, _dxi_dvar
+                jac[0], graph, T_in, T_ad, state_in.Pt, dxi_dtheta, _dxi_dvar, eval_ctx=eval_ctx
             )
 
         # Composition of the inlet state (a head loss's density): per species,
@@ -11368,12 +11483,13 @@ class PressureLossElement(NetworkElement):
     def _add_unburned_jacobian(
         self,
         row: dict[str, float],
-        graph: "FlowNetwork",
+        graph: "FlowNetwork | None",
         T_u: float,
         T_b: float,
         Pt_in: float,
         dxi_dtheta: float,
         dxi_dvar: Callable[[str, float, float], float],
+        eval_ctx: EvalContext | None = None,
     ) -> None:
         """d(res)/d(unknowns) through the source's UNBURNED temperature (#481 C1).
 
@@ -11385,8 +11501,14 @@ class PressureLossElement(NetworkElement):
         and Y_i through its node's relayed "{src}.Tt" and "{src}.Y[k]". It was
         missing: d/d(fuel flow) read 0 against 95 by differences.
         """
-        src = graph.nodes[self._theta_source_resolved]
-        streams = getattr(src, "_unburned_streams", None)
+        streams = None
+        if eval_ctx is not None and self._theta_source_resolved is not None:
+            nd = eval_ctx.nodes.get(self._theta_source_resolved)
+            if nd is not None:
+                streams = nd.unburned_streams
+        if streams is None and graph is not None and self._theta_source_resolved is not None:
+            src = graph.nodes[self._theta_source_resolved]
+            streams = getattr(src, "_unburned_streams", None)
         if not streams:
             return
         dres_dTu = Pt_in * (dxi_dtheta * (-T_b / (T_u * T_u)) + dxi_dvar("Tt_in", T_u, 0.01))
@@ -11437,7 +11559,11 @@ class PressureLossElement(NetworkElement):
         return _exit_head_recovered(nodes, state_in, state_out, area)
 
     def diagnostics(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        *,
+        eval_ctx: EvalContext | None = None,
     ) -> dict[str, float | str]:
         if state_in.P <= 0 or state_in.Tt <= 0 or state_out.P <= 0 or state_out.Tt <= 0:
             return {}
@@ -11446,13 +11572,13 @@ class PressureLossElement(NetworkElement):
         # xi of the flow as it runs: from its upstream node, at |m_dot|.
         forward = state_in.m_dot >= 0.0
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
-        theta, T_in, _ = self._theta_temperatures(up, graph)
+        theta, T_in, _ = self._theta_temperatures(up, graph, eval_ctx=eval_ctx)
         model_of = getattr(self.correlation, "pressure_loss_model", None)
         try:
             if model_of is not None:
                 xi = self._composed(model_of(), up, theta, T_in, abs(float(state_in.m_dot))).xi
             else:
-                ctx = self._build_ctx(up, dn, graph)
+                ctx = self._build_ctx(up, dn, graph, eval_ctx=eval_ctx)
                 ctx.mdot_total = abs(float(state_in.m_dot))
                 xi, _ = self.correlation(ctx)
         except Exception:
@@ -13167,7 +13293,7 @@ class CrossflowSegmentElement(ChannelElement):
                 f"{type(node).__name__}, not a PlenumNode; the network was not validated "
                 "(see _station_node_error)."
             )
-        for eid, st in getattr(node, "_inflows", ()):
+        for eid, st in _state_inflows(node, station):
             el = elements.get(eid)
             if el is None or isinstance(el, CrossflowSegmentElement):
                 continue

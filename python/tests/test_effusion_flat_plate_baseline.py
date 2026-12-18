@@ -187,7 +187,8 @@ def test_the_flat_plate_coefficient_is_the_correlation_at_the_chambers_stream() 
     from combaero.network import NetworkMixtureState
 
     st = NetworkMixtureState(P=r["ch.P"], Pt=r["ch.Pt"], Tt=state[0], m_dot=0.0, Y=Y_AIR)
-    T_static = ch._closure(st, ch._total_m_dot).T_static
+    assert s._last_solve_ctx is not None
+    T_static = ch._closure(st, s._last_solve_ctx.nodes["ch"].total_m_dot).T_static
     ts = cb.transport_state(T_static, r["ch.P"], st.X)
     L = GEOM["panel_length"]
     re_l = cb.density(T_static, r["ch.P"], st.X) * d["U_gas"] * L / ts.mu
@@ -235,17 +236,14 @@ def test_no_gas_flow_keeps_the_flat_plate_keys_as_nan() -> None:
     )
     s, _r = _solve(gas_baseline="flat_plate", gas_start_length=0.01)
     ch = s.network.nodes["ch"]
-    plate._discharge_node = ch
-    saved = ch._total_m_dot
-    try:
-        ch._total_m_dot = 0.0
-        from combaero.network import NetworkMixtureState
+    from combaero.network import NetworkMixtureState
+    from combaero.network._eval_context import NodeDerived
 
-        cool = NetworkMixtureState(P=1.03e5, Pt=1.03e5, Tt=600.0, m_dot=1e-3, Y=Y_AIR)
-        gas = NetworkMixtureState(P=1.0e5, Pt=1.0e5, Tt=1500.0, m_dot=0.0, Y=Y_AIR)
-        out = plate.wall_heat_transfer(cool, gas)
-    finally:
-        ch._total_m_dot = saved
+    plate._discharge_node = ch
+    cool = NetworkMixtureState(P=1.03e5, Pt=1.03e5, Tt=600.0, m_dot=1e-3, Y=Y_AIR)
+    gas = NetworkMixtureState(P=1.0e5, Pt=1.0e5, Tt=1500.0, m_dot=0.0, Y=Y_AIR)
+    gas._derived = NodeDerived(Tt=1500.0, Y=Y_AIR, total_m_dot=0.0)  # type: ignore[attr-defined]
+    out = plate.wall_heat_transfer(cool, gas)
     assert out["gas_side_chamber"] == 1.0
     for k in ("h_gas_unblown_x_start", "h_gas_unblown_extrapolated", "h_gas_unblown"):
         assert math.isnan(out[k]), k

@@ -220,15 +220,15 @@ def test_a_chamber_losing_its_last_inflow_carries_no_flow() -> None:
     j = s.unknown_names.index("in.m_dot")
     node = s.network.nodes["p"]
 
-    def row(m: float) -> float:
+    def row(m: float) -> tuple[float, float | None]:
         from combaero.network._eval_context import EvalContext
 
         xp = x.copy()
         xp[j] = m
         ctx = EvalContext()
         s._propagate_states(xp, with_relay=False, ctx=ctx)
-        return node.residuals(s._get_node_state(node, xp, ctx))[0][0]
+        return node.residuals(s._get_node_state(node, xp, ctx))[0][0], ctx.nodes["p"].total_m_dot
 
-    r_pos, r_neg = row(1e-12), row(-1e-12)
-    assert node._total_m_dot == 0.0
+    (r_pos, _), (r_neg, m_neg) = row(1e-12), row(-1e-12)
+    assert m_neg == 0.0
     assert r_neg == pytest.approx(r_pos, abs=1e-6)

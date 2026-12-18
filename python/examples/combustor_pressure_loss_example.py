@@ -65,15 +65,16 @@ def main() -> None:
     if not res["__success__"]:
         raise SystemExit(f"solve failed: {res['__message__']}")
 
-    burner = net.nodes["MainBurner"]
-    theta = burner._T_burned / burner._T_unburned - 1.0
+    theta = res["MainBurner.theta"]
+    T_burned = res["MainBurner.Tt"]
+    T_unburned = T_burned / (1.0 + theta)
     pt_burner = res["MainBurner.Pt"]
     pt_after = res["PreOutlet.Pt"]
     xi_solved = 1.0 - pt_after / pt_burner
     xi_formula = XI0 + K_THETA * theta
 
     print("Combustor pressure loss linear in Theta")
-    print(f"  T_unburned {burner._T_unburned:7.1f} K, T_burned {burner._T_burned:7.1f} K")
+    print(f"  T_unburned {T_unburned:7.1f} K, T_burned {T_burned:7.1f} K")
     print(f"  Theta = {theta:.3f}")
     print(f"  Pt: burner {pt_burner / 1e5:.4f} bar -> after liner {pt_after / 1e5:.4f} bar")
     print(f"  loss fraction solved {xi_solved:.5f}, formula xi0 + k Theta = {xi_formula:.5f}")

@@ -16,7 +16,7 @@ from scipy.optimize import root
 import combaero as cb
 from combaero import _solver_tools
 
-from ._eval_context import EvalContext, NodeDerived, _PassState
+from ._eval_context import EvalContext, NodeDerived, _DerivedStateReturn, _PassState
 from .components import (
     FLOW_REVERSAL_M_SCALE,
     RAYLEIGH_EXIT_PREFIX,
@@ -39,6 +39,7 @@ from .components import (
     WallNode,
     _applied_heat,
     _is_closed_restriction,
+    _state_total_m_dot,
     film_discharge_node,
     film_on_wall_side,
     film_sources,
@@ -865,6 +866,9 @@ class NetworkSolver:
         self._wall_coupled_nodes: set[str] = set()
         # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
         self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
+        # Elements whose residuals() / diagnostics() accept keyword eval_ctx.
+        self._elem_residuals_eval_ctx: set[str] = set()
+        self._elem_diagnostics_eval_ctx: set[str] = set()
         # Mapping from unknown name to global index
         self._name_to_index: dict[str, int] = {}
         # Canonical default composition (Mass Fractions)
@@ -2869,6 +2873,45 @@ class NetworkSolver:
                     "and forward them to super().compute_derived_state() or _applied_heat()."
                 )
 
+        # Cache which element residuals() / diagnostics() accept eval_ctx.
+        # A PressureLossElement subclass with a resolved theta source must
+        # accept eval_ctx (or **kwargs) so theta / unburned_streams are never
+        # silently dropped (#1460).
+        self._elem_residuals_eval_ctx = set()
+        self._elem_diagnostics_eval_ctx = set()
+        for eid, elem in self.network.elements.items():
+            res_params = inspect.signature(elem.residuals).parameters
+            res_ok = "eval_ctx" in res_params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in res_params.values()
+            )
+            if res_ok:
+                self._elem_residuals_eval_ctx.add(eid)
+            diag_fn = getattr(elem, "diagnostics", None)
+            diag_ok = False
+            if diag_fn is not None:
+                diag_params = inspect.signature(diag_fn).parameters
+                diag_ok = "eval_ctx" in diag_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in diag_params.values()
+                )
+                if diag_ok:
+                    self._elem_diagnostics_eval_ctx.add(eid)
+            if (
+                isinstance(elem, PressureLossElement)
+                and getattr(elem, "_theta_source_resolved", None) is not None
+            ):
+                if not res_ok:
+                    raise TypeError(
+                        f"Element '{eid}' ({type(elem).__name__}): residuals() does not accept "
+                        "'eval_ctx'; PressureLossElement overrides with a theta source must "
+                        "accept keyword argument 'eval_ctx' (or **kwargs) and forward it."
+                    )
+                if diag_fn is not None and not diag_ok:
+                    raise TypeError(
+                        f"Element '{eid}' ({type(elem).__name__}): diagnostics() does not accept "
+                        "'eval_ctx'; PressureLossElement overrides with a theta source must "
+                        "accept keyword argument 'eval_ctx' (or **kwargs) and forward it."
+                    )
+
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)
@@ -3703,10 +3746,6 @@ class NetworkSolver:
         # point of a compressor loop on three calls). The flows a wall reads
         # at a node not yet reached are cleared with them.
         pass_state = _PassState()
-        for nid in self._wall_endpoint_nodes():
-            node = self.network.nodes[nid]
-            if hasattr(node, "_total_m_dot"):
-                del node._total_m_dot
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
         order = (
@@ -3724,7 +3763,12 @@ class NetworkSolver:
             pass_state.lagged_read = False
             pass_state.relay_borrowed = set()
             m_read = {
-                nid: getattr(self.network.nodes[nid], "_total_m_dot", None) for nid in wall_nodes
+                nid: (
+                    prev.total_m_dot
+                    if (prev := pass_state.prev_nodes.get(nid)) is not None
+                    else None
+                )
+                for nid in wall_nodes
             }
             ctx.nodes = {}
             ctx.film_inf = {}
@@ -3971,7 +4015,8 @@ class NetworkSolver:
                 dY = np.asarray(Y, dtype=float) - np.asarray(prev_fi[1], dtype=float)
                 change(float(np.max(np.abs(dY))))
         for nid, m_prev in m_read.items():
-            m = getattr(self.network.nodes[nid], "_total_m_dot", None)
+            nd = ctx.nodes.get(nid)
+            m = nd.total_m_dot if nd is not None else None
             if m is None and m_prev is None:
                 continue
             if m is None or m_prev is None:
@@ -4050,6 +4095,8 @@ class NetworkSolver:
         x: np.ndarray,
         relay: dict,
         up: Any,
+        ctx: EvalContext,
+        pass_state: _PassState | None = None,
     ) -> None:
         """Chain one mixer's sensitivities into ``out`` (relay[node] layout):
         its streams (by flow into ``nid`` and through each stream's source
@@ -4183,7 +4230,7 @@ class NetworkSolver:
                             nr["T"] += dTt_mix_dQ * sign * float(np.dot(factor_Y_a, sens_up["Y"]))
 
                 # Mass-flow coupling: dT_node/dmdot_a (direct)
-                for idx_mdot_a, dm_a in self._htc_flow_columns(ea_id):
+                for idx_mdot_a, dm_a in self._htc_flow_columns(ea_id, ctx, pass_state):
                     # dQ/dh_a * dh_a/dmdot + dQ/dT_aw_a * dT_aw_a/dmdot
                     factor_mdot_a = (
                         dTt_mix_dQ
@@ -4274,7 +4321,7 @@ class NetworkSolver:
                             nr["T"] += dTt_mix_dQ * sign * float(np.dot(factor_Y_b, sens_up["Y"]))
 
                 # Mass-flow coupling: dT_node/dmdot_b (direct)
-                for idx_mdot_b, dm_b in self._htc_flow_columns(eb_id):
+                for idx_mdot_b, dm_b in self._htc_flow_columns(eb_id, ctx, pass_state):
                     factor_mdot_b = (
                         dTt_mix_dQ
                         * sign
@@ -4544,7 +4591,16 @@ class NetworkSolver:
             # takes both at this x.
             for pid in film_discharges.get(nid, ()):
                 if self._film_unmix(
-                    nid, pid, stream_info, wall_contributions, x, relay, up, with_relay, ctx
+                    nid,
+                    pid,
+                    stream_info,
+                    wall_contributions,
+                    x,
+                    relay,
+                    up,
+                    with_relay,
+                    ctx,
+                    pass_state,
                 ):
                     done.add(f"{FILM_INF_PREFIX}{pid}")
 
@@ -4556,9 +4612,38 @@ class NetworkSolver:
                     derived_kw["extra_Q"] = wall_q
                 if acc_target and target_cols:
                     derived_kw["target_Q"] = ctx.target_Q
-                T, Y, mix_res = node.compute_derived_state(up_states, **derived_kw)
+                raw_derived: Any = node.compute_derived_state(up_states, **derived_kw)
             else:
-                T, Y, mix_res = node.compute_derived_state(up_states)
+                raw_derived = node.compute_derived_state(up_states)
+            if isinstance(raw_derived, _DerivedStateReturn):
+                nd = raw_derived.derived
+                T, Y, mix_res = float(nd.Tt), nd.Y, raw_derived.mix_res
+            else:
+                if isinstance(node, (PlenumNode, MomentumChamberNode, CombustorNode)):
+                    # These nodes' aggregates (inflows, throughput, a
+                    # combustor's burned / unburned split) live in the
+                    # returned NodeDerived since #1460 step 2c, no longer on
+                    # the node: a bare (Tt, Y, mix) would drop them silently
+                    # (a merge chamber would see no side streams, a combustor
+                    # no unburned temperature), as #1471's review found for
+                    # the wall heat.
+                    raise TypeError(
+                        f"Node '{nid}' ({type(node).__name__}): compute_derived_state() "
+                        "returned a plain tuple; an override on a PlenumNode, "
+                        "MomentumChamberNode or CombustorNode must return the base "
+                        "method's result (super().compute_derived_state(...)), which "
+                        "carries the node's inflows and aggregates."
+                    )
+                T_raw, Y, mix_res = raw_derived
+                T = float(T_raw)
+                nd = NodeDerived(Tt=T, Y=Y)
+                if getattr(node, "has_theta", False):
+                    # A custom theta node returning a plain tuple: its own
+                    # _T_unburned / _T_burned attributes, the documented
+                    # compatibility fallback (NetworkNode.has_theta).
+                    nd.T_unburned = float(getattr(node, "_T_unburned", T))
+                    nd.T_burned = float(getattr(node, "_T_burned", T))
+                    nd.unburned_streams = list(getattr(node, "_unburned_streams", ()))
             if no_inflow:
                 # A node whose flows all leave it carries no flow: continuous
                 # with a vanishing last inflow. Nodes used to set 1 kg/s here,
@@ -4568,10 +4653,9 @@ class NetworkSolver:
                 # weighted 1/|m|) was measured and REJECTED -- it doubled the
                 # cold-start time of hot impingement arrays and failed one,
                 # with no gain elsewhere.
-                node._total_m_dot = 0.0
-                node._inflows = []
-                node._upstream_m_dot_jac = {}
-                node._upstream_element_ids = []
+                nd.total_m_dot = 0.0
+                nd.inflows = []
+                nd.upstream_m_dot_jac = {}
             # No clamp: the node carries its T(h) as is. The gas is ideal down
             # to 0 K (the thermo's low tail); at or below it T is the mixer's
             # continuation on h's line, derivatives consistent with it: the
@@ -4579,12 +4663,13 @@ class NetworkSolver:
             # post-solve check reports. A [200, 5000] K clamp here used to
             # flatten T (zero sensitivity), discard the energy, and flag a node
             # fed by a clamped one or not by the last bit.
-            T = float(T)
+            nd.Tt = T
             if not T > 0.0:
                 ctx.T_no_gas.add(nid)
             # Keep C++ MixerResult local to _propagate_pass for _relay_mix
-            # below; NodeDerived carries only (Tt, Y) so ctx stays picklable.
-            ctx.nodes[nid] = NodeDerived(Tt=T, Y=Y)
+            # below; NodeDerived carries only pure-Python values so ctx stays
+            # picklable (#1164).
+            ctx.nodes[nid] = nd
 
             if record_boundary_arrivals and isinstance(node, PressureBoundary):
                 for s_up, elem, _src, _coeffs in stream_info:
@@ -4630,6 +4715,8 @@ class NetworkSolver:
                         x,
                         relay,
                         up,
+                        ctx,
+                        pass_state,
                     )
 
             if not with_relay:
@@ -4638,7 +4725,16 @@ class NetworkSolver:
             # Sensitivity Relay (Chain-Rule)
             if mix_res:
                 self._relay_mix(
-                    relay[nid], nid, stream_info, mix_res, wall_contributions, x, relay, up
+                    relay[nid],
+                    nid,
+                    stream_info,
+                    mix_res,
+                    wall_contributions,
+                    x,
+                    relay,
+                    up,
+                    ctx,
+                    pass_state,
                 )
                 # The Tt_target heat unknown's own column (#792): dT_mix/dQ
                 # from C++ (the heat per unit flow over cp, fading to 0 at no
@@ -4673,7 +4769,7 @@ class NetworkSolver:
         """
         if getattr(node_out, "main_inlet", None) != element.id:
             return None
-        if not node_out.has_side_streams():
+        if not node_out.has_side_streams(state_out):
             return None
         # The element's own signed flow into the chamber: a reversed main
         # keeps its face (#493).
@@ -4799,7 +4895,9 @@ class NetworkSolver:
         i = self._two_port_mdot_indices().get(getattr(obj, "id", None))
         return -1.0 if i is not None and x[i] < 0.0 else 1.0
 
-    def _htc_flow_columns(self, obj_id: str) -> list[tuple[int, float]]:
+    def _htc_flow_columns(
+        self, obj_id: str, ctx: EvalContext, pass_state: _PassState | None = None
+    ) -> list[tuple[int, float]]:
         """(unknown index, d(flow the htc reads)/d(unknown)) of a wall side.
 
         An element's htc reads its own flow, its first unknown. A node's reads
@@ -4808,7 +4906,10 @@ class NetworkSolver:
         node showed a Jacobian off by its whole flow column.
         """
         if obj_id in self.network.nodes:
-            jac = getattr(self.network.nodes[obj_id], "_upstream_m_dot_jac", None) or {}
+            nd = ctx.nodes.get(obj_id)
+            if nd is None and pass_state is not None:
+                nd = pass_state.prev_nodes.get(obj_id)
+            jac = nd.upstream_m_dot_jac if nd is not None else {}
             return [
                 (self._name_to_index[name], float(c))
                 for name, c in jac.items()
@@ -4898,6 +4999,7 @@ class NetworkSolver:
         up: Any,
         with_relay: bool,
         ctx: EvalContext,
+        pass_state: _PassState | None = None,
     ) -> bool:
         """Mix ``nid``'s inflows except provider ``pid``'s (every one of its
         sources) into the undiluted gas its film sees (#694), with the node's
@@ -4931,7 +5033,9 @@ class NetworkSolver:
         ctx.film_inf[key] = (float(mix.Tt_mix), list(mix.Y_mix))
         if with_relay:
             relay[key] = {}
-            self._relay_mix(relay[key], nid, others, mix, wall_contributions, x, relay, up)
+            self._relay_mix(
+                relay[key], nid, others, mix, wall_contributions, x, relay, up, ctx, pass_state
+            )
             # The Tt_target heat unknown's column, as at the node (#792).
             for _eb, i_q in self._target_q_columns.get(nid, ()):
                 pkg = relay[key].setdefault(
@@ -5003,9 +5107,7 @@ class NetworkSolver:
                 c_state = self._get_node_state(node, x, ctx)
             coolant.append((c_state, float(x[ind[0]])))
         m_gas = (
-            float(getattr(obj, "_total_m_dot", 0.0))
-            if obj.id in self.network.nodes
-            else float(state.m_dot)
+            _state_total_m_dot(obj, state) if obj.id in self.network.nodes else float(state.m_dot)
         )
         return film_on_wall_side(
             provider,
@@ -5140,6 +5242,7 @@ class NetworkSolver:
         if prev is not None:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
+            state._derived = prev  # type: ignore[attr-defined]
         return state
 
     def _report_moving_nodes(
@@ -5405,9 +5508,12 @@ class NetworkSolver:
             if 0.0 < float(p_val) < cb.P_FLOOR:
                 self._refuse_below_p_floor(node.id, float(p_val), ctx=ctx)
 
-            return NetworkMixtureState(
+            st_mfb = NetworkMixtureState(
                 P=float(p_val), Pt=float(ptot_val), Tt=float(T_tot), m_dot=float(m), Y=Y
             )
+            if derived is not None:
+                st_mfb._derived = derived  # type: ignore[attr-defined]
+            return st_mfb
 
         # For interior nodes, unpack from x
         indices = self._unknown_indices.get(node.id, [])
@@ -5449,7 +5555,7 @@ class NetworkSolver:
 
         P = float(state_dict["P"])
         self._refuse_below_p_floor(node.id, P, ctx=ctx)
-        return NetworkMixtureState(
+        st_node = NetworkMixtureState(
             P=P,
             Pt=float(state_dict["Pt"]),
             Tt=float(state_dict["Tt"]),
@@ -5457,6 +5563,9 @@ class NetworkSolver:
             Y=Y_safe,
             incompressible=getattr(node, "regime", None) == "incompressible",
         )
+        if derived is not None:
+            st_node._derived = derived  # type: ignore[attr-defined]
+        return st_node
 
     def _residuals_and_jacobian(
         self, x: np.ndarray, *, compute_jacobian: bool = True
@@ -5617,10 +5726,12 @@ class NetworkSolver:
                     face = self._main_face(element, node_out, state_out)
 
                     flows = self._network_flows(element, x)
-                    if flows is None:
-                        elem_res, elem_jac = element.residuals(state_in, state_out)
-                    else:
-                        elem_res, elem_jac = element.residuals(state_in, state_out, flows=flows)
+                    res_kw: dict[str, Any] = {}
+                    if flows is not None:
+                        res_kw["flows"] = flows
+                    if elem_id in self._elem_residuals_eval_ctx:
+                        res_kw["eval_ctx"] = ctx
+                    elem_res, elem_jac = element.residuals(state_in, state_out, **res_kw)
                     if face is not None:
                         self._chain_main_face(elem_jac, node_out.id, face)
                 res.extend(elem_res)
@@ -8946,14 +9057,14 @@ class NetworkSolver:
                     self._main_face(element, self.network.nodes[element.to_node], state_out)
                     flows = self._network_flows(element, final_x)
                     temps = self._network_temperatures(element, final_x, lagged=False, ctx=ctx_root)
-                    if flows is None:
-                        diag = element.diagnostics(state_in, state_out)
-                    elif temps is None:
-                        diag = element.diagnostics(state_in, state_out, flows=flows)
-                    else:
-                        diag = element.diagnostics(
-                            state_in, state_out, flows=flows, temperatures=temps
-                        )
+                    diag_kw: dict[str, Any] = {}
+                    if flows is not None:
+                        diag_kw["flows"] = flows
+                        if temps is not None:
+                            diag_kw["temperatures"] = temps
+                    if eid in self._elem_diagnostics_eval_ctx:
+                        diag_kw["eval_ctx"] = ctx_root
+                    diag = element.diagnostics(state_in, state_out, **diag_kw)
             except (ValueError, RuntimeError) as exc:
                 # A failed solve can end on a state no element can evaluate
                 # (a negative pressure from a diverging iterate). Raising here

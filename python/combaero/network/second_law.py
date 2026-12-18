@@ -305,12 +305,13 @@ class SecondLawReport:
         friction loss read as an 11 Pa gain and the root was refused).
         """
         node = self.net.nodes[nid]
+        st = self._state(nid)
         if not (
             getattr(node, "main_inlet", None) == eid
-            and getattr(node, "has_side_streams", lambda: False)()
+            and getattr(node, "has_side_streams", lambda _st=None: False)(st)
         ):
             return None
-        face_in = copy.copy(self._state(nid))
+        face_in = copy.copy(st)
         face_in.m_dot = m_into
         return float(node.main_face_state(face_in, m_main=m_into)[1])
 

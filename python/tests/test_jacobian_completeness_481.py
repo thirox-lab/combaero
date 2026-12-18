@@ -157,7 +157,6 @@ def test_the_unburned_temperature_is_the_enthalpy_mix(corr: object) -> None:
     s = NetworkSolver(g)
     r = s.solve()
     assert r["__success__"]
-    comb = g.nodes["comb"]
     # The enthalpy balance, independently of the mixer: the inflows' total
     # enthalpy is the mixture's at T_unburned.
     n = cb.num_species()
@@ -172,10 +171,13 @@ def test_the_unburned_temperature_is_the_enthalpy_mix(corr: object) -> None:
     M = m_pre + m_dil
     Y_mix = [(m_pre * a + m_dil * b) / M for a, b in zip(Y_pre, Y_dil, strict=True)]
     h_in = (m_pre * h(r["premix.Tt"], Y_pre) + m_dil * h(800.0, Y_dil)) / M
-    assert h(comb._T_unburned, Y_mix) == pytest.approx(h_in, rel=1e-9, abs=1e-3)
+    assert s._last_solve_ctx is not None
+    T_u = s._last_solve_ctx.nodes["comb"].T_unburned
+    assert T_u is not None
+    assert h(T_u, Y_mix) == pytest.approx(h_in, rel=1e-9, abs=1e-3)
     # The mass-weighted Tt it replaced misses that balance.
     T_mass = (m_pre * r["premix.Tt"] + m_dil * 800.0) / M
-    assert abs(T_mass - comb._T_unburned) > 0.3
+    assert abs(T_mass - T_u) > 0.3
     assert _jac_err(s, np.array(r["__x_solution__"])) < 2e-5
 
 
