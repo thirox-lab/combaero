@@ -2822,23 +2822,23 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         // NH3 synthesis switched on by a fed N2 alone (#1475): the derivatives
         // at a practical trace of it, not the sqrt limit below. Only when the
         // one reaction this trace adds is NH3's and N2 is fed.
-        bool nh3_only = false;
-        if (conv2 && act2.size() == act.size() + 1 && dX_dir != nullptr &&
-            n0v_fed[cfg.i_N2]) {
-          // The reaction bases key their rows differently (the shift on CO2
-          // or CO, NH3's on NH3 or N2), so the added reaction is recognised
-          // as the one that holds NH3.
-          auto nh3_active = [&](const std::vector<JointReaction> &r_set,
-                                const std::vector<std::size_t> &a_set) {
-            for (std::size_t a : a_set) {
-              for (const auto &p : r_set[a].nu) {
-                if (p.first == cfg.i_NH3) return true;
-              }
+        // The reaction bases key their rows differently (the shift on CO2 or
+        // CO, NH3's on NH3 or N2), so the added reaction is recognised as the
+        // one that holds NH3. Added together with another reaction (air's CO2
+        // into H2, O2 + N2 into a fuel-only burn), the limit walk below stays
+        // (#1492).
+        auto nh3_active = [&](const std::vector<JointReaction> &r_set,
+                              const std::vector<std::size_t> &a_set) {
+          for (std::size_t a : a_set) {
+            for (const auto &p : r_set[a].nu) {
+              if (p.first == cfg.i_NH3) return true;
             }
-            return false;
-          };
-          nh3_only = nh3_active(rx2, act2) && !nh3_active(rx, act);
-        }
+          }
+          return false;
+        };
+        const bool nh3_only = conv2 && act2.size() == act.size() + 1 && dX_dir != nullptr &&
+                              n0v_fed[cfg.i_N2] && nh3_active(rx2, act2) &&
+                              !nh3_active(rx, act);
         if (nh3_only) {
           std::vector<double> n0p = n0;
           for (std::size_t j = 0; j < ns; ++j) {
@@ -2849,7 +2849,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           std::vector<std::size_t> actp;
           if (solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp, true, false,
                                         trace_seed_pairs) &&
-              actp.size() == act2.size()) {
+              actp.size() == act2.size() && nh3_active(rxp, actp)) {
             nv = nvp;
             rx = rxp;
             act = actp;

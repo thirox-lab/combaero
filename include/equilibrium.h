@@ -165,7 +165,9 @@ constexpr double REFORMING_JACOBIAN_LIMIT_RTOL = 1e-8;
 // N2 synthesised) was 1e3 to 1e5 off the slope over any real step (4235 K
 // per unit N2 against 0.040 at 800 K CO2 + 1e-5 CH4). The derivatives are
 // taken at this trace of N2, a fraction of the total: the practical scale
-// (owner, #1475; the vanishing-range rule of #1452).
+// (owner, #1475; the vanishing-range rule of #1452). Only where NH3
+// synthesis is the one reaction the trace adds; with another, the limit walk
+// stays (#1492).
 // Scan, 10 states with a plateau (CO2, H2O or CO2 + CO with CH4 or C3H8
 // traces at 800-1800 K; H2 and H2 + CO2 at 400-600 K), dT/dX along N2 against
 // a one-sided difference at h = 1e-7: worst error 15 % at 1e-12, 4.6 % at
@@ -245,6 +247,10 @@ EquilibriumResult combustion_equilibrium(const State &reactants,
 // alone only where those slopes add. Elsewhere dX_dir changes nothing; at
 // such a state J dX_dir is its slope, and the other columns are those of
 // the trace state seeded along it (not a matrix for other directions).
+// Except NH3 synthesis added alone by N2 along dX_dir into a nitrogen-free
+// state (#1475): its sqrt limit is replaced by the slope at a practical N2
+// trace (REFORMING_NH3_PRACTICAL_TRACE). Added together with another
+// reaction, the limit stays (#1492).
 struct EquilibriumJacobian {
     State state;                                // as combustion_equilibrium
     double dT_dT_in = 0.0;
