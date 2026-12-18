@@ -19,6 +19,7 @@ failed although its root exists.
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import pytest
@@ -81,7 +82,10 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
     assert r["__success__"], r["__message__"]
     assert r["duct.m_dot"] < 0.0  # the main inlet runs reversed
     assert r["__second_law__"]["duct"]["verdict"] == "pass"
-    assert r["__second_law__"]["duct"]["sigma_norm_low"] > 0.0
+    # Booked from the face the solver hands the duct (its Pt at the chamber
+    # end, duct.Pt_out) to gas_in: sigma_norm = ln(Pt_face / Pt_gas_in).
+    expected = math.log(r["duct.Pt_out"] / (1.2e5 + 300.0))
+    assert r["__second_law__"]["duct"]["sigma_norm"] == pytest.approx(expected, rel=1e-6)
 
 
 def test_the_1131_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
