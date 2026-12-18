@@ -1,4 +1,5 @@
 import contextlib
+import inspect
 import math
 import os
 import time
@@ -835,6 +836,10 @@ class NetworkSolver:
         # EnergyBoundary(Tt_target) heat unknowns per node (#792):
         # {node id: [(boundary, global index)]}, set by _build_x0.
         self._target_q_columns: dict[str, list[tuple[EnergyBoundary, int]]] = {}
+        # Nodes that can receive thermal-wall heat (topology-only, set by _build_x0).
+        self._wall_coupled_nodes: set[str] = set()
+        # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
+        self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
         # Mapping from unknown name to global index
         self._name_to_index: dict[str, int] = {}
         # Canonical default composition (Mass Fractions)
@@ -2782,23 +2787,43 @@ class NetworkSolver:
         # Pre-compute topological order for forward state propagation
         self._topological_order = self._compute_topological_order()
 
-        # Set up flow-dependent wall EnergyBoundaries for thermal coupling
-        # The wall EBs live on the nodes, so drop any a previous setup left:
-        # each would keep the heat of that attempt's last iterate (a retry,
-        # or a second solver on the same network, used to add a second EB
-        # beside the stale one -- the heat counted twice).
-        for node in self.network.nodes.values():
-            ebs = getattr(node, "energy_boundaries", None)
-            if ebs:
-                ebs[:] = [eb for eb in ebs if eb.id != f"_wall_{node.id}"]
-        self._wall_ebs: dict[str, EnergyBoundary] = {}
+        # Identify interior nodes that can receive thermal-wall heat (topology-only;
+        # per-evaluation wall heat lives in EvalContext.wall_Q, #1460).
+        self._wall_coupled_nodes = set()
         if self.network.thermal_coupling_enabled and self.network.walls:
-            self._setup_wall_energy_boundaries()
+            self._setup_wall_coupled_nodes()
 
         x0 = np.array(x0_list, dtype=float)
         self._target_q_columns = {
             nid: [(eb, self._name_to_index[name])] for name, (nid, eb) in target_q.items()
         }
+
+        # Cache whether each node's compute_derived_state accepts extra_Q / target_Q.
+        # Overrides without them keep working on nodes with neither wall heat nor
+        # Tt_target boundaries, but are refused when either applies so heat is never
+        # silently dropped (#1460).
+        self._derived_state_kwargs = {}
+        for nid, node in self.network.nodes.items():
+            params = inspect.signature(node.compute_derived_state).parameters
+            varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            acc_extra = varkw or "extra_Q" in params
+            acc_target = varkw or "target_Q" in params
+            self._derived_state_kwargs[nid] = (acc_extra, acc_target)
+            needs_wall = nid in self._wall_coupled_nodes
+            needs_target = nid in self._target_q_columns
+            if (needs_wall and not acc_extra) or (needs_target and not acc_target):
+                reasons = []
+                if needs_wall and not acc_extra:
+                    reasons.append("wall heat ('extra_Q')")
+                if needs_target and not acc_target:
+                    reasons.append("Tt_target heat ('target_Q')")
+                raise TypeError(
+                    f"Node '{nid}' ({type(node).__name__}): compute_derived_state() does not "
+                    f"accept {' or '.join(reasons)}; overrides on wall-coupled or Tt_target "
+                    "nodes must accept keyword arguments 'extra_Q' and 'target_Q' (or **kwargs) "
+                    "and forward them to super().compute_derived_state() or _applied_heat()."
+                )
+
         self._seed_chambers_past_sonic(x0)
         if target_q:
             self._seed_target_heat(x0, target_q)
@@ -2931,12 +2956,12 @@ class NetworkSolver:
                 order.append(nid)
         return order
 
-    def _setup_wall_energy_boundaries(self) -> None:
-        """Create flow-dependent EnergyBoundary objects for wall-coupled nodes.
+    def _setup_wall_coupled_nodes(self) -> None:
+        """Record interior nodes that can receive heat from ThermalWalls.
 
-        For each node that has upstream elements participating in a WallConnection,
-        a dedicated EnergyBoundary is created and attached to the node.  Its Q is
-        updated every Newton iteration inside ``_propagate_states``.
+        Per-evaluation wall heat is accumulated in ``ctx.wall_Q[nid]`` inside
+        ``_evaluate_walls_for_node`` rather than attaching synthetic
+        ``EnergyBoundary`` objects to the network nodes (#1460).
         """
 
         def _endpoint_to_node_ids(endpoint_id: str) -> list[str] | None:
@@ -2966,9 +2991,7 @@ class NetworkSolver:
             node = self.network.nodes[nid]
             if not hasattr(node, "energy_boundaries"):
                 continue
-            eb = EnergyBoundary(id=f"_wall_{nid}", Q=0.0)
-            self._wall_ebs[nid] = eb
-            node.add_energy_boundary(eb)
+            self._wall_coupled_nodes.add(nid)
 
     @staticmethod
     def _wall_gas(
@@ -3048,9 +3071,10 @@ class NetworkSolver:
         """Evaluate all wall couplings affecting *nid* and return contributions.
 
         Returns a list of ``(wall, Q_inject, wall_result, elem_a_id, elem_b_id,
-        is_side_a, ch_result_a, ch_result_b)`` tuples.  Also updates the wall
-        ``EnergyBoundary`` Q on the node so that ``compute_derived_state`` picks
-        it up.
+        is_side_a, ch_result_a, ch_result_b, ...)`` tuples, stores each
+        coupling result in ``ctx.wall_results``, and records the summed wall
+        heat in ``ctx.wall_Q[nid]`` for ``compute_derived_state`` and
+        ``_film_unmix``.
         """
         wall_contributions: list[tuple] = []
         processed_walls: set[str] = set()
@@ -3148,6 +3172,7 @@ class NetworkSolver:
                     wall.is_counterflow(sign_a, sign_b),
                     **self._wall_gas(wall, state_a, state_b),
                 )
+                ctx.wall_results[wall.id] = wall_result
 
                 # Convention: Q > 0 means heat flows A->B
                 Q_inject = -wall_result.Q if is_side_a else wall_result.Q
@@ -3168,9 +3193,9 @@ class NetworkSolver:
                 )
                 processed_walls.add(wall.id)
 
-        # Set accumulated wall Q on the node's wall EnergyBoundary
-        if nid in self._wall_ebs:
-            self._wall_ebs[nid].Q = sum(c[1] for c in wall_contributions)
+        # Record accumulated wall Q in the per-evaluation context
+        if nid in self._wall_coupled_nodes:
+            ctx.wall_Q[nid] = sum(c[1] for c in wall_contributions)
 
         return wall_contributions
 
@@ -3239,6 +3264,7 @@ class NetworkSolver:
         wall_result = wall.heat_loss_coupling(
             ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a
         )
+        ctx.wall_results[wall.id] = wall_result
         return (
             wall,
             -wall_result.Q,
@@ -3279,6 +3305,7 @@ class NetworkSolver:
         else:
             C_a = self._wall_capacity(wall.element_a, state_a, float(hl.T_ext))[0]
             res = wall.heat_loss_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a)
+        ctx.wall_results[wid] = res
         Q = float(res.Q)
         sol_dict[f"{wid}.Q"] = Q
         sol_dict[f"{wid}.Q_loss"] = Q
@@ -3289,7 +3316,7 @@ class NetworkSolver:
         sol_dict[f"{wid}.counterflow"] = 0.0
         # Side A's heat on a node that cannot take it, as for two streams.
         q_to_boundary = 0.0
-        if Q != 0.0 and tgt_a not in self._wall_ebs:
+        if Q != 0.0 and tgt_a not in self._wall_coupled_nodes:
             if self.network.nodes[tgt_a].is_flow_boundary:
                 q_to_boundary = -Q
                 key = f"{tgt_a}.Q_wall_out"
@@ -3306,9 +3333,9 @@ class NetworkSolver:
             sol_dict[f"{wid}.{key}"] = float(val)
         for key, val in (getattr(res, "radiation", None) or {}).items():
             sol_dict[f"{wid}.{key}"] = float(val)
-        sol_dict[f"{wid}.T_interface"] = list(wall._last_profile or [])
-        sol_dict[f"{wid}.material_in_range"] = float(all(layer.in_range for layer in wall.layers))
-        sol_dict[f"{wid}.kT_converged"] = float(wall._kT_converged)
+        sol_dict[f"{wid}.T_interface"] = list(res.profile)
+        sol_dict[f"{wid}.material_in_range"] = float(all(res.layers_in_range))
+        sol_dict[f"{wid}.kT_converged"] = float(res.kT_converged)
 
     # Propagation passes per evaluation when a state is read ahead of the
     # order (wall back-edges, recirculation). The passes stop when what they
@@ -3792,11 +3819,9 @@ class NetworkSolver:
             balanced = False
             for n in loop:
                 node = nodes[n]
-                if n in self._wall_ebs or isinstance(node, CombustorNode):
+                if n in self._wall_coupled_nodes or isinstance(node, CombustorNode):
                     balanced = True
                 for eb in getattr(node, "energy_boundaries", None) or ():
-                    if eb.id.startswith("_wall_"):
-                        continue
                     if eb.is_target or float(eb.fraction) != 0.0:
                         balanced = True
                     elif float(eb.Q) != 0.0:
@@ -4456,7 +4481,7 @@ class NetworkSolver:
             ]
 
             # Wall Coupling: evaluate walls BEFORE compute_derived_state
-            # so that Q flows through the EnergyBoundary abstraction.
+            # so that wall heat enters via ctx.wall_Q (extra_Q).
             wall_contributions: list[tuple] = []
             if has_walls:
                 wall_contributions = self._evaluate_walls_for_node(
@@ -4466,7 +4491,7 @@ class NetworkSolver:
             # A Tt_target boundary's heat is its unknown's value at x (#792).
             target_cols = self._target_q_columns.get(nid, ())
             for eb, i_q in target_cols:
-                eb.Q_solved = float(x[i_q])
+                ctx.target_Q[eb.id] = float(x[i_q])
 
             # The gas a film's holes discharge into, before their coolant
             # mixes in (#694): the T_inf the film's eta is defined against.
@@ -4478,7 +4503,17 @@ class NetworkSolver:
                 ):
                     done.add(f"{FILM_INF_PREFIX}{pid}")
 
-            T, Y, mix_res = node.compute_derived_state(up_states)
+            wall_q = ctx.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+            if wall_q != 0.0 or target_cols:
+                acc_extra, acc_target = self._derived_state_kwargs.get(nid, (False, False))
+                derived_kw: dict[str, Any] = {}
+                if acc_extra and wall_q != 0.0:
+                    derived_kw["extra_Q"] = wall_q
+                if acc_target and target_cols:
+                    derived_kw["target_Q"] = ctx.target_Q
+                T, Y, mix_res = node.compute_derived_state(up_states, **derived_kw)
+            else:
+                T, Y, mix_res = node.compute_derived_state(up_states)
             if no_inflow:
                 # A node whose flows all leave it carries no flow: continuous
                 # with a vanishing last inflow. Nodes used to set 1 kg/s here,
@@ -4841,9 +4876,10 @@ class NetworkSolver:
             return False
         node = self.network.nodes[nid]
         ebs = getattr(node, "energy_boundaries", [])
+        wall_q = ctx.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
         mix = _solver_tools.mixer_from_streams_and_jacobians(
             [cb.MassStream(st.m_dot, st.Tt, st.Pt, st.Y) for st, _, _, _ in others],
-            Q=_applied_heat(node),
+            Q=_applied_heat(node, extra_Q=wall_q, target_Q=ctx.target_Q),
             fraction=sum(eb.fraction for eb in ebs),
         )
         key = f"{FILM_INF_PREFIX}{pid}"
@@ -6514,12 +6550,10 @@ class NetworkSolver:
             for n in self.network.nodes.values()
             if isinstance(n, MassFlowBoundary) and not isinstance(n, FuelBoundary)
         ]
-        wall_ebs = {id(eb) for eb in getattr(self, "_wall_ebs", {}).values()}
         ebs = [
             eb
             for n in self.network.nodes.values()
             for eb in (getattr(n, "energy_boundaries", None) or [])
-            if id(eb) not in wall_ebs
         ]
         if not pbs and not mfbs:
             return failed
@@ -8523,10 +8557,10 @@ class NetworkSolver:
         # under a 10 kPa drive: 5.8e7 K, 10 kW withheld).
         _heat_faded: list[str] = []
         if success:
+            assert ctx_check is not None
             for nid, node in self.network.nodes.items():
-                q_given = sum(
-                    float(eb.heat) for eb in getattr(node, "energy_boundaries", None) or []
-                )
+                wall_q = ctx_check.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+                q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
                 m_in = sum(m for m, _, _ in self._node_inflows(nid, final_x, ctx=ctx_check))
@@ -8911,6 +8945,7 @@ class NetworkSolver:
                     counterflow,
                     **self._wall_gas(wall, state_a, state_b),
                 )
+                ctx_root.wall_results[wid] = wall_res
 
                 sol_dict[f"{wid}.Q"] = float(wall_res.Q)
                 sol_dict[f"{wid}.T_hot"] = float(wall_res.T_hot)
@@ -8933,7 +8968,7 @@ class NetworkSolver:
                 q_to_boundary = 0.0
                 if tgt_a != tgt_b:
                     for tgt, q_in in ((tgt_a, -float(wall_res.Q)), (tgt_b, float(wall_res.Q))):
-                        if tgt in self._wall_ebs:
+                        if tgt in self._wall_coupled_nodes:
                             continue
                         if self.network.nodes[tgt].is_flow_boundary:
                             q_to_boundary += q_in
@@ -8958,18 +8993,15 @@ class NetworkSolver:
                 for key, val in (getattr(wall_res, "radiation", None) or {}).items():
                     sol_dict[f"{wid}.{key}"] = float(val)
 
-                # Temperature profile [K], side A to side B: the one
-                # compute_coupling just placed for these inputs (k(T) at its
-                # fixed point, h floored as the coupling floors it).
-                sol_dict[f"{wid}.T_interface"] = list(wall._last_profile or [])
+                # Temperature profile [K], side A to side B: from wall_res
+                # (k(T) at its fixed point, h floored as the coupling floors it).
+                sol_dict[f"{wid}.T_interface"] = list(wall_res.profile)
                 # 1 when every layer's k came from its material's sourced range,
                 # 0 when any followed the k(T) envelope (#882).
-                sol_dict[f"{wid}.material_in_range"] = float(
-                    all(layer.in_range for layer in wall.layers)
-                )
+                sol_dict[f"{wid}.material_in_range"] = float(all(wall_res.layers_in_range))
                 # 1 when the layers' k(T) loop settled, 0 when it stopped at
                 # its cap (#1170); 1 with no k(T) layer.
-                sol_dict[f"{wid}.kT_converged"] = float(wall._kT_converged)
+                sol_dict[f"{wid}.kT_converged"] = float(wall_res.kT_converged)
 
         # Heat an energy boundary gives a node that the node does not take up:
         # below a 1 mg/s floor the heat taken up fades to none at zero flow
@@ -8977,13 +9009,17 @@ class NetworkSolver:
         # (#481). And the heat a 'fraction' boundary applied.
         for nid, node in self.network.nodes.items():
             ebs = getattr(node, "energy_boundaries", None) or []
-            if not ebs:
+            has_wall_eb = nid in self._wall_coupled_nodes
+            if not ebs and not has_wall_eb:
                 continue
-            for eb in ebs:
-                if eb.is_target and eb.unknown_name in self._name_to_index:
-                    eb.Q_solved = float(final_x[self._name_to_index[eb.unknown_name]])
+            wall_q = ctx_root.wall_Q.get(nid, 0.0) if has_wall_eb else 0.0
             # An undetermined Tt_target heat (no through-flow) applies none.
-            q_given = sum(float(eb.heat) for eb in ebs if eb.id not in _target_stagnant)
+            q_given = _applied_heat(
+                node,
+                extra_Q=wall_q,
+                target_Q=ctx_root.target_Q,
+                exclude_ids=_target_stagnant,
+            )
             frac = sum(float(eb.fraction) for eb in ebs)
             inflows = self._node_inflows(nid, final_x, ctx=ctx_root)
             m_in = sum(m for m, _, _ in inflows)
@@ -9031,13 +9067,16 @@ class NetworkSolver:
             # fraction heat; summed per node as {node}.Q. > 0 heats the fluid.
             # A wall's heat is its wall's {wid}.Q.
             q_frac = float(sol_dict.get(f"{nid}.Q_fraction", 0.0))
-            user_ebs = [eb for eb in ebs if eb.id != f"_wall_{nid}"]
-            for eb in user_ebs:
+            for eb in ebs:
                 share = q_frac * float(eb.fraction) / frac if frac != 0.0 else 0.0
                 undetermined = eb.id in _target_stagnant
-                sol_dict[f"{eb.id}.Q"] = math.nan if undetermined else float(eb.heat) + share
-            if user_ebs:
-                sol_dict[f"{nid}.Q"] = float(sum(sol_dict[f"{eb.id}.Q"] for eb in user_ebs))
+                if eb.is_target and eb.id in ctx_root.target_Q:
+                    base_q = float(ctx_root.target_Q[eb.id])
+                else:
+                    base_q = float(eb.Q)
+                sol_dict[f"{eb.id}.Q"] = math.nan if undetermined else base_q + share
+            if ebs:
+                sol_dict[f"{nid}.Q"] = float(sum(sol_dict[f"{eb.id}.Q"] for eb in ebs))
 
         # Second law per element and the network's control-volume ledger
         # (#545). Both demote, below. Evaluated where the root finder

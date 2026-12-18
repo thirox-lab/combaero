@@ -173,7 +173,7 @@ def test_the_undiluted_gas_takes_the_wall_heat_into_its_node() -> None:
     x = _x(s)
     ctx = EvalContext()
     s._propagate_states(x, with_relay=False, ctx=ctx)
-    Q = s._wall_ebs["g"].Q
+    Q = ctx.wall_Q["g"]
     assert Q < -1000.0
     m = float(x[s.unknown_names.index("h0.m_dot")])
     mix = _solver_tools.mixer_from_streams_and_jacobians(
