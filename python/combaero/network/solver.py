@@ -1041,7 +1041,9 @@ class NetworkSolver:
         composition are averaged
         across all boundary nodes that carry them.  Mass-flow defaults
         to the total prescribed mass flow divided by the number of flow
-        elements.
+        elements, counting neither a FuelBoundary (its flow is solved) nor an
+        inline injection (it adds to what arrives, #1495); with none left,
+        the Bernoulli reference (``_bernoulli_reference_mdot``).
 
         Returns a dict with keys ``'P'``, ``'T'``, ``'Y'``, ``'m_dot'``.
         """
@@ -1072,10 +1074,10 @@ class NetworkSolver:
                 # reference from it (#899; then the last start's): the C3X
                 # burner's cold solve 21 s, without it 15 s.
                 # Nor does an inline injection set the flow's scale (#1495):
-                # it adds to what arrives, here driven by pressures. Counted, a
-                # 1e-5 kg/s injection into a cooled compressor loop set every
-                # start flow near 1e-5 kg/s, where the cooling took the loop
-                # below 0 K before the first step.
+                # it adds to what arrives, which the boundaries and machines
+                # drive. Counted, a 1e-5 kg/s injection into a cooled
+                # compressor loop set every start flow near 1e-5 kg/s, where
+                # the cooling took the loop below 0 K before the first step.
                 if not isinstance(node, FuelBoundary) and not self._inline_injection(node.id):
                     total_mdot += getattr(node, "m_dot", 0.0)
 
@@ -1103,7 +1105,8 @@ class NetworkSolver:
     ) -> float:
         """Reference mass flow for a network driven only by pressures.
 
-        With no ``MassFlowBoundary`` anywhere, nothing tells the solver the
+        With no ``MassFlowBoundary`` that sets the flow's scale (none, or
+        only inline injections and fuel boundaries), nothing tells the solver the
         scale of the flow, and this used to return a hard 0.1 kg/s. The level
         is then set entirely by the imposed pressure differences, which is
         exactly what a Bernoulli estimate reads off:

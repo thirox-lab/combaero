@@ -10,9 +10,11 @@ now solve. They are pinned to the propagated cold start
 cold and never reaches the homotopy.
 
 Since #1495 an inline injection no longer sets the start's flow scale, and all
-three solve cold from the propagated start too; no draw of random 0:120 needs
-the homotopy any more. The mechanism is pinned on draw 17's earlier start:
-the reference flow counted every MassFlowBoundary (``_old_start``).
+three solve cold from the propagated start too (other draws still go through
+the homotopy: 41, 60, 71 and more from the propagated start; 30, 44, 73 and
+more from the stress harness's). The mechanism stays pinned on draw 17's
+earlier start: the reference flow counted every MassFlowBoundary
+(``_old_start``).
 """
 
 from __future__ import annotations
