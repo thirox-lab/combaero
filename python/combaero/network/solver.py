@@ -888,6 +888,9 @@ class NetworkSolver:
         # unknown, and the (tear, reader) edges the propagation order cuts.
         self._tear_index: dict[str, int] = {}
         self._tear_cut_edges: set[tuple[str, str]] = set()
+        # Inline MassFlowBoundaries (#1496): read ahead of the pass, they
+        # lag like any node, since their state is the mix of what arrives.
+        self._inline_injections: frozenset[str] = frozenset()
         # Context of the returned solve() result at final_x (#1460). Updated
         # and restored alongside _last_x and _diagnostic_data across retries,
         # cleared to None when a solve returns without derived states (before
@@ -2823,6 +2826,9 @@ class NetworkSolver:
         # not by repeated passes. Refined from the first pass below.
         self._tear_index = {}
         self._tear_cut_edges = set()
+        self._inline_injections = frozenset(
+            n for n in self.network.nodes if self._inline_injection(n)
+        )
         tears = self._compute_tear_nodes()
         for nid in tears:
             unk = f"{nid}{TEAR_SUFFIX}"
@@ -4736,7 +4742,12 @@ class NetworkSolver:
             if n in done and n != current[0]:
                 return relay[n]
             node_n = self.network.nodes.get(n)  # None for a film/Rayleigh key
-            if node_n is not None and node_n.is_flow_boundary and n not in done:
+            if (
+                node_n is not None
+                and node_n.is_flow_boundary
+                and n not in done
+                and n not in self._inline_injections
+            ):
                 # A flow boundary read ahead of its order gives its OWN state,
                 # not the previous pass's (_get_node_state_with_prev): its
                 # fixed T and Y, its pressures from x. Its sensitivities are
@@ -4744,6 +4755,9 @@ class NetworkSolver:
                 # mix of a reversed stream it derives later in the pass. A
                 # borrowed mix put 1.85e12 on a splitter outlet's row where
                 # the residual has no such dependence (#1253).
+                # An inline injection is no such boundary: its state is the
+                # mix, so read ahead it lags, and so do its sensitivities
+                # (#1496; with its seeds the loop's rows were 5e-4 off).
                 return self._boundary_seed_relay(n)
             i_tear = self._tear_index.get(n)
             if i_tear is not None and (n not in done or n == current[0]):
@@ -5579,7 +5593,14 @@ class NetworkSolver:
         floors as ``_get_node_state``.
         """
         state = self._get_node_state(node, x, ctx)
-        if node.is_flow_boundary or node.id in ctx.nodes:
+        if node.id in ctx.nodes or (
+            node.is_flow_boundary and node.id not in self._inline_injections
+        ):
+            # A source or sink boundary's state is its own. An inline
+            # MassFlowBoundary's is the mix of what arrives with its
+            # injection (#1496), so read ahead it lags like any node: before,
+            # its set Tt stood in, and a loop through it that a reversal
+            # creates never iterated (energy 0.25 to 0.97 relative).
             return state
         pass_state.lagged_read = True
         prev = pass_state.prev_nodes.get(node.id)

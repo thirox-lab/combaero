@@ -475,3 +475,67 @@ def test_a_loop_through_an_inline_injection_solves_cold(Q: float, T_N1: float) -
     assert r["__success__"], r["__message__"]
     assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
     assert r["N1.Tt"] == pytest.approx(T_N1, abs=0.1)
+
+
+def _reversal_loop(dc: float, db: float) -> FlowNetwork:
+    """A loop through an inline MassFlowBoundary M that only a reversal
+    creates (#1496): tank -> N1 -> M -> compressor -> N2 -> outlet, and an
+    orifice ``c`` declared N1 -> N2 that the compressor drives back, N2 -> N1.
+    The declared flow has no cycle, so there is no tear: the passes iterate."""
+    from combaero.network import MassFlowBoundary
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.9e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("N1"))
+    g.add_node(PlenumNode("N2"))
+    g.add_node(MassFlowBoundary("M", m_dot=1e-5, Tt=300.0, Y=_AIR))
+    g.add_element(OrificeElement("ea", "a", "N1", Cd=0.7, diameter=0.004, correlation="fixed"))
+    g.add_element(OrificeElement("em", "N1", "M", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_element(CompressorElement("k", "M", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(OrificeElement("eb", "N2", "b", Cd=0.7, diameter=db, correlation="fixed"))
+    g.add_element(OrificeElement("c", "N1", "N2", Cd=0.7, diameter=dc, correlation="fixed"))
+    return g
+
+
+_REVERSAL_SIZES = [(0.002, 0.004), (0.004, 0.004), (0.004, 0.008)]
+
+
+@pytest.mark.parametrize(("dc", "db"), _REVERSAL_SIZES)
+def test_a_reversal_loop_through_an_inline_injection_iterates(dc: float, db: float) -> None:
+    """#1496: read ahead of the pass, an inline injection gave its set Tt,
+    not the mix it derives later, so the loop the reversal of ``c`` creates
+    was never iterated: every size ended inconsistent (energy 0.25 to 0.97
+    relative). It now lags like any node and the ledger closes."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(_reversal_loop(dc, db)).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    assert r["c.m_dot"] < 0.0
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+
+
+@pytest.mark.parametrize(("dc", "db"), _REVERSAL_SIZES[::2])
+def test_a_reversal_loop_through_an_inline_injection_matches_finite_differences(
+    dc: float, db: float
+) -> None:
+    """#1496: the injection read ahead lags its sensitivities too. With its
+    own-unknown seeds, the loop's rows were 2e-4 to 5e-4 off central
+    differences at the root and a perturbed point."""
+    s = NetworkSolver(_reversal_loop(dc, db))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve(timeout=30)
+    xr = np.asarray(r["__x_solution__"], dtype=float)
+    rng = np.random.default_rng(3)
+    for x in (xr, xr * (1.0 + 0.02 * rng.normal(size=xr.size))):
+        assert x[s.unknown_names.index("c.m_dot")] < 0.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _clear_warm_starts(s.network)
+            _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+            fd = fd_jacobian(s, x)
+        cols = np.maximum(np.abs(x), 1e-12)[None, :]
+        Js, fds = J.toarray() * cols, fd * cols
+        scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
+        assert float((np.abs(Js - fds) / scale).max()) < 1e-6
