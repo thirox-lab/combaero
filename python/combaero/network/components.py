@@ -5128,6 +5128,19 @@ class FuelBoundary(MassFlowBoundary):
                 f"FuelBoundary '{self.id}': combustor {self.combustor!r} is not a CombustorNode "
                 "in this network"
             )
+        # A supply, never a node a stream passes through (#1498): its flow is
+        # solved from the target, and the combustor's oxidizer is told from
+        # its inflow less this fuel. Between elements, the air through it was
+        # refused later as "no oxidizer flow", which it was not.
+        feeding = [repr(e.id) for e in graph.get_upstream_elements(self.id)]
+        if feeding:
+            raise ValueError(
+                f"FuelBoundary '{self.id}': {', '.join(feeding)} "
+                f"{'flows' if len(feeding) == 1 else 'flow'} into it, but a fuel controller "
+                "is a supply, not a node a stream passes through. Join the streams in a "
+                "plenum the fuel line also enters (a premix), or inject a set flow with an "
+                "inline MassFlowBoundary."
+            )
         # One temperature target per combustor: a second FuelBoundary would
         # leave the split between them free (a "converged" answer with an
         # arbitrary pilot/main ratio), a Tt_target heat boundary a second
