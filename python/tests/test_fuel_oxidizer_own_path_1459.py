@@ -285,17 +285,45 @@ def _tee_premix() -> FlowNetwork:
     return g
 
 
+def _exhaust_into_air_line() -> FlowNetwork:
+    """The premix compressed into the combustor as in ``_loop``, and a second
+    air line A, compressed into the combustor too, that takes part of the
+    combustor's exhaust through a 6 mm orifice: the products come back to the
+    combustor without passing a node that holds the fuel (#1493 review round
+    3)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("air", Pt=1.5e5, Tt=300.0, Y=_AIR))
+    g.add_node(
+        FuelBoundary("fuel", combustor="cmb", Tt_target=1400.0, Tt=300.0, Y=_CH4, branch="lean")
+    )
+    for n in ("pre", "c1", "A", "c2"):
+        g.add_node(PlenumNode(n))
+    g.add_node(CombustorNode("cmb"))
+    g.add_node(PressureBoundary("out", Pt=4.5e5, Tt=300.0, Y=_AIR))
+    g.add_element(_orf("ea", "air", "pre", 0.03))
+    g.add_element(_orf("ef", "fuel", "pre", 0.01))
+    g.add_element(CompressorElement("mach", "pre", "c1", pressure_ratio=4.0, eta_is=0.85))
+    g.add_element(LosslessConnectionElement("l", "c1", "cmb"))
+    g.add_element(_orf("eb", "air", "A", 0.02))
+    g.add_element(_orf("rec", "cmb", "A", 0.006))
+    g.add_element(CompressorElement("mach2", "A", "c2", pressure_ratio=4.0, eta_is=0.85))
+    g.add_element(_orf("l2", "c2", "cmb", 0.03))
+    g.add_element(_orf("eo", "cmb", "out", 0.03))
+    return g
+
+
 @pytest.mark.parametrize(
     "net",
-    [lambda: _loop("lean", exhaust=True), _tee_premix],
-    ids=["exhaust-recirculation", "fuel-through-a-junction"],
+    [lambda: _loop("lean", exhaust=True), _exhaust_into_air_line, _tee_premix],
+    ids=["exhaust-into-the-premix", "exhaust-into-an-air-line", "fuel-through-a-junction"],
 )
 def test_where_the_own_path_does_not_apply_the_subtraction_stands(
     net, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The combustor's products recirculated into the premix (the oxidizer
-    alone would burn nothing and bring them back cold: 564 K against 600 K,
-    #1493 review round 2), and fuel that reaches the premix through a
+    """The combustor's products recirculated into the premix or into an air
+    line that feeds the combustor (the oxidizer alone would burn nothing and
+    bring them back cold: 564 K against 600 K, and 548 K against 577 K;
+    #1493 review rounds 2 and 3), and fuel that reaches the premix through a
     junction element (its flows are not split): the oxidizer is the
     subtraction's, as before, bitwise."""
     r, r0 = _subtraction_only(monkeypatch, net)

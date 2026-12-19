@@ -2137,21 +2137,30 @@ class NetworkSolver:
         the oxidizer alone takes there."""
         try:
             z, inflow = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
-            # The combustor's own products reaching the fuel's path (exhaust
-            # recirculated into the premix): the oxidizer-only propagation
-            # burns nothing and would return them cold (#1493 review round 2:
-            # 564 K against 600 K, main 605 K). The subtraction is kept there.
+            # The combustor's own products coming back to it (exhaust
+            # recirculated into the premix, or into an air line that feeds the
+            # combustor): the oxidizer-only propagation burns nothing and would
+            # return them cold (#1493 review round 2: 564 K against 600 K,
+            # main 605 K; round 3: a second air line fed by the exhaust, 548 K
+            # against 577 K). The subtraction is kept wherever the products
+            # reach the combustor again or a node carrying the fuel.
             succ: dict[str, set[str]] = {}
-            for nid, streams in inflow.items():
+            into_combustor = [
+                (m, src)
+                for m, _, _, src in self._node_inflow_streams(fnode.combustor, x, ctx=ctx)
+                if m > 0.0
+            ]
+            for nid, streams in (*inflow.items(), (fnode.combustor, into_combustor)):
                 for _, src in streams:
                     if src is not None:
                         succ.setdefault(src, set()).add(nid)
-            seen, stack = {fnode.combustor}, [fnode.combustor]
+            seen: set[str] = set()
+            stack = [fnode.combustor]
             while stack:
                 for nid in succ.get(stack.pop(), ()):
+                    if nid == fnode.combustor or z.get(nid, 0.0) > 0.0:
+                        return None
                     if nid not in seen:
-                        if z.get(nid, 0.0) > 0.0:
-                            return None
                         seen.add(nid)
                         stack.append(nid)
             two = self._two_port_mdot_indices()
