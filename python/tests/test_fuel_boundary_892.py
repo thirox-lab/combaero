@@ -438,6 +438,21 @@ def test_fuel_that_can_bypass_the_combustor_is_refused() -> None:
         NetworkSolver(n).solve()
 
 
+def test_a_stream_through_a_fuel_controller_is_refused_by_name() -> None:
+    """#1498: the air delivered into the controller and on to the burner was
+    refused as "gets no oxidizer flow", which it does. A controller is a
+    supply; a stream through it is refused for that reason."""
+    n = _net(1500.0)
+    n.elements.pop("inlet")
+    n.add_element(
+        OrificeElement(
+            "inlet", "air", "fuel", diameter=0.06, Cd=0.8, correlation="fixed", in_pipe=False
+        )
+    )
+    with pytest.raises(ValueError, match="'inlet' flows into it.*a supply"):
+        NetworkSolver(n).solve()
+
+
 def test_fuel_with_no_path_to_its_combustor_is_refused() -> None:
     n = _routed("direct")
     n.elements.pop("inj")
