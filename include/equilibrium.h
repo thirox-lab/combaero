@@ -160,6 +160,24 @@ constexpr double REFORMING_PLATEAU_PROBE_FRACTION = 0.5;
 // 100 leaves the kept ones within about 1e-8 of the limit). Not fitted: a
 // limit tolerance well below the 1e-6 the derivative tests ask of J.
 constexpr double REFORMING_JACOBIAN_LIMIT_RTOL = 1e-8;
+// NH3 synthesis switched on by N2 fed into a nitrogen-free state (#1475):
+// NH3 forms as sqrt(n_N2) near n_N2 = 0, so the one-sided limit (all of the
+// N2 synthesised) was 1e3 to 1e5 off the slope over any real step (4235 K
+// per unit N2 against 0.040 at 800 K CO2 + 1e-5 CH4). The derivatives are
+// taken at this trace of N2, a fraction of the total: the practical scale
+// (owner, #1475; the vanishing-range rule of #1452). Only where NH3
+// synthesis is the one reaction the trace adds; with another, the limit walk
+// stays (#1492).
+// Scan, 10 states with a plateau (CO2, H2O or CO2 + CO with CH4 or C3H8
+// traces at 800-1800 K; H2 and H2 + CO2 at 400-600 K), dT/dX along N2 against
+// a one-sided difference at h = 1e-7: worst error 15 % at 1e-12, 4.6 % at
+// 1e-11, 1.4 % at 1e-10, 0.42 % at 1e-9, 0.33 % at 3e-9, 0.55 % at 1e-8,
+// 1.5 % at 3e-8, 5 % at 1e-7, 50 % at 1e-6: flat below 0.6 % over 1e-9 to
+// 1e-8, the value at its logarithmic middle. CO2 + 1 % H2 at 800 K has no
+// plateau (NH3 is still in its sqrt range at real steps: secants 4.2 to 5.9
+// over h 1e-4 to 1e-9); it gets 4.69 here (4.38 at h = 1e-7), against 4098
+// before.
+constexpr double REFORMING_NH3_PRACTICAL_TRACE = 3e-9;
 constexpr int REFORMING_JOINT_RESTARTS = 10;
 // Which reactions the equilibrium runs (#1241; no threshold): reforming of
 // each hydrocarbon, with its backward direction, methanation, where the
@@ -229,6 +247,10 @@ EquilibriumResult combustion_equilibrium(const State &reactants,
 // alone only where those slopes add. Elsewhere dX_dir changes nothing; at
 // such a state J dX_dir is its slope, and the other columns are those of
 // the trace state seeded along it (not a matrix for other directions).
+// Except NH3 synthesis added alone by N2 along dX_dir into a nitrogen-free
+// state (#1475): its sqrt limit is replaced by the slope at a practical N2
+// trace (REFORMING_NH3_PRACTICAL_TRACE). Added together with another
+// reaction, the limit stays (#1492).
 struct EquilibriumJacobian {
     State state;                                // as combustion_equilibrium
     double dT_dT_in = 0.0;

@@ -238,7 +238,10 @@ dissociation, no soot. Scope and limits: the Chemical Equilibrium section of
 eq_state = cb.combustion_equilibrium(T=300.0, X=X, P=101325.0, smooth=True)
 
 # With analytic derivatives; dX_dir, the direction they will be applied along,
-# where a reactant arrives at a state lacking a species it feeds (#1241)
+# where a reactant arrives at a state lacking a species it feeds (#1241): the
+# one-sided slope, except along N2 into a nitrogen-free state where NH3
+# synthesis is the one reaction it switches on: its sqrt limit is replaced by
+# the slope at a practical N2 trace (#1475; with another reaction, #1492)
 jac = cb.combustion_equilibrium_and_jacobian(T=300.0, X=X, P=101325.0, dX_dir=None)
 
 # Water-gas shift

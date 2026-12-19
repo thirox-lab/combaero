@@ -604,7 +604,12 @@ struct EquilibriumJacobian {
 // and dT_dX . dX_dir is its slope; elsewhere dX_dir changes nothing. The
 // combustor kernel passes each zero-flow stream's mixing direction. The
 // limit is taken by stepping the trace down by 100 until the derivatives
-// settle (REFORMING_JACOBIAN_LIMIT_RTOL, 1e-8).
+// settle (REFORMING_JACOBIAN_LIMIT_RTOL, 1e-8). Except NH3 synthesis switched
+// on alone by N2 fed into a nitrogen-free state (#1475): NH3 forms as
+// sqrt(n_N2) there, its limit is far off any real step, and its slope is
+// taken at a practical trace of N2 instead (REFORMING_NH3_PRACTICAL_TRACE,
+// 3e-9 of the total). Switched on together with another reaction, the limit
+// stays (#1492).
 EquilibriumJacobian combustion_equilibrium_and_jacobian(const State& in, bool smooth_phi0 = true,
                                                         double k0 = SMOOTHING_K_PHI0,
                                                         const std::vector<double>* dX_dir = nullptr);
