@@ -394,6 +394,21 @@ def test_a_moving_contraction_rate_is_not_jumped() -> None:
     assert passes <= 200, passes
 
 
+#: A trial point of the random-37 solve whose lagged states contract with a
+#: period-2 alternation, so they never jump: its relay must not jump either
+#: while they move (#1504 review).
+_X_R37_STATES_MOVING = [
+    124367.93181711601, 124366.10913992331, 2179840.1372072, 2171668.4775709114,
+    2193683.5154944668, 2193681.5870962967, 124360.08071375321, 124369.87576388246,
+    2358648.905889749, 2341804.857055561, 2193630.854267405, 2178923.5394658656,
+    2183986.849027295, 2194972.104059314, 102038.44957403986, 102049.37546426777,
+    -0.0020699958506912985, 0.05940017709411045, -0.21212697116458837, -0.20733407180304433,
+    -0.3252830725029278, 0.061292274508003834, -0.3748418529214791, 0.3247751343673477,
+    0.25314910160149157, -0.04863900407377901, -2.5724836107433737, -0.07604542051246677,
+    2.654745467857303, 1.6172564154143956, 1.4803357544561506, 2.34294247766311,
+]  # fmt: skip
+
+
 def test_a_jacobian_evaluation_jumps_to_the_unjumped_jacobian() -> None:
     """A Jacobian evaluation jumps its relay with the states (#1504), each at
     its own rate, and stops only once the composition sensitivities settle
@@ -425,3 +440,25 @@ def test_a_jacobian_evaluation_jumps_to_the_unjumped_jacobian() -> None:
     diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
     assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
     assert n_jumped < n_plain / 2, (n_jumped, n_plain)
+
+
+def test_a_jacobian_relay_is_not_jumped_while_its_states_move() -> None:
+    """At _X_R37_STATES_MOVING the lagged states still move (by 1e-2 and less, a
+    period-2 alternation that never jumps) when the relay's own drift looks
+    steady at ~0.88. Jumped there, each relay jump overshot ~15x, J ran the
+    1,000-pass cap and came out 2.5e209 of a row's scale off. The relay
+    jumps only at settled states: J matches the unjumped one to 2.4e-9 in
+    282 passes (389 unjumped)."""
+    s = _r37()
+    x = np.array(_X_R37_STATES_MOVING)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # an unsettled propagation warns
+        _clear_warm_starts(s.network)
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
+        _clear_warm_starts(s.network)
+        _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
+    J, J_plain = J.toarray(), J_plain.toarray()
+    scaled = np.abs(J_plain) * np.maximum(np.abs(x), 1e-300)
+    diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8

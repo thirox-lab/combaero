@@ -4036,8 +4036,9 @@ class NetworkSolver:
             # still ends there.
             since_jump.append(change)
             rate = self._steady_lagged_rate(since_jump)
-            # (Settled states are not moved: their pass-to-pass rounding,
-            # scaled by rate / (1 - rate), would unsettle them.)
+            # (Settled states, at which only a Jacobian's relay still moves,
+            # are left alone: a rate read off their rounding-level changes
+            # would move them by that rounding times rate / (1 - rate).)
             if rate is not None and change >= self._PROPAGATION_SETTLE_TOL:
                 jumped = self._extrapolated_lagged(read_nodes, read_film, ctx, rate)
                 if jumped is not None:
@@ -4057,7 +4058,9 @@ class NetworkSolver:
             if with_relay and change < self._PROPAGATION_SETTLE_TOL:
                 since_relay_jump.append(relay_drift)
                 relay_rate = self._steady_lagged_rate(since_relay_jump)
-                if relay_rate is not None:
+                # Not on the last pass: an unsettled exit returns a relay a
+                # pass computed, not an extrapolation (#1504 review).
+                if relay_rate is not None and n_pass < cap:
                     relay = self._extrapolated_relay(
                         relay,
                         prev_relay,

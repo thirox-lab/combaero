@@ -197,9 +197,10 @@ def test_a_jacobian_at_a_slow_lagged_loop_jumps_with_its_states() -> None:
     Residual evaluations jumped that contraction to its limit since #1494;
     a Jacobian evaluation did not, and stopped early after 103 passes with J
     0.11 of a row's scale off (0.19 at 0.999). With the states jumped, and
-    the relay at its own rate once they settle, it ends in 11 passes, and J matches central differences to 1e-8
-    of the row scale (at 0.5 / 0.9 / 0.99 / 0.999: 22 / 25 / 11 / 11 passes,
-    1e-8 / 5e-8 / 9e-9 / 6e-8)."""
+    the relay at its own rate once they settle, it ends in 11 passes, and J
+    matches central differences to 9e-9 of the row scale (at 0.5 / 0.9 /
+    0.99 / 0.999: 22 / 25 / 11 / 11 passes, 1e-8 / 5e-8 / 9e-9 / 6e-8). The
+    bound, 1e-6, leaves room for the central differences' own error."""
     s = _solver(1e3)
     loop = 0.99 / 0.01 * 1.1e-4  # e3 = e5: 0.99 of M's inflow comes round again
     x = _x(s, [1.19e5, 1.17e5, 1.16e5, 1.165e5, 1e-4, 1e-3, loop, loop, 1e-5, 700.0])
