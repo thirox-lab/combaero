@@ -98,3 +98,8 @@ class _PassState:
     #: Tear nodes (#1451) read ahead of the order this pass: their Tt is the
     #: unknown's, only their composition (and Pt) sensitivities are borrowed.
     relay_torn: set[str] = field(default_factory=set)
+    #: The tears (#1451) this propagation reads from x: node id -> index of
+    #: its Tt unknown. The solver's own, or none for a propagation at flows
+    #: other than the solve's (the oxidizer's own path, #1459), whose loop
+    #: temperature is not the unknown's and lags to its own fixed point.
+    tears: dict[str, int] = field(default_factory=dict)
