@@ -2139,7 +2139,8 @@ class NetworkSolver:
             z, inflow = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
             # The combustor's own products coming back to it (exhaust
             # recirculated into the premix, or into an air line that feeds the
-            # combustor): the oxidizer-only propagation burns nothing and would
+            # combustor, or their heat through a wall): the oxidizer-only
+            # propagation burns nothing and would
             # return them cold (#1493 review round 2: 564 K against 600 K,
             # main 605 K; round 3: a second air line fed by the exhaust, 548 K
             # against 577 K). The subtraction is kept wherever the products
@@ -2154,6 +2155,22 @@ class NetworkSolver:
                 for _, src in streams:
                     if src is not None:
                         succ.setdefault(src, set()).add(nid)
+            # A wall carries the products' heat as a stream carries their mass
+            # (a recuperator, a liner walled to the inlet annulus): the oxidizer
+            # alone would see cold exhaust on its other side (#1493 review
+            # round 4: 470 K against 618 K, main 623 K). Each side reaches the
+            # other.
+            if self.network.thermal_coupling_enabled:
+                for wall in self.network.walls.values():
+                    sides = []
+                    for end in wall.heated_endpoints:
+                        el = self.network.elements.get(end)
+                        sides.append({el.from_node, el.to_node} if el is not None else {end})
+                    for a, side_a in enumerate(sides):
+                        for b, side_b in enumerate(sides):
+                            if a != b:
+                                for n_a in side_a:
+                                    succ.setdefault(n_a, set()).update(side_b)
             seen: set[str] = set()
             stack = [fnode.combustor]
             while stack:

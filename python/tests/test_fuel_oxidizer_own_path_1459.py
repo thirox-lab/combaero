@@ -312,18 +312,62 @@ def _exhaust_into_air_line() -> FlowNetwork:
     return g
 
 
+def _recuperator() -> FlowNetwork:
+    """The premix compressed into c1, then through channel sh (the cold side
+    of a recuperator) to the combustor; the exhaust through channel hot,
+    walled to sh: the products' heat reaches the oxidizer through a wall only
+    (#1493 review round 4)."""
+    from combaero.network import ChannelElement, ConvectiveSurface, ThermalWall, WallLayer
+    from combaero.network.components import SmoothModel
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("air", Pt=1.5e5, Tt=300.0, Y=_AIR))
+    g.add_node(
+        FuelBoundary("fuel", combustor="cmb", Tt_target=1300.0, Tt=300.0, Y=_CH4, branch="lean")
+    )
+    for n in ("pre", "c1", "c2", "h1"):
+        g.add_node(PlenumNode(n))
+    g.add_node(CombustorNode("cmb"))
+    g.add_node(PressureBoundary("out", Pt=4.0e5, Tt=300.0, Y=_AIR))
+    g.add_element(_orf("ea", "air", "pre", 0.03))
+    g.add_element(_orf("ef", "fuel", "pre", 0.01))
+    g.add_element(CompressorElement("mach", "pre", "c1", pressure_ratio=4.0, eta_is=0.85))
+    surface = ConvectiveSurface(model=SmoothModel())
+    g.add_element(ChannelElement("sh", "c1", "c2", length=2.0, diameter=0.05, surface=surface))
+    g.add_element(LosslessConnectionElement("l", "c2", "cmb"))
+    g.add_element(_orf("eo", "cmb", "h1", 0.04))
+    g.add_element(
+        ChannelElement(
+            "hot",
+            "h1",
+            "out",
+            length=2.0,
+            diameter=0.05,
+            surface=ConvectiveSurface(model=SmoothModel()),
+        )
+    )
+    g.add_wall(ThermalWall("w", "sh", "hot", layers=[WallLayer(0.001, 20.0)]))
+    return g
+
+
 @pytest.mark.parametrize(
     "net",
-    [lambda: _loop("lean", exhaust=True), _exhaust_into_air_line, _tee_premix],
-    ids=["exhaust-into-the-premix", "exhaust-into-an-air-line", "fuel-through-a-junction"],
+    [lambda: _loop("lean", exhaust=True), _exhaust_into_air_line, _recuperator, _tee_premix],
+    ids=[
+        "exhaust-into-the-premix",
+        "exhaust-into-an-air-line",
+        "exhaust-heat-through-a-wall",
+        "fuel-through-a-junction",
+    ],
 )
 def test_where_the_own_path_does_not_apply_the_subtraction_stands(
     net, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The combustor's products recirculated into the premix or into an air
-    line that feeds the combustor (the oxidizer alone would burn nothing and
-    bring them back cold: 564 K against 600 K, and 548 K against 577 K;
-    #1493 review rounds 2 and 3), and fuel that reaches the premix through a
+    line that feeds the combustor, or their heat brought to the oxidizer
+    through a wall (the oxidizer alone would burn nothing and bring them back
+    cold: 564 K against 600 K, 548 K against 577 K, 470 K against 618 K;
+    #1493 review rounds 2 to 4), and fuel that reaches the premix through a
     junction element (its flows are not split): the oxidizer is the
     subtraction's, as before, bitwise."""
     r, r0 = _subtraction_only(monkeypatch, net)
