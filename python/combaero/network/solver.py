@@ -9332,8 +9332,14 @@ class NetworkSolver:
         # succeeded at that x (kernel warm starts move an inner root by its
         # tolerance only). #1262 review: the equilibrium combustor now raises
         # where its solve does not converge.
+        # Relay-free, as the solve's residual evaluations: the report needs
+        # states, not sensitivities, and only relay-free passes jump to a slow
+        # lagged loop's limit. A relay propagation stopped unsettled at 98 %
+        # recirculation and reported a closed root as open (#1502).
         ctx_root = EvalContext()
-        self._propagate_states(final_x, ctx=ctx_root, record_boundary_arrivals=True)
+        self._propagate_states(
+            final_x, with_relay=False, ctx=ctx_root, record_boundary_arrivals=True
+        )
         if ctx_check is not None:
             ctx_root.choked_bounded = dict(ctx_check.choked_bounded)
         from combaero import mass_to_mole

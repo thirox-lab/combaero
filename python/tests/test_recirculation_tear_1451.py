@@ -409,3 +409,35 @@ def test_a_jacobian_evaluation_is_not_jumped() -> None:
         _clear_warm_starts(s.network)
         _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
     assert J.toarray().tobytes() == J_plain.toarray().tobytes()
+
+
+def _reversed_recirculation(d_out: float) -> FlowNetwork:
+    """#1497's network: a loop that only the return orifice c's reversed flow
+    creates (no tear), with 98 % of its flow going round again at a 1 mm
+    outlet."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.9e5, Tt=300.0, Y=_AIR))
+    for n in ("N1", "M", "N2"):
+        g.add_node(PlenumNode(n))
+    o: dict[str, Any] = {"Cd": 0.7, "correlation": "fixed"}
+    g.add_element(OrificeElement("ea", "a", "N1", diameter=2e-3, **o))
+    g.add_element(OrificeElement("em", "N1", "M", diameter=10e-3, **o))
+    g.add_element(CompressorElement("k", "M", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(OrificeElement("eb", "N2", "b", diameter=d_out, **o))
+    g.add_element(OrificeElement("c", "N1", "N2", diameter=10e-3, **o))
+    return g
+
+
+def test_the_report_of_a_slow_lagged_loop_is_its_settled_state() -> None:
+    """The report re-derives the states the solve settled on (#1502). At 98 %
+    recirculation the relay's passes, which do not jump, stopped unsettled:
+    the report gave N1.Tt 810 K for a root at 2497 K and called its ledger
+    open (energy +0.56 relative)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(_reversed_recirculation(1e-3)).solve()
+    assert r["__message__"].startswith("The solution converged"), r["__message__"]
+    assert r["c.m_dot"] < 0.0 and -r["c.m_dot"] > 50 * r["eb.m_dot"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-9
+    assert r["N1.Tt"] > 2000.0
