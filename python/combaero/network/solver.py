@@ -4026,15 +4026,18 @@ class NetworkSolver:
             # pass reads the extrapolated states, and settles at once where
             # the lagged map is linear (a mixing loop at fixed flows). The
             # early stop keeps its own history, so a jump that does not land
-            # still ends there.
+            # still ends there. Residual evaluations only: a Jacobian
+            # evaluation keeps the plain passes, so J is the unjumped one.
+            # Jumping the relay too left a torn node's composition
+            # sensitivities (which the settle check does not compare)
+            # unsettled: J 0.24 of a row's scale off, a sign flipped, at
+            # #1344's lagged trial points (review of #1494).
             since_jump.append(change)
-            rate = self._steady_lagged_rate(since_jump)
+            rate = None if with_relay else self._steady_lagged_rate(since_jump)
             if rate is not None:
                 jumped = self._extrapolated_lagged(read_nodes, read_film, ctx, rate)
                 if jumped is not None:
                     pass_state.prev_nodes, pass_state.prev_film_inf = jumped
-                    if with_relay:
-                        relay = self._extrapolated_relay(prev_relay, relay, rate)
                     since_jump.clear()
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
@@ -4242,23 +4245,6 @@ class NetworkSolver:
                 return None
             film[key] = j
         return nodes, film
-
-    def _extrapolated_relay(self, prev: dict, relay: dict, rate: float) -> dict:
-        """The relay jumped with the states (_extrapolated_lagged): its
-        sensitivities iterate through the same lagged map, at the same rate.
-        A sensitivity the previous pass did not hold is kept as it is."""
-        f = rate / (1.0 - rate)
-        out: dict = {}
-        for nid, cols in relay.items():
-            pcols = prev.get(nid, {})
-            out[nid] = {
-                idx: {
-                    key: (v if (pv := pcols.get(idx, {}).get(key)) is None else v + (v - pv) * f)
-                    for key, v in pkg.items()
-                }
-                for idx, pkg in cols.items()
-            }
-        return out
 
     def _wall_endpoint_nodes(self) -> list[str]:
         """Nodes that are a wall's side: their htc reads the node's

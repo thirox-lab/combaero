@@ -344,19 +344,6 @@ _X_R37_MOVING = [
     2.7093755569557807, 0.479555035234501, 0.5291127160852799, 2.121022947716121,
 ]  # fmt: skip
 
-#: Its Jacobian needs the relay jumped with the states: 6e-6 off central
-#: differences with the states jumped alone, 6e-9 with both.
-_X_R37_RELAY = [
-    124330.92336091201, 124330.92336091062, 2198994.723270419, 2198994.7232704344,
-    2199371.7358740475, 2199371.735874045, 124330.44849893119, 124330.44849893074,
-    2167838.3342826283, 2167838.334282628, 2199262.3322848803, 2199262.3322848775,
-    2180924.768171975, 2180924.768171975, 102049.52891412015, 102049.52891412018,
-    0.0010000000000000009, 0.0018599363661863438, 0.05669926225958, -0.23341843892692066,
-    -0.1252871556511428, -0.048572084650011484, 0.39742697058245796, 0.007211500183943083,
-    0.01892925951490339, 0.02614075969884657, -2.5652293596202247, -0.06840504383128204,
-    2.659775163150353, 2.0477085478987488e-17, -0.5712862108836122, -0.3712862108836122,
-]  # fmt: skip
-
 
 def _r37() -> NetworkSolver:
     s = NetworkSolver(FAMILIES["random"](37)[0])
@@ -407,17 +394,18 @@ def test_a_moving_contraction_rate_is_not_jumped() -> None:
     assert passes <= 200, passes
 
 
-def test_the_jumped_relay_matches_finite_differences() -> None:
-    """The relay jumps with the states: J against central differences (the
-    same scaling as the tear tests)."""
+def test_a_jacobian_evaluation_is_not_jumped() -> None:
+    """The jump is for residual evaluations: J at a point whose residual
+    passes jump is the unjumped one, bit for bit. A jumped relay left a torn
+    node's composition sensitivities unsettled (J 0.24 of a row's scale off
+    on #1344's tear, review of #1494)."""
     s = _r37()
-    x = np.array(_X_R37_RELAY)
+    x = np.array(_X_R37_SLOW)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         _clear_warm_starts(s.network)
         _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        fd = fd_jacobian(s, x)
-    cols = np.maximum(np.abs(x), 1e-12)[None, :]
-    Js, fds = J.toarray() * cols, fd * cols
-    scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
-    assert float((np.abs(Js - fds) / scale).max()) < 1e-6
+        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
+        _clear_warm_starts(s.network)
+        _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
+    assert J.toarray().tobytes() == J_plain.toarray().tobytes()
