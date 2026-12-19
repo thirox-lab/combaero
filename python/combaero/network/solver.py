@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import inspect
 import math
 import os
@@ -3638,6 +3639,18 @@ class NetworkSolver:
     _PROPAGATION_RATE_MIN_PASSES = 100
     _PROPAGATION_RATE_MARGIN = 2.0
     _PROPAGATION_RATE_STRIKES = 3
+    # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
+    # scanned over 690 trial points of 10 random stress solves and #1344's
+    # reproducer, 38,637 passes in all without the jump; with it, F is within
+    # 2e-7 of the row scale of the unjumped settled F wherever both settle
+    # (each 6e-8 .. 1e-7 from a reference settled to 1e-16).
+    # Spread 1e-3 / 3e-3 / 1e-2 / 3e-2 -> 9,592 / 9,130 / 8,821 / 8,737
+    # passes, flat; at 1e-1 two random-37 points that settle in 184 passes
+    # jump on a still-moving rate and stop unsettled at 103. Ratios 2..5 ->
+    # 8,375 .. 9,963; one ratio leaves 12 points unsettled. Waiting 10 / 20
+    # passes before the first jump: 11,127 / 13,619, one point unsettled.
+    _PROPAGATION_JUMP_RATIOS = 3
+    _PROPAGATION_JUMP_SPREAD = 1e-2
 
     def _two_port_mdot_indices(self) -> dict[str, int]:
         """element id -> index of its own m_dot, for plain 2-port elements
@@ -3950,6 +3963,7 @@ class NetworkSolver:
         wall_nodes = self._wall_endpoint_nodes()
         change, relay_settled = math.inf, True
         history: list[float] = []
+        since_jump: list[float] = []
         strikes = 0
         cap = self._MAX_PROPAGATION_PASSES
         for n_pass in range(1, cap + 1):
@@ -3985,6 +3999,7 @@ class NetworkSolver:
             if n_pass == 1:
                 self._refuse_heated_closed_loop(ctx)
             change = self._propagation_change(m_read, ctx, pass_state)
+            read_nodes, read_film = pass_state.prev_nodes, pass_state.prev_film_inf
             pass_state.prev_nodes = ctx.nodes
             pass_state.prev_film_inf = ctx.film_inf
             # A NaN state never settles: stop now rather than run the cap.
@@ -4007,6 +4022,20 @@ class NetworkSolver:
             )
             if strikes >= self._PROPAGATION_RATE_STRIKES:
                 break
+            # A steady contraction is jumped to its limit (#1494): the next
+            # pass reads the extrapolated states, and settles at once where
+            # the lagged map is linear (a mixing loop at fixed flows). The
+            # early stop keeps its own history, so a jump that does not land
+            # still ends there.
+            since_jump.append(change)
+            rate = self._steady_lagged_rate(since_jump)
+            if rate is not None:
+                jumped = self._extrapolated_lagged(read_nodes, read_film, ctx, rate)
+                if jumped is not None:
+                    pass_state.prev_nodes, pass_state.prev_film_inf = jumped
+                    if with_relay:
+                        relay = self._extrapolated_relay(prev_relay, relay, rate)
+                    since_jump.clear()
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
@@ -4150,6 +4179,86 @@ class NetworkSolver:
             return True
         needed = math.log(tol / change) / math.log(rate)
         return needed > self._PROPAGATION_RATE_MARGIN * left
+
+    def _steady_lagged_rate(self, changes: list[float]) -> float | None:
+        """The lagged change's contraction rate, when the last
+        _PROPAGATION_JUMP_RATIOS pass-to-pass ratios of ``changes`` (the
+        changes since the last jump) agree to _PROPAGATION_JUMP_SPREAD,
+        relative, and lie in (0, 1): their geometric mean. None while the rate
+        still moves."""
+        k = self._PROPAGATION_JUMP_RATIOS
+        if len(changes) < k + 1:
+            return None
+        tail = changes[-(k + 1) :]
+        if not all(c > 0.0 and math.isfinite(c) for c in tail):
+            return None
+        q = [tail[i + 1] / tail[i] for i in range(k)]
+        lo, hi = min(q), max(q)
+        if not (lo > 0.0 and hi < 1.0) or hi - lo > self._PROPAGATION_JUMP_SPREAD * hi:
+            return None
+        return math.exp(sum(math.log(v) for v in q) / k)
+
+    def _extrapolated_lagged(
+        self,
+        read_nodes: dict[str, NodeDerived],
+        read_film: dict[str, tuple[float, list[float]]],
+        ctx: EvalContext,
+        rate: float,
+    ) -> tuple[dict[str, NodeDerived], dict[str, tuple[float, list[float]]]] | None:
+        """The lagged states moved to the limit of a contraction at ``rate``:
+        s + (s - s_read) r / (1 - r), from this pass's states s and the ones
+        it read, s_read. Exact for a linear lagged map with one dominant mode
+        (a mixing loop at fixed flows); otherwise the passes go on from a
+        closer start, and only a settled pass ends them. Y is clipped at 0 and
+        renormalised. None (no jump) where the two passes hold different
+        states or a jumped T is not a gas state."""
+        if ctx.nodes.keys() != read_nodes.keys() or ctx.film_inf.keys() != read_film.keys():
+            return None
+        f = rate / (1.0 - rate)
+
+        def jump(T: float, T_read: float, Y: Any, Y_read: Any) -> tuple[float, Any] | None:
+            Tj = float(T) + (float(T) - float(T_read)) * f
+            if not (Tj > 0.0 and math.isfinite(Tj)):
+                return None
+            if not len(Y):
+                return Tj, Y
+            Ya = np.asarray(Y, dtype=float)
+            Yj = np.clip(Ya + (Ya - np.asarray(Y_read, dtype=float)) * f, 0.0, None)
+            total = float(Yj.sum())
+            if not (total > 0.0 and math.isfinite(total)):
+                return None
+            return Tj, list(Yj / total)
+
+        nodes: dict[str, NodeDerived] = {}
+        for nid, nd in ctx.nodes.items():
+            j = jump(nd.Tt, read_nodes[nid].Tt, nd.Y, read_nodes[nid].Y)
+            if j is None:
+                return None
+            nodes[nid] = dataclasses.replace(nd, Tt=j[0], Y=j[1])
+        film: dict[str, tuple[float, list[float]]] = {}
+        for key, fi in ctx.film_inf.items():
+            j = jump(fi[0], read_film[key][0], fi[1], read_film[key][1])
+            if j is None:
+                return None
+            film[key] = j
+        return nodes, film
+
+    def _extrapolated_relay(self, prev: dict, relay: dict, rate: float) -> dict:
+        """The relay jumped with the states (_extrapolated_lagged): its
+        sensitivities iterate through the same lagged map, at the same rate.
+        A sensitivity the previous pass did not hold is kept as it is."""
+        f = rate / (1.0 - rate)
+        out: dict = {}
+        for nid, cols in relay.items():
+            pcols = prev.get(nid, {})
+            out[nid] = {
+                idx: {
+                    key: (v if (pv := pcols.get(idx, {}).get(key)) is None else v + (v - pv) * f)
+                    for key, v in pkg.items()
+                }
+                for idx, pkg in cols.items()
+            }
+        return out
 
     def _wall_endpoint_nodes(self) -> list[str]:
         """Nodes that are a wall's side: their htc reads the node's

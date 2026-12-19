@@ -23,6 +23,7 @@ from __future__ import annotations
 import sys
 import warnings
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -39,6 +40,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
+from combaero.network._eval_context import EvalContext
 from combaero.network.solver import _KERNEL_WARM_STARTS, TEAR_SUFFIX
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
@@ -69,15 +71,26 @@ def _clear_warm_starts(net: FlowNetwork) -> None:
                 delattr(el, attr)
 
 
-@pytest.mark.parametrize("Q", [-30.0, -50.0, -60.0, -100.0, -120.0])
+@pytest.mark.parametrize("Q", [-40.0, -60.0, -80.0, -100.0, -120.0])
 def test_the_compressor_loop_converges_to_its_energy_balance(Q: float) -> None:
-    """Converged (it was never, on any load), the loop closed (no tank flow)
-    with the compressor's work equal to the heat taken out, and no
-    unsettled-propagation warning: the loop needs no repeated passes."""
+    """Converged from the cold start (it was never, on any load), the loop
+    closed (no tank flow) with the compressor's work equal to the heat taken
+    out, and no unsettled-propagation warning: the loop needs no repeated
+    passes.
+
+    The root has the tank flow at exactly 0, on the kink where the tank's
+    stream stops entering N1, and the orifice's drop has zero slope there
+    (#1500): whether the cold solve reaches it is decided by last-bit
+    rounding. These loads did on 32 of 32 paths with every F and J entry
+    nudged by 1e-15 or 1e-13 (relative, per evaluation). At -30 and -50 W
+    most nudged paths need the zero-flow retry (the same root, at 3,300 to
+    5,700 evaluations instead of ~100: 21 to 29 s on a CI runner); -20 and
+    -160 W mostly fail."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         r = NetworkSolver(_loop(Q)).solve(timeout=30)
     assert r["__success__"], r["__message__"]
+    assert r["__message__"].startswith("The solution converged"), r["__message__"]
     assert abs(r["et.m_dot"]) < 1e-9 * r["c.m_dot"]
     assert r["c.power"] == pytest.approx(-Q, rel=1e-7)
     assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
@@ -87,9 +100,10 @@ def test_the_compressor_loop_converges_to_its_energy_balance(Q: float) -> None:
 def test_more_cooling_holds_a_hotter_loop() -> None:
     """The compressor's work grows with the loop temperature (W ~ m T with
     m ~ T^-1/2 at a fixed pressure ratio, so W ~ T^1/2): the root moves up
-    with the heat taken out, about as Q^2."""
-    T = {Q: NetworkSolver(_loop(Q)).solve(timeout=30)["N1.Tt"] for Q in (-50.0, -100.0)}
-    assert 3.5 < T[-100.0] / T[-50.0] < 4.5
+    with the heat taken out, about as Q^2 (loads off #1500's kink-luck
+    range)."""
+    T = {Q: NetworkSolver(_loop(Q)).solve(timeout=30)["N1.Tt"] for Q in (-60.0, -120.0)}
+    assert 3.5 < T[-120.0] / T[-60.0] < 4.5
 
 
 def test_the_tear_is_chosen_at_build_and_kept_internal() -> None:
@@ -298,3 +312,112 @@ def test_a_node_guess_for_the_tear_is_kept() -> None:
     s = NetworkSolver(g)
     x0 = s._build_x0()  # noqa: SLF001
     assert x0[s.unknown_names.index(f"N1{TEAR_SUFFIX}")] == 444.0
+
+
+# The jump to a steady contraction's limit (#1494): lagged passes whose change
+# contracts at a steady rate r are moved to s + (s - s_read) r / (1 - r).
+# Three trial points of the random-37 stress solve, where a lagged loop
+# contracts slowly.
+
+#: 272 passes without the jump; 49 with it (54 waiting 6 passes, 109 waiting 10).
+_X_R37_SLOW = [
+    124388.37916263906, 124388.37916263878, 2793026.437051407, 2793026.4370458587,
+    1627336.3290004279, 1627336.3290004297, 124388.13266298387, 124388.13266298249,
+    1370415.992646948, 1370415.9926468937, 1627342.9925141712, 1627342.9925141057,
+    1627280.1042093232, 1627280.1042093358, 102049.52891411711, 102049.52891411987,
+    0.0009999999999999799, 0.003446198890279901, 0.05657499251350753, -0.22240905852145676,
+    -0.2604339017288538, 0.09904603461118439, 1.9367482274008336, 0.0378867138012695,
+    0.0007254190810619995, 0.038612132882331764, -2.549649066670518, -0.0708677104985224,
+    2.659128910051372, -1.19611404503545e-19, -2.098136094518503, -1.898136094518503,
+]  # fmt: skip
+
+#: Settles in 184 passes with or without the jump; a trigger at a spread of
+#: 1e-1 (or on one ratio) jumps on a rate still moving and stops unsettled.
+_X_R37_MOVING = [
+    124374.405009534, 124371.15934970137, 2194365.7997613763, 2194364.8967888416,
+    2194584.3089832803, 2194582.445598723, 124366.30394449508, 124378.28828718617,
+    2228617.59954363, 2180854.2340213987, 2194391.6972364965, 2194367.249055174,
+    2168430.8431099514, 2160548.844408499, 102583.4577599438, 102056.92347884126,
+    -0.00476636652440186, -0.02125121597706113, 0.03649102787344895, -0.22883466256272533,
+    -0.06714102539978226, 0.012259943909808056, -0.7151924396188928, 0.5837318459756715,
+    0.24590501852112698, 0.1940139010470113, -2.462247898708377, 0.03954034108238436,
+    2.7093755569557807, 0.479555035234501, 0.5291127160852799, 2.121022947716121,
+]  # fmt: skip
+
+#: Its Jacobian needs the relay jumped with the states: 6e-6 off central
+#: differences with the states jumped alone, 6e-9 with both.
+_X_R37_RELAY = [
+    124330.92336091201, 124330.92336091062, 2198994.723270419, 2198994.7232704344,
+    2199371.7358740475, 2199371.735874045, 124330.44849893119, 124330.44849893074,
+    2167838.3342826283, 2167838.334282628, 2199262.3322848803, 2199262.3322848775,
+    2180924.768171975, 2180924.768171975, 102049.52891412015, 102049.52891412018,
+    0.0010000000000000009, 0.0018599363661863438, 0.05669926225958, -0.23341843892692066,
+    -0.1252871556511428, -0.048572084650011484, 0.39742697058245796, 0.007211500183943083,
+    0.01892925951490339, 0.02614075969884657, -2.5652293596202247, -0.06840504383128204,
+    2.659775163150353, 2.0477085478987488e-17, -0.5712862108836122, -0.3712862108836122,
+]  # fmt: skip
+
+
+def _r37() -> NetworkSolver:
+    s = NetworkSolver(FAMILIES["random"](37)[0])
+    s._build_x0()  # noqa: SLF001
+    return s
+
+
+def _settle(s: NetworkSolver, x: list[float]) -> tuple[Any, int, bool]:
+    """(context, passes, settled) of one propagation at x."""
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*args: object, **kwargs: object) -> object:
+        passes[0] += 1
+        return inner(*args, **kwargs)
+
+    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
+    s._propagation_cap_warned = False  # noqa: SLF001
+    ctx = EvalContext()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        s._propagate_states(np.array(x), with_relay=False, ctx=ctx)  # noqa: SLF001
+    s._propagate_pass = inner  # type: ignore[method-assign]  # noqa: SLF001
+    settled = not [w for w in caught if "did not settle" in str(w.message)]
+    return ctx, passes[0], settled
+
+
+def test_a_steady_contraction_jumps_to_the_states_it_settles_at() -> None:
+    """The jump ends a slow lagged loop in 49 passes, not 272, at the states
+    the passes settle at without it."""
+    s = _r37()
+    jumped, passes, settled = _settle(s, _X_R37_SLOW)
+    assert settled
+    assert passes <= 80, passes
+    s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
+    plain, passes_plain, settled_plain = _settle(s, _X_R37_SLOW)
+    assert settled_plain and passes_plain > 200, passes_plain
+    for nid, nd in plain.nodes.items():
+        assert jumped.nodes[nid].Tt == pytest.approx(nd.Tt, rel=1e-9)
+        assert np.max(np.abs(np.subtract(jumped.nodes[nid].Y, nd.Y))) < 1e-9
+
+
+def test_a_moving_contraction_rate_is_not_jumped() -> None:
+    """A rate still moving from pass to pass predicts no limit: a looser
+    trigger jumped it and the passes stopped unsettled."""
+    _, passes, settled = _settle(_r37(), _X_R37_MOVING)
+    assert settled
+    assert passes <= 200, passes
+
+
+def test_the_jumped_relay_matches_finite_differences() -> None:
+    """The relay jumps with the states: J against central differences (the
+    same scaling as the tear tests)."""
+    s = _r37()
+    x = np.array(_X_R37_RELAY)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _clear_warm_starts(s.network)
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        fd = fd_jacobian(s, x)
+    cols = np.maximum(np.abs(x), 1e-12)[None, :]
+    Js, fds = J.toarray() * cols, fd * cols
+    scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
+    assert float((np.abs(Js - fds) / scale).max()) < 1e-6

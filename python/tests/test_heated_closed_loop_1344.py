@@ -117,11 +117,20 @@ def test_an_unheated_closed_loop_is_evaluated() -> None:
     assert np.all(np.isfinite(F))
 
 
-def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway() -> None:
+@pytest.mark.parametrize("nudge", [None, 0, 1, 2, 3])
+def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None) -> None:
     """#1344's reproducer: every flow at 1e-11 kg/s. The solve still finds no
     root from there (a given x0 gets no retries), but it no longer runs the
-    propagation passes out at each trial point: 5,125 passes in all, against
-    146,946 before."""
+    propagation passes out at each trial point: 146,946 passes before #1344.
+
+    The path is chaotic: last-bit differences between machines move the
+    trial points, and some (M -> D -> M running reversed) lag the loop's
+    composition at a recirculated fraction near 1, about 100 passes each
+    until the jump to the contraction's limit (#1494). A merge-queue runner
+    took 326,461 passes, 377 s. ``nudge`` seeds a relative 1e-15 change of
+    x at every evaluation, standing in for another machine's rounding: 189
+    to 543 passes on 16 such paths with the jump, up to 32,942 without
+    (seeds 0 to 3: 32,942 / 5,026 / 458 / 459)."""
     s0 = _solver(1e3)
     x0 = np.array(s0._build_x0(), dtype=float)  # noqa: SLF001
     for i, name in enumerate(s0.unknown_names):
@@ -136,10 +145,19 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway() -> None:
         return inner(*args, **kwargs)
 
     s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
+    if nudge is not None:
+        rng = np.random.default_rng(nudge)
+        evaluate = s._residuals_and_jacobian  # noqa: SLF001
+
+        def nudged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
+            x = np.asarray(x, dtype=float) * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+            return evaluate(x, compute_jacobian=compute_jacobian)
+
+        s._residuals_and_jacobian = nudged  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 20_000, passes[0]
+    assert passes[0] < 2_000, passes[0]
 
 
 # Loops whose energy something else balances have steady states, and roots:
