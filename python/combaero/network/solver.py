@@ -2204,13 +2204,16 @@ class NetworkSolver:
                 src = el.from_node if m >= 0.0 else el.to_node
                 xp[i_m] = m * (1.0 - z.get(src, 0.0))
             ctx_alone = EvalContext()
+            # Untorn: a tear's unknown is the fuelled loop's Tt, not the
+            # oxidizer's own; read from x it held a premix loop at the mixture
+            # temperature (972 K against 994 K lean, 766 against 913 rich).
             # Not one of the solve's evaluations: it neither warns nor uses up
             # the solver's one "did not settle" warning.
             warned = getattr(self, "_propagation_cap_warned", False)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    self._propagate_states(xp, with_relay=False, ctx=ctx_alone)
+                    self._propagate_states(xp, with_relay=False, ctx=ctx_alone, untorn=True)
             finally:
                 self._propagation_cap_warned = warned
             alone = self._node_inflow_streams(fnode.combustor, xp, ctx=ctx_alone)
@@ -4077,8 +4080,14 @@ class NetworkSolver:
         *,
         ctx: EvalContext | None = None,
         record_boundary_arrivals: bool = False,
+        untorn: bool = False,
     ) -> dict:
         """Derive every node's T and Y (and the relay) at x into ``ctx``.
+
+        untorn=True reads no tear unknown (#1451): a loop's tear node lags
+        like any node read ahead of the order, and the passes settle its Tt.
+        For a propagation at flows other than the solve's (#1459), where the
+        unknown is the solve's loop temperature, not this one's.
 
         with_relay=False skips the sensitivity relay (dT/dx, dY/dx), which
         only the Jacobian uses and which dominates a residual evaluation on
@@ -4116,7 +4125,7 @@ class NetworkSolver:
         # trial point of stress random 37, and 380 / 817 / 2647 K at one
         # point of a compressor loop on three calls). The flows a wall reads
         # at a node not yet reached are cleared with them.
-        pass_state = _PassState()
+        pass_state = _PassState(tears={} if untorn else self._tear_index)
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
         order = (
@@ -4858,7 +4867,7 @@ class NetworkSolver:
         if ctx is None:
             ctx = EvalContext()
         if pass_state is None:
-            pass_state = _PassState()
+            pass_state = _PassState(tears=self._tear_index)
         # relay[node_id][global_unknown_index] = {'T': dT/dx, 'Y': [dY/dx], 'Pt_mix': dP_total_mix/dx}
         relay = {nid: {} for nid in self.network.nodes}
         # A node read ahead of its order (a back-edge) gives the previous
@@ -4883,7 +4892,7 @@ class NetworkSolver:
                 # borrowed mix put 1.85e12 on a splitter outlet's row where
                 # the residual has no such dependence (#1253).
                 return self._boundary_seed_relay(n)
-            i_tear = self._tear_index.get(n)
+            i_tear = pass_state.tears.get(n)
             if i_tear is not None and (n not in done or n == current[0]):
                 # A tear read ahead of the order (#1451), or by itself through
                 # its own walls (#1451 review: a walled tear chamber's row was
@@ -5725,7 +5734,7 @@ class NetworkSolver:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
             state._derived = prev  # type: ignore[attr-defined]
-        i_tear = self._tear_index.get(node.id)
+        i_tear = pass_state.tears.get(node.id)
         if i_tear is not None:
             # A recirculation tear (#1451): its Tt is the unknown, not the
             # previous pass's; only its composition still lags. A trial point
