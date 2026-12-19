@@ -3060,9 +3060,10 @@ class NetworkSolver:
             for a in comp:
                 for b in sub[a]:
                     indeg[b] += 1
-            # An inline MassFlowBoundary is not a tear (#1490): its readers
-            # take its own state, never a lagged or torn one. A cycle of
-            # injections alone is left as it is.
+            # An inline MassFlowBoundary is not a tear (#1490): a reader
+            # ahead of it takes its lagged mix (#1496), never a torn Tt. A
+            # cycle of injections alone has no tear and settles by lagged
+            # passes.
             cand = [n for n in comp if not self.network.nodes[n].is_flow_boundary]
             if not cand:
                 continue

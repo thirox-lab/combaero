@@ -539,3 +539,60 @@ def test_a_reversal_loop_through_an_inline_injection_matches_finite_differences(
         Js, fds = J.toarray() * cols, fd * cols
         scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
         assert float((np.abs(Js - fds) / scale).max()) < 1e-6
+
+
+def _injection_cycle(m: float) -> FlowNetwork:
+    """A declared cycle of inline injections only: tank -> M1 -compressor->
+    M2 -> M3 -> M1, and M3 -> outlet. No node of it can be the tear."""
+    from combaero.network import MassFlowBoundary
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.95e5, Tt=300.0, Y=_AIR))
+    for i, t in enumerate((300.0, 600.0, 450.0), 1):
+        g.add_node(MassFlowBoundary(f"M{i}", m_dot=m, Tt=t, Y=_AIR))
+    g.add_element(OrificeElement("ea", "a", "M1", Cd=0.7, diameter=0.003, correlation="fixed"))
+    g.add_element(CompressorElement("k", "M1", "M2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(OrificeElement("e23", "M2", "M3", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_element(OrificeElement("e31", "M3", "M1", Cd=0.7, diameter=0.006, correlation="fixed"))
+    g.add_element(OrificeElement("eb", "M3", "b", Cd=0.7, diameter=0.003, correlation="fixed"))
+    return g
+
+
+@pytest.mark.parametrize("m", [1e-3, 1e-4])
+def test_a_cycle_of_inline_injections_alone_iterates(m: float) -> None:
+    """#1496 review: a declared cycle made only of inline injections has no
+    tear, and its first reader ahead took an injection's set Tt, so the loop
+    never iterated (energy +0.057 and -0.28 relative). Lagged, it settles."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s = NetworkSolver(_injection_cycle(m))
+        r = s.solve(timeout=30)
+    assert not s._tear_index  # noqa: SLF001
+    assert r["__success__"], r["__message__"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+
+
+@pytest.mark.parametrize("b_first", [True, False])
+def test_an_element_after_an_injection_reports_the_mix(b_first: bool) -> None:
+    """#1496 review: with the outlet added before the injection, the outlet
+    was read ahead of it and the element between them reported the
+    injection's set 600 K (Mach 0.520) instead of the mix (475.11 K, Mach
+    0.460). The report no longer depends on the order nodes were added in."""
+    from combaero.network import MassFlowBoundary
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=_AIR))
+    if b_first:
+        g.add_node(PressureBoundary("b", Pt=1.5e5, Tt=300.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("M", m_dot=0.01, Tt=600.0, Y=_AIR))
+    if not b_first:
+        g.add_node(PressureBoundary("b", Pt=1.5e5, Tt=300.0, Y=_AIR))
+    g.add_element(OrificeElement("e1", "a", "M", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_element(OrificeElement("e2", "M", "b", Cd=0.7, diameter=0.01, correlation="fixed"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    assert r["e2.Tt_out"] == pytest.approx(r["M.Tt"], abs=1e-9)
+    assert r["M.Tt"] == pytest.approx(475.11, abs=0.01)
