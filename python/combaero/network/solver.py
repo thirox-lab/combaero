@@ -1071,7 +1071,12 @@ class NetworkSolver:
                 # m_dot is no flow of this solve, and counted it set the
                 # reference from it (#899; then the last start's): the C3X
                 # burner's cold solve 21 s, without it 15 s.
-                if not isinstance(node, FuelBoundary):
+                # Nor does an inline injection set the flow's scale (#1495):
+                # it adds to what arrives, here driven by pressures. Counted, a
+                # 1e-5 kg/s injection into a cooled compressor loop set every
+                # start flow near 1e-5 kg/s, where the cooling took the loop
+                # below 0 K before the first step.
+                if not isinstance(node, FuelBoundary) and not self._inline_injection(node.id):
                     total_mdot += getattr(node, "m_dot", 0.0)
 
         ref_P = float(min(pressures)) if pressures else 101325.0

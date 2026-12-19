@@ -8,6 +8,11 @@ Stress random draws 17, 25 and 33 failed every other start within 20 s and
 now solve. They are pinned to the propagated cold start
 (``resistance_seed = False``): from the resistance-network seed, 17 solves
 cold and never reaches the homotopy.
+
+Since #1495 an inline injection no longer sets the start's flow scale, and all
+three solve cold from the propagated start too; no draw of random 0:120 needs
+the homotopy any more. The mechanism is pinned on draw 17's earlier start:
+the reference flow counted every MassFlowBoundary (``_old_start``).
 """
 
 from __future__ import annotations
@@ -25,6 +30,23 @@ from combaero.network.graph import FlowNetwork
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _old_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start's reference flow as before #1495: every MassFlowBoundary's
+    flow counted, inline injections included. Draw 17's propagated start
+    then fails, as these tests need."""
+    real = NetworkSolver._infer_reference_state
+
+    def counting_injections(self: NetworkSolver) -> dict:
+        self._inline_injection = lambda nid: False  # type: ignore[method-assign]
+        try:
+            return real(self)
+        finally:
+            del self._inline_injection
+
+    monkeypatch.setattr(NetworkSolver, "_infer_reference_state", counting_injections)
 
 
 def _solve(g: FlowNetwork, **kw) -> dict:

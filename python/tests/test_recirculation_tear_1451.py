@@ -512,3 +512,18 @@ def test_a_loop_through_an_inline_injection_is_torn(Q: float) -> None:
         r = s.solve(timeout=30, x0=x0)
     assert r["__success__"], r["__message__"]
     assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+
+
+@pytest.mark.parametrize("Q", [-30.0, -60.0, -100.0])
+def test_a_loop_through_an_inline_injection_solves_cold(Q: float) -> None:
+    """#1495: the start's flow scale came from the injection (1e-5 kg/s), so
+    every start flow round the cooled loop was about 1e-5 kg/s and the start
+    could not be evaluated (the cooling took N3 below 0 K). An inline
+    injection adds to what arrives and no longer sets the scale: the cold
+    solve reaches the same roots as from the plenum loop's (122.1, 626.8 and
+    2531.6 K at N1)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(_loop_through(Q, injection=True)).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
