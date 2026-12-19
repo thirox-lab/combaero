@@ -2216,6 +2216,11 @@ class NetworkSolver:
                     self._propagate_states(xp, with_relay=False, ctx=ctx_alone, untorn=True)
             finally:
                 self._propagation_cap_warned = warned
+            if not ctx_alone.propagation_settled:
+                # The oxidizer's own loop has no fixed point here (its gain
+                # at or above 1, at a failed solve's iterate): the last pass
+                # read 8.4e23 K (#1493 review of the untorn path).
+                return None
             alone = self._node_inflow_streams(fnode.combustor, xp, ctx=ctx_alone)
         except (ValueError, RuntimeError):
             return None
@@ -4126,6 +4131,7 @@ class NetworkSolver:
         # point of a compressor loop on three calls). The flows a wall reads
         # at a node not yet reached are cleared with them.
         pass_state = _PassState(tears={} if untorn else self._tear_index)
+        ctx.propagation_settled = True
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
         order = (
@@ -4216,6 +4222,7 @@ class NetworkSolver:
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
+        ctx.propagation_settled = False
         if not getattr(self, "_propagation_cap_warned", False):
             self._propagation_cap_warned = True
             warnings.warn(

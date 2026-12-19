@@ -241,7 +241,7 @@ def test_a_nan_state_is_never_settled() -> None:
     s = _fresh(_recirculating_combustor())
     y = [0.0] * s._n_species
     ctx = EvalContext(nodes={"c": NodeDerived(math.nan, y)})
-    ps = _PassState(prev_nodes={"c": NodeDerived(math.nan, y)})
+    ps = _PassState(prev_nodes={"c": NodeDerived(math.nan, y)}, tears={})
     assert math.isnan(s._propagation_change({}, ctx, ps))
 
 

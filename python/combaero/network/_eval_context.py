@@ -80,6 +80,9 @@ class EvalContext:
     #: None until then (a residual reads no d/dY).
     composition_directions: dict[str, list[Any]] | None = None
     eval_where: str = ""
+    #: False when the last propagation into this context stopped unsettled
+    #: (the pass cap or the early stop): its states are the last pass's.
+    propagation_settled: bool = True
     # Post-solve reporting overlay (empty during residual/Jacobian evals)
     report_T: dict[str, float] = field(default_factory=dict)
     #: A converged root's choked-bounded junctions (#788): node id -> the
@@ -102,4 +105,5 @@ class _PassState:
     #: its Tt unknown. The solver's own, or none for a propagation at flows
     #: other than the solve's (the oxidizer's own path, #1459), whose loop
     #: temperature is not the unknown's and lags to its own fixed point.
-    tears: dict[str, int] = field(default_factory=dict)
+    #: Required, so that no pass state is untorn by default.
+    tears: dict[str, int] = field(kw_only=True)
