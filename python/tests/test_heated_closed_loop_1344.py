@@ -128,10 +128,11 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     composition at a recirculated fraction near 1, about 100 passes each
     until the jump to the contraction's limit (#1494). A merge-queue runner
     took 326,461 passes, 377 s. ``nudge`` seeds a relative 1e-15 change of
-    x at every evaluation, standing in for another machine's rounding: 317
-    to 7,789 passes on 16 such paths with the jump (residual evaluations
-    jump; a Jacobian evaluation still runs its passes), up to 32,942 without
-    (seeds 0 to 3: 32,942 / 5,026 / 458 / 459). Main took 6,755."""
+    x at every evaluation, standing in for another machine's rounding: 213
+    to 930 passes on 17 such paths, the Jacobian's relay jumped with the
+    states (#1504). With residual evaluations jumping alone the paths took
+    317 to 7,789, and a CI runner whose rounding tipped Jacobian
+    evaluations over the 1,000-pass cap took 148,613."""
     s0 = _solver(1e3)
     x0 = np.array(s0._build_x0(), dtype=float)  # noqa: SLF001
     for i, name in enumerate(s0.unknown_names):
@@ -158,7 +159,55 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 20_000, passes[0]
+    assert passes[0] < 5_000, passes[0]
+
+
+def _jacobian_passes_and_fd_error(s: NetworkSolver, x: np.ndarray) -> tuple[int, float]:
+    """Passes of the Jacobian evaluation at x, and its largest deviation
+    from central differences of F, relative to each row's scale (|J_ij x_j|
+    over the row)."""
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*args: object, **kwargs: object) -> object:
+        passes[0] += 1
+        return inner(*args, **kwargs)
+
+    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
+    _, J = s._residuals_and_jacobian(x, compute_jacobian=True)  # noqa: SLF001
+    n_jac = passes[0]
+    J = J.toarray()
+    J_fd = np.zeros_like(J)
+    for j in range(len(x)):
+        h = 1e-6 * abs(x[j])
+        xp, xm = x.copy(), x.copy()
+        xp[j] += h
+        xm[j] -= h
+        F_p = s._residuals_and_jacobian(xp, compute_jacobian=False)[0]  # noqa: SLF001
+        F_m = s._residuals_and_jacobian(xm, compute_jacobian=False)[0]  # noqa: SLF001
+        J_fd[:, j] = (F_p - F_m) / (2.0 * h)
+    scaled = np.abs(J_fd) * np.abs(x)
+    err = (np.abs(J - J_fd) * np.abs(x)).max(axis=1) / scaled.max(axis=1)
+    return n_jac, float(err.max())
+
+
+def test_a_jacobian_at_a_slow_lagged_loop_jumps_with_its_states() -> None:
+    """#1504: M is fed by 'a', 'f' and the loop D -> M, which returns 99 % of
+    M's inflow: M's composition is read lagged and contracts by 0.99 a pass.
+    Residual evaluations jumped that contraction to its limit since #1494;
+    a Jacobian evaluation did not, and stopped early after 103 passes with J
+    0.11 of a row's scale off (0.19 at 0.999). With the states jumped, and
+    the relay at its own rate once they settle, it ends in 11 passes, and J matches central differences to 1e-8
+    of the row scale (at 0.5 / 0.9 / 0.99 / 0.999: 22 / 25 / 11 / 11 passes,
+    1e-8 / 5e-8 / 9e-9 / 6e-8)."""
+    s = _solver(1e3)
+    loop = 0.99 / 0.01 * 1.1e-4  # e3 = e5: 0.99 of M's inflow comes round again
+    x = _x(s, [1.19e5, 1.17e5, 1.16e5, 1.165e5, 1e-4, 1e-3, loop, loop, 1e-5, 700.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # an unsettled propagation warns
+        n_jac, err = _jacobian_passes_and_fd_error(s, x)
+    assert n_jac < 50, n_jac
+    assert err < 1e-6, err
 
 
 # Loops whose energy something else balances have steady states, and roots:

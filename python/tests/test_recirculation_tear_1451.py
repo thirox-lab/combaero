@@ -394,18 +394,34 @@ def test_a_moving_contraction_rate_is_not_jumped() -> None:
     assert passes <= 200, passes
 
 
-def test_a_jacobian_evaluation_is_not_jumped() -> None:
-    """The jump is for residual evaluations: J at a point whose residual
-    passes jump is the unjumped one, bit for bit. A jumped relay left a torn
-    node's composition sensitivities unsettled (J 0.24 of a row's scale off
-    on #1344's tear, review of #1494)."""
+def test_a_jacobian_evaluation_jumps_to_the_unjumped_jacobian() -> None:
+    """A Jacobian evaluation jumps its relay with the states (#1504), each at
+    its own rate, and stops only once the composition sensitivities settle
+    too: J matches the unjumped one to 4.7e-11 of the row scale here, in 61
+    passes against 272. Jumped at the states' rate, with dY/dx uncompared, a
+    torn node's composition sensitivities ended unsettled (J 0.24 of a row's
+    scale off on #1344's tear, review of #1494)."""
     s = _r37()
     x = np.array(_X_R37_SLOW)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*args: object, **kwargs: object) -> object:
+        passes[0] += 1
+        return inner(*args, **kwargs)
+
+    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        warnings.simplefilter("error")  # an unsettled propagation warns
         _clear_warm_starts(s.network)
         _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        n_jumped = passes[0]
         s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
         _clear_warm_starts(s.network)
         _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
-    assert J.toarray().tobytes() == J_plain.toarray().tobytes()
+        n_plain = passes[0] - n_jumped
+    J, J_plain = J.toarray(), J_plain.toarray()
+    scaled = np.abs(J_plain) * np.maximum(np.abs(x), 1e-300)
+    diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
+    assert n_jumped < n_plain / 2, (n_jumped, n_plain)
