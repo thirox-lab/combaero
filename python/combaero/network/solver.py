@@ -2950,13 +2950,17 @@ class NetworkSolver:
 
     def _flow_digraph(self) -> dict[str, set[str]]:
         """Successors of each interior node along the DECLARED flow direction
-        (each element's sources to its sinks). Flow boundaries are left out:
-        they are never read from a previous pass (an inline MassFlowBoundary
-        reads its own mixed state or, before the pass reaches it, its set
-        Tt; a loop through one is not torn yet, #1490)."""
+        (each element's sources to its sinks). Flow boundaries are left out
+        (their state is their own), except an inline MassFlowBoundary, one
+        with elements in and out: it mixes what arrives with its injection,
+        so a loop through it is a loop (#1490). Before the pass reached it, a
+        reader took its set Tt, never iterated: a cooled compressor loop
+        through one was inconsistent at every load."""
         nodes = self.network.nodes
         succ: dict[str, set[str]] = {
-            n: set() for n, node in nodes.items() if not node.is_flow_boundary
+            n: set()
+            for n, node in nodes.items()
+            if not node.is_flow_boundary or self._inline_injection(n)
         }
         for e in self.network.elements.values():
             for a in e.all_source_nodes():
@@ -2966,6 +2970,15 @@ class NetworkSolver:
                     if b in succ and b != a:
                         succ[a].add(b)
         return succ
+
+    def _inline_injection(self, nid: str) -> bool:
+        """A MassFlowBoundary with elements in and out: it mixes what arrives
+        with its own injection (#481)."""
+        return (
+            isinstance(self.network.nodes[nid], MassFlowBoundary)
+            and bool(self.network.get_upstream_elements(nid))
+            and bool(self.network.get_downstream_elements(nid))
+        )
 
     @staticmethod
     def _strong_components(succ: dict[str, set[str]]) -> list[list[str]]:
@@ -3033,7 +3046,13 @@ class NetworkSolver:
             for a in comp:
                 for b in sub[a]:
                     indeg[b] += 1
-            pick = min(comp, key=lambda n: (-(indeg[n] * len(sub[n])), n))
+            # An inline MassFlowBoundary is not a tear (#1490): its readers
+            # take its own state, never a lagged or torn one. A cycle of
+            # injections alone is left as it is.
+            cand = [n for n in comp if not self.network.nodes[n].is_flow_boundary]
+            if not cand:
+                continue
+            pick = min(cand, key=lambda n: (-(indeg[n] * len(sub[n])), n))
             tears.append(pick)
             rest = {n: {m for m in sub[n] if m != pick} for n in comp if n != pick}
             pending.extend(c for c in self._strong_components(rest) if len(c) > 1)

@@ -126,16 +126,21 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
         thermal += abs(float(o.m_dot)) * float(cb.cp_mass(float(o.Tt), X)) * float(o.Tt)
         imbalance[n] += float(o.m_dot)
 
-    q_user = sum(
+    q_terms = [
         float(result[eb.unknown_name]) if eb.is_target else float(eb.Q)
         for node in nodes.values()
         for eb in getattr(node, "energy_boundaries", []) or []
-    )
-    q_user += sum(v for k, v in result.items() if isinstance(k, str) and k.endswith(".Q_fraction"))
+    ]
+    q_terms += [v for k, v in result.items() if isinstance(k, str) and k.endswith(".Q_fraction")]
     # Shaft work into the flow (#893): m dh of each compressor and turbine.
     for eid, e in net.elements.items():
         if getattr(e, "outlet_stagnation", None) is not None and eid in two:
-            q_user += abs(float(x[two[eid]])) * float(result.get(f"{eid}.dh", 0.0))
+            q_terms.append(abs(float(x[two[eid]])) * float(result.get(f"{eid}.dh", 0.0)))
+    q_user = sum(q_terms)
+    # The scale is the energy that flows, not its net: a loop cooled by 30 W
+    # and driven by 28 W of compressor work nets 2 W, and its 1e-7 W
+    # tolerance then held a 2e-9 relative closure to account (#1490).
+    q_gross = sum(abs(q) for q in q_terms)
     q_wall_out = sum(
         v for k, v in result.items() if isinstance(k, str) and k.endswith(".Q_wall_out")
     )
@@ -145,7 +150,7 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
     q_loss = sum(float(result.get(f"{wid}.Q_loss", 0.0)) for wid in net.walls)
     mass = sum(abs(v) for n, v in imbalance.items() if n not in bnd)
     h_span = max((abs(v) for v in h.values()), default=0.0)
-    scale = max(abs(e_in), abs(e_out), abs(q_user), thermal, 1.0)
+    scale = max(abs(e_in), abs(e_out), q_gross, thermal, 1.0)
     return {
         "energy": e_out + q_wall_out + q_loss + q_withheld - e_in - q_user,
         "energy_tol": 1e-7 * scale + mass * (h_span + 1.0),
