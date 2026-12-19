@@ -95,3 +95,6 @@ class _PassState:
     prev_film_inf: dict[str, tuple[float, list[float]]] = field(default_factory=dict)
     lagged_read: bool = False
     relay_borrowed: set[str] = field(default_factory=set)
+    #: Tear nodes (#1451) read ahead of the order this pass: their Tt is the
+    #: unknown's, only their composition (and Pt) sensitivities are borrowed.
+    relay_torn: set[str] = field(default_factory=set)

@@ -79,10 +79,12 @@ _UNKNOWNS = [
     "e3.m_dot",
     "e5.m_dot",
     "e4.m_dot",
+    "D.Tt_loop",  # the loop's tear temperature (#1451)
 ]
 _X_CLOSED = [
     1.19270678e5, 1.15729421e5, 1.15729421e5, 1.15729421e5,
     -1.29618720e-4, 4.00066510e-4, 5.95966300e-6, 1.19170820e-5, -1.29619582e-4,
+    500.0,
 ]  # fmt: skip
 
 
@@ -115,11 +117,21 @@ def test_an_unheated_closed_loop_is_evaluated() -> None:
     assert np.all(np.isfinite(F))
 
 
-def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway() -> None:
+@pytest.mark.parametrize("nudge", [None, 0, 1, 2, 3])
+def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None) -> None:
     """#1344's reproducer: every flow at 1e-11 kg/s. The solve still finds no
     root from there (a given x0 gets no retries), but it no longer runs the
-    propagation passes out at each trial point: 5,125 passes in all, against
-    146,946 before."""
+    propagation passes out at each trial point: 146,946 passes before #1344.
+
+    The path is chaotic: last-bit differences between machines move the
+    trial points, and some (M -> D -> M running reversed) lag the loop's
+    composition at a recirculated fraction near 1, about 100 passes each
+    until the jump to the contraction's limit (#1494). A merge-queue runner
+    took 326,461 passes, 377 s. ``nudge`` seeds a relative 1e-15 change of
+    x at every evaluation, standing in for another machine's rounding: 317
+    to 7,789 passes on 16 such paths with the jump (residual evaluations
+    jump; a Jacobian evaluation still runs its passes), up to 32,942 without
+    (seeds 0 to 3: 32,942 / 5,026 / 458 / 459). Main took 6,755."""
     s0 = _solver(1e3)
     x0 = np.array(s0._build_x0(), dtype=float)  # noqa: SLF001
     for i, name in enumerate(s0.unknown_names):
@@ -134,6 +146,15 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway() -> None:
         return inner(*args, **kwargs)
 
     s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
+    if nudge is not None:
+        rng = np.random.default_rng(nudge)
+        evaluate = s._residuals_and_jacobian  # noqa: SLF001
+
+        def nudged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
+            x = np.asarray(x, dtype=float) * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+            return evaluate(x, compute_jacobian=compute_jacobian)
+
+        s._residuals_and_jacobian = nudged  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
@@ -192,6 +213,10 @@ def _closed(s: NetworkSolver) -> np.ndarray:
         "e5.m_dot": 1e-3,
     }.items():
         x[s.unknown_names.index(name)] = v
+    # The loop's tear temperature (#1451) at a gas state for 1 kW at 1 g/s.
+    for i, name in enumerate(s.unknown_names):
+        if name.endswith(".Tt_loop"):
+            x[i] = 1300.0
     return x
 
 

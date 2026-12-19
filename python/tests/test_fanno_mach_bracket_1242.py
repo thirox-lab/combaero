@@ -89,7 +89,8 @@ def test_deadend_near_zero_start_raises_no_fanno_brent_exception(sc: float) -> N
     trigger any `fanno (Mach) brent: no sign change` exception inside the
     solver's residual evaluations (main caught 11 at sc=1e-11). The only
     points refused from 1e-11 are those where the heated loop M <-> D has no
-    inflow from outside (#1344)."""
+    inflow from outside (#1344), and those where the loop's temperature
+    unknown (#1451) has stepped to no gas state."""
     g = _net_deadend()
     g.resolve_all_topology()
     s = NetworkSolver(g)
@@ -101,6 +102,8 @@ def test_deadend_near_zero_start_raises_no_fanno_brent_exception(sc: float) -> N
     caught = [str(c) for c in sol.get("__caught_exceptions__") or []]
     assert len(caught) == sol.get("__caught_exception_count__", 0)
     assert not [c for c in caught if "brent" in c], caught
-    assert all("heated recirculation" in c for c in caught), caught
+    assert all(
+        "heated recirculation" in c or "recirculation temperature unknown" in c for c in caught
+    ), caught
     if sc == 1e-14:
         assert sol["__converged__"] is True
