@@ -2819,14 +2819,21 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         const bool conv2 =
             solve_reforming_wgs_joint(n0v, T_ad, P, cfg, has_hc, nv2, &rx2, &act2, true,
                                       false, trace_seed_pairs);
-        // NH3 synthesis switched on by a fed N2 alone (#1475): the derivatives
-        // at a practical trace of it, not the sqrt limit below. Only when the
-        // one reaction this trace adds is NH3's and N2 is fed.
+        // NH3 synthesis switched on by a fed N2 (#1475): the derivatives at
+        // a practical trace of it, not the sqrt limit below. Whenever the
+        // reactions this trace adds include NH3's and N2 is fed, also where
+        // another is added with it (#1492: air's CO2 into H2, O2 + N2 into a
+        // fuel-only burn), since that one's slope at the practical trace is
+        // its limit's to O(trace) while NH3's sqrt limit counts all the N2
+        // as synthesised.
         // The reaction bases key their rows differently (the shift on CO2 or
-        // CO, NH3's on NH3 or N2), so the added reaction is recognised as the
-        // one that holds NH3. Added together with another reaction (air's CO2
-        // into H2, O2 + N2 into a fuel-only burn), the limit walk below stays
-        // (#1492).
+        // CO, NH3's on NH3 or N2), so NH3's is recognised as the added
+        // reaction that holds NH3. The derivatives are those of the practical
+        // state with its own active set, which may hold fewer reactions than
+        // this trace's: N2 with CH4 into H2 forms C2H6 and heavier alkanes at
+        // the ladder's traces but none at the practical one, as the value
+        // path does there (#1509 review: requiring the same set fell back to
+        // the limit, 2829 against secants of 2.19 to 212).
         auto nh3_active = [&](const std::vector<JointReaction> &r_set,
                               const std::vector<std::size_t> &a_set) {
           for (std::size_t a : a_set) {
@@ -2836,10 +2843,10 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           }
           return false;
         };
-        const bool nh3_only = conv2 && act2.size() == act.size() + 1 && dX_dir != nullptr &&
-                              n0v_fed[cfg.i_N2] && nh3_active(rx2, act2) &&
-                              !nh3_active(rx, act);
-        if (nh3_only) {
+        const bool nh3_added = conv2 && act2.size() > act.size() && dX_dir != nullptr &&
+                               n0v_fed[cfg.i_N2] && nh3_active(rx2, act2) &&
+                               !nh3_active(rx, act);
+        if (nh3_added) {
           std::vector<double> n0p = n0;
           for (std::size_t j = 0; j < ns; ++j) {
             if (n0v_fed[j]) n0p[j] += REFORMING_NH3_PRACTICAL_TRACE * nt0 * seed_w[j];
@@ -2849,7 +2856,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           std::vector<std::size_t> actp;
           if (solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp, true, false,
                                         trace_seed_pairs) &&
-              actp.size() == act2.size() && nh3_active(rxp, actp)) {
+              nh3_active(rxp, actp)) {
             nv = nvp;
             rx = rxp;
             act = actp;
