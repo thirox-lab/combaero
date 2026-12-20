@@ -484,7 +484,8 @@ def test_a_relay_that_cannot_settle_stops_early() -> None:
     stays about 3 floors off for good, and every Jacobian evaluation ran the
     1,000-pass cap, on x86 runners at up to 48 trial points a solve (120,533
     passes). The relay now stops early by the states' own rule, with its
-    floor as the tolerance: 108 passes."""
+    floor as the tolerance: 108 passes, J within 1.7e-8 of a row's scale of
+    the relay run until it settles."""
     s = _solver(1e3)
     x = _x(s, _X_RUNNER_MARGINAL)
     passes = [0]
@@ -497,8 +498,17 @@ def test_a_relay_that_cannot_settle_stops_early() -> None:
     s._propagate_pass = counted  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        s._residuals_and_jacobian(x)  # noqa: SLF001
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        # against a reference run until the relay settles (6,881 passes)
+        ref = _solver(1e3)
+        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
+        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
+        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
     assert passes[0] < 200, passes[0]
+    J, J_ref = J.toarray(), J_ref.toarray()
+    scaled = np.abs(J_ref) * np.abs(x)
+    diff = np.abs(J - J_ref) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 1.7e-8 measured
 
 
 #: A stress random-64 trial point (#1514 review): its relay, at settled

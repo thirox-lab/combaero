@@ -3818,8 +3818,10 @@ class NetworkSolver:
     #: stops at 108 passes from 10 up (692 at 3, the cap at 1.5), J 2e-8 off;
     #: a stress random-64 point (~850 floors, its jumps landing in steps)
     #: runs to the cap as before up to 100, J 0.08 off, and from 1000 stops
-    #: at 140 with J 1.0 off; 13 points of #1344 paths stay within 6e-9 of
-    #: the reference where it settles. Flat from 10 to 100; 30 at its middle.
+    #: at 140 with J 1.0 off. On 500 nudged #1344 paths it stops 6 Jacobian
+    #: evaluations; the worst whose reference settles (in 125 passes, its
+    #: drift falling in steps at ~1.5 floors) is 2.2e-7 off at 108. Flat
+    #: from 10 to 100 at the runner and random 64; 30 at its middle.
     _RELAY_STOP_FLOORS = 30.0
     # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
     # scanned over 690 trial points of 10 random stress solves and #1344's
