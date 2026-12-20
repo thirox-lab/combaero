@@ -3850,7 +3850,9 @@ class NetworkSolver:
     #: - a stress random-64 point (~870 floors at pass 140, falling in
     #:   bursts as its jumps land): the cap / 0.08 up to 100, 619 / 0.08
     #:   from 150 to 300, 452 / 0.4 at 500, 140 / 1.0 at 1000.
-    #: Flat from 60 to 300; 150 near its logarithmic middle. On 500 nudged
+    #: Flat from 60 to 300; 150 near its logarithmic middle. (#1501 tears
+    #: random 64's loop, after which that point settles in 8 passes; the
+    #: gate's test pins its plateau by a relay held at a fixed drift.) On 500 nudged
     #: #1344 paths (at 30) it stopped 6 Jacobian evaluations, the worst
     #: whose reference settles (in 125 passes, drifting at ~1.5 floors)
     #: 2.2e-7 off at 108.
