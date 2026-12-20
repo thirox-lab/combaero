@@ -3814,15 +3814,20 @@ class NetworkSolver:
     _PROPAGATION_RATE_STRIKES = 3
     #: A relay that cannot settle stops early only within this many floors
     #: of it (#1514). Scan against references run to 20,000 passes with the
-    #: early stops off: an x86 runner's #1344 point (3 floors, rate 1 - 1e-8)
-    #: stops at 108 passes from 10 up (692 at 3, the cap at 1.5), J 2e-8 off;
-    #: a stress random-64 point (~850 floors, its jumps landing in steps)
-    #: runs to the cap as before up to 100, J 0.08 off, and from 1000 stops
-    #: at 140 with J 1.0 off. On 500 nudged #1344 paths it stops 6 Jacobian
-    #: evaluations; the worst whose reference settles (in 125 passes, its
-    #: drift falling in steps at ~1.5 floors) is 2.2e-7 off at 108. Flat
-    #: from 10 to 100 at the runner and random 64; 30 at its middle.
-    _RELAY_STOP_FLOORS = 30.0
+    #: early stops off (passes / row-scaled J error):
+    #: - an x86 runner's #1344 point (3 floors, rate 1 - 1e-8): 108 / 2e-8
+    #:   from 10 up (692 at 3, the cap at 1.5);
+    #: - a second runner point (drift flat at 59 floors, settling at 475):
+    #:   the cap there at 30 (on the runner it did not settle), 108 / 4e-9
+    #:   from 60 up;
+    #: - a stress random-64 point (~870 floors at pass 140, falling in
+    #:   bursts as its jumps land): the cap / 0.08 up to 100, 619 / 0.08
+    #:   from 150 to 300, 452 / 0.4 at 500, 140 / 1.0 at 1000.
+    #: Flat from 60 to 300; 150 near its logarithmic middle. On 500 nudged
+    #: #1344 paths (at 30) it stopped 6 Jacobian evaluations, the worst
+    #: whose reference settles (in 125 passes, drifting at ~1.5 floors)
+    #: 2.2e-7 off at 108.
+    _RELAY_STOP_FLOORS = 150.0
     # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
     # scanned over 690 trial points of 10 random stress solves and #1344's
     # reproducer, 38,637 passes in all without the jump; with it, F is within

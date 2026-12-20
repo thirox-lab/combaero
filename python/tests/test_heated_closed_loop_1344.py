@@ -534,6 +534,44 @@ def test_a_relay_that_cannot_settle_stops_early() -> None:
     assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 1.7e-8 measured
 
 
+#: A second x86 runner point (#1514): D's relay drifts flat at 59 floors
+#: and settles only after 475 passes here (not within the cap there).
+_X_RUNNER_FLAT = [
+    120000.00419242363, 114323.4312102898, 111122.82191352315, 111122.82191373582,
+    -5.179235492012269e-11, 0.00011112416155967665, -3.433089983819551e-05,
+    -8.68281023755798e-11, 9.127589045686353e-17, 447113.3092783884,
+]  # fmt: skip
+
+
+def test_a_relay_flat_well_above_its_floor_stops_early() -> None:
+    """At _X_RUNNER_FLAT the relay's drift stays at 59 floors for hundreds of
+    passes: a gate of 30 floors let it run to the cap on an x86 runner. At
+    _RELAY_STOP_FLOORS = 150 it stops at 108 passes, J within 4e-9 of a
+    row's scale of the relay run until it settles."""
+    s = _solver(1e3)
+    x = _x(s, _X_RUNNER_FLAT)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        ref = _solver(1e3)
+        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
+        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
+        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
+    assert passes[0] < 200, passes[0]
+    J, J_ref = J.toarray(), J_ref.toarray()
+    scaled = np.abs(J_ref) * np.abs(x)
+    diff = np.abs(J - J_ref) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 4e-9 measured
+
+
 #: A stress random-64 trial point (#1514 review): its relay, at settled
 #: states, drifts ~850 floors at pass 140 and falls in steps as its jumps
 #: land.
@@ -557,9 +595,10 @@ _X_R64_STEPPED = [
 def test_a_relay_far_from_its_floor_is_not_stopped_early() -> None:
     """The relay's early stop applies only within _RELAY_STOP_FLOORS of its
     floor. At _X_R64_STEPPED the rate window reads the relay as stuck while
-    its jumps still land now and then: stopped at pass 140, J was a row's
-    scale off a reference run to 5,762 passes, against 0.08 at the cap. It
-    runs to the cap as on main."""
+    its jumps still land now and then: stopped at pass 140 (a gate of 1000),
+    J was a row's scale off a reference run to 5,762 passes, against 0.08 at
+    the cap; at 500 it stops at 452 with 0.4. At 150 it stops at 619 with
+    0.08, as at the cap."""
     import sys
     from pathlib import Path
 
