@@ -599,3 +599,39 @@ def test_the_relay_stop_gate_sits_on_its_plateau(drift: float, stops: bool) -> N
         assert passes[0] < 200, passes[0]
     else:
         assert passes[0] == NetworkSolver._MAX_PROPAGATION_PASSES, passes[0]  # noqa: SLF001
+
+
+#: A trial point at which D's loop is propagated to about -1900 K: the
+#: cooling (-500 W) drives the recirculated gas (fraction about 0.97) below
+#: any gas state (#1505).
+_X_BELOW_0_K = [
+    1.19e5, 1.17e5, 1.16e5, 1.165e5,
+    -1.5431e-4, 2.6219e-6, 1.69546e-4, 1.68524e-4, 5.2437e-6, 633.58,
+]  # fmt: skip
+
+
+def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
+    """A lagged loop's passes are jumped to their limit (#1494) unless the
+    jump would take a gas state out of the gas range. A loop already below
+    0 K has no gas state to keep; refused, it ran 870 plain passes per
+    evaluation at about 0.97 a pass (#1505). Jumped, it settles in tens, at
+    the residual the unjumped passes reach."""
+    s = _solver(-500.0)
+    x = _x(s, _X_BELOW_0_K)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        F = np.asarray(s._residuals(x))  # noqa: SLF001
+        n_jumped = passes[0]
+        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
+        F_plain = np.asarray(s._residuals(x))  # noqa: SLF001
+    assert n_jumped < 50, n_jumped
+    assert passes[0] - n_jumped > 500
+    assert np.allclose(F, F_plain, rtol=1e-9, atol=0.0)

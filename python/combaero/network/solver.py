@@ -4662,7 +4662,10 @@ class NetworkSolver:
 
         def jump(T: float, T_read: float, Y: Any, Y_read: Any) -> tuple[float, Any] | None:
             Tj = float(T) + (float(T) - float(T_read)) * f
-            if not (Tj > 0.0 and math.isfinite(Tj)):
+            # A jump may not take a gas state out of the gas range. A state
+            # already below 0 K (a trial point the cooling drives past any
+            # gas) has none to keep: it is jumped like any other (#1505).
+            if not math.isfinite(Tj) or (Tj <= 0.0 and T > 0.0 and T_read > 0.0):
                 return None
             if not len(Y):
                 return Tj, Y
