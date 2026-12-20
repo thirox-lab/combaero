@@ -880,13 +880,22 @@ class SecondLawReport:
                 rows.append({"node": nid, "via": element.id, "m_dot_in": -abs(m), "H_in": -H})
 
         q_given = 0.0
+        # Each heat and work term by its size, for the closure's scale: in a
+        # closed loop a cooler and a compressor cancel and no stream crosses
+        # the boundary, and a 1 W scale refused a loop moving 120 W whose
+        # energy closed to 1.7e-6 W (#1511).
+        q_abs = 0.0
         for nid, node in self.net.nodes.items():
             for eb in getattr(node, "energy_boundaries", None) or []:
                 if eb.is_target and eb.id in self.ctx.target_Q:
-                    q_given += float(self.ctx.target_Q[eb.id])
+                    q = float(self.ctx.target_Q[eb.id])
                 else:
-                    q_given += float(eb.Q)
-            q_given += float(self.sol.get(f"{nid}.Q_fraction", 0.0))
+                    q = float(eb.Q)
+                q_given += q
+                q_abs += abs(q)
+            q_frac = float(self.sol.get(f"{nid}.Q_fraction", 0.0))
+            q_given += q_frac
+            q_abs += abs(q_frac)
         # Shaft work into the flow (#893): m dh of every compressor (> 0) and
         # turbine (< 0), an energy input like a given heat, with no entropy.
         w_shaft = 0.0
@@ -896,7 +905,9 @@ class SecondLawReport:
             m = self._flow(eid)
             dh = self.sol.get(f"{eid}.dh")
             if m is not None and dh is not None and math.isfinite(float(dh)):
-                w_shaft += abs(float(m)) * float(dh)
+                w = abs(float(m)) * float(dh)
+                w_shaft += w
+                q_abs += abs(w)
         q_out = sum(float(v) for k, v in self.sol.items() if k.endswith(".Q_wall_out"))
         q_withheld = sum(float(v) for k, v in self.sol.items() if k.endswith(".Q_withheld"))
         # Heat a wall's HeatLoss side takes out of the network (#970).
@@ -907,7 +918,8 @@ class SecondLawReport:
         H_in = sum(r["H_in"] for r in rows if r["m_dot_in"] > 0.0)
         H_out = -sum(r["H_in"] for r in rows if r["m_dot_in"] < 0.0)
         energy = H_in + q_given + w_shaft - H_out - q_out - q_withheld - q_loss
-        h_scale = max(abs(H_in), abs(H_out), sum(abs(r["H_in"]) for r in rows), 1.0)
+        q_abs += abs(q_out) + abs(q_withheld) + abs(q_loss)
+        h_scale = max(abs(H_in), abs(H_out), sum(abs(r["H_in"]) for r in rows), q_abs, 1.0)
         return {
             "streams": rows,
             "m_dot_in": m_in,

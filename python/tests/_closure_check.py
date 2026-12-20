@@ -137,10 +137,6 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
         if getattr(e, "outlet_stagnation", None) is not None and eid in two:
             q_terms.append(abs(float(x[two[eid]])) * float(result.get(f"{eid}.dh", 0.0)))
     q_user = sum(q_terms)
-    # The scale is the energy that flows, not its net: a loop cooled by 30 W
-    # and driven by 28 W of compressor work nets 2 W, and its 1e-7 W
-    # tolerance then held a 2e-9 relative closure to account (#1490).
-    q_gross = sum(abs(q) for q in q_terms)
     q_wall_out = sum(
         v for k, v in result.items() if isinstance(k, str) and k.endswith(".Q_wall_out")
     )
@@ -150,7 +146,11 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
     q_loss = sum(float(result.get(f"{wid}.Q_loss", 0.0)) for wid in net.walls)
     mass = sum(abs(v) for n, v in imbalance.items() if n not in bnd)
     h_span = max((abs(v) for v in h.values()), default=0.0)
-    scale = max(abs(e_in), abs(e_out), q_gross, thermal, 1.0)
+    # Each heat and work term by its size, as the solver's ledger (#1490,
+    # #1511): a closed loop's cooler and compressor cancel in q_user, and a
+    # 1e-7 tolerance on their 2 W net held a 2e-9 relative closure to account.
+    q_abs = sum(abs(q) for q in q_terms) + abs(q_wall_out) + abs(q_withheld) + abs(q_loss)
+    scale = max(abs(e_in), abs(e_out), q_abs, thermal, 1.0)
     return {
         "energy": e_out + q_wall_out + q_loss + q_withheld - e_in - q_user,
         "energy_tol": 1e-7 * scale + mass * (h_span + 1.0),

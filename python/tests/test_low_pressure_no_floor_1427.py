@@ -77,8 +77,11 @@ def test_the_1427_network_solves_at_100_pa() -> None:
 def test_a_compressor_net_seeds_every_pressure_as_a_gas_state() -> None:
     """in (1 bar) -> orifice -> a -> compressor (PR 4) -> b -> orifice -> out
     (3 bar): the seed's per-element drop (1 bar) put plenum a at exactly 0 Pa,
-    which only the former floor let the solve start from. The drop is taken
-    as a fraction of the top boundary there: a = 1 bar (1 - 1/3)."""
+    which only the former floor let the solve start from. Neither end of the
+    compressor is a boundary, so since #1511 the resistance seed holds it as a
+    pressure ratio (b = 4 a) and solves the orifices around it: a = 76,471 Pa,
+    1 % from the root's 77,254 (the propagated start's fraction rule put it
+    at 1 bar (1 - 1/3))."""
     import test_turbomachine_elements_893 as tm
 
     from combaero.network.components import CompressorElement
@@ -87,7 +90,8 @@ def test_a_compressor_net_seeds_every_pressure_as_a_gas_state() -> None:
     s.network.validate()
     seed = s._build_x0()
     x0 = dict(zip(s.unknown_names, seed, strict=True))
-    assert x0["a.P"] == pytest.approx(1e5 * (1.0 - 1.0 / 3.0), rel=1e-12)
+    assert x0["b.Pt"] == pytest.approx(4.0 * x0["a.Pt"], rel=1e-12)
+    assert x0["a.P"] == pytest.approx(77253.8, rel=0.02)
     assert all(v > 0.0 for k, v in x0.items() if k.endswith((".P", ".Pt")))
 
 
