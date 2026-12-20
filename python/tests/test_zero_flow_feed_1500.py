@@ -7,7 +7,7 @@ flow alone, so the node's state had a kink at the root, and whether the
 hybrid solve reached it was decided by last-bit rounding. Such a feed is now
 found at build and mixed in at a weight with zero slope at m = 0 below c M
 (M the other streams arriving; _ZERO_FLOW_FEED_WEIGHT), its flow above:
-exactly 0 at every root. A converged root takes the feed at exactly 0.
+exactly 0 at every root.
 """
 
 from __future__ import annotations
@@ -129,17 +129,55 @@ def test_a_tank_held_loop_reaches_its_root_from_the_cold_start_on_every_path(see
     assert r["N1.Tt"] == pytest.approx(70.35, abs=0.01)
 
 
-def test_a_converged_root_takes_the_feed_at_exactly_zero() -> None:
-    """The root a solve converges to keeps the feed at a residual flow of
-    the order of the tolerance, which the smoothed weight mixes in at nearly
-    nothing, so the node's energy balance missed that flow's enthalpy. The
-    feed carries no flow at any root, so the reported root takes it at 0,
-    where weight and flow agree: the ledger closes on the root F accepts."""
-    s = NetworkSolver(_loop(-120.0))
+def test_the_feed_column_at_exactly_zero_flow_is_the_weights() -> None:
+    """At m = 0, where a root has the feed, the weight's slope (0) applies,
+    not the mixer's one-sided one: the tear row's column for the feed's flow
+    was -7153 there while forward and backward differences of F both give 0
+    (#1516 review)."""
+    s = NetworkSolver(_loop(-50.0))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = s.solve(timeout=60)
-    assert r["__success__"], r["__message__"]
-    x = dict(zip(s.unknown_names, r["__x_solution__"], strict=True))
-    assert x["et.m_dot"] == 0.0
-    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6  # LEDGER_CLOSURE_TOL
+        x = np.array(s.solve(timeout=60)["__x_solution__"], dtype=float)
+        i_et = s.unknown_names.index("et.m_dot")
+        x[i_et] = 0.0
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        h = 1e-14
+        xp = x.copy()
+        xp[i_et] = h
+        fwd = (np.asarray(s._residuals(xp)) - np.asarray(s._residuals(x))) / h  # noqa: SLF001
+    i_tear = s.unknown_names.index("N1.Tt_loop")
+    assert J.toarray()[i_tear, i_et] == pytest.approx(fwd[i_tear], abs=1e-6)
+
+
+def test_a_multi_source_stream_counts_once_in_the_named_derivative() -> None:
+    """A merging tee hands the node one stream per source, each carrying the
+    element's total flow derivative by name; the weight's derivative through
+    the other streams' total counts it once (#1516 review: twice before)."""
+    from types import SimpleNamespace
+
+    s = NetworkSolver(_loop(-50.0))
+    s._build_x0()  # noqa: SLF001
+    i_c = s.unknown_names.index("c.m_dot")
+    i_r = s.unknown_names.index("r.m_dot")
+
+    class Tee:
+        id = "t"
+
+        def all_source_nodes(self) -> list[str]:
+            return ["A", "B"]
+
+        def flow_jac_at_node(self, node: str, idx: list[int]) -> dict[int, float]:
+            return {"A": {i_c: 1.0, i_r: -1.0}, "B": {i_r: 1.0}}[node]
+
+    s._unknown_indices["t"] = [i_c, i_r]  # noqa: SLF001
+    a = SimpleNamespace(m_dot=0.6, _m_dot_jac_names={"c.m_dot": 1.0}, _element_id="t")
+    b = SimpleNamespace(m_dot=0.4, _m_dot_jac_names={"c.m_dot": 1.0}, _element_id="t")
+    feed = SimpleNamespace(m_dot=0.3e-3, _m_dot_jac_names={"et.m_dot": 1.0}, _element_id="et")
+    info = [
+        (a, Tee(), "A", None),
+        (b, Tee(), "B", None),
+        (feed, s.network.elements["et"], "tank", None),
+    ]
+    out = s._weigh_zero_flow_feeds("N1", info, [2])  # noqa: SLF001
+    by_index = out[2][3]
+    assert feed._m_dot_jac_names["c.m_dot"] == pytest.approx(by_index[i_c], rel=1e-12)

@@ -3211,19 +3211,29 @@ class NetworkSolver:
         M = 0.0
         dM: dict[int, float] = {}
         dM_names: dict[str, float] = {}
+        named: set[str] = set()
         for i in others:
             s_up, elem, src, coeffs = stream_info[i]
             M += float(s_up.m_dot)
             for j, v in self._stream_flow_jac(nid, elem, src, coeffs).items():
                 dM[j] = dM.get(j, 0.0) + v
-            for name, v in getattr(s_up, "_m_dot_jac_names", {}).items():
-                dM_names[name] = dM_names.get(name, 0.0) + v
+            # By name each stream of a multi-source element carries the
+            # element's total: counted once per element, as
+            # _summed_inflow_jac does (#1516 review).
+            eid = getattr(s_up, "_element_id", None)
+            if eid is None or eid not in named:
+                if eid is not None:
+                    named.add(eid)
+                for name, v in getattr(s_up, "_m_dot_jac_names", {}).items():
+                    dM_names[name] = dM_names.get(name, 0.0) + v
         out = list(stream_info)
         for i in zf_idx:
             s_up, elem, src, coeffs = stream_info[i]
             m = float(s_up.m_dot)
             d = c * M
-            if not (m > 0.0 and m < d):
+            # m = 0 included: its slope there is the weight's (0), not the
+            # mixer's one-sided one (#1516 review).
+            if not (m >= 0.0 and m < d):
                 continue
             # 2 m^2 / d - m^3 / d^2 below d: zero slope at 0, and value and
             # slope m's at d, above which the stream mixes by its flow.
@@ -9451,28 +9461,6 @@ class NetworkSolver:
         if float(best_res_norm) < final_norm:
             final_x = best_x
             final_norm = float(best_res_norm)
-
-        # A zero-flow feed carries no flow at any root (#1500): the root it
-        # converged to keeps a residual flow at the tolerance (~1e-12 kg/s),
-        # which its smoothed mixing weight (_weigh_zero_flow_feeds) counts at
-        # nearly nothing, so the node's energy balance missed m h. Taken at
-        # exactly 0, where the weight is the flow, the balance is exact; kept
-        # only where F is no worse there.
-        if success and self._zero_flow_feeds:
-            mdot_idx = self._two_port_mdot_indices()
-            x_snap = np.array(final_x, dtype=float)
-            for eid in self._zero_flow_feeds:
-                i = mdot_idx.get(eid)
-                if i is not None:
-                    x_snap[i] = 0.0
-            try:
-                F_snap, _ = self._residuals_and_jacobian(x_snap, compute_jacobian=False)
-                n_snap = float(np.linalg.norm(F_snap))
-                if np.all(np.isfinite(F_snap)) and n_snap <= 1.01 * final_norm + 1e-300:
-                    final_x = x_snap
-                    final_norm = n_snap
-            except (RuntimeError, ValueError, ArithmeticError):
-                pass
 
         # Post-solve physical-consistency verification for junctions.
         # Two known ways a junction net converges (|F| ~ 1e-10) onto an
