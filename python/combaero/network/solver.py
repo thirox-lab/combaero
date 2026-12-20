@@ -1728,6 +1728,43 @@ class NetworkSolver:
         total = sum(shares)
         return {i: s / total for i, s in zip(others, shares, strict=True)}
 
+    @staticmethod
+    def _balanced_machine_flows(
+        els: list, m: np.ndarray, pinned: set[int], idx: dict[str, int], inj: np.ndarray
+    ) -> np.ndarray:
+        """Flows that close their node's balance exactly where the seed can
+        say so: the one element leaving a node carries what enters it, its
+        injection included, when it is a loose machine (#1511) or the node is
+        a pure source (a mass-flow boundary with nothing entering). The
+        solve's flows balance a node only to its rounding of pressure
+        differences (eps P / dP), and the fuel-fixed stage's start closes the
+        combustor's balance at a held fuel flow to 1e-9 of it (#1517: 1.7e-9
+        on an x86 runner). In passes, so a chain takes its upstream balance."""
+        if not pinned:
+            return m
+        m = np.array(m, dtype=float)
+        leaving: dict[str, list[int]] = {}
+        entering: dict[str, list[int]] = {}
+        for k, e in enumerate(els):
+            leaving.setdefault(e.from_node, []).append(k)
+            entering.setdefault(e.to_node, []).append(k)
+        for _ in range(len(els)):
+            moved = False
+            for node, outs in leaving.items():
+                if node not in idx or len(outs) != 1:
+                    continue
+                k = outs[0]
+                ins = entering.get(node, [])
+                if k not in pinned and ins:
+                    continue
+                value = inj[idx[node]] + sum(m[j] for j in ins)
+                if value != m[k]:
+                    m[k] = value
+                    moved = True
+            if not moved:
+                break
+        return m
+
     def _resistance_network_guess(
         self, ref: dict[str, Any]
     ) -> tuple[dict[str, float], dict[str, float]] | None:
@@ -2005,6 +2042,7 @@ class NetworkSolver:
         if root is None:
             return None
         p, m, pa, pb = root
+        m = self._balanced_machine_flows(els, m, pinned, idx, inj)
         # Compressible elements (#971): the incompressible K misses what their
         # residual's own kernel does past low Mach -- a short duct between
         # plenums passes the choked flux on a small Pt difference. An element
@@ -2042,6 +2080,7 @@ class NetworkSolver:
             if root is None:
                 return None
             p, m, pa, pb = root
+            m = self._balanced_machine_flows(els, m, pinned, idx, inj)
             if moved <= SEED_COMPRESSIBLE_RTOL:
                 break
         # An imposed flow past what the resistances pass at the drawn
