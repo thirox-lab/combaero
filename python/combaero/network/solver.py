@@ -4169,7 +4169,7 @@ class NetworkSolver:
         since_jump_signs: list[float] = []
         since_relay_signs: list[float] = []
         prev_delta: np.ndarray | None = None
-        prev_relay_delta: np.ndarray | None = None
+        prev_relay_delta: dict | None = None
         relay_history: list[float] = []
         strikes = 0
         relay_strikes = 0
@@ -4290,7 +4290,7 @@ class NetworkSolver:
             if with_relay and change < self._PROPAGATION_SETTLE_TOL:
                 lagged = pass_state.relay_borrowed | pass_state.relay_torn
                 since_relay_jump.append(relay_drift)
-                r_delta = self._relay_delta(relay, prev_relay, lagged)
+                r_delta = self._relay_delta(relay, prev_relay, lagged, x, ctx)
                 since_relay_signs.append(self._delta_sign(r_delta, prev_relay_delta))
                 prev_relay_delta = r_delta
                 relay_rate = self._signed_rate(
@@ -4524,7 +4524,7 @@ class NetworkSolver:
         the passes multiply by a negative factor, which the jump's
         s + (s - s_read) r / (1 - r) then lands at r < 0 too), plus where none
         did, and no jump where they mix. Jumped at |r|, an alternating mode
-        moved 2 / (1 - |r|) times its deviation the wrong way."""
+        moved (1 + |r|) / (1 - |r|) times its deviation the wrong way."""
         if rate is None:
             return None
         tail = signs[-self._PROPAGATION_JUMP_RATIOS :]
@@ -4537,12 +4537,26 @@ class NetworkSolver:
         return None
 
     @staticmethod
-    def _delta_sign(delta: np.ndarray | None, prev: np.ndarray | None) -> float:
+    def _delta_sign(delta: Any, prev: Any) -> float:
         """+1 where this pass's change runs the way the last one did, -1 where
-        it reverses it, 0 where they cannot be compared."""
-        if delta is None or prev is None or delta.shape != prev.shape:
+        it reverses it, 0 where they cannot be compared: read at the
+        component that dominates this change, as the rate is read from the
+        change's largest component (#1518 review: an unweighted dot product
+        let a monotone composition loop elsewhere outvote an alternating
+        temperature that set the rate, which was then jumped the wrong way).
+        Arrays in a fixed order, or dicts keyed by entry."""
+        if delta is None or prev is None:
             return 0.0
-        d = float(np.dot(delta, prev))
+        if isinstance(delta, dict):
+            if not delta:
+                return 0.0
+            key = max(delta, key=lambda k: abs(delta[k]))
+            d = delta[key] * prev.get(key, 0.0)
+        else:
+            if delta.shape != prev.shape or not delta.size:
+                return 0.0
+            i = int(np.argmax(np.abs(delta)))
+            d = float(delta[i] * prev[i])
         return 1.0 if d > 0.0 else (-1.0 if d < 0.0 else 0.0)
 
     def _lagged_delta(
@@ -4570,25 +4584,38 @@ class NetworkSolver:
                 parts.append(np.asarray(Y, dtype=float) - np.asarray(Y_read, dtype=float))
         return np.concatenate(parts) if parts else None
 
-    def _relay_delta(self, relay: dict, prev: dict, lagged: set[str]) -> np.ndarray | None:
-        """This pass's change of the lagged nodes' sensitivities, as one
-        vector in a fixed order (node, column, key)."""
-        parts: list[np.ndarray] = []
-        for nid in sorted(lagged):
+    def _relay_delta(
+        self, relay: dict, prev: dict, lagged: set[str], x: np.ndarray, ctx: EvalContext
+    ) -> dict:
+        """This pass's change of the lagged nodes' sensitivities, each entry
+        (node, column, key, species) in the units of its floor as
+        _relay_change measures the drift: its move for a change of x_j by
+        the column scale, over the state it moves (the node's T or Pt, 1 for
+        a mass fraction)."""
+        out: dict = {}
+        ref_mdot: list[float] = []
+        for nid in lagged:
             cols, pcols = relay.get(nid, {}), prev.get(nid, {})
-            for idx in sorted(cols.keys() | pcols.keys()):
+            for idx in cols.keys() | pcols.keys():
                 pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                for key in sorted(pkg.keys() | ppkg.keys()):
+                scale = self._relay_column_scale(idx, x, ref_mdot)
+                for key in pkg.keys() | ppkg.keys():
                     a, b = pkg.get(key), ppkg.get(key)
                     if key == "Y":
                         va = np.zeros(self._n_species) if a is None else np.asarray(a, dtype=float)
                         vb = np.zeros(self._n_species) if b is None else np.asarray(b, dtype=float)
-                        parts.append(va - vb)
+                        for k, v in enumerate((va - vb) * scale):
+                            if v:
+                                out[(nid, idx, key, k)] = float(v)
                     else:
+                        ref = self._relay_reference(nid, key, x, ctx)
+                        if not ref > 0.0:
+                            continue
                         fa = 0.0 if a is None else float(a)
                         fb = 0.0 if b is None else float(b)
-                        parts.append(np.array([fa - fb]))
-        return np.concatenate(parts) if parts else None
+                        if fa != fb:
+                            out[(nid, idx, key, 0)] = (fa - fb) * scale / ref
+        return out
 
     def _extrapolated_relay(self, relay: dict, prev: dict, lagged: set[str], rate: float) -> dict:
         """``relay`` with the sensitivities of the nodes read lagged moved to
