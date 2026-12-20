@@ -108,3 +108,23 @@ def test_a_loose_machine_keeps_its_ratio_in_the_seed(machine: str, PR: float) ->
         warnings.simplefilter("ignore")
         F = np.asarray(s._residuals(np.array(start, dtype=float)))  # noqa: SLF001
     assert np.linalg.norm(F) < 1.0
+
+
+def test_the_seed_closes_a_loose_machine_chain_exactly() -> None:
+    """#1163's Brayton network (intake -> compressor -> combustor with a fuel
+    injector -> turbine -> nozzle): neither machine's end is a boundary, so
+    the resistance seed supplies the flows. Its flows balance a node only to
+    its rounding of pressure differences, which put the injector at -1.1e-8
+    kg/s with no fuel and, on an x86 runner, the fuel-fixed stage's start
+    1.7e-9 off its held fuel. Each loose machine, and each element leaving a
+    pure source, takes its node's exact balance: the injector seeds at
+    exactly 0 and the turbine at exactly the compressor's flow."""
+    from test_start_is_history_free_1163 import BUILDS
+
+    s = NetworkSolver(BUILDS["brayton"]())
+    s._build_x0()  # noqa: SLF001
+    seed = s._resistance_network_guess(s._infer_reference_state())  # noqa: SLF001
+    assert seed is not None
+    flows = seed[1]
+    assert flows["inj"] == 0.0
+    assert flows["turb"] == flows["comp"] + flows["inj"]
