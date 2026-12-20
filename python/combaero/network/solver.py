@@ -3932,7 +3932,9 @@ class NetworkSolver:
         that node's sensitivities from the previous pass, and the passes go on
         until those settle too. Each pass used to start the relay from empty,
         so a back-edge dropped its whole chain from the Jacobian -- 19% of
-        d(row)/d(cooling flow) in a two-wall series network (#481).
+        d(row)/d(cooling flow) in a two-wall series network (#481). A steady
+        contraction is jumped to its limit, the relay with the states (#1494,
+        #1504).
         """
         if ctx is None:
             ctx = EvalContext()
@@ -3964,6 +3966,7 @@ class NetworkSolver:
         change, relay_settled = math.inf, True
         history: list[float] = []
         since_jump: list[float] = []
+        since_relay_jump: list[float] = []
         strikes = 0
         cap = self._MAX_PROPAGATION_PASSES
         for n_pass in range(1, cap + 1):
@@ -4010,8 +4013,12 @@ class NetworkSolver:
             # through its own walls) equals what this pass computed for it.
             # Junction networks read ahead nearly every evaluation through
             # chains that carry nothing: they settle in the first pass.
-            relay_settled = not with_relay or self._relay_settled(
-                relay, prev_relay, pass_state.relay_borrowed, x, ctx, pass_state.relay_torn
+            relay_settled, relay_drift = (
+                self._relay_change(
+                    relay, prev_relay, pass_state.relay_borrowed, x, ctx, pass_state.relay_torn
+                )
+                if with_relay
+                else (True, 0.0)
             )
             if change < self._PROPAGATION_SETTLE_TOL and relay_settled:
                 return relay
@@ -4026,19 +4033,43 @@ class NetworkSolver:
             # pass reads the extrapolated states, and settles at once where
             # the lagged map is linear (a mixing loop at fixed flows). The
             # early stop keeps its own history, so a jump that does not land
-            # still ends there. Residual evaluations only: a Jacobian
-            # evaluation keeps the plain passes, so J is the unjumped one.
-            # Jumping the relay too left a torn node's composition
-            # sensitivities (which the settle check does not compare)
-            # unsettled: J 0.24 of a row's scale off, a sign flipped, at
-            # #1344's lagged trial points (review of #1494).
+            # still ends there.
             since_jump.append(change)
-            rate = None if with_relay else self._steady_lagged_rate(since_jump)
-            if rate is not None:
+            rate = self._steady_lagged_rate(since_jump)
+            # (Settled states, at which only a Jacobian's relay still moves,
+            # are left alone: a rate read off their rounding-level changes
+            # would move them by that rounding times rate / (1 - rate).)
+            if rate is not None and change >= self._PROPAGATION_SETTLE_TOL:
                 jumped = self._extrapolated_lagged(read_nodes, read_film, ctx, rate)
                 if jumped is not None:
                     pass_state.prev_nodes, pass_state.prev_film_inf = jumped
                     since_jump.clear()
+            # The relay is jumped the same way at settled states, at its own
+            # rate (#1504). There it iterates a linear map with fixed
+            # coefficients (the states'), whose contraction is the states'
+            # own; while the states move, its limit moves with them, and
+            # jumps on a random-37 trial point each overshot 15x, compounding
+            # J to 1e225. Its rate is its own, not the states': their
+            # transients differ, and at the states' rate a #1344 trial
+            # point's sensitivities moved 7x past where they were going.
+            # Unjumped, a Jacobian evaluation at a recirculated fraction near
+            # 1 ran ~1,000 passes, and at 0.99 stopped early with J 0.1 of a
+            # row's scale off.
+            if with_relay and change < self._PROPAGATION_SETTLE_TOL:
+                since_relay_jump.append(relay_drift)
+                relay_rate = self._steady_lagged_rate(since_relay_jump)
+                # Not on the last pass: an unsettled exit returns a relay a
+                # pass computed, not an extrapolation (#1504 review).
+                if relay_rate is not None and n_pass < cap:
+                    relay = self._extrapolated_relay(
+                        relay,
+                        prev_relay,
+                        pass_state.relay_borrowed | pass_state.relay_torn,
+                        relay_rate,
+                    )
+                    since_relay_jump.clear()
+            else:
+                since_relay_jump.clear()
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
@@ -4246,6 +4277,33 @@ class NetworkSolver:
             film[key] = j
         return nodes, film
 
+    def _extrapolated_relay(self, relay: dict, prev: dict, lagged: set[str], rate: float) -> dict:
+        """``relay`` with the sensitivities of the nodes read lagged moved to
+        the limit of a contraction at ``rate``, as _extrapolated_lagged moves
+        their states: r + (r - r_read) rate / (1 - rate). New containers
+        throughout (relay packages share their Y arrays)."""
+        f = rate / (1.0 - rate)
+        out = dict(relay)
+        for nid in lagged:
+            cols, pcols = relay.get(nid, {}), prev.get(nid, {})
+            new_cols: dict = {}
+            for idx in cols.keys() | pcols.keys():
+                pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
+                new_pkg: dict = {}
+                for key in pkg.keys() | ppkg.keys():
+                    a, b = pkg.get(key), ppkg.get(key)
+                    if key == "Y":
+                        va = np.zeros(self._n_species) if a is None else np.asarray(a, dtype=float)
+                        vb = np.zeros(self._n_species) if b is None else np.asarray(b, dtype=float)
+                        new_pkg[key] = va + (va - vb) * f
+                    else:
+                        fa = 0.0 if a is None else float(a)
+                        fb = 0.0 if b is None else float(b)
+                        new_pkg[key] = fa + (fa - fb) * f
+                new_cols[idx] = new_pkg
+            out[nid] = new_cols
+        return out
+
     def _wall_endpoint_nodes(self) -> list[str]:
         """Nodes that are a wall's side: their htc reads the node's
         throughput (its NodeDerived ``total_m_dot`` in the context), which a
@@ -4314,7 +4372,7 @@ class NetworkSolver:
             change(abs(float(m) - float(m_prev)) / max(abs(float(m)), 1e-300))
         return math.nan if nan else worst
 
-    def _relay_settled(
+    def _relay_change(
         self,
         relay: dict,
         prev: dict,
@@ -4322,35 +4380,72 @@ class NetworkSolver:
         x: np.ndarray,
         ctx: EvalContext,
         torn: set[str] | None = None,
-    ) -> bool:
-        """Each BORROWED node's relayed T and Pt sensitivities equal what the
-        pass used for it (the previous pass's; missing = 0) to 1e-9 -- the
-        Jacobian's own accuracy -- relative to the sensitivity, or to the
-        node's own T (Pt) for a change of x_j by its column scale
-        (_relay_column_scale): a sensitivity that decays to 0 settles at 1e-9
-        of the state it moves, where a relative test alone held a random-37
-        Jacobian evaluation to 1000 passes (#1162). The composition
-        sensitivities iterate with the same contraction and are not
-        compared."""
+    ) -> tuple[bool, float]:
+        """Whether the relay is at its fixed point, and how far it moved.
+
+        Each BORROWED node's relayed sensitivities are compared with what
+        the pass used for it (the previous pass's; missing = 0). An entry is
+        settled to 1e-9 -- the Jacobian's own accuracy -- relative to the
+        sensitivity, or to the state it moves for a change of x_j by its
+        column scale (_relay_column_scale): the node's T for "T", its Pt for
+        the pressures, 1 for a mass fraction (an O(1) state; the states' Y
+        settle absolutely too, _propagation_change). A sensitivity that
+        decays to 0 settles at 1e-9 of the state it moves, where a relative
+        test alone held a random-37 Jacobian evaluation to 1000 passes
+        (#1162). The composition sensitivities used to go uncompared: a
+        jumped relay then ended with a torn node's dY/dx unsettled, J 0.24 of
+        a row's scale off (#1494 review, #1504). Their floor, scanned from
+        1e-11 to 1e-1 (dY x_j) at the trial points of four stress and #1344
+        solves: J and the passes flat from 1e-11 to 1e-7 (passes +2 % at
+        1e-11), and at the 0.99 loop of test_a_jacobian_at_a_slow_lagged_loop
+        flat up to 1e-2; at 1e-1 that J is 0.16 of a row's scale off.
+
+        The drift is the largest unsettled entry's move in units of its
+        floor (d x_j / (1e-9 state)), 0 when settled: it contracts at the
+        relay's own rate, for _steady_lagged_rate. The relative ratio does
+        not: a sensitivity decaying to 0 keeps it constant, a rate of 1 that
+        jumped a #1344 trial point's relay to 1e199."""
+        tol = 1e-9
         ref_mdot: list[float] = []
+        drift = 0.0
         # A tear read ahead (#1451) borrows no T sensitivity (its Tt is an
-        # unknown): only its Pt ones are compared.
+        # unknown): only its pressure and composition ones are compared.
         torn_only = (torn or set()) - borrowed
+        zeros = np.zeros(self._n_species)
         for nid in (*borrowed, *sorted(torn_only)):
             keys = ("Pt", "Pt_mix") if nid in torn_only else ("T", "Pt", "Pt_mix")
             cols = relay.get(nid, {})
             pcols = prev.get(nid, {})
             for idx in cols.keys() | pcols.keys():
                 pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                for key in keys:
-                    a, b = pkg.get(key, 0.0), ppkg.get(key, 0.0)
-                    d = abs(a - b)
-                    if d <= 1e-9 * max(abs(a), abs(b)):
+                scale = None
+                for key in (*keys, "Y"):
+                    if key == "Y":
+                        ya, yb = pkg.get("Y"), ppkg.get("Y")
+                        if ya is None and yb is None:
+                            continue
+                        va = zeros if ya is None else np.asarray(ya, dtype=float)
+                        vb = zeros if yb is None else np.asarray(yb, dtype=float)
+                        d = float(np.max(np.abs(va - vb), initial=0.0))
+                        size = max(
+                            float(np.max(np.abs(va), initial=0.0)),
+                            float(np.max(np.abs(vb), initial=0.0)),
+                        )
+                    else:
+                        a, b = pkg.get(key, 0.0), ppkg.get(key, 0.0)
+                        d, size = abs(a - b), max(abs(a), abs(b))
+                    if d != d:
+                        return False, math.nan
+                    if d <= tol * size:
                         continue
-                    ref = self._relay_reference(nid, key, x, ctx)
-                    if not d * self._relay_column_scale(idx, x, ref_mdot) <= 1e-9 * ref:
-                        return False
-        return True
+                    if scale is None:
+                        scale = self._relay_column_scale(idx, x, ref_mdot)
+                    ref = 1.0 if key == "Y" else self._relay_reference(nid, key, x, ctx)
+                    moved = d * scale
+                    if moved <= tol * ref:
+                        continue
+                    drift = max(drift, moved / (tol * ref) if ref > 0.0 else math.inf)
+        return drift == 0.0, drift
 
     def _relay_column_scale(self, idx: int, x: np.ndarray, ref_mdot: list[float]) -> float:
         """|x_j|, and at least the median flow (``_reference_scales``) on a
@@ -4365,7 +4460,7 @@ class NetworkSolver:
         return max(v, ref_mdot[0])
 
     def _relay_reference(self, nid: str, key: str, x: np.ndarray, ctx: EvalContext) -> float:
-        """The state a relayed sensitivity moves, for _relay_settled's floor:
+        """The state a relayed sensitivity moves, for _relay_change's floor:
         the node's (or film gas's) T for "T", its Pt for the pressures; 0 (no
         floor) where it has none."""
         if key == "T":
