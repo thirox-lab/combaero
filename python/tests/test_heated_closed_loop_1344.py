@@ -142,8 +142,24 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     passes = [0]
     inner = s._propagate_pass  # noqa: SLF001
 
+    by_caller: dict[str, int] = {}
+
     def counted(*args: object, **kwargs: object) -> object:
+        import sys
+
         passes[0] += 1
+        # the first frame above the propagation that is not the solver's
+        # propagation machinery itself
+        f = sys._getframe(1)
+        while f is not None and f.f_code.co_name in (
+            "_propagate_states",
+            "_residuals_and_jacobian",
+            "_residuals",
+            "logged",
+        ):
+            f = f.f_back
+        key = f.f_code.co_name if f is not None else "?"
+        by_caller[key] = by_caller.get(key, 0) + 1
         return inner(*args, **kwargs)
 
     s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
@@ -165,7 +181,10 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 5_000, _runaway_report(passes[0], per_eval)
+    assert passes[0] < 5_000, (
+        _runaway_report(passes[0], per_eval)
+        + f"; by caller {sorted(by_caller.items(), key=lambda kv: -kv[1])[:6]}"
+    )
 
 
 def _runaway_report(total: int, per_eval: list[tuple[bool, int, list[float]]]) -> str:
