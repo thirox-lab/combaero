@@ -132,7 +132,15 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     to 930 passes on 17 such paths, the Jacobian's relay jumped with the
     states (#1504). With residual evaluations jumping alone the paths took
     317 to 7,789, and a CI runner whose rounding tipped Jacobian
-    evaluations over the 1,000-pass cap took 148,613."""
+    evaluations over the 1,000-pass cap took 148,613.
+
+    What is asserted is that claim, per propagation: none runs the cap, and
+    they average under 20 passes (here at most 22 and 7.1 on 17 paths; on an
+    x86 runner, with the relay's early stop (#1514), at most 118 and about
+    10). The total is not: on x86 runners the path itself runs long, the LM
+    fallback taking ~2,000 iterations from this rootless start where arm64
+    ends after ~100 evaluations (#1515), so the total measured path length
+    rather than the runaway."""
     s0 = _solver(1e3)
     x0 = np.array(s0._build_x0(), dtype=float)  # noqa: SLF001
     for i, name in enumerate(s0.unknown_names):
@@ -142,24 +150,87 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     passes = [0]
     inner = s._propagate_pass  # noqa: SLF001
 
+    by_caller: dict[str, int] = {}
+
     def counted(*args: object, **kwargs: object) -> object:
+        import sys
+
         passes[0] += 1
+        # the first frame above the propagation that is not the solver's
+        # propagation machinery itself
+        f = sys._getframe(1)
+        while f is not None and f.f_code.co_name in (
+            "_propagate_states",
+            "_residuals_and_jacobian",
+            "_residuals",
+            "logged",
+        ):
+            f = f.f_back
+        key = f.f_code.co_name if f is not None else "?"
+        by_caller[key] = by_caller.get(key, 0) + 1
         return inner(*args, **kwargs)
 
     s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
-    if nudge is not None:
-        rng = np.random.default_rng(nudge)
-        evaluate = s._residuals_and_jacobian  # noqa: SLF001
+    rng = np.random.default_rng(nudge) if nudge is not None else None
+    evaluate = s._residuals_and_jacobian  # noqa: SLF001
+    per_eval: list[tuple[bool, int, list[float]]] = []
 
-        def nudged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
-            x = np.asarray(x, dtype=float) * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+    def logged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
+        x = np.asarray(x, dtype=float)
+        if rng is not None:
+            x = x * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+        before = passes[0]
+        try:
             return evaluate(x, compute_jacobian=compute_jacobian)
+        finally:
+            per_eval.append((compute_jacobian, passes[0] - before, [float(v) for v in x]))
 
-        s._residuals_and_jacobian = nudged  # type: ignore[method-assign]  # noqa: SLF001
+    s._residuals_and_jacobian = logged  # type: ignore[method-assign]  # noqa: SLF001
+    # passes per propagation, lazily assembled Jacobians included
+    per_call: list[int] = []
+    propagate = s._propagate_states  # noqa: SLF001
+
+    def per_propagation(*args: object, **kwargs: object) -> object:
+        before = passes[0]
+        try:
+            return propagate(*args, **kwargs)
+        finally:
+            per_call.append(passes[0] - before)
+
+    s._propagate_states = per_propagation  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 5_000, passes[0]
+    report = (
+        _runaway_report(passes[0], per_eval)
+        + f"; {len(per_call)} propagations, max {max(per_call)}"
+        + f"; by caller {sorted(by_caller.items(), key=lambda kv: -kv[1])[:6]}"
+    )
+    assert max(per_call) < NetworkSolver._MAX_PROPAGATION_PASSES, report  # noqa: SLF001
+    assert passes[0] / len(per_call) < 20.0, report
+
+
+def _runaway_report(total: int, per_eval: list[tuple[bool, int, list[float]]]) -> str:
+    """Where the passes went, for a machine this test cannot be rerun on."""
+    import platform
+
+    cpu = platform.machine()
+    try:
+        with open("/proc/cpuinfo") as f:
+            cpu += " " + next(
+                (ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), ""
+            )
+    except OSError:
+        pass
+    worst = sorted(per_eval, key=lambda e: -e[1])[:3]
+    n_j = sum(1 for e in per_eval if e[0])
+    big = [(j, n) for j, n, _ in per_eval if n >= 100]
+    return (
+        f"{total} passes over {len(per_eval)} evaluations ({n_j} with J); "
+        f">= 100 passes: {len(big)} ({sum(1 for j, _ in big if j)} with J), "
+        f">= 1000: {sum(1 for _, n in big if n >= 1000)}; cpu {cpu}; "
+        f"worst {[(j, n) for j, n, _ in worst]} at x = {[repr(v) for v in worst[0][2]] if worst else []}"
+    )
 
 
 def _jacobian_passes_and_fd_error(s: NetworkSolver, x: np.ndarray) -> tuple[int, float]:
@@ -418,3 +489,133 @@ def test_a_compressor_loop_with_a_fixed_cooler_is_evaluated() -> None:
         warnings.simplefilter("ignore")
         F = s._residuals(x)  # noqa: SLF001
     assert np.all(np.isfinite(F))
+
+
+#: An x86 CI runner's trial point of the #1344 reproducer (AMD EPYC 7763,
+#: nudge 0): D's loop takes about 1e-9 of its flow from outside (e4 at 3e-14
+#: kg/s against 3.5e-5 round the loop), at 435,877 K.
+_X_RUNNER_MARGINAL = [
+    120000.01392215585, 114121.21106311724, 111121.43506078747, 111121.43506100871,
+    -5.4069699050890854e-11, 0.00011183961351753223, -3.4632214502041986e-05,
+    -8.702876716793412e-11, 3.137662738374899e-14, 435877.1420990616,
+]  # fmt: skip
+
+
+def test_a_relay_that_cannot_settle_stops_early() -> None:
+    """At settled states a Jacobian evaluation's relay alone was iterated:
+    contracting at 1 - 1e-8 there (1e-9 of the loop's flow from outside), it
+    stays about 3 floors off for good, and every Jacobian evaluation ran the
+    1,000-pass cap, on x86 runners at up to 48 trial points a solve (120,533
+    passes). The relay now stops early by the states' own rule, with its
+    floor as the tolerance: 108 passes, J within 1.7e-8 of a row's scale of
+    the relay run until it settles."""
+    s = _solver(1e3)
+    x = _x(s, _X_RUNNER_MARGINAL)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        # against a reference run until the relay settles (6,881 passes)
+        ref = _solver(1e3)
+        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
+        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
+        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
+    assert passes[0] < 200, passes[0]
+    J, J_ref = J.toarray(), J_ref.toarray()
+    scaled = np.abs(J_ref) * np.abs(x)
+    diff = np.abs(J - J_ref) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 1.7e-8 measured
+
+
+#: A second x86 runner point (#1514): D's relay drifts flat at 59 floors
+#: and settles only after 475 passes here (not within the cap there).
+_X_RUNNER_FLAT = [
+    120000.00419242363, 114323.4312102898, 111122.82191352315, 111122.82191373582,
+    -5.179235492012269e-11, 0.00011112416155967665, -3.433089983819551e-05,
+    -8.68281023755798e-11, 9.127589045686353e-17, 447113.3092783884,
+]  # fmt: skip
+
+
+def test_a_relay_flat_well_above_its_floor_stops_early() -> None:
+    """At _X_RUNNER_FLAT the relay's drift stays at 59 floors for hundreds of
+    passes: a gate of 30 floors let it run to the cap on an x86 runner. At
+    _RELAY_STOP_FLOORS = 150 it stops at 108 passes, J within 4e-9 of a
+    row's scale of the relay run until it settles."""
+    s = _solver(1e3)
+    x = _x(s, _X_RUNNER_FLAT)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        ref = _solver(1e3)
+        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
+        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
+        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
+    assert passes[0] < 200, passes[0]
+    J, J_ref = J.toarray(), J_ref.toarray()
+    scaled = np.abs(J_ref) * np.abs(x)
+    diff = np.abs(J - J_ref) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 4e-9 measured
+
+
+#: A stress random-64 trial point (#1514 review): its relay, at settled
+#: states, drifts ~850 floors at pass 140 and falls in steps as its jumps
+#: land.
+_X_R64_STEPPED = [
+    58456512.01555506, 58441807.10107018, 55330674.02443249, 55330658.91332124,
+    58206073.0398679, 57710772.336651206, 58227908.55609616, 58242857.20642241,
+    58242809.31139993, 58242812.65507363, 55330671.76357091, 55330671.74452487,
+    55330672.00232457, 55330672.0218279, 55330671.84303644, 55330672.118102685,
+    55330966.853638075, 19236165.54118286, 54784553.66368878, 124908993.75908078,
+    144295.7088156392, 96713.17861141027, 86252.0837933313, 560349.1943527573,
+    -0.10689344368427835, 0.9080938473158272, -0.7753255690808207, 0.01806044938840164,
+    -0.8822193568293423, 0.8900754874189061, -0.3188017608048354, -0.4348304732549201,
+    0.9322193568327557, -0.0003577998763956458, 0.1927721253188534, -0.5594747595654587,
+    0.6221990131507427, 0.047615193112120265, 0.015009879048846098, 0.005250919670982053,
+    2.536534683588336, -2.663571004462924, 0.18524989124384364, 0.0053406053011232635,
+    0.009279207323582797, -0.02308311892575684,
+]  # fmt: skip
+
+
+@pytest.mark.slow  # 1,000 passes on a 46-unknown network, ~17 s
+def test_a_relay_far_from_its_floor_is_not_stopped_early() -> None:
+    """The relay's early stop applies only within _RELAY_STOP_FLOORS of its
+    floor. At _X_R64_STEPPED the rate window reads the relay as stuck while
+    its jumps still land now and then: stopped at pass 140 (a gate of 1000),
+    J was a row's scale off a reference run to 5,762 passes, against 0.08 at
+    the cap; at 500 it stops at 452 with 0.4. At 150 it stops at 619 with
+    0.08, as at the cap."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
+    from networks import FAMILIES
+
+    s = NetworkSolver(FAMILIES["random"](64)[0])
+    s._build_x0()  # noqa: SLF001
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s._residuals_and_jacobian(np.array(_X_R64_STEPPED, dtype=float))  # noqa: SLF001
+    assert passes[0] > 500, passes[0]

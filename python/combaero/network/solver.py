@@ -3812,6 +3812,22 @@ class NetworkSolver:
     _PROPAGATION_RATE_MIN_PASSES = 100
     _PROPAGATION_RATE_MARGIN = 2.0
     _PROPAGATION_RATE_STRIKES = 3
+    #: A relay that cannot settle stops early only within this many floors
+    #: of it (#1514). Scan against references run to 20,000 passes with the
+    #: early stops off (passes / row-scaled J error):
+    #: - an x86 runner's #1344 point (3 floors, rate 1 - 1e-8): 108 / 2e-8
+    #:   from 10 up (692 at 3, the cap at 1.5);
+    #: - a second runner point (drift flat at 59 floors, settling at 475):
+    #:   the cap there at 30 (on the runner it did not settle), 108 / 4e-9
+    #:   from 60 up;
+    #: - a stress random-64 point (~870 floors at pass 140, falling in
+    #:   bursts as its jumps land): the cap / 0.08 up to 100, 619 / 0.08
+    #:   from 150 to 300, 452 / 0.4 at 500, 140 / 1.0 at 1000.
+    #: Flat from 60 to 300; 150 near its logarithmic middle. On 500 nudged
+    #: #1344 paths (at 30) it stopped 6 Jacobian evaluations, the worst
+    #: whose reference settles (in 125 passes, drifting at ~1.5 floors)
+    #: 2.2e-7 off at 108.
+    _RELAY_STOP_FLOORS = 150.0
     # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
     # scanned over 690 trial points of 10 random stress solves and #1344's
     # reproducer, 38,637 passes in all without the jump; with it, F is within
@@ -4147,7 +4163,9 @@ class NetworkSolver:
         history: list[float] = []
         since_jump: list[float] = []
         since_relay_jump: list[float] = []
+        relay_history: list[float] = []
         strikes = 0
+        relay_strikes = 0
         cap = self._MAX_PROPAGATION_PASSES
         for n_pass in range(1, cap + 1):
             pass_state.lagged_read = False
@@ -4209,6 +4227,28 @@ class NetworkSolver:
             )
             if strikes >= self._PROPAGATION_RATE_STRIKES:
                 break
+            # The relay alone, at settled states, stops the same way: a
+            # sensitivity contracting at a rate within 1e-8 of 1 (a loop
+            # taking 1e-9 of its flow from outside, at an x86 runner's trial
+            # point of the #1344 reproducer) ran every Jacobian evaluation to
+            # the cap. Its drift is in units of its floor, so it settles at 1.
+            # Only within _RELAY_STOP_FLOORS of its floor, which bounds what
+            # the stop costs J: a relay whose drift falls in steps as its
+            # jumps land (a stress random-64 point, ~850 floors at pass 140)
+            # reads as stuck over the rate window, and stopped there J was a
+            # row's scale off, against 0.08 at the cap.
+            if with_relay and change < self._PROPAGATION_SETTLE_TOL:
+                cannot = self._propagation_cannot_settle(
+                    relay_history, relay_drift, cap - n_pass, tol=1.0
+                )
+                relay_strikes = (
+                    relay_strikes + 1 if cannot and relay_drift <= self._RELAY_STOP_FLOORS else 0
+                )
+                if relay_strikes >= self._PROPAGATION_RATE_STRIKES:
+                    break
+            else:
+                relay_history.clear()
+                relay_strikes = 0
             # A steady contraction is jumped to its limit (#1494): the next
             # pass reads the extrapolated states, and settles at once where
             # the lagged map is linear (a mixing loop at fixed flows). The
@@ -4366,7 +4406,9 @@ class NetworkSolver:
                 "temperature no steady value"
             )
 
-    def _propagation_cannot_settle(self, history: list[float], change: float, left: int) -> bool:
+    def _propagation_cannot_settle(
+        self, history: list[float], change: float, left: int, tol: float | None = None
+    ) -> bool:
         """Whether the lagged change, contracting at its observed rate, stays
         above the settle tolerance through the ``left`` passes the cap allows.
 
@@ -4382,7 +4424,8 @@ class NetworkSolver:
             return False
         history.append(change)
         w = self._PROPAGATION_RATE_WINDOW
-        tol = self._PROPAGATION_SETTLE_TOL
+        if tol is None:
+            tol = self._PROPAGATION_SETTLE_TOL
         # Settled states (only the relay still moving) predict nothing, and
         # neither does the transient before the asymptotic rate sets in.
         if len(history) < self._PROPAGATION_RATE_MIN_PASSES or change < tol:
