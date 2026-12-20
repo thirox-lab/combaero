@@ -147,19 +147,48 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
         return inner(*args, **kwargs)
 
     s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
-    if nudge is not None:
-        rng = np.random.default_rng(nudge)
-        evaluate = s._residuals_and_jacobian  # noqa: SLF001
+    rng = np.random.default_rng(nudge) if nudge is not None else None
+    evaluate = s._residuals_and_jacobian  # noqa: SLF001
+    per_eval: list[tuple[bool, int, list[float]]] = []
 
-        def nudged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
-            x = np.asarray(x, dtype=float) * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+    def logged(x: np.ndarray, *, compute_jacobian: bool = True) -> object:
+        x = np.asarray(x, dtype=float)
+        if rng is not None:
+            x = x * (1.0 + 1e-15 * rng.uniform(-1.0, 1.0, len(x)))
+        before = passes[0]
+        try:
             return evaluate(x, compute_jacobian=compute_jacobian)
+        finally:
+            per_eval.append((compute_jacobian, passes[0] - before, [float(v) for v in x]))
 
-        s._residuals_and_jacobian = nudged  # type: ignore[method-assign]  # noqa: SLF001
+    s._residuals_and_jacobian = logged  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 5_000, passes[0]
+    assert passes[0] < 5_000, _runaway_report(passes[0], per_eval)
+
+
+def _runaway_report(total: int, per_eval: list[tuple[bool, int, list[float]]]) -> str:
+    """Where the passes went, for a machine this test cannot be rerun on."""
+    import platform
+
+    cpu = platform.machine()
+    try:
+        with open("/proc/cpuinfo") as f:
+            cpu += " " + next(
+                (ln.split(":", 1)[1].strip() for ln in f if ln.startswith("model name")), ""
+            )
+    except OSError:
+        pass
+    worst = sorted(per_eval, key=lambda e: -e[1])[:3]
+    n_j = sum(1 for e in per_eval if e[0])
+    big = [(j, n) for j, n, _ in per_eval if n >= 100]
+    return (
+        f"{total} passes over {len(per_eval)} evaluations ({n_j} with J); "
+        f">= 100 passes: {len(big)} ({sum(1 for j, _ in big if j)} with J), "
+        f">= 1000: {sum(1 for _, n in big if n >= 1000)}; cpu {cpu}; "
+        f"worst {[(j, n) for j, n, _ in worst]} at x = {[repr(v) for v in worst[0][2]] if worst else []}"
+    )
 
 
 def _jacobian_passes_and_fd_error(s: NetworkSolver, x: np.ndarray) -> tuple[int, float]:
