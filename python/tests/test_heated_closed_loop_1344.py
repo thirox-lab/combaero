@@ -645,3 +645,36 @@ def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
     scaled = np.abs(J_plain) * np.abs(x)
     diff = np.abs(J - J_plain) * np.abs(x)
     assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
+
+
+@pytest.mark.parametrize(
+    ("T", "T_read", "jumped"),
+    [
+        (100.0, 200.0, None),  # a gas state the jump would take below 0 K: refused
+        (-100.0, -50.0, -250.0),  # already below 0 K: jumped (#1505)
+        (-100.0, 50.0, -550.0),  # crossed 0 K on this pass: jumped
+        (100.0, -50.0, 550.0),  # crossed back above 0 K: jumped
+    ],
+)
+def test_the_lagged_jump_refuses_only_to_leave_the_gas_range(
+    T: float, T_read: float, jumped: float | None
+) -> None:
+    """The jump s + (s - s_read) r / (1 - r), here at r = 0.75 (a factor 3),
+    is refused only where this pass and the one it read are above 0 K and
+    the jumped T is not (#1494's guard). A state at or below 0 K on either
+    side has no gas state to keep and is jumped (#1505). No network in the
+    suite or stress reaches the refused case (#1508 review), so it is pinned
+    here directly."""
+    from types import SimpleNamespace
+
+    from combaero.network._eval_context import NodeDerived
+
+    s = _solver(-500.0)
+    Y = list(_AIR)
+    ctx = SimpleNamespace(nodes={"D": NodeDerived(Tt=T, Y=Y)}, film_inf={})
+    out = s._extrapolated_lagged({"D": NodeDerived(Tt=T_read, Y=Y)}, {}, ctx, 0.75)  # noqa: SLF001
+    if jumped is None:
+        assert out is None
+    else:
+        assert out is not None
+        assert out[0]["D"].Tt == pytest.approx(jumped)
