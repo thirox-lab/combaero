@@ -362,6 +362,9 @@ def _fuel_Y(comp: dict[str, float]) -> list[float]:
     return list(_cb.mole_to_mass(list(X / X.sum())))
 
 
+#: REFORMING_NH3_PRACTICAL_TRACE in include/equilibrium.h (#1475, #1492).
+_NH3_PRACTICAL_TRACE = 3e-9
+
 _ZERO_AIR_FUELS = {
     "CH4": {"CH4": 1.0},
     "C2H6": {"C2H6": 1.0},
@@ -378,37 +381,34 @@ _ZERO_AIR_FUELS = {
 def test_a_fuel_only_equilibrium_combustor_moves_with_the_air_flow(
     fuel: str, Ta: float, Tf: float, P: float
 ) -> None:
-    """The equilibrium leg of the test above (#1251, #1241): J at exactly zero
-    air flow is the one-sided limit, J(0) = lim J(0+), the slope of an
-    ordinary state an instant later (air at 1e-40 kg/s, no trace ladder): to
-    1e-7 (2.5e-9 at worst measured).
+    """The equilibrium leg of the test above (#1251, #1241, #1492): J at
+    exactly zero air flow is the slope of an ordinary state at the practical
+    scale, the one with air at REFORMING_NH3_PRACTICAL_TRACE of the fuel's
+    moles in N2 (the trace seeds its largest fed species, N2, at that
+    fraction): to 1e-6 (8.3e-8 in T and 2.9e-7 in NH3 at worst measured).
 
-    No difference over a step a solver takes resolves that limit. With NH3
-    synthesis always on (#1241), the N2 of the first air all becomes NH3 only
-    below about 1e-17 kg/s (methane) to 1e-28 kg/s (the blend, whose burned
-    H2 is 6e-10), and the steam and CO2 of its oxygen reform completely beside
-    the fuel only that far down too. A difference over 1e-15 to 1e-11 kg/s
-    (what this test compared before #1241) sees the burn's slope beyond that
-    bend, up to 90 times the limit's (blend, 300 K: 1.39e6 against 1.53e4 K
-    per kg/s, partial oxidation in the limit). The trace ladder therefore
-    steps down until its derivatives settle (REFORMING_JACOBIAN_LIMIT_RTOL,
-    1e-8): at 1e-5 instead, the continuity gap here is 3.3e-6 and this test
-    fails. NH3, absent at zero air, resolves the limit by a plain forward
-    difference at 1e-38 kg/s: J's NH3 column matches it to 1e-7 (5e-10
-    measured)."""
+    The first air's N2 switches on NH3 synthesis together with the reforming
+    of its steam and CO2, and NH3 forms as sqrt(n_N2): the one-sided limit
+    this test pinned before #1492 counts all that N2 as synthesised. That
+    limit is the slope of no step a solver takes, often not even its sign:
+    for C2H6 at 300 K, -3.3e4 K per kg/s against +1.33e6 from every forward
+    difference over 1e-13 to 1e-10 kg/s; for C3H8 8.2e3 against 1.55e6. At
+    the practical trace, J matches those differences to about 0.1 %, as
+    #1475 decided for N2 alone (owner, 2026-12-20)."""
     Yf = _fuel_Y(_ZERO_AIR_FUELS[fuel])
 
     def burn(ma: float):
         s = [_cb.MassStream(ma, Ta, P, _Y_AIR), _cb.MassStream(5.76e-4, Tf, 1.05 * P, Yf)]
         return _combustor(s, "equilibrium")
 
-    r = burn(0.0)
-    an = r.dTt_mix_d_stream[0].d_mdot
-    assert burn(1e-40).dTt_mix_d_stream[0].d_mdot == pytest.approx(an, rel=1e-7)
+    air = _cb.species.dry_air()
+    n_fuel = 5.76e-4 / _cb.molar_mass(list(_cb.mass_to_mole(Yf)))
+    m_practical = _NH3_PRACTICAL_TRACE * n_fuel / max(air) * _cb.molar_mass(list(air))
+    r, rp = burn(0.0), burn(m_practical)
     i_nh3 = _cb.species_index_from_name("NH3")
-    h = 1e-38
-    fd_nh3 = (burn(h).Y_mix[i_nh3] - r.Y_mix[i_nh3]) / h
-    assert r.dY_mix_d_stream[i_nh3][0].d_mdot == pytest.approx(fd_nh3, rel=1e-7)
+    assert r.dTt_mix_d_stream[0].d_mdot == pytest.approx(rp.dTt_mix_d_stream[0].d_mdot, rel=1e-6)
+    an_nh3 = r.dY_mix_d_stream[i_nh3][0].d_mdot
+    assert an_nh3 == pytest.approx(rp.dY_mix_d_stream[i_nh3][0].d_mdot, rel=1e-6)
 
 
 def test_a_zero_air_heptane_combustor_takes_the_arriving_side() -> None:
@@ -416,10 +416,11 @@ def test_a_zero_air_heptane_combustor_takes_the_arriving_side() -> None:
     one-sided derivative, so the Jacobian was refused. Since #1285 one does,
     and J is the forward one-sided difference: 1.99e6 K per kg/s, to 6e-9 at
     1e-11 kg/s (at 1e-15 the difference is round-off limited, 3e-5: T moves
-    2e-9 K). An instant later (#1287) it is the same J: with air at 1e-18
+    2e-9 K). An instant later it is the same J to 2e-9, the step from the
+    practical NH3 slope (#1492) to the ordinary state's: with air at 1e-18
     kg/s, and at 1e-24 kg/s, where steam is subnormal (1.3e-318) and its
-    row's scale is taken in a finite form (4.7e-6 off before sqrt(n_k) was
-    kept apart from n_k / J')."""
+    row's scale is taken in a finite form (#1287: 4.7e-6 off before sqrt(n_k)
+    was kept apart from n_k / J'); those two agree to 2.4e-15."""
     Yf = _fuel_Y({"NC7H16": 1.0})
 
     def burn(ma: float):
@@ -430,8 +431,9 @@ def test_a_zero_air_heptane_combustor_takes_the_arriving_side() -> None:
     an = r.dTt_mix_d_stream[0].d_mdot
     h = 1e-11
     assert (burn(h).Tt_mix - r.Tt_mix) / h == pytest.approx(an, rel=1e-6)
-    for ma in (1e-18, 1e-24):
-        assert burn(ma).dTt_mix_d_stream[0].d_mdot == pytest.approx(an, rel=1e-12), ma
+    j18, j24 = (burn(ma).dTt_mix_d_stream[0].d_mdot for ma in (1e-18, 1e-24))
+    assert j18 == pytest.approx(an, rel=1e-8)
+    assert j24 == pytest.approx(j18, rel=1e-12)
 
 
 @pytest.mark.parametrize("ma", [3e-5, 1e-3, 0.05])
