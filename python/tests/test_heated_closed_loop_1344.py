@@ -132,7 +132,15 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
     to 930 passes on 17 such paths, the Jacobian's relay jumped with the
     states (#1504). With residual evaluations jumping alone the paths took
     317 to 7,789, and a CI runner whose rounding tipped Jacobian
-    evaluations over the 1,000-pass cap took 148,613."""
+    evaluations over the 1,000-pass cap took 148,613.
+
+    What is asserted is that claim, per propagation: none runs the cap, and
+    they average under 20 passes (here at most 22 and 7.1 on 17 paths; on an
+    x86 runner, with the relay's early stop (#1514), at most 118 and about
+    10). The total is not: on x86 runners the path itself runs long, the LM
+    fallback taking ~2,000 iterations from this rootless start where arm64
+    ends after ~100 evaluations (#1515), so the total measured path length
+    rather than the runaway."""
     s0 = _solver(1e3)
     x0 = np.array(s0._build_x0(), dtype=float)  # noqa: SLF001
     for i, name in enumerate(s0.unknown_names):
@@ -178,13 +186,28 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
             per_eval.append((compute_jacobian, passes[0] - before, [float(v) for v in x]))
 
     s._residuals_and_jacobian = logged  # type: ignore[method-assign]  # noqa: SLF001
+    # passes per propagation, lazily assembled Jacobians included
+    per_call: list[int] = []
+    propagate = s._propagate_states  # noqa: SLF001
+
+    def per_propagation(*args: object, **kwargs: object) -> object:
+        before = passes[0]
+        try:
+            return propagate(*args, **kwargs)
+        finally:
+            per_call.append(passes[0] - before)
+
+    s._propagate_states = per_propagation  # type: ignore[method-assign]  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s.solve(x0=x0)
-    assert passes[0] < 5_000, (
+    report = (
         _runaway_report(passes[0], per_eval)
+        + f"; {len(per_call)} propagations, max {max(per_call)}"
         + f"; by caller {sorted(by_caller.items(), key=lambda kv: -kv[1])[:6]}"
     )
+    assert max(per_call) < NetworkSolver._MAX_PROPAGATION_PASSES, report  # noqa: SLF001
+    assert passes[0] / len(per_call) < 20.0, report
 
 
 def _runaway_report(total: int, per_eval: list[tuple[bool, int, list[float]]]) -> str:
