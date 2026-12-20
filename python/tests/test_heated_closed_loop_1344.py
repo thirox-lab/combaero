@@ -611,11 +611,12 @@ _X_BELOW_0_K = [
 
 
 def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
-    """A lagged loop's passes are jumped to their limit (#1494) unless the
-    jump would take a gas state out of the gas range. A loop already below
-    0 K has no gas state to keep; refused, it ran 870 plain passes per
-    evaluation at about 0.97 a pass (#1505). Jumped, it settles in tens, at
-    the residual the unjumped passes reach."""
+    """A lagged loop's passes are jumped to their limit (#1494, #1504) unless
+    the jump would take a gas state out of the gas range. A loop already
+    below 0 K has no gas state to keep; refused, it ran 870 plain passes per
+    evaluation at about 0.97 a pass (#1505). Jumped, a residual evaluation
+    settles in 17 passes and a Jacobian evaluation in 21, at the F and J the
+    unjumped passes reach (1.6e-12 and 3.9e-11 of a row's scale)."""
     s = _solver(-500.0)
     x = _x(s, _X_BELOW_0_K)
     passes = [0]
@@ -625,13 +626,22 @@ def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
         passes[0] += 1
         return inner(*a, **k)
 
+    def evaluate() -> tuple[np.ndarray, np.ndarray, int]:
+        passes[0] = 0
+        F = np.asarray(s._residuals(x))  # noqa: SLF001
+        n_F = passes[0]
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        return F, J.toarray(), max(n_F, passes[0] - n_F)
+
     s._propagate_pass = counted  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        F = np.asarray(s._residuals(x))  # noqa: SLF001
-        n_jumped = passes[0]
+        F, J, n_jumped = evaluate()
         s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
-        F_plain = np.asarray(s._residuals(x))  # noqa: SLF001
+        F_plain, J_plain, n_plain = evaluate()
     assert n_jumped < 50, n_jumped
-    assert passes[0] - n_jumped > 500
+    assert n_plain > 500, n_plain
     assert np.allclose(F, F_plain, rtol=1e-9, atol=0.0)
+    scaled = np.abs(J_plain) * np.abs(x)
+    diff = np.abs(J - J_plain) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
