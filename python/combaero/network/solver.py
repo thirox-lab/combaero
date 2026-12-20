@@ -2101,8 +2101,181 @@ class NetworkSolver:
         Y_ox = [y / total for y in Y_ox]
         X_ox = list(cb.mass_to_mole(Y_ox))
         H_ox = H_u - m_f * float(cb.h_mass(float(fnode.Tt), X_f))
-        T_ox = float(cb.calc_T_from_h_mass(H_ox / m_ox, X_ox, T_guess=float(fnode.Tt)))
+        h_ox = H_ox / m_ox
+        if m_f > 0.0:
+            h_alone = self._oxidizer_enthalpy_alone(fnode, x, fuel_nodes, ctx)
+            if h_alone is not None:
+                h_ox = h_alone
+        T_ox = float(cb.calc_T_from_h_mass(h_ox, X_ox, T_guess=float(fnode.Tt)))
         return [(m_ox, T_ox, Y_ox)], Y_f
+
+    def _oxidizer_enthalpy_alone(
+        self,
+        fnode: "FuelBoundary",
+        x: np.ndarray,
+        fuel_nodes: set[str],
+        ctx: EvalContext,
+    ) -> float | None:
+        """The oxidizer's specific enthalpy into the combustor along its own
+        path, where a turbomachine on the way works on a stream that carries
+        this controller's premixed fuel (#1459); None elsewhere (the
+        subtraction at the fuel's Tt is exact through adiabatic mixing).
+
+        Taking the fuel out at the combustor counted all of a shared
+        machine's work to the oxidizer: air and CH4 premixed and compressed
+        at PR 4 read 478 K lean and 558 K rich, air compressed alone 470 K.
+        A turbomachine's outlet Tt depends on its inlet Tt and composition
+        only, so the oxidizer's own arrival is a propagation with every flow
+        reduced to its oxidizer part: each element's flow times (1 - z) of
+        the node it comes from, z the fuel's mass fraction there
+        (``_premixed_fuel_fraction``). The fuel's injections then carry
+        nothing, and each node mixes its oxidizer streams by their own flows
+        (#1493 review: zeroing the injections alone kept the fuel's mass in
+        every flow downstream and mis-weighted a bypass joining a compressed
+        premix by up to 17 K). A fixed heat (an EnergyBoundary's Q) on a node
+        the fuel passes is counted to the oxidizer; a wall's heat is the one
+        the oxidizer alone takes there."""
+        try:
+            z, inflow = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
+            # The combustor's own products coming back to it (exhaust
+            # recirculated into the premix, or into an air line that feeds the
+            # combustor, or their heat through a wall): the oxidizer-only
+            # propagation burns nothing and would
+            # return them cold (#1493 review round 2: 564 K against 600 K,
+            # main 605 K; round 3: a second air line fed by the exhaust, 548 K
+            # against 577 K). The subtraction is kept wherever the products
+            # reach the combustor again or a node carrying the fuel.
+            succ: dict[str, set[str]] = {}
+            into_combustor = [
+                (m, src)
+                for m, _, _, src in self._node_inflow_streams(fnode.combustor, x, ctx=ctx)
+                if m > 0.0
+            ]
+            for nid, streams in (*inflow.items(), (fnode.combustor, into_combustor)):
+                for _, src in streams:
+                    if src is not None:
+                        succ.setdefault(src, set()).add(nid)
+            # A wall carries the products' heat as a stream carries their mass
+            # (a recuperator, a liner walled to the inlet annulus): the oxidizer
+            # alone would see cold exhaust on its other side (#1493 review
+            # round 4: 470 K against 618 K, main 623 K). Each side reaches the
+            # other.
+            if self.network.thermal_coupling_enabled:
+                for wall in self.network.walls.values():
+                    sides = []
+                    for end in wall.heated_endpoints:
+                        el = self.network.elements.get(end)
+                        sides.append({el.from_node, el.to_node} if el is not None else {end})
+                    for a, side_a in enumerate(sides):
+                        for b, side_b in enumerate(sides):
+                            if a != b:
+                                for n_a in side_a:
+                                    succ.setdefault(n_a, set()).update(side_b)
+            seen: set[str] = set()
+            stack = [fnode.combustor]
+            while stack:
+                for nid in succ.get(stack.pop(), ()):
+                    if nid == fnode.combustor or z.get(nid, 0.0) > 0.0:
+                        return None
+                    if nid not in seen:
+                        seen.add(nid)
+                        stack.append(nid)
+            two = self._two_port_mdot_indices()
+            shared = False
+            for el in self.network.elements.values():
+                i_m = two.get(el.id)
+                if (
+                    isinstance(el, TurbomachineElement)
+                    and i_m is not None
+                    and float(x[i_m]) > 0.0
+                    and z.get(el.from_node, 0.0) > 0.0
+                ):
+                    shared = True
+            if not shared:
+                return None
+            xp = np.array(x, dtype=float)
+            for el in self.network.elements.values():
+                i_m = two.get(el.id)
+                if i_m is None:
+                    if any(z.get(n, 0.0) > 0.0 for n in el.all_source_nodes()):
+                        return None  # fuel through a junction: not split here
+                    continue
+                m = float(x[i_m])
+                src = el.from_node if m >= 0.0 else el.to_node
+                xp[i_m] = m * (1.0 - z.get(src, 0.0))
+            ctx_alone = EvalContext()
+            # Untorn: a tear's unknown is the fuelled loop's Tt, not the
+            # oxidizer's own; read from x it held a premix loop at the mixture
+            # temperature (972 K against 994 K lean, 766 against 913 rich).
+            # Not one of the solve's evaluations: it neither warns nor uses up
+            # the solver's one "did not settle" warning.
+            warned = getattr(self, "_propagation_cap_warned", False)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    self._propagate_states(xp, with_relay=False, ctx=ctx_alone, untorn=True)
+            finally:
+                self._propagation_cap_warned = warned
+            if not ctx_alone.propagation_settled:
+                # The oxidizer's own loop has no fixed point here (its gain
+                # at or above 1, at a failed solve's iterate): the last pass
+                # read 8.4e23 K (#1493 review of the untorn path).
+                return None
+            alone = self._node_inflow_streams(fnode.combustor, xp, ctx=ctx_alone)
+        except (ValueError, RuntimeError):
+            return None
+        m_tot, H = 0.0, 0.0
+        for m, Tt, Y, src in alone:
+            if m <= 0.0 or (src is not None and src in fuel_nodes):
+                continue
+            m_tot += m
+            H += m * float(cb.h_mass(float(Tt), list(cb.mass_to_mole(Y))))
+        return H / m_tot if m_tot > 0.0 else None
+
+    def _premixed_fuel_fraction(
+        self, fnode: "FuelBoundary", x: np.ndarray, fuel_nodes: set[str], ctx: EvalContext
+    ) -> tuple[dict[str, float], dict[str, list[tuple[float, str | None]]]]:
+        """The mass fraction z of this controller's fuel in each node's gas at
+        x, up to its combustor (#1459), and the positive streams into each
+        node it was taken from.
+
+        z is 1 on the nodes that hold fuel alone and 0 at a pressure boundary
+        or an inline injection (a stream with no source node); every other
+        node takes the flow-weighted mean of what arrives: a passive scalar
+        along the streams the propagation mixes. Not from the composition: a
+        fuel's main species can be in the oxidizer too (N2 in a H2/N2 blend,
+        CO2 in biogas; #1493 review). Solved as one linear system, so a loop
+        around the premix is settled exactly (#1493 review round 2: a sweep
+        capped at the node count stopped short at the loop's recirculation
+        ratio per sweep, z 0.2941 against 0.3013)."""
+        nodes = self.network.nodes
+        inflow: dict[str, list[tuple[float, str | None]]] = {}
+        for nid, node in nodes.items():
+            if nid in fuel_nodes or nid == fnode.combustor or isinstance(node, PressureBoundary):
+                continue
+            streams = [
+                (m, src) for m, _, _, src in self._node_inflow_streams(nid, x, ctx=ctx) if m > 0.0
+            ]
+            if streams:
+                inflow[nid] = streams
+        order = list(inflow)
+        at = {nid: k for k, nid in enumerate(order)}
+        A = np.eye(len(order))
+        b = np.zeros(len(order))
+        for nid, streams in inflow.items():
+            m_tot = sum(m for m, _ in streams)
+            for m, src in streams:
+                if src in fuel_nodes:
+                    b[at[nid]] += m / m_tot
+                elif src in at:
+                    A[at[nid], at[src]] -= m / m_tot
+        z = dict.fromkeys(fuel_nodes, 1.0)
+        if order:
+            sol = np.linalg.solve(A, b)
+            if not np.all(np.isfinite(sol)):
+                raise ValueError("premixed fuel fraction: no solution")
+            z.update({nid: float(min(max(v, 0.0), 1.0)) for nid, v in zip(order, sol, strict=True)})
+        return z, inflow
 
     def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext) -> set[str]:
         """The fuel boundary and the nodes whose every positive inflow at x
@@ -3912,8 +4085,14 @@ class NetworkSolver:
         *,
         ctx: EvalContext | None = None,
         record_boundary_arrivals: bool = False,
+        untorn: bool = False,
     ) -> dict:
         """Derive every node's T and Y (and the relay) at x into ``ctx``.
+
+        untorn=True reads no tear unknown (#1451): a loop's tear node lags
+        like any node read ahead of the order, and the passes settle its Tt.
+        For a propagation at flows other than the solve's (#1459), where the
+        unknown is the solve's loop temperature, not this one's.
 
         with_relay=False skips the sensitivity relay (dT/dx, dY/dx), which
         only the Jacobian uses and which dominates a residual evaluation on
@@ -3953,7 +4132,8 @@ class NetworkSolver:
         # trial point of stress random 37, and 380 / 817 / 2647 K at one
         # point of a compressor loop on three calls). The flows a wall reads
         # at a node not yet reached are cleared with them.
-        pass_state = _PassState()
+        pass_state = _PassState(tears={} if untorn else self._tear_index)
+        ctx.propagation_settled = True
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
         order = (
@@ -4073,6 +4253,7 @@ class NetworkSolver:
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
+        ctx.propagation_settled = False
         if not getattr(self, "_propagation_cap_warned", False):
             self._propagation_cap_warned = True
             warnings.warn(
@@ -4788,7 +4969,7 @@ class NetworkSolver:
         if ctx is None:
             ctx = EvalContext()
         if pass_state is None:
-            pass_state = _PassState()
+            pass_state = _PassState(tears=self._tear_index)
         # relay[node_id][global_unknown_index] = {'T': dT/dx, 'Y': [dY/dx], 'Pt_mix': dP_total_mix/dx}
         relay = {nid: {} for nid in self.network.nodes}
         # A node read ahead of its order (a back-edge) gives the previous
@@ -4813,7 +4994,7 @@ class NetworkSolver:
                 # borrowed mix put 1.85e12 on a splitter outlet's row where
                 # the residual has no such dependence (#1253).
                 return self._boundary_seed_relay(n)
-            i_tear = self._tear_index.get(n)
+            i_tear = pass_state.tears.get(n)
             if i_tear is not None and (n not in done or n == current[0]):
                 # A tear read ahead of the order (#1451), or by itself through
                 # its own walls (#1451 review: a walled tear chamber's row was
@@ -5655,7 +5836,7 @@ class NetworkSolver:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
             state._derived = prev  # type: ignore[attr-defined]
-        i_tear = self._tear_index.get(node.id)
+        i_tear = pass_state.tears.get(node.id)
         if i_tear is not None:
             # A recirculation tear (#1451): its Tt is the unknown, not the
             # previous pass's; only its composition still lags. A trial point
