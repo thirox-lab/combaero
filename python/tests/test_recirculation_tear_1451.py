@@ -485,6 +485,18 @@ def _loop_through(Q: float, injection: bool) -> FlowNetwork:
     return g
 
 
+# The roots of _loop_through(Q, injection=False), the plenum loop: pressures
+# [Pa], the loop's flow [kg/s] and N1.Tt [K]. Stored rather than solved in the
+# test: the plenum loop's root sits on the tank feed's zero-flow kink (#1500),
+# where a cold solve reaches it by path luck and a CI runner's rounding failed
+# it (#1501's queue run). The tank feed carries no flow at these roots.
+_PLENUM_LOOP_ROOTS = {
+    -30.0: (200000.0, 210000.0, 209693.8064, 204987.7760, 0.01232359734, 138.0889161),
+    -60.0: (200000.0, 210000.0, 209570.1605, 204923.4786, 0.006078473085, 560.0786980),
+    -100.0: (200000.0, 210000.0, 209411.2525, 204841.1221, 0.003577542739, 1587.568884),
+}
+
+
 @pytest.mark.parametrize("Q", [-30.0, -60.0, -100.0])
 def test_a_loop_through_an_inline_injection_is_torn(Q: float) -> None:
     """#1490: an inline MassFlowBoundary in the loop mixes what arrives with
@@ -495,20 +507,21 @@ def test_a_loop_through_an_inline_injection_is_torn(Q: float) -> None:
     the same loop with a plenum in its place (the cold start sizes the loop's
     flows on the injection, 1e-5 kg/s: #1495), it converges and the ledger
     closes."""
+    p1, p2, p3, pm, m, T1 = _PLENUM_LOOP_ROOTS[Q]
+    root = {"N1": p1, "N2": p2, "N3": p3, "M": pm}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        sp = NetworkSolver(_loop_through(Q, injection=False))
-        rp = sp.solve(timeout=30)
-        assert rp["__success__"], rp["__message__"]
-        root = dict(zip(sp.unknown_names, rp["__x_solution__"], strict=True))
         s = NetworkSolver(_loop_through(Q, injection=True))
         x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
         assert list(s._tear_index) == ["N1"]  # noqa: SLF001
         for i, name in enumerate(s.unknown_names):
-            if name in root:
-                x0[i] = root[name]
+            node, _, var = name.partition(".")
+            if var in ("P", "Pt") and node in root:
+                x0[i] = root[node]
+            elif var == "m_dot":
+                x0[i] = 0.0 if node == "et" else m
             elif name.endswith(TEAR_SUFFIX):
-                x0[i] = rp[f"{name.split('.')[0]}.Tt"]
+                x0[i] = T1
         r = s.solve(timeout=30, x0=x0)
     assert r["__success__"], r["__message__"]
     assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
