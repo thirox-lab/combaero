@@ -393,8 +393,9 @@ def test_a_fuel_only_equilibrium_combustor_moves_with_the_air_flow(
     limit is the slope of no step a solver takes, often not even its sign:
     for C2H6 at 300 K, -3.3e4 K per kg/s against +1.33e6 from every forward
     difference over 1e-13 to 1e-10 kg/s; for C3H8 8.2e3 against 1.55e6. At
-    the practical trace, J matches those differences to about 0.1 %, as
-    #1475 decided for N2 alone (owner, 2026-12-20)."""
+    the practical trace J lies inside those differences, to 1e-3 of their
+    top (CH4 at 300 K and 2 bar sits 1.3e-4 above them), as #1475 decided
+    for N2 alone (owner, 2026-12-20)."""
     Yf = _fuel_Y(_ZERO_AIR_FUELS[fuel])
 
     def burn(ma: float):
@@ -406,7 +407,12 @@ def test_a_fuel_only_equilibrium_combustor_moves_with_the_air_flow(
     m_practical = _NH3_PRACTICAL_TRACE * n_fuel / max(air) * _cb.molar_mass(list(air))
     r, rp = burn(0.0), burn(m_practical)
     i_nh3 = _cb.species_index_from_name("NH3")
-    assert r.dTt_mix_d_stream[0].d_mdot == pytest.approx(rp.dTt_mix_d_stream[0].d_mdot, rel=1e-6)
+    an = r.dTt_mix_d_stream[0].d_mdot
+    assert an == pytest.approx(rp.dTt_mix_d_stream[0].d_mdot, rel=1e-6)
+    # Independently: inside the forward differences over the steps around
+    # that flow (1e-13 to 1e-10 kg/s), to 1e-3 of their span's top.
+    fd = [(burn(h).Tt_mix - r.Tt_mix) / h for h in (1e-13, 1e-12, 1e-11, 1e-10)]
+    assert min(fd) - 1e-3 * abs(max(fd)) <= an <= max(fd) + 1e-3 * abs(max(fd))
     an_nh3 = r.dY_mix_d_stream[i_nh3][0].d_mdot
     assert an_nh3 == pytest.approx(rp.dY_mix_d_stream[i_nh3][0].d_mdot, rel=1e-6)
 

@@ -257,7 +257,8 @@ EquilibriumResult combustion_equilibrium(const State &reactants,
 // the trace state seeded along it (not a matrix for other directions).
 // Except NH3 synthesis added by N2 along dX_dir into a nitrogen-free state
 // (#1475), alone or with another reaction (#1492): its sqrt limit is replaced
-// by the slope at a practical N2 trace (REFORMING_NH3_PRACTICAL_TRACE).
+// by the slope of the state at a practical N2 trace
+// (REFORMING_NH3_PRACTICAL_TRACE), with that state's own active reactions.
 struct EquilibriumJacobian {
     State state;                                // as combustion_equilibrium
     double dT_dT_in = 0.0;

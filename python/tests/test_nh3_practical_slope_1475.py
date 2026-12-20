@@ -103,12 +103,16 @@ _WITH_ANOTHER = [
     (1800.0, {"H2": 1.0}, {"N2": 0.7808, "O2": 0.2095, "AR": 0.0093, "CO2": 0.0004}),
     (2200.0, {"CH4": 1.0, "H2": 0.17}, {"N2": 0.952, "H2O": 0.048}),
     (1800.0, {"CH4": 1.0, "H2": 0.787}, {"O2": 0.21, "N2": 0.79}),
+    (2200.0, {"H2": 1.0}, {"N2": 0.9, "CH4": 0.1}),
+    (1500.0, {"H2": 1.0}, {"N2": 0.9, "CH4": 0.1}),
 ]
 
 
 @pytest.mark.parametrize("smooth", [True, False])
 @pytest.mark.parametrize(
-    ("T", "comp", "toward"), _WITH_ANOTHER, ids=["H2+air", "CH4/H2+N2/H2O", "CH4/H2+O2/N2"]
+    ("T", "comp", "toward"),
+    _WITH_ANOTHER,
+    ids=["H2+air", "CH4/H2+N2/H2O", "CH4/H2+O2/N2", "H2+N2/CH4@2200", "H2+N2/CH4@1500"],
 )
 def test_n2_added_with_another_reaction_takes_the_practical_slope(
     T: float, comp: dict, toward: dict, smooth: bool
@@ -119,7 +123,14 @@ def test_n2_added_with_another_reaction_takes_the_practical_slope(
     CO2 into H2), +545 against -60.8 to -56.1 (steam with N2 into a CH4 burn,
     the sign flipped), 1414 against 194 to 252 (O2 + N2 into a fuel-only
     burn). The practical NH3 trace now applies there too: 3480, -56.6 and
-    242, each inside its secants over h = 1e-4 to 1e-8."""
+    242, each inside its secants over h = 1e-4 to 1e-8.
+
+    N2 with CH4 into H2 (#1509 review): at the practical trace the value path
+    holds no C2H6 or heavier alkane, which the ladder's traces do, so the
+    practical solve has fewer reactions active. Requiring the same set fell
+    back to the limit: 2829 at 2200 K and 3136 at 1500 K. It is taken at the
+    practical state's own set: 190 and 847, inside the secants over h = 1e-4
+    to 1e-8 (2.19 to 212, 10.1 to 864)."""
     J, diff = _slopes(T, comp, toward, smooth)
     lo, hi = sorted((diff(1e-4), diff(1e-8)))
     assert lo <= J <= hi

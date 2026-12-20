@@ -2828,7 +2828,12 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
         // as synthesised.
         // The reaction bases key their rows differently (the shift on CO2 or
         // CO, NH3's on NH3 or N2), so NH3's is recognised as the added
-        // reaction that holds NH3.
+        // reaction that holds NH3. The derivatives are those of the practical
+        // state with its own active set, which may hold fewer reactions than
+        // this trace's: N2 with CH4 into H2 forms C2H6 and heavier alkanes at
+        // the ladder's traces but none at the practical one, as the value
+        // path does there (#1509 review: requiring the same set fell back to
+        // the limit, 2829 against secants of 2.19 to 212).
         auto nh3_active = [&](const std::vector<JointReaction> &r_set,
                               const std::vector<std::size_t> &a_set) {
           for (std::size_t a : a_set) {
@@ -2851,7 +2856,7 @@ EquilibriumJacobian combustion_equilibrium_and_jacobian(const State &in, bool sm
           std::vector<std::size_t> actp;
           if (solve_reforming_wgs_joint(n0p, T_ad, P, cfg, has_hc, nvp, &rxp, &actp, true, false,
                                         trace_seed_pairs) &&
-              actp.size() == act2.size() && nh3_active(rxp, actp)) {
+              nh3_active(rxp, actp)) {
             nv = nvp;
             rx = rxp;
             act = actp;
