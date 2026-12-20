@@ -3268,6 +3268,20 @@ still returns, with `converged` set accordingly.
   converge); near-pure CO with a hydrogen trace and about 1e-40 of air
   (#1343). Fuel-only heptane with a trace of air below 3e-21 converges since
   0.13.0 (#1290).
+- **A documented limit: hydrocarbon traces in a near-inert gas** (#1481).
+  In 12 of 30,000 random states, `converged` stays False:
+  - The states are almost pure CO2, CO, N2, O2 or Ar.
+  - Hydrocarbon traces sit in them, from 3e-5 down to 3e-27; 9 of the 12
+    carry two or more.
+  - The calls are `combustion_equilibrium`, `reforming_equilibrium` and
+    `reforming_equilibrium_adiabatic`, from 400 to 2700 K and 0.02 to 84 bar.
+
+  The joint Newton step over all the traces fails from such a state, which
+  is the regime #1473's pair floor exists for. A network meets them only as
+  a probe the solver rejects; none showed in stress. The states are listed in
+  #1481. One is pinned in `test_combustion_jacobians` as the
+  still-unconverged example: N2 with 4e-5 CO2, 2.8e-14 CO and 1.6e-15 C3H8,
+  at 1347 K and 23.5 bar.
 
 ### MixtureState for Network Data
 ```python
