@@ -4147,7 +4147,9 @@ class NetworkSolver:
         history: list[float] = []
         since_jump: list[float] = []
         since_relay_jump: list[float] = []
+        relay_history: list[float] = []
         strikes = 0
+        relay_strikes = 0
         cap = self._MAX_PROPAGATION_PASSES
         for n_pass in range(1, cap + 1):
             pass_state.lagged_read = False
@@ -4209,6 +4211,24 @@ class NetworkSolver:
             )
             if strikes >= self._PROPAGATION_RATE_STRIKES:
                 break
+            # The relay alone, at settled states, stops the same way: a
+            # sensitivity contracting at a rate within 1e-8 of 1 (a loop
+            # taking 1e-9 of its flow from outside, at an x86 runner's trial
+            # point of the #1344 reproducer) ran every Jacobian evaluation to
+            # the cap. Its drift is in units of its floor, so it settles at 1.
+            if with_relay and change < self._PROPAGATION_SETTLE_TOL:
+                relay_strikes = (
+                    relay_strikes + 1
+                    if self._propagation_cannot_settle(
+                        relay_history, relay_drift, cap - n_pass, tol=1.0
+                    )
+                    else 0
+                )
+                if relay_strikes >= self._PROPAGATION_RATE_STRIKES:
+                    break
+            else:
+                relay_history.clear()
+                relay_strikes = 0
             # A steady contraction is jumped to its limit (#1494): the next
             # pass reads the extrapolated states, and settles at once where
             # the lagged map is linear (a mixing loop at fixed flows). The
@@ -4366,7 +4386,9 @@ class NetworkSolver:
                 "temperature no steady value"
             )
 
-    def _propagation_cannot_settle(self, history: list[float], change: float, left: int) -> bool:
+    def _propagation_cannot_settle(
+        self, history: list[float], change: float, left: int, tol: float | None = None
+    ) -> bool:
         """Whether the lagged change, contracting at its observed rate, stays
         above the settle tolerance through the ``left`` passes the cap allows.
 
@@ -4382,7 +4404,8 @@ class NetworkSolver:
             return False
         history.append(change)
         w = self._PROPAGATION_RATE_WINDOW
-        tol = self._PROPAGATION_SETTLE_TOL
+        if tol is None:
+            tol = self._PROPAGATION_SETTLE_TOL
         # Settled states (only the relay still moving) predict nothing, and
         # neither does the transient before the asymptotic rate sets in.
         if len(history) < self._PROPAGATION_RATE_MIN_PASSES or change < tol:

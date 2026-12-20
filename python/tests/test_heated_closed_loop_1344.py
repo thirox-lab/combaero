@@ -466,3 +466,36 @@ def test_a_compressor_loop_with_a_fixed_cooler_is_evaluated() -> None:
         warnings.simplefilter("ignore")
         F = s._residuals(x)  # noqa: SLF001
     assert np.all(np.isfinite(F))
+
+
+#: An x86 CI runner's trial point of the #1344 reproducer (AMD EPYC 7763,
+#: nudge 0): D's loop takes about 1e-9 of its flow from outside (e4 at 3e-14
+#: kg/s against 3.5e-5 round the loop), at 435,877 K.
+_X_RUNNER_MARGINAL = [
+    120000.01392215585, 114121.21106311724, 111121.43506078747, 111121.43506100871,
+    -5.4069699050890854e-11, 0.00011183961351753223, -3.4632214502041986e-05,
+    -8.702876716793412e-11, 3.137662738374899e-14, 435877.1420990616,
+]  # fmt: skip
+
+
+def test_a_relay_that_cannot_settle_stops_early() -> None:
+    """At settled states a Jacobian evaluation's relay alone was iterated:
+    contracting at 1 - 1e-8 there (1e-9 of the loop's flow from outside), it
+    stays about 3 floors off for good, and every Jacobian evaluation ran the
+    1,000-pass cap, on x86 runners at up to 48 trial points a solve (120,533
+    passes). The relay now stops early by the states' own rule, with its
+    floor as the tolerance: 108 passes."""
+    s = _solver(1e3)
+    x = _x(s, _X_RUNNER_MARGINAL)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s._residuals_and_jacobian(x)  # noqa: SLF001
+    assert passes[0] < 200, passes[0]
