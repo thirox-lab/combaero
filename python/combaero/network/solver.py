@@ -2046,7 +2046,12 @@ class NetworkSolver:
                 break
         # An imposed flow past what the resistances pass at the drawn
         # pressures can put a node below zero; the start stays positive.
-        p_floor = 0.5 * min(fixed.values())
+        # Loose machines (#1511) take a pressure ratio across them: lowered
+        # by their combined ratio the floor leaves a compressor's inlet (a
+        # turbine's outlet) where its row put it (#1517 review: a PR-10 inlet
+        # lifted to half the outlet boundary started F at 7.8e5).
+        spread = math.prod(max(els[k].pt_factor, 1.0 / els[k].pt_factor) for k in pinned)
+        p_floor = 0.5 * min(fixed.values()) / spread
         p_map = {nid: max(float(p[idx[nid]]), p_floor) for nid in free}
         m_map = {e.id: float(mi) for e, mi in zip(els, m, strict=True)}
         m_map.update(dict.fromkeys(shut, 0.0))
