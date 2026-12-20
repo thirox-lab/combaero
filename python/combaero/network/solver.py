@@ -3812,6 +3812,15 @@ class NetworkSolver:
     _PROPAGATION_RATE_MIN_PASSES = 100
     _PROPAGATION_RATE_MARGIN = 2.0
     _PROPAGATION_RATE_STRIKES = 3
+    #: A relay that cannot settle stops early only within this many floors
+    #: of it (#1514). Scan against references run to 20,000 passes with the
+    #: early stops off: an x86 runner's #1344 point (3 floors, rate 1 - 1e-8)
+    #: stops at 108 passes from 10 up (692 at 3, the cap at 1.5), J 2e-8 off;
+    #: a stress random-64 point (~850 floors, its jumps landing in steps)
+    #: runs to the cap as before up to 100, J 0.08 off, and from 1000 stops
+    #: at 140 with J 1.0 off; 13 points of #1344 paths stay within 6e-9 of
+    #: the reference where it settles. Flat from 10 to 100; 30 at its middle.
+    _RELAY_STOP_FLOORS = 30.0
     # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
     # scanned over 690 trial points of 10 random stress solves and #1344's
     # reproducer, 38,637 passes in all without the jump; with it, F is within
@@ -4216,13 +4225,17 @@ class NetworkSolver:
             # taking 1e-9 of its flow from outside, at an x86 runner's trial
             # point of the #1344 reproducer) ran every Jacobian evaluation to
             # the cap. Its drift is in units of its floor, so it settles at 1.
+            # Only within _RELAY_STOP_FLOORS of its floor, which bounds what
+            # the stop costs J: a relay whose drift falls in steps as its
+            # jumps land (a stress random-64 point, ~850 floors at pass 140)
+            # reads as stuck over the rate window, and stopped there J was a
+            # row's scale off, against 0.08 at the cap.
             if with_relay and change < self._PROPAGATION_SETTLE_TOL:
+                cannot = self._propagation_cannot_settle(
+                    relay_history, relay_drift, cap - n_pass, tol=1.0
+                )
                 relay_strikes = (
-                    relay_strikes + 1
-                    if self._propagation_cannot_settle(
-                        relay_history, relay_drift, cap - n_pass, tol=1.0
-                    )
-                    else 0
+                    relay_strikes + 1 if cannot and relay_drift <= self._RELAY_STOP_FLOORS else 0
                 )
                 if relay_strikes >= self._PROPAGATION_RATE_STRIKES:
                     break

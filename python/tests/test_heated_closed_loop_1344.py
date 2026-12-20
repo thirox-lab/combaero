@@ -499,3 +499,51 @@ def test_a_relay_that_cannot_settle_stops_early() -> None:
         warnings.simplefilter("ignore")
         s._residuals_and_jacobian(x)  # noqa: SLF001
     assert passes[0] < 200, passes[0]
+
+
+#: A stress random-64 trial point (#1514 review): its relay, at settled
+#: states, drifts ~850 floors at pass 140 and falls in steps as its jumps
+#: land.
+_X_R64_STEPPED = [
+    58456512.01555506, 58441807.10107018, 55330674.02443249, 55330658.91332124,
+    58206073.0398679, 57710772.336651206, 58227908.55609616, 58242857.20642241,
+    58242809.31139993, 58242812.65507363, 55330671.76357091, 55330671.74452487,
+    55330672.00232457, 55330672.0218279, 55330671.84303644, 55330672.118102685,
+    55330966.853638075, 19236165.54118286, 54784553.66368878, 124908993.75908078,
+    144295.7088156392, 96713.17861141027, 86252.0837933313, 560349.1943527573,
+    -0.10689344368427835, 0.9080938473158272, -0.7753255690808207, 0.01806044938840164,
+    -0.8822193568293423, 0.8900754874189061, -0.3188017608048354, -0.4348304732549201,
+    0.9322193568327557, -0.0003577998763956458, 0.1927721253188534, -0.5594747595654587,
+    0.6221990131507427, 0.047615193112120265, 0.015009879048846098, 0.005250919670982053,
+    2.536534683588336, -2.663571004462924, 0.18524989124384364, 0.0053406053011232635,
+    0.009279207323582797, -0.02308311892575684,
+]  # fmt: skip
+
+
+@pytest.mark.slow  # 1,000 passes on a 46-unknown network, ~17 s
+def test_a_relay_far_from_its_floor_is_not_stopped_early() -> None:
+    """The relay's early stop applies only within _RELAY_STOP_FLOORS of its
+    floor. At _X_R64_STEPPED the rate window reads the relay as stuck while
+    its jumps still land now and then: stopped at pass 140, J was a row's
+    scale off a reference run to 5,762 passes, against 0.08 at the cap. It
+    runs to the cap as on main."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
+    from networks import FAMILIES
+
+    s = NetworkSolver(FAMILIES["random"](64)[0])
+    s._build_x0()  # noqa: SLF001
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s._residuals_and_jacobian(np.array(_X_R64_STEPPED, dtype=float))  # noqa: SLF001
+    assert passes[0] > 500, passes[0]
