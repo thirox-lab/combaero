@@ -89,4 +89,4 @@ def test_a_jacobians_relay_jumps_an_alternating_mode_with_its_sign() -> None:
     J, J_ref = J.toarray(), J_ref.toarray()
     scaled = np.abs(J_ref) * np.abs(x0)
     diff = np.abs(J - J_ref) * np.abs(x0)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-11  # 8.7e-13 measured

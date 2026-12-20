@@ -4290,7 +4290,14 @@ class NetworkSolver:
             if with_relay and change < self._PROPAGATION_SETTLE_TOL:
                 lagged = pass_state.relay_borrowed | pass_state.relay_torn
                 since_relay_jump.append(relay_drift)
-                r_delta = self._relay_delta(relay, prev_relay, lagged, x, ctx)
+                r_delta = self._relay_delta(
+                    relay,
+                    prev_relay,
+                    lagged,
+                    x,
+                    ctx,
+                    pass_state.relay_torn - pass_state.relay_borrowed,
+                )
                 since_relay_signs.append(self._delta_sign(r_delta, prev_relay_delta))
                 prev_relay_delta = r_delta
                 relay_rate = self._signed_rate(
@@ -4585,21 +4592,31 @@ class NetworkSolver:
         return np.concatenate(parts) if parts else None
 
     def _relay_delta(
-        self, relay: dict, prev: dict, lagged: set[str], x: np.ndarray, ctx: EvalContext
+        self,
+        relay: dict,
+        prev: dict,
+        lagged: set[str],
+        x: np.ndarray,
+        ctx: EvalContext,
+        torn_only: set[str] | None = None,
     ) -> dict:
         """This pass's change of the lagged nodes' sensitivities, each entry
         (node, column, key, species) in the units of its floor as
         _relay_change measures the drift: its move for a change of x_j by
         the column scale, over the state it moves (the node's T or Pt, 1 for
-        a mass fraction)."""
+        a mass fraction). A torn node read ahead carries no T entry, as in
+        _relay_change: its Tt is an unknown."""
         out: dict = {}
         ref_mdot: list[float] = []
         for nid in lagged:
+            skip_T = nid in (torn_only or ())
             cols, pcols = relay.get(nid, {}), prev.get(nid, {})
             for idx in cols.keys() | pcols.keys():
                 pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
                 scale = self._relay_column_scale(idx, x, ref_mdot)
                 for key in pkg.keys() | ppkg.keys():
+                    if skip_T and key == "T":
+                        continue
                     a, b = pkg.get(key), ppkg.get(key)
                     if key == "Y":
                         va = np.zeros(self._n_species) if a is None else np.asarray(a, dtype=float)
