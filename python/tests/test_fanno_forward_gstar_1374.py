@@ -34,7 +34,8 @@ COOLED_STATIC = Duct(1.0e6, 1200.0, 824.0167669773003, 0.5, 0.006, 0.0, "haaland
 G_REF_1161 = 982.15134466
 
 # Weakly cooled exit chokes of #1361's F1 sample (f1_random(1500, seed 1)) and
-# their LSODA G*: the two that set kRayleighTauKappaMin's lower edge.
+# their LSODA G*: the two that set kRayleighTauKappaMin's lower edge before
+# #1420 removed kappa.
 F1_414 = Duct(
     724320.608747337, 1429.6056572211146, 1377.620201854943, 0.11796609164105688,
     0.0035769123742710697, 1e-05, "fixed", 0.034074973851119135, label="F1-414",

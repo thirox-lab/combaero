@@ -65,8 +65,8 @@ def test_a_cold_and_a_warm_call_agree_next_to_a_throat_choke() -> None:
 
 def test_the_march_next_to_a_throat_choke_matches_lsoda() -> None:
     """P_exit 1e-5 below G* within 0.1 Pa of LSODA, 4 % of LSODA's own fall
-    from there to G* (2.44 Pa). 0.71 Pa with H 0.3, 0.12 at kRayleighTauHeatDeep
-    0.6, 0.09 at 0.7, 0.05 at 1."""
+    from there to G* (2.44 Pa). Under the clock before #1420: 0.71 Pa with H
+    0.3, 0.12 with a deep-cooling H of 0.6, 0.09 at 0.7, 0.05 at 1."""
     d = ARGON
     m = cb.fanno_rayleigh_march(
         ARGON_G_STAR * (1.0 - 1e-5), d.Pt0, d.Tt0, d.Tte, d.x, d.L, d.D, d.rough, d.model, d.fm
@@ -94,10 +94,10 @@ def test_no_kink_where_a_root_stops_being_carried() -> None:
 
 @pytest.mark.parametrize("delta", [1e-3, 1e-4])
 def test_tangents_where_the_clock_moves_with_tt_exit(delta: float) -> None:
-    """Inside the gate (0.1-0.2 Tt0) H depends on Tt_exit, and its slope must
-    reach the tangents: the argon duct at Tt_exit = 0.1414 Tt0, where H's slope
-    is largest, delta below the kernel's G*. All four tangents against
-    Richardson differences within the harness bounds."""
+    """The argon duct at Tt_exit = 0.1414 Tt0, delta below the kernel's G*:
+    all four tangents against Richardson differences within the harness bounds.
+    Before #1420 H depended on Tt_exit between 0.1 and 0.2 Tt0 and this was
+    where its slope was largest; one H now serves every duct."""
     d = replace(ARGON, Tte=0.1414 * ARGON.Tt0)
     G = harness.kernel_g_star(d) * (1.0 - delta)
     P = cb.fanno_rayleigh_march(
