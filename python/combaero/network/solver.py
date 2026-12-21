@@ -1728,6 +1728,43 @@ class NetworkSolver:
         total = sum(shares)
         return {i: s / total for i, s in zip(others, shares, strict=True)}
 
+    @staticmethod
+    def _balanced_machine_flows(
+        els: list, m: np.ndarray, pinned: set[int], idx: dict[str, int], inj: np.ndarray
+    ) -> np.ndarray:
+        """Flows that close their node's balance exactly where the seed can
+        say so: the one element leaving a node carries what enters it, its
+        injection included, when it is a loose machine (#1511) or the node is
+        a pure source (a mass-flow boundary with nothing entering). The
+        solve's flows balance a node only to its rounding of pressure
+        differences (eps P / dP), and the fuel-fixed stage's start closes the
+        combustor's balance at a held fuel flow to 1e-9 of it (#1517: 1.7e-9
+        on an x86 runner). In passes, so a chain takes its upstream balance."""
+        if not pinned:
+            return m
+        m = np.array(m, dtype=float)
+        leaving: dict[str, list[int]] = {}
+        entering: dict[str, list[int]] = {}
+        for k, e in enumerate(els):
+            leaving.setdefault(e.from_node, []).append(k)
+            entering.setdefault(e.to_node, []).append(k)
+        for _ in range(len(els)):
+            moved = False
+            for node, outs in leaving.items():
+                if node not in idx or len(outs) != 1:
+                    continue
+                k = outs[0]
+                ins = entering.get(node, [])
+                if k not in pinned and ins:
+                    continue
+                value = inj[idx[node]] + sum(m[j] for j in ins)
+                if value != m[k]:
+                    m[k] = value
+                    moved = True
+            if not moved:
+                break
+        return m
+
     def _resistance_network_guess(
         self, ref: dict[str, Any]
     ) -> tuple[dict[str, float], dict[str, float]] | None:
@@ -1780,8 +1817,14 @@ class NetworkSolver:
                 elif e.to_node in fixed and e.from_node not in fixed:
                     fixed[e.from_node] = fixed[e.to_node] / e.pt_factor
                     changed = True
-        if any(e.from_node not in fixed or e.to_node not in fixed for e in machines):
-            return None
+        # A machine neither of whose ends a chain fixes (a compressor inside a
+        # loop that a tank holds through a resistance, #1511) is a ratio row
+        # of the linear network below, Pt_out = factor Pt_in with its flow the
+        # unknown, in its declared direction. Leaving it out started such a
+        # loop at the propagated flows, whatever its pressure rise: #1451's
+        # loop started at 7.2e-4 kg/s for roots at 5.3e-3 to 0.036 kg/s.
+        loose = [e for e in machines if e.from_node not in fixed or e.to_node not in fixed]
+        machines = [e for e in machines if e not in loose]
         els = [e for e in els if not isinstance(e, TurbomachineElement)]
         if not els:
             return None
@@ -1799,6 +1842,9 @@ class NetworkSolver:
             if k is None or not math.isfinite(k) or k < 0.0:
                 return None
             K_list.append(k)
+        # The loose machines go last, with no resistance of their own.
+        els = els + loose
+        K_list += [0.0] * len(loose)
         K = np.array(K_list)
         if not np.any(K > 0.0):
             return None
@@ -1833,6 +1879,11 @@ class NetworkSolver:
                     q_rev = q_k if _node_exit_head_lost(net.nodes.get(e.from_node)) else 0.0
                     if q_fwd > 0.0 or q_rev > 0.0:
                         frac_q_exit[k] = (q_fwd, q_rev)
+        # A loose machine is a ratio row in its declared direction for good:
+        # keep = its Pt factor, so xi = 1 - factor (negative for a compressor).
+        pinned = set(range(len(els) - len(loose), len(els)))
+        for k in pinned:
+            frac[k] = (1.0 - els[k].pt_factor, None)
         sized = [k for k in range(len(els)) if k not in frac and K[k] > 0.0]
         K[K == 0.0] = SEED_LOSSLESS_FRACTION * (K[sized] if sized else K[K > 0.0]).min()
 
@@ -1861,6 +1912,7 @@ class NetworkSolver:
         # a seed at no flow left random 10 to the warm-start retry (11 s
         # against 0.1 s), and where a lossless loop closes on it.
         mode = dict.fromkeys(frac, 2)
+        mode.update(dict.fromkeys(pinned, 1))
         switches = dict.fromkeys(frac, 0)
         pu0 = np.array(
             [
@@ -1945,7 +1997,7 @@ class NetworkSolver:
                 except np.linalg.LinAlgError:
                     z = None
                 if z is None or not np.all(np.isfinite(z)):
-                    if frac:
+                    if frac and not pinned:
                         # Ratios the rest cannot close (two in parallel, say):
                         # the fraction losses keep their reference-flow K.
                         frac.clear()
@@ -1963,8 +2015,8 @@ class NetworkSolver:
                 switched = False
                 for k, (xi, mr) in frac.items():
                     was = mode[k]
-                    if switches[k] > SEED_FRACTION_MAX_SWITCHES:
-                        continue  # cycling between states: it keeps this one
+                    if k in pinned or switches[k] > SEED_FRACTION_MAX_SWITCHES:
+                        continue  # a machine, or cycling: it keeps this state
                     if was == 2:
                         # The resistance takes more than the ratio would.
                         if abs(pa[k] - pb[k]) > xi * pu[k]:
@@ -1990,6 +2042,7 @@ class NetworkSolver:
         if root is None:
             return None
         p, m, pa, pb = root
+        m = self._balanced_machine_flows(els, m, pinned, idx, inj)
         # Compressible elements (#971): the incompressible K misses what their
         # residual's own kernel does past low Mach -- a short duct between
         # plenums passes the choked flux on a small Pt difference. An element
@@ -2027,11 +2080,17 @@ class NetworkSolver:
             if root is None:
                 return None
             p, m, pa, pb = root
+            m = self._balanced_machine_flows(els, m, pinned, idx, inj)
             if moved <= SEED_COMPRESSIBLE_RTOL:
                 break
         # An imposed flow past what the resistances pass at the drawn
         # pressures can put a node below zero; the start stays positive.
-        p_floor = 0.5 * min(fixed.values())
+        # Loose machines (#1511) take a pressure ratio across them: lowered
+        # by their combined ratio the floor leaves a compressor's inlet (a
+        # turbine's outlet) where its row put it (#1517 review: a PR-10 inlet
+        # lifted to half the outlet boundary started F at 7.8e5).
+        spread = math.prod(max(els[k].pt_factor, 1.0 / els[k].pt_factor) for k in pinned)
+        p_floor = 0.5 * min(fixed.values()) / spread
         p_map = {nid: max(float(p[idx[nid]]), p_floor) for nid in free}
         m_map = {e.id: float(mi) for e, mi in zip(els, m, strict=True)}
         m_map.update(dict.fromkeys(shut, 0.0))
