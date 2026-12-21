@@ -6,8 +6,9 @@ Tt0) the exit pressure was 0.71 Pa high 1e-5 below G* and 4.1 Pa at G*, more
 than LSODA's own fall of 2.44 Pa between the two. The march fell to the
 target and rose again, so a cold call returned the choke and a warm one the
 root 5e-6 below it. On a duct cooled to 0.0013 Tt0 the same error put a kink
-into G(P) where a root stopped being carried. The clock's H now rises below
-0.2 Tt0 (kRayleighTauHeatDeep).
+into G(P) where a root stopped being carried. #1400 raised the clock's H below
+0.2 Tt0; since #1420 the clock's floor keeps the steps from the saddle and one
+H serves every duct (kRayleighTauFloor, kRayleighTauHeat).
 """
 
 from __future__ import annotations
