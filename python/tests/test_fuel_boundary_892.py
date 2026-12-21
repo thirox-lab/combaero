@@ -478,10 +478,10 @@ def test_the_fuel_fixed_stage_reaches_the_direct_root() -> None:
     s = NetworkSolver(n)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = s._solve_fuel_fixed_staged(
+        r, why = s._solve_fuel_fixed_staged(
             [n.nodes["fuel"]], {"__message__": "primary"}, "hybr", None, None, True, 0.0
         )
-    assert r is not None and r["__success__"]
+    assert r is not None and r["__success__"] and why == ""
     assert "from the fuel-fixed solution" in r["__message__"]
     # Another path to the same root: equal to solver tolerance (1.1e-5 measured).
     assert r["fuel.m_dot"] == pytest.approx(ref["fuel.m_dot"], rel=1e-4)

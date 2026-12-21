@@ -7029,6 +7029,8 @@ class NetworkSolver:
             if heated:
                 return self._solve_rayleigh_staged(heated, kw)
         staged_first: list[Any] = []
+        # Why each fuel-fixed stage failed (#1470), for the chain's final message.
+        staged_notes: list[str] = []
         if x0 is None and auto_retry and not getattr(self, "_in_fuel_fixed_stage", False):
             # A fuel controller whose oxidizer comes through a pressure
             # boundary (#892): its start is sized on a guessed air flow, which
@@ -7046,11 +7048,13 @@ class NetworkSolver:
             if guessed:
                 staged_first = guessed
                 _t0 = time.time()
-                staged = self._solve_fuel_fixed_staged(
+                staged, staged_why = self._solve_fuel_fixed_staged(
                     guessed, {"__message__": ""}, method, timeout, options, use_jac, _t0
                 )
                 if staged is not None:
                     return self._with_caught(staged)
+                if staged_why:
+                    staged_notes.append(staged_why)
                 if timeout is not None:
                     kw["timeout"] = max(timeout - (time.time() - _t0), 1.0)
                     timeout = kw["timeout"]
@@ -7103,11 +7107,19 @@ class NetworkSolver:
                 if isinstance(n, FuelBoundary) and n not in staged_first
             ]
             if fuels:
-                staged = self._solve_fuel_fixed_staged(
+                staged, staged_why = self._solve_fuel_fixed_staged(
                     fuels, sol, method, timeout, options, use_jac, _t0
                 )
                 if staged is not None:
                     return self._with_caught(staged)
+                if staged_why:
+                    staged_notes.append(staged_why)
+        if staged_notes:
+            sol["__message__"] = (
+                f"{str(sol.get('__message__', '')).strip()} [Fuel-fixed stage: "
+                + "; ".join(staged_notes)
+                + "]"
+            )
         if not cd_first and not getattr(self, "_in_constant_cd_stage", False):
             plates = self._crossflow_cd_plates()
             if plates:
@@ -7195,11 +7207,17 @@ class NetworkSolver:
         options: dict[str, Any] | None,
         use_jac: bool,
         t0: float,
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, str]:
         """Retry of a failed cold solve with fuel controllers (#892): first
         with each fuel flow held at its start (the full retry chain), then the
         fuel re-sized on the oxidizer that root carries, and the controllers
-        solved from there. None if either stage fails.
+        solved from there. Returns (solution, "") on success, else (None, why
+        the stage failed), the why empty where the caller's own reason stands.
+        The caller appends the why to the chain's final failure (#1470): a
+        later attempt can land on the fuel's other branch and be refused for
+        that alone, while this stage's message named the cause (a
+        declared-direction junction held against a reversal its lean root
+        needs).
 
         A fuel start is sized on the guessed oxidizer flow, which can be
         decades off: the C3X rig's burner carries 27 kg/s against the generic
@@ -7212,7 +7230,7 @@ class NetworkSolver:
             return None if timeout is None else max(timeout - (time.time() - t0), 1.0)
 
         if timeout is not None and timeout - (time.time() - t0) <= 1.0:
-            return None
+            return None, ""
         saved = self._snapshot_solve_state()
         x_start = self._build_x0()
         idx = {n: i for i, n in enumerate(self.unknown_names)}
@@ -7228,7 +7246,10 @@ class NetworkSolver:
             self._in_fuel_fixed_stage = False
         if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
             self._restore_solve_state(saved)
-            return None
+            why = " ".join(str(seed.get("__message__", "")).split())
+            return None, (
+                f"the solve with each fuel flow held at its start failed: {why}" if why else ""
+            )
         x_seed = np.asarray(seed["__x_solution__"], dtype=float)
         x = x_seed.copy()
         idx = {n: i for i, n in enumerate(self.unknown_names)}
@@ -7243,13 +7264,13 @@ class NetworkSolver:
             streams, Y_f = self._fuel_inflows(f, x_seed, ctx=seed_ctx)
             if not streams:
                 self._restore_solve_state(saved)
-                return None
+                return None, ""
             m_ox, T_ox, Y_ox = streams[0]
             try:
                 m = max(self._fuel_flow_for(f, m_ox, T_ox, Y_ox, Y_f), 1e-9 * m_ox)
             except (ValueError, RuntimeError):
                 self._restore_solve_state(saved)
-                return None  # no root on its branch: the primary's reason stands
+                return None, ""  # no root on its branch: the primary's reason stands
             m_old = math.exp(float(x_seed[idx[f.m_dot_unknown]]))
             reseed.append((f, m, m_old, self._fuel_only_nodes(f, x_seed, ctx=seed_ctx)))
 
@@ -7299,7 +7320,12 @@ class NetworkSolver:
         sol = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac, x0=x)
         if not sol.get("__success__", False):
             self._restore_solve_state(saved)
-            return None
+            why = " ".join(str(sol.get("__message__", "")).split())
+            return None, (
+                f"the controllers, started from the root with each fuel flow held, failed: {why}"
+                if why
+                else ""
+            )
         primary_msg = str(failed.get("__message__", "")).strip()
         why = f"; the primary attempt failed with: {primary_msg}" if primary_msg else ""
         sol["__message__"] = (
@@ -7307,7 +7333,7 @@ class NetworkSolver:
             "the flows solved with each fuel flow held at its start, then the fuel "
             f"controllers{why}]"
         )
-        return sol
+        return sol, ""
 
     def _solve_constant_cd_staged(
         self,
