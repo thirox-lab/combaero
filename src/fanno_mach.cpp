@@ -3605,7 +3605,7 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // and the cold end of V141 (S >= 20).
 //
 // The scans below vary one constant at a time from (S, K, H) = (10, 0.25,
-// 0.5) and measure against LSODA (rtol 1e-11):
+// 0.5), and S again at its final 15, and measure against LSODA (rtol 1e-11):
 // - V141: #1398's duct at 0.0012 Tt0, P_exit / Pt0 at q 0.9 .. 0.9999 of G*,
 //   largest error;
 // - c, v: largest P_exit error / Pt0 on #1398's 240 ducts cooled to 0.03-1
@@ -3621,6 +3621,8 @@ constexpr double kRayleighSplitGateHi = 64.0;
 //   largest error and how many exceed 2e-6 (the kappa clock: 1.4e-5, 1);
 //   F1-91 alone; and R11-111's P_exit at the two fluxes where #1523's first
 //   head stepped by 299 Pa;
+// - R11-62, an argon throat duct at 0.24 Tt0: the #1442 metric's largest
+//   jump (the kappa clock: 3.09 Pa);
 // - test_fanno_choke_bracket_1337's cooled laminar duct at L/D 1e5.
 // test_fanno_tau_arc_clock_1420 pins the plateaus: V141 within 2e-6 Pt0;
 // #1442 within 0.1 Pa with no jump above 0.05 Pa; F1-91's G* within 1e-6;
@@ -3635,9 +3637,16 @@ constexpr int kRayleighTauSteps = 128;
 //   exit G*  2.7e-7 (0 above 2e-6) up to 30; 4.2e-7 at 50; 1.0e-6 at 100;
 //            60 above 2e-6 at 300; at 1000 the L/D 1e5 duct throws
 //   F1-91    1.5e-9  7.4e-10 8.5e-10 1.8e-9  6.9e-9  3.2e-8  8.0e-8  2.5e-7
-// R11-111's error grows about as S^2 above 10: the tests hold from 3 to
-// about 28, and 10 is that window's middle in log.
-constexpr double kRayleighTauSigmaScale = 10.0;
+//   S        5       8       10      12      15      20      25
+//   R11-62   0.17    0.77    2.56    0.31    0.31    0.27    0.22   (jump, Pa)
+//   R11 Pa   -2.06   -1.82   -1.58   -1.27   -0.64   +0.90   +3.14
+// S has no plateau on every duct. R11-111's error grows about as S^2 above
+// 10, so the tests hold from 3 to about 28. R11-62's throat jump is erratic in
+// S (2.56 Pa at 10, 0.31 at 15): which root u_N(T) = 1 lands on next to its
+// saddle moves with the step spacing, as on #1442. 15 keeps it 10x below the
+// kappa clock's and sits inside the tests' window, 1.9x from its upper edge;
+// round 2 of #1523's review passed this value.
+constexpr double kRayleighTauSigmaScale = 15.0;
 // K, the floor: where sigma and F vanish together (a throat's saddle) it sets
 // how many steps the saddle takes. Too small starves the rest of the duct;
 // too large crowds the saddle as the old kappa did (#1442). Scan:
@@ -3972,7 +3981,8 @@ constexpr double kRayleighTauProbe = 1.0;
 //   V141     3.0e-6  8.8e-7  5.6e-7  4.2e-7  6.4e-7  1.0e-6  3.6e-6
 //   1442 Pa  0.036   0.031   0.035   0.027   0.027   0.025   0.028
 //   exit G*  2.7e-7 at every H (0 above 2e-6)
-// The test's V141 bound holds from 0.2 to 1; 0.5 is its middle in log. The
+// The test's V141 bound holds from 0.2 to 1 at S 10 (to just below 1 at S
+// 15: 2.0e-6 at H 1); 0.5 is that window's middle in log. The
 // clock this replaced needed a second H on ducts cooled below 0.1 Tt0 (#1400:
 // the throat's saddle took the steps the cold end needed); the floor K now
 // keeps them from the saddle, and one H serves every duct
