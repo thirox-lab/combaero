@@ -15,11 +15,12 @@ F = L dw/dx, s = sqrt(sigma^2 + K^2) (kRayleighTauSigmaScale S,
 kRayleighTauFloor K, kRayleighTauHeat in theta). These tests pin the plateaus
 of all three constants (scans in src/fanno_mach.cpp, at kRayleighTauSteps):
 - V141 within 2e-6 Pt0 fails at H 0.1 (2.8e-6) and H 1.5 (8.4e-6);
-- #1442 within 0.1 Pa with no jump above 0.05 Pa fails at S 1 and at K 0.05
-  (0.24 Pa) and K 1 (jump 0.084 Pa);
-- F1-91, a long, moderately cooled exit choke, within 1e-6 of LSODA's G*
-  fails at S 300 (2.2e-6). An absolute F term (F / S, S 1000: #1523's first
-  head) put it 8.2e-6 off and stepped R11-111's exit pressure by 299 Pa.
+- #1442 within 0.1 Pa with no jump above 0.05 Pa fails at S 2 (0.16 Pa) and
+  at K 0.05 (0.38 Pa) and K 1 (0.105 Pa, jump 0.057 Pa);
+- R11-111 within 5 Pa fails at S 30 (6.2 Pa; the error grows about as S^2);
+  F1-91's G* within 1e-6 fails at S 300 (2.2e-6). An absolute F term (F / S,
+  S 1000: #1523's first head) put F1-91 8.2e-6 off and stepped R11-111's exit
+  pressure by 299 Pa.
 
 References: LSODA at rtol 1e-11 (the harness's exit_pressure_ref).
 """
@@ -111,14 +112,14 @@ def test_a_duct_cooled_to_a_thousandth_meets_lsoda_next_to_its_choke(
     q: float, P_ref: float
 ) -> None:
     """#1420: 1.1e-3, 3.9e-3, 6.8e-3, 8.4e-3 Pt0 high with kappa's clock; now
-    5.6e-7 at most."""
+    4.2e-7 at most."""
     err = (_p_exit(V141, q * V141_G_STAR) - P_ref) / V141["Pt0"]
     assert abs(err) < 2e-6
 
 
 def test_a_throat_ducts_exit_pressure_is_continuous_next_to_its_choke() -> None:
     """#1442: 0.5 to 1.6 Pa high with kappa's clock, and a 1.3 Pa step between
-    eps 2e-7 and 1.5e-7; now within 0.05 Pa, no jump above 0.01 Pa."""
+    eps 2e-7 and 1.5e-7; now within 0.03 Pa, no jump above 0.006 Pa."""
     errs = [_p_exit(T1442, (1.0 - e) * T1442_G_STAR) - P_ref for e, P_ref in T1442_P_EXIT]
     assert max(abs(x) for x in errs) < 0.1, errs
     assert max(abs(b - a) for a, b in zip(errs, errs[1:], strict=False)) < 0.05, errs
@@ -137,7 +138,7 @@ F1_91_G_STAR = 590.0094461078135
 def test_a_long_moderately_cooled_exit_choke_meets_lsoda() -> None:
     """#1523 review round 1: with sigma's speed bounded in absolute terms
     (S 1000) the march ran short at a long duct's choking exit, G* -8.2e-6 off
-    (main 6e-10); now 1.7e-8."""
+    (main 6e-10); now 6.9e-9."""
     d = F1_91
     G = cb.fanno_rayleigh_choked_mass_flux(
         d["Pt0"], d["Tt0"], d["Tte"], AIR, d["L"], d["D"], d["rough"], d["model"], d["fm"]
@@ -160,7 +161,7 @@ R11_111_P_EXIT = [  # G [kg/(m2 s)], LSODA exit static pressure [Pa]
 def test_a_long_cooled_ducts_exit_pressure_and_flow_are_smooth_next_to_its_choke() -> None:
     """#1523 review round 1: P_exit stepped by 299 Pa between these two
     fluxes, 1800 Pa below LSODA, and the channel solve's dG/dP_target
-    alternated in sign over 76775-77075 Pa. Now within 0.7 Pa of LSODA, and
+    alternated in sign over 76775-77075 Pa. Now within 1.6 Pa of LSODA, and
     dG/dP_target is negative throughout."""
     d = R11_111
     for G, P_ref in R11_111_P_EXIT:

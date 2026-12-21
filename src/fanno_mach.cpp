@@ -3604,7 +3604,7 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // next to G* (F1-91, R11-111): no S both kept those within 2e-6 (S <= 30)
 // and the cold end of V141 (S >= 20).
 //
-// The scans below vary one constant at a time from (S, K, H) = (15, 0.25,
+// The scans below vary one constant at a time from (S, K, H) = (10, 0.25,
 // 0.5) and measure against LSODA (rtol 1e-11):
 // - V141: #1398's duct at 0.0012 Tt0, P_exit / Pt0 at q 0.9 .. 0.9999 of G*,
 //   largest error;
@@ -3619,28 +3619,33 @@ constexpr double kRayleighSplitGateHi = 64.0;
 // - exit G*: G* against LSODA on 519 exit chokes of #1523's review set (F1
 //   seed 1, random cooled ducts, 150 at L/D 300-30000 and 0.2-0.98 Tt0),
 //   largest error and how many exceed 2e-6 (the kappa clock: 1.4e-5, 1);
-//   F1-91 alone;
+//   F1-91 alone; and R11-111's P_exit at the two fluxes where #1523's first
+//   head stepped by 299 Pa;
 // - test_fanno_choke_bracket_1337's cooled laminar duct at L/D 1e5.
 // test_fanno_tau_arc_clock_1420 pins the plateaus: V141 within 2e-6 Pt0;
-// #1442 within 0.1 Pa with no jump above 0.05 Pa; F1-91's G* within 1e-6.
+// #1442 within 0.1 Pa with no jump above 0.05 Pa; F1-91's G* within 1e-6;
+// R11-111 within 5 Pa.
 constexpr int kRayleighTauSteps = 128;
 // S: the F term bounds sigma's relative speed. Scan:
-//   S        1       3       10      15      30      100     300     1000
-//   V141     9.1e-7  3.9e-7  2.8e-7  4.1e-7  4.4e-7  5.6e-7  5.7e-7  5.8e-7
-//   1442 Pa  1.58    0.050   0.027   0.034   0.050   0.035   0.037   0.037
-//   exit G*  2.7e-7  2.7e-7  2.7e-7  2.7e-7  2.7e-7  1.0e-6  9.3e-6   3.2e-5
-//   > 2e-6   0       0       0       0       0       0       60      96
-//   F1-91    1.5e-9  8.5e-10 6.9e-9  1.7e-8  8.0e-8  5.5e-7  2.2e-6  2.0e-5
-//   L/D 1e5  pass (1 .. 300)                                         fails
-// The plateau is 3 to 100; 15 is near its middle in log.
-constexpr double kRayleighTauSigmaScale = 15.0;
+//   S        1       2       3       5       10      20      30      50
+//   V141     1.1e-6  6.6e-7  5.5e-7  4.2e-7  4.2e-7  5.6e-7  5.9e-7  6.6e-7
+//   1442 Pa  1.58    0.160   0.050   0.063   0.027   0.035   0.050   0.033
+//   jump Pa  1.53    0.059   0.016   0.012   0.006   0.010   0.010   0.011
+//   R11 Pa   -1.96   -2.09   -2.11   -2.06   -1.58   +0.90   +6.16   +26.9
+//   exit G*  2.7e-7 (0 above 2e-6) up to 30; 4.2e-7 at 50; 1.0e-6 at 100;
+//            60 above 2e-6 at 300; at 1000 the L/D 1e5 duct throws
+//   F1-91    1.5e-9  7.4e-10 8.5e-10 1.8e-9  6.9e-9  3.2e-8  8.0e-8  2.5e-7
+// R11-111's error grows about as S^2 above 10: the tests hold from 3 to
+// about 28, and 10 is that window's middle in log.
+constexpr double kRayleighTauSigmaScale = 10.0;
 // K, the floor: where sigma and F vanish together (a throat's saddle) it sets
 // how many steps the saddle takes. Too small starves the rest of the duct;
 // too large crowds the saddle as the old kappa did (#1442). Scan:
 //   K        0.05    0.1     0.25    0.7     1
-//   V141     2.9e-7  4.3e-7  4.1e-7  3.2e-7  4.0e-7
-//   1442 Pa  0.237   0.047   0.034   0.060   0.090
-//   jump Pa  0.093   0.009   0.009   0.030   0.084
+//   V141     3.7e-7  4.5e-7  4.2e-7  4.2e-7  5.8e-7
+//   1442 Pa  0.382   0.080   0.027   0.055   0.105
+//   jump Pa  0.217   0.027   0.006   0.035   0.057
+//   R11 Pa   -1.29   -1.36   -1.58   -2.03   -2.20
 //   exit G*  2.7e-7 at every K (0 above 2e-6)
 // The test's bounds hold from 0.1 to 0.7; 0.25 is that window's middle in log.
 constexpr double kRayleighTauFloor = 0.25;
@@ -3963,9 +3968,9 @@ constexpr double kRayleighTauProbe = 1.0;
 // H s >> 1. It scales sigma alone, not the F term: on the whole of q it
 // compounded with F in a very cold end (V141 0.09-0.9 Pt0 off).
 // Scan (see kRayleighTauSteps):
-//   H        0.1     0.2     0.5     1       1.5
-//   V141     2.8e-6  6.9e-7  4.1e-7  1.9e-6  8.4e-6
-//   1442 Pa  0.040   0.038   0.034   0.033   0.025
+//   H        0.1     0.2     0.3     0.5     0.8     1       1.5
+//   V141     3.0e-6  8.8e-7  5.6e-7  4.2e-7  6.4e-7  1.0e-6  3.6e-6
+//   1442 Pa  0.036   0.031   0.035   0.027   0.027   0.025   0.028
 //   exit G*  2.7e-7 at every H (0 above 2e-6)
 // The test's V141 bound holds from 0.2 to 1; 0.5 is its middle in log. The
 // clock this replaced needed a second H on ducts cooled below 0.1 Tt0 (#1400:
