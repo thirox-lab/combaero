@@ -2356,12 +2356,31 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
 - How much of the supply head a hole recovers depends on its lean relative to
   the supply flow and on the solved flow direction. No element declares the
   lean: [#1124](https://github.com/thirox-lab/combaero/issues/1124).
-- In forward duct flow, a `CrossflowSegmentElement` station's Bassett regain
-  plus a hole drive above the arriving Pt can still give a station
-  `sigma_norm` below 0:
-  [#1125](https://github.com/thirox-lab/combaero/issues/1125). Reversed duct
-  flow passes since #1178 (see `HoleCd.supply_drive`, "Duct-flow reversal",
-  below).
+- **A documented limit: a bleed station can create total pressure in forward
+  duct flow**
+  ([#1125](https://github.com/thirox-lab/combaero/issues/1125)). At a
+  kappa-0.75 station the through stream gains Bassett's regain, 1.4 to 6 % of
+  the arriving dynamic head q_a. The duct-fed hole's drive (`"recovery"` /
+  `"auto"`) books the bled stream at about the duct total, -1.6 to +2.0 % of
+  q_a from the arriving Pt. Taken alone, the station's control volume then
+  loses entropy:
+  - On the stress effusion liners this happens at 641 of 667 stations: every
+    station that passes 60 % or more of its flow on.
+  - Station `sigma_norm` runs from -3.4e-5 to -1.5e-3, which is 3.4 to 3415
+    Pa of total pressure (1.4 to 5.2 % of q_a).
+
+  The solver's check is per chain (a crossflow chain is one control volume,
+  above), and every chain passes, so no solve is demoted.
+  `HoleCd(supply_drive="static")` or a station kappa of 1 removes it, but
+  neither is physical alone. Taking the hole's total from Bassett's own
+  lateral-branch relation does not fix it either: it fails the second law by
+  Bassett's relations for holes leaning with the duct flow, and it contradicts
+  the Gritsch 1998 recovery data. The liners also run at psi = 1.8 to 32,
+  against Bassett's measured 1 to 3 (`station_psi_beyond_bassett`). A fix
+  needs a source for where a perforated wall's bled stream sits relative to
+  the duct total.
+  Reversed duct flow passes since #1178 (see `HoleCd.supply_drive`,
+  "Duct-flow reversal", below).
 - `PressureLossElement` stays `Pt` to `Pt` between internal nodes on purpose (Lefebvre's pressure-loss factor and a `zeta` loss are total-to-total, and a fraction loss with no velocity area has no head to lose). At an outflow `PressureBoundary` declaring `exit_head_lost`, `PressureLossElement` (when it has a velocity area), `AreaChangeElement` (normal and pass-through), `LosslessConnectionElement` (when it has an area or leaves a `MomentumChamberNode`), and pass-through `OrificeElement` (`bore == D_pipe` or `bore == D_chamber`) lose their exit dynamic head, matching `ChannelElement` (#1128). Set `PressureBoundary(..., coupling="total")` to impose `Pt` and retain total-to-total recovery.
 
 ### Network Elements
