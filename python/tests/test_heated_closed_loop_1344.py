@@ -599,3 +599,82 @@ def test_the_relay_stop_gate_sits_on_its_plateau(drift: float, stops: bool) -> N
         assert passes[0] < 200, passes[0]
     else:
         assert passes[0] == NetworkSolver._MAX_PROPAGATION_PASSES, passes[0]  # noqa: SLF001
+
+
+#: A trial point at which D's loop is propagated to about -1900 K: the
+#: cooling (-500 W) drives the recirculated gas (fraction about 0.97) below
+#: any gas state (#1505).
+_X_BELOW_0_K = [
+    1.19e5, 1.17e5, 1.16e5, 1.165e5,
+    -1.5431e-4, 2.6219e-6, 1.69546e-4, 1.68524e-4, 5.2437e-6, 633.58,
+]  # fmt: skip
+
+
+def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
+    """A lagged loop's passes are jumped to their limit (#1494, #1504) unless
+    the jump would take a gas state out of the gas range. A loop already
+    below 0 K has no gas state to keep; refused, it ran 870 plain passes per
+    evaluation at about 0.97 a pass (#1505). Jumped, a residual evaluation
+    settles in 17 passes and a Jacobian evaluation in 21, at the F and J the
+    unjumped passes reach (1.6e-12 and 3.9e-11 of a row's scale)."""
+    s = _solver(-500.0)
+    x = _x(s, _X_BELOW_0_K)
+    passes = [0]
+    inner = s._propagate_pass  # noqa: SLF001
+
+    def counted(*a: object, **k: object) -> object:
+        passes[0] += 1
+        return inner(*a, **k)
+
+    def evaluate() -> tuple[np.ndarray, np.ndarray, int]:
+        passes[0] = 0
+        F = np.asarray(s._residuals(x))  # noqa: SLF001
+        n_F = passes[0]
+        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
+        return F, J.toarray(), max(n_F, passes[0] - n_F)
+
+    s._propagate_pass = counted  # noqa: SLF001
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        F, J, n_jumped = evaluate()
+        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
+        F_plain, J_plain, n_plain = evaluate()
+    assert n_jumped < 50, n_jumped
+    assert n_plain > 500, n_plain
+    assert np.allclose(F, F_plain, rtol=1e-9, atol=0.0)
+    scaled = np.abs(J_plain) * np.abs(x)
+    diff = np.abs(J - J_plain) * np.abs(x)
+    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
+
+
+@pytest.mark.parametrize(
+    ("T", "T_read", "jumped"),
+    [
+        (100.0, 200.0, None),  # a gas state the jump would take below 0 K: refused
+        (-100.0, -50.0, -250.0),  # already below 0 K: jumped (#1505)
+        (-100.0, 50.0, -550.0),  # crossed 0 K on this pass: jumped
+        (100.0, -50.0, 550.0),  # crossed back above 0 K: jumped
+    ],
+)
+def test_the_lagged_jump_refuses_only_to_leave_the_gas_range(
+    T: float, T_read: float, jumped: float | None
+) -> None:
+    """The jump s + (s - s_read) r / (1 - r), here at r = 0.75 (a factor 3),
+    is refused only where this pass and the one it read are above 0 K and
+    the jumped T is not (#1494's guard). A state at or below 0 K on either
+    side has no gas state to keep and is jumped (#1505). No network in the
+    suite or stress reaches the refused case (#1508 review), so it is pinned
+    here directly."""
+    from types import SimpleNamespace
+
+    from combaero.network._eval_context import NodeDerived
+
+    s = _solver(-500.0)
+    Y = list(_AIR)
+    ctx = SimpleNamespace(nodes={"D": NodeDerived(Tt=T, Y=Y)}, film_inf={})
+    out = s._extrapolated_lagged({"D": NodeDerived(Tt=T_read, Y=Y)}, {}, ctx, 0.75)  # noqa: SLF001
+    if jumped is None:
+        assert out is None
+    else:
+        assert out is not None
+        assert out[0]["D"].Tt == pytest.approx(jumped)
