@@ -1041,7 +1041,9 @@ class NetworkSolver:
         composition are averaged
         across all boundary nodes that carry them.  Mass-flow defaults
         to the total prescribed mass flow divided by the number of flow
-        elements.
+        elements, counting neither a FuelBoundary (its flow is solved) nor an
+        inline injection (it adds to what arrives, #1495); with none left,
+        the Bernoulli reference (``_bernoulli_reference_mdot``).
 
         Returns a dict with keys ``'P'``, ``'T'``, ``'Y'``, ``'m_dot'``.
         """
@@ -1071,7 +1073,12 @@ class NetworkSolver:
                 # m_dot is no flow of this solve, and counted it set the
                 # reference from it (#899; then the last start's): the C3X
                 # burner's cold solve 21 s, without it 15 s.
-                if not isinstance(node, FuelBoundary):
+                # Nor does an inline injection set the flow's scale (#1495):
+                # it adds to what arrives, which the boundaries and machines
+                # drive. Counted, a 1e-5 kg/s injection into a cooled
+                # compressor loop set every start flow near 1e-5 kg/s, where
+                # the cooling took the loop below 0 K before the first step.
+                if not isinstance(node, FuelBoundary) and not self._inline_injection(node.id):
                     total_mdot += getattr(node, "m_dot", 0.0)
 
         ref_P = float(min(pressures)) if pressures else 101325.0
@@ -1098,7 +1105,8 @@ class NetworkSolver:
     ) -> float:
         """Reference mass flow for a network driven only by pressures.
 
-        With no ``MassFlowBoundary`` anywhere, nothing tells the solver the
+        With no ``MassFlowBoundary`` that sets the flow's scale (none, or
+        only inline injections and fuel boundaries), nothing tells the solver the
         scale of the flow, and this used to return a hard 0.1 kg/s. The level
         is then set entirely by the imposed pressure differences, which is
         exactly what a Bernoulli estimate reads off:
@@ -3123,13 +3131,17 @@ class NetworkSolver:
 
     def _flow_digraph(self) -> dict[str, set[str]]:
         """Successors of each interior node along the DECLARED flow direction
-        (each element's sources to its sinks). Flow boundaries are left out:
-        they are never read from a previous pass (an inline MassFlowBoundary
-        reads its own mixed state or, before the pass reaches it, its set
-        Tt; a loop through one is not torn yet, #1490)."""
+        (each element's sources to its sinks). Flow boundaries are left out
+        (their state is their own), except an inline MassFlowBoundary, one
+        with elements in and out: it mixes what arrives with its injection,
+        so a loop through it is a loop (#1490). Before the pass reached it, a
+        reader took its set Tt, never iterated: a cooled compressor loop
+        through one was inconsistent at every load."""
         nodes = self.network.nodes
         succ: dict[str, set[str]] = {
-            n: set() for n, node in nodes.items() if not node.is_flow_boundary
+            n: set()
+            for n, node in nodes.items()
+            if not node.is_flow_boundary or self._inline_injection(n)
         }
         for e in self.network.elements.values():
             for a in e.all_source_nodes():
@@ -3139,6 +3151,15 @@ class NetworkSolver:
                     if b in succ and b != a:
                         succ[a].add(b)
         return succ
+
+    def _inline_injection(self, nid: str) -> bool:
+        """A MassFlowBoundary with elements in and out: it mixes what arrives
+        with its own injection (#481)."""
+        return (
+            isinstance(self.network.nodes[nid], MassFlowBoundary)
+            and bool(self.network.get_upstream_elements(nid))
+            and bool(self.network.get_downstream_elements(nid))
+        )
 
     @staticmethod
     def _strong_components(succ: dict[str, set[str]]) -> list[list[str]]:
@@ -3206,7 +3227,13 @@ class NetworkSolver:
             for a in comp:
                 for b in sub[a]:
                     indeg[b] += 1
-            pick = min(comp, key=lambda n: (-(indeg[n] * len(sub[n])), n))
+            # An inline MassFlowBoundary is not a tear (#1490): its readers
+            # take its own state, never a lagged or torn one. A cycle of
+            # injections alone is left as it is.
+            cand = [n for n in comp if not self.network.nodes[n].is_flow_boundary]
+            if not cand:
+                continue
+            pick = min(cand, key=lambda n: (-(indeg[n] * len(sub[n])), n))
             tears.append(pick)
             rest = {n: {m for m in sub[n] if m != pick} for n in comp if n != pick}
             pending.extend(c for c in self._strong_components(rest) if len(c) > 1)
@@ -3823,7 +3850,9 @@ class NetworkSolver:
     #: - a stress random-64 point (~870 floors at pass 140, falling in
     #:   bursts as its jumps land): the cap / 0.08 up to 100, 619 / 0.08
     #:   from 150 to 300, 452 / 0.4 at 500, 140 / 1.0 at 1000.
-    #: Flat from 60 to 300; 150 near its logarithmic middle. On 500 nudged
+    #: Flat from 60 to 300; 150 near its logarithmic middle. (#1501 tears
+    #: random 64's loop, after which that point settles in 8 passes; the
+    #: gate's test pins its plateau by a relay held at a fixed drift.) On 500 nudged
     #: #1344 paths (at 30) it stopped 6 Jacobian evaluations, the worst
     #: whose reference settles (in 125 passes, drifting at ~1.5 floors)
     #: 2.2e-7 off at 108.

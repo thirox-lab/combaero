@@ -462,3 +462,82 @@ def test_a_jacobian_relay_is_not_jumped_while_its_states_move() -> None:
     scaled = np.abs(J_plain) * np.maximum(np.abs(x), 1e-300)
     diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
     assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
+
+
+def _loop_through(Q: float, injection: bool) -> FlowNetwork:
+    """#1451's loop with a node M between N3 and N1: an inline
+    MassFlowBoundary injecting 1e-5 kg/s of air at 300 K, or a plenum (#1490)."""
+    from combaero.network import MassFlowBoundary
+
+    g = FlowNetwork()
+    for n in ("N1", "N2", "N3"):
+        g.add_node(PlenumNode(n))
+    g.add_node(
+        MassFlowBoundary("M", m_dot=1e-5, Tt=300.0, Y=_AIR) if injection else PlenumNode("M")
+    )
+    g.add_node(PressureBoundary("tank", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_element(OrificeElement("et", "tank", "N1", Cd=0.7, diameter=0.002, correlation="fixed"))
+    g.add_element(CompressorElement("c", "N1", "N2", pressure_ratio=1.05, eta_is=0.8))
+    g.add_element(ChannelElement("hx", "N2", "N3", length=2.0, diameter=0.02))
+    g.add_element(OrificeElement("rm", "N3", "M", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_element(OrificeElement("r", "M", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.nodes["N3"].energy_boundaries.append(EnergyBoundary("cool", Q=Q))
+    return g
+
+
+# The roots of _loop_through(Q, injection=False), the plenum loop: pressures
+# [Pa], the loop's flow [kg/s] and N1.Tt [K]. Stored rather than solved in the
+# test: the plenum loop's root sits on the tank feed's zero-flow kink (#1500),
+# where a cold solve reaches it by path luck and a CI runner's rounding failed
+# it (#1501's queue run). The tank feed carries no flow at these roots.
+_PLENUM_LOOP_ROOTS = {
+    -30.0: (200000.0, 210000.0, 209693.8064, 204987.7760, 0.01232359734, 138.0889161),
+    -60.0: (200000.0, 210000.0, 209570.1605, 204923.4786, 0.006078473085, 560.0786980),
+    -100.0: (200000.0, 210000.0, 209411.2525, 204841.1221, 0.003577542739, 1587.568884),
+}
+
+
+@pytest.mark.parametrize("Q", [-30.0, -60.0, -100.0])
+def test_a_loop_through_an_inline_injection_is_torn(Q: float) -> None:
+    """#1490: an inline MassFlowBoundary in the loop mixes what arrives with
+    its injection, so the loop through it is a loop: it gets a tear (not the
+    injection itself). Before, a reader ahead of the pass took the
+    injection's set Tt and the loop never iterated: inconsistent or a residual
+    too large at every load, from the same start. Started from the root of
+    the same loop with a plenum in its place (the cold start sizes the loop's
+    flows on the injection, 1e-5 kg/s: #1495), it converges and the ledger
+    closes."""
+    p1, p2, p3, pm, m, T1 = _PLENUM_LOOP_ROOTS[Q]
+    root = {"N1": p1, "N2": p2, "N3": p3, "M": pm}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s = NetworkSolver(_loop_through(Q, injection=True))
+        x0 = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+        assert list(s._tear_index) == ["N1"]  # noqa: SLF001
+        for i, name in enumerate(s.unknown_names):
+            node, _, var = name.partition(".")
+            if var in ("P", "Pt") and node in root:
+                x0[i] = root[node]
+            elif var == "m_dot":
+                x0[i] = 0.0 if node == "et" else m
+            elif name.endswith(TEAR_SUFFIX):
+                x0[i] = T1
+        r = s.solve(timeout=30, x0=x0)
+    assert r["__success__"], r["__message__"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+
+
+@pytest.mark.parametrize(("Q", "T_N1"), [(-30.0, 122.1), (-60.0, 626.8), (-100.0, 2531.6)])
+def test_a_loop_through_an_inline_injection_solves_cold(Q: float, T_N1: float) -> None:
+    """#1495: the start's flow scale came from the injection (1e-5 kg/s), so
+    every start flow round the cooled loop was about 1e-5 kg/s and the start
+    could not be evaluated (the cooling took N3 below 0 K). An inline
+    injection adds to what arrives and no longer sets the scale: the cold
+    solve reaches the same roots as from the plenum loop's (122.1, 626.8 and
+    2531.6 K at N1)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(_loop_through(Q, injection=True)).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-6
+    assert r["N1.Tt"] == pytest.approx(T_N1, abs=0.1)
