@@ -888,6 +888,7 @@ class NetworkSolver:
         # unknown, and the (tear, reader) edges the propagation order cuts.
         self._tear_index: dict[str, int] = {}
         self._tear_cut_edges: set[tuple[str, str]] = set()
+        self._zero_flow_feeds: dict[str, str] = {}
         # Context of the returned solve() result at final_x (#1460). Updated
         # and restored alongside _last_x and _diagnostic_data across retries,
         # cleared to None when a solve returns without derived states (before
@@ -2997,6 +2998,7 @@ class NetworkSolver:
         self._tear_index = {}
         self._tear_cut_edges = set()
         tears = self._compute_tear_nodes()
+        self._zero_flow_feeds = self._compute_zero_flow_feeds()
         for nid in tears:
             unk = f"{nid}{TEAR_SUFFIX}"
             self._tear_index[nid] = len(x0_list)
@@ -3128,6 +3130,137 @@ class NetworkSolver:
         if target_q:
             self._seed_target_heat(x0, target_q)
         return x0
+
+    def _compute_zero_flow_feeds(self) -> dict[str, str]:
+        """Two-node elements whose flow is zero at every steady state (#1500):
+        the only connection of a region holding no flow boundary to the rest.
+        Mass conservation over that region leaves the element no flow at a
+        root, so its stream is never mixed into the region's node (element id
+        -> that node). Kept to a node on a cycle inside the region (a
+        tank-held loop), where the region's own streams always arrive; a
+        dead-end branch keeps the stream it is fed by."""
+        nodes = self.network.nodes
+        adj: dict[str, list[tuple[str, str]]] = {n: [] for n in nodes}
+        two_node: dict[str, tuple[str, str]] = {}
+        for e in self.network.elements.values():
+            ends = list(dict.fromkeys([*e.all_source_nodes(), *e.all_sink_nodes()]))
+            ends = [n for n in ends if n in nodes]
+            if len(ends) == 2:
+                two_node[e.id] = (ends[0], ends[1])
+            for i, a in enumerate(ends):
+                for b in ends[i + 1 :]:
+                    adj[a].append((b, e.id))
+                    adj[b].append((a, e.id))
+
+        def region(start: str, cut: set[str]) -> set[str]:
+            seen = {start}
+            stack = [start]
+            while stack:
+                n = stack.pop()
+                for m, eid in adj[n]:
+                    if eid not in cut and m not in seen:
+                        seen.add(m)
+                        stack.append(m)
+            return seen
+
+        def on_cycle(n: str, cut: str) -> bool:
+            # another element of n's still reaches n's far end without it
+            return any(eid != cut and n in region(m, {cut, eid}) for m, eid in adj[n])
+
+        out: dict[str, str] = {}
+        for eid, (a, b) in two_node.items():
+            for near, far in ((a, b), (b, a)):
+                side = region(near, {eid})
+                if far in side:
+                    break  # not a bridge
+                if any(nodes[n].is_flow_boundary for n in side):
+                    continue
+                if on_cycle(near, eid):
+                    out[eid] = near
+        return out
+
+    #: A zero-flow feed's mixing weight (#1500): its flow m below d = c M, M
+    #: the other streams arriving at its node, enters the mixing as
+    #: 2 m^2 / d - m^3 / d^2, zero slope at m = 0 and value and slope m's at
+    #: d, so the node's state has no kink where the feed's flow changes sign.
+    #: Any c leaves the roots (the feed carries no flow there) and, below 1,
+    #: a start whose feed carries the loop's flow untouched. Scan, cold solves
+    #: of #1451's loop at -20 to -100 W (5 W steps, 4 paths each with F and J
+    #: nudged by 1e-15), cold / retry / failed of 68: main 54 / 11 / 3 (114
+    #: s); c = 1e-6, 1e-4, 1e-3 (and 0.01 to 0.9 at -20 to -125 W): 68 / 0 / 0
+    #: (5.5 s). From c = 1.5 the start is weighted too: at -120 W it falls
+    #: below 0 K and a strict solve raises (test_the_compressor_loop_
+    #: converges_to_its_energy_balance). Flat from 1e-6 to 0.9; 1e-3 near
+    #: its logarithmic middle. Beyond -125 W the cold start itself fails by
+    #: load (#1511) at every c and on main.
+    _ZERO_FLOW_FEED_WEIGHT = 1e-3
+
+    def _stream_flow_jac(self, nid: str, elem: Any, src_nid: str, coeffs: Any) -> dict[int, float]:
+        """d(stream's m_dot into nid)/dx, as _relay_mix takes it."""
+        if elem is None:
+            return {}
+        if coeffs is not None:
+            return dict(coeffs)
+        m_indices = self._unknown_indices.get(elem.id)
+        if not m_indices:
+            return {}
+        jac_node = nid if len(elem.all_source_nodes()) == 1 else src_nid
+        return dict(elem.flow_jac_at_node(jac_node, m_indices))
+
+    def _weigh_zero_flow_feeds(
+        self, nid: str, stream_info: list[tuple], zf_idx: list[int]
+    ) -> list[tuple]:
+        """A zero-flow feed's stream (#1500) mixed in at its weight below
+        c M (_ZERO_FLOW_FEED_WEIGHT) instead of its flow, with its flow
+        derivative through m and M. Its flow is 0 at every root, where the
+        weight is 0 too: the roots are unchanged."""
+        c = self._ZERO_FLOW_FEED_WEIGHT
+        others = [i for i in range(len(stream_info)) if i not in zf_idx]
+        M = 0.0
+        dM: dict[int, float] = {}
+        dM_names: dict[str, float] = {}
+        named: set[str] = set()
+        for i in others:
+            s_up, elem, src, coeffs = stream_info[i]
+            M += float(s_up.m_dot)
+            for j, v in self._stream_flow_jac(nid, elem, src, coeffs).items():
+                dM[j] = dM.get(j, 0.0) + v
+            # By name each stream of a multi-source element carries the
+            # element's total: counted once per element, as
+            # _summed_inflow_jac does (#1516 review).
+            eid = getattr(s_up, "_element_id", None)
+            if eid is None or eid not in named:
+                if eid is not None:
+                    named.add(eid)
+                for name, v in getattr(s_up, "_m_dot_jac_names", {}).items():
+                    dM_names[name] = dM_names.get(name, 0.0) + v
+        out = list(stream_info)
+        for i in zf_idx:
+            s_up, elem, src, coeffs = stream_info[i]
+            m = float(s_up.m_dot)
+            d = c * M
+            # m = 0 included: its slope there is the weight's (0), not the
+            # mixer's one-sided one (#1516 review).
+            if not (m >= 0.0 and m < d):
+                continue
+            # 2 m^2 / d - m^3 / d^2 below d: zero slope at 0, and value and
+            # slope m's at d, above which the stream mixes by its flow.
+            r = m / d
+            f = m * r * (2.0 - r)
+            g_m = r * (4.0 - 3.0 * r)
+            g_M = c * r * r * (2.0 * r - 2.0)
+            jac = {j: g_m * v for j, v in self._stream_flow_jac(nid, elem, src, coeffs).items()}
+            for j, v in dM.items():
+                jac[j] = jac.get(j, 0.0) + g_M * v
+            # The same derivative by unknown name, for the node's own rows
+            # that read a stream's flow (a chamber's momentum, its htc).
+            names = {k: g_m * v for k, v in getattr(s_up, "_m_dot_jac_names", {}).items()}
+            for k, v in dM_names.items():
+                names[k] = names.get(k, 0.0) + g_M * v
+            s_up._m_dot_jac_names = names
+            s_up.m_dot = f
+            out[i] = (s_up, elem, src, jac)
+        return out
 
     def _flow_digraph(self) -> dict[str, set[str]]:
         """Successors of each interior node along the DECLARED flow direction
@@ -5218,6 +5351,13 @@ class NetworkSolver:
                     Y=node.Y if node.Y is not None else self._default_Y,
                 )
                 stream_info.append((inj, None, nid, {}))
+            zf_here = [
+                i
+                for i, (_, elem, _, _) in enumerate(stream_info)
+                if elem is not None and self._zero_flow_feeds.get(elem.id) == nid
+            ]
+            if zf_here:
+                stream_info = self._weigh_zero_flow_feeds(nid, stream_info, zf_here)
             no_inflow = not stream_info and not node.is_flow_boundary
             up_states = [s for s, _, _, _ in stream_info]
             # (source node, element) of each positive stream; a

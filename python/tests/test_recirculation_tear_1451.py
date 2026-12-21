@@ -78,14 +78,13 @@ def test_the_compressor_loop_converges_to_its_energy_balance(Q: float) -> None:
     out, and no unsettled-propagation warning: the loop needs no repeated
     passes.
 
-    The root has the tank flow at exactly 0, on the kink where the tank's
-    stream stops entering N1, and the orifice's drop has zero slope there
-    (#1500): whether the cold solve reaches it is decided by last-bit
-    rounding. These loads did on 32 of 32 paths with every F and J entry
-    nudged by 1e-15 or 1e-13 (relative, per evaluation). At -30 and -50 W
-    most nudged paths need the zero-flow retry (the same root, at 3,300 to
-    5,700 evaluations instead of ~100: 21 to 29 s on a CI runner); -20 and
-    -160 W mostly fail."""
+    The root has the tank flow at exactly 0, where the tank's stream used to
+    enter N1 by its flow's sign alone, a kink that left reaching the root to
+    last-bit rounding (#1500): at -30 and -50 W most nudged paths needed the
+    zero-flow retry (3,300 to 5,700 evaluations instead of ~100), and -20 W
+    mostly failed. The tank feed is now mixed in with a weight of zero
+    slope at zero flow (test_zero_flow_feed_1500.py). Beyond -125 W the
+    cold start itself fails by load (#1511)."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         r = NetworkSolver(_loop(Q)).solve(timeout=30)
@@ -100,8 +99,7 @@ def test_the_compressor_loop_converges_to_its_energy_balance(Q: float) -> None:
 def test_more_cooling_holds_a_hotter_loop() -> None:
     """The compressor's work grows with the loop temperature (W ~ m T with
     m ~ T^-1/2 at a fixed pressure ratio, so W ~ T^1/2): the root moves up
-    with the heat taken out, about as Q^2 (loads off #1500's kink-luck
-    range)."""
+    with the heat taken out, about as Q^2."""
     T = {Q: NetworkSolver(_loop(Q)).solve(timeout=30)["N1.Tt"] for Q in (-60.0, -120.0)}
     assert 3.5 < T[-120.0] / T[-60.0] < 4.5
 
