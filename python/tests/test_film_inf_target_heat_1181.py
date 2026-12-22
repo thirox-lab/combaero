@@ -113,7 +113,7 @@ def test_one_pass_reads_the_target_heat_at_this_x() -> None:
     from combaero.network._eval_context import EvalContext
 
     s = _fresh()
-    s._MAX_PROPAGATION_PASSES = 1
+    s._MAX_LOOP_PASSES = 1
     x = _x(s)
     with warnings.catch_warnings():
         # One pass does not settle the outlets' lagged reads: warned.

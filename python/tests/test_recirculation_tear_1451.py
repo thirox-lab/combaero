@@ -23,7 +23,6 @@ from __future__ import annotations
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -40,7 +39,6 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
-from combaero.network._eval_context import EvalContext
 from combaero.network.solver import _KERNEL_WARM_STARTS, TEAR_SUFFIX
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
@@ -312,12 +310,11 @@ def test_a_node_guess_for_the_tear_is_kept() -> None:
     assert x0[s.unknown_names.index(f"N1{TEAR_SUFFIX}")] == 444.0
 
 
-# The jump to a steady contraction's limit (#1494): lagged passes whose change
-# contracts at a steady rate r are moved to s + (s - s_read) r / (1 - r).
 # Three trial points of the random-37 stress solve, where a lagged loop
-# contracts slowly.
+# contracts slowly; reproducers of the lagged-loop solve
+# (test_lagged_loop_solve).
 
-#: 272 passes without the jump; 49 with it (54 waiting 6 passes, 109 waiting 10).
+#: Repeated passes took 272 to settle; their jump (#1494) 49.
 _X_R37_SLOW = [
     124388.37916263906, 124388.37916263878, 2793026.437051407, 2793026.4370458587,
     1627336.3290004279, 1627336.3290004297, 124388.13266298387, 124388.13266298249,
@@ -329,8 +326,7 @@ _X_R37_SLOW = [
     2.659128910051372, -1.19611404503545e-19, -2.098136094518503, -1.898136094518503,
 ]  # fmt: skip
 
-#: Settles in 184 passes with or without the jump; a trigger at a spread of
-#: 1e-1 (or on one ratio) jumps on a rate still moving and stops unsettled.
+#: Repeated passes took 184, with or without their jump: the rate moved.
 _X_R37_MOVING = [
     124374.405009534, 124371.15934970137, 2194365.7997613763, 2194364.8967888416,
     2194584.3089832803, 2194582.445598723, 124366.30394449508, 124378.28828718617,
@@ -349,52 +345,8 @@ def _r37() -> NetworkSolver:
     return s
 
 
-def _settle(s: NetworkSolver, x: list[float]) -> tuple[Any, int, bool]:
-    """(context, passes, settled) of one propagation at x."""
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*args: object, **kwargs: object) -> object:
-        passes[0] += 1
-        return inner(*args, **kwargs)
-
-    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
-    s._propagation_cap_warned = False  # noqa: SLF001
-    ctx = EvalContext()
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        s._propagate_states(np.array(x), with_relay=False, ctx=ctx)  # noqa: SLF001
-    s._propagate_pass = inner  # type: ignore[method-assign]  # noqa: SLF001
-    settled = not [w for w in caught if "did not settle" in str(w.message)]
-    return ctx, passes[0], settled
-
-
-def test_a_steady_contraction_jumps_to_the_states_it_settles_at() -> None:
-    """The jump ends a slow lagged loop in 49 passes, not 272, at the states
-    the passes settle at without it."""
-    s = _r37()
-    jumped, passes, settled = _settle(s, _X_R37_SLOW)
-    assert settled
-    assert passes <= 80, passes
-    s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
-    plain, passes_plain, settled_plain = _settle(s, _X_R37_SLOW)
-    assert settled_plain and passes_plain > 200, passes_plain
-    for nid, nd in plain.nodes.items():
-        assert jumped.nodes[nid].Tt == pytest.approx(nd.Tt, rel=1e-9)
-        assert np.max(np.abs(np.subtract(jumped.nodes[nid].Y, nd.Y))) < 1e-9
-
-
-def test_a_moving_contraction_rate_is_not_jumped() -> None:
-    """A rate still moving from pass to pass predicts no limit: a looser
-    trigger jumped it and the passes stopped unsettled."""
-    _, passes, settled = _settle(_r37(), _X_R37_MOVING)
-    assert settled
-    assert passes <= 200, passes
-
-
 #: A trial point of the random-37 solve whose lagged states contract with a
-#: period-2 alternation, so they never jump: its relay must not jump either
-#: while they move (#1504 review).
+#: period-2 alternation (#1504 review).
 _X_R37_STATES_MOVING = [
     124367.93181711601, 124366.10913992331, 2179840.1372072, 2171668.4775709114,
     2193683.5154944668, 2193681.5870962967, 124360.08071375321, 124369.87576388246,
@@ -405,61 +357,6 @@ _X_R37_STATES_MOVING = [
     0.25314910160149157, -0.04863900407377901, -2.5724836107433737, -0.07604542051246677,
     2.654745467857303, 1.6172564154143956, 1.4803357544561506, 2.34294247766311,
 ]  # fmt: skip
-
-
-def test_a_jacobian_evaluation_jumps_to_the_unjumped_jacobian() -> None:
-    """A Jacobian evaluation jumps its relay with the states (#1504), each at
-    its own rate, and stops only once the composition sensitivities settle
-    too: J matches the unjumped one to 4.7e-11 of the row scale here, in 61
-    passes against 272. Jumped at the states' rate, with dY/dx uncompared, a
-    torn node's composition sensitivities ended unsettled (J 0.24 of a row's
-    scale off on #1344's tear, review of #1494)."""
-    s = _r37()
-    x = np.array(_X_R37_SLOW)
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*args: object, **kwargs: object) -> object:
-        passes[0] += 1
-        return inner(*args, **kwargs)
-
-    s._propagate_pass = counted  # type: ignore[method-assign]  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")  # an unsettled propagation warns
-        _clear_warm_starts(s.network)
-        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        n_jumped = passes[0]
-        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
-        _clear_warm_starts(s.network)
-        _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
-        n_plain = passes[0] - n_jumped
-    J, J_plain = J.toarray(), J_plain.toarray()
-    scaled = np.abs(J_plain) * np.maximum(np.abs(x), 1e-300)
-    diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
-    assert n_jumped < n_plain / 2, (n_jumped, n_plain)
-
-
-def test_a_jacobian_relay_is_not_jumped_while_its_states_move() -> None:
-    """At _X_R37_STATES_MOVING the lagged states still move (by 1e-2 and less, a
-    period-2 alternation that never jumps) when the relay's own drift looks
-    steady at ~0.88. Jumped there, each relay jump overshot ~15x, J ran the
-    1,000-pass cap and came out 2.5e209 of a row's scale off. The relay
-    jumps only at settled states: J matches the unjumped one to 2.4e-9 in
-    282 passes (389 unjumped)."""
-    s = _r37()
-    x = np.array(_X_R37_STATES_MOVING)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")  # an unsettled propagation warns
-        _clear_warm_starts(s.network)
-        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
-        _clear_warm_starts(s.network)
-        _, J_plain = s._residuals_and_jacobian(x)  # noqa: SLF001
-    J, J_plain = J.toarray(), J_plain.toarray()
-    scaled = np.abs(J_plain) * np.maximum(np.abs(x), 1e-300)
-    diff = np.abs(J - J_plain) * np.maximum(np.abs(x), 1e-300)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
 
 
 def _loop_through(Q: float, injection: bool) -> FlowNetwork:

@@ -216,10 +216,18 @@ def test_1265_heated_duct_into_a_boundary_at_zero_flow() -> None:
     # impingement:2, g1 (a wall-heated channel into a PressureBoundary) at
     # exactly zero flow: its row on g0.m_dot was J -1.412e-4 against FD
     # +1.420e-4. The crossflow rows' misses on g1.m_dot at this point are not
-    # this pattern; only g1's own row is checked.
+    # this pattern; only g1's own row is checked. An entry central differences
+    # cannot resolve at any step ('unresolved-roundoff', which the sweep counts
+    # as excluded) is no finding: g1's d/d(g1.m_dot) at its own zero, one-sided
+    # slopes 1.0 and 1.13 a kink apart, tips into it on a last-bit change of F
+    # (1e-15 of the row, the lagged-loop solve).
     case = Case("impingement", 2, 0, 0)
     x0, pt = point(case, "g1.m_dot = 0")
     rep = Report()
     evaluate(case, pt, x0, rep)
     assert rep.compared == 1
-    assert not [f for f in rep.findings if f.element == "ChannelElement 'g1'"]
+    assert not [
+        f
+        for f in rep.findings
+        if f.element == "ChannelElement 'g1'" and f.verdict != "unresolved-roundoff"
+    ]

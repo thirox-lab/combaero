@@ -173,7 +173,7 @@ def test_an_unsettled_propagation_warns_once() -> None:
     states: reported as a RuntimeWarning, once per solver, like the penalty
     residual."""
     s = _fresh(_recirculating_combustor())
-    s._MAX_PROPAGATION_PASSES = 3
+    s._MAX_LOOP_PASSES = 2
     x = _recirculating_x()
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
@@ -193,7 +193,7 @@ def test_an_unsettled_propagation_does_not_depend_on_the_evaluation_before() -> 
 
     def capped() -> object:
         s = _fresh(_recirculating_combustor())
-        s._MAX_PROPAGATION_PASSES = 3
+        s._MAX_LOOP_PASSES = 2
         return s
 
     with warnings.catch_warnings():
@@ -210,12 +210,12 @@ def test_an_unsettled_propagation_does_not_depend_on_the_evaluation_before() -> 
     np.testing.assert_array_equal(after_other, first)
 
 
-def test_a_contraction_too_slow_for_the_cap_stops_early() -> None:
-    """A lagged change that does not contract (here forced to 1e-6 every
-    pass) cannot reach 1e-13 in the cap. The propagation stops once the
-    measured rate says so, after the 100-pass minimum, and warns, instead of
-    running all 1000 passes: a cap run cost 10 s per F on a 62-node vane
-    network (17 ms a pass)."""
+def test_a_propagation_that_cannot_settle_stops_at_the_cap() -> None:
+    """A lagged change that does not fall (here forced to 1e-6 every pass)
+    never reaches 1e-13: the propagation stops at the cap of Newton passes
+    and warns. Repeated passes needed an early stop at a measured rate, as
+    their cap of 1,000 cost 10 s per F on a 62-node vane network (17 ms a
+    pass); the Newton passes' cap is 50."""
     s = _fresh(_recirculating_combustor())
     n = [0]
     op = s._propagate_pass
@@ -225,32 +225,35 @@ def test_a_contraction_too_slow_for_the_cap_stops_early() -> None:
         return op(*a, **k)
 
     s._propagate_pass = counted  # type: ignore[method-assign]
-    s._propagation_change = lambda m_read, *a: 1e-6  # type: ignore[method-assign]
+    s._lagged_change = lambda *a: 1e-6  # type: ignore[method-assign]
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         s._residuals(_recirculating_x())
-    assert 100 < n[0] < 120
+    assert n[0] == s._MAX_LOOP_PASSES == 50
     assert any("did not settle in" in str(m.message) for m in w)
 
 
 def test_a_nan_state_is_never_settled() -> None:
     """NaN - NaN compares as no change under max(); the stopping test
-    reports it as NaN (unsettled), not as a settled 0."""
-    from combaero.network._eval_context import EvalContext, NodeDerived, _PassState
+    reports it as NaN (unsettled), not as a settled 0 -- also on a first
+    pass, which has nothing to compare with."""
+    from combaero.network._eval_context import EvalContext
+    from combaero.network._lagged_loop import LaggedLoop
 
     s = _fresh(_recirculating_combustor())
-    y = [0.0] * s._n_species
-    ctx = EvalContext(nodes={"c": NodeDerived(math.nan, y)})
-    ps = _PassState(prev_nodes={"c": NodeDerived(math.nan, y)}, tears={})
-    assert math.isnan(s._propagation_change({}, ctx, ps))
+    loop = LaggedLoop({"c"}, set(), set(), {}, 10, (0,), 1)
+    nan = np.array([math.nan, 1.0])
+    assert math.isnan(s._lagged_change(loop, nan, nan, {}, EvalContext()))
+    assert math.isnan(s._lagged_change(loop, None, nan, {}, EvalContext()))
 
 
 def test_a_nan_state_stops_the_propagation_at_once() -> None:
     """The recirculating loop with a plain plenum for the combustor and the
-    exit plenum's T forced to NaN (the #1162 review's reproducer): it ran
-    all 1000 passes (10-20 s an evaluation at the vane example's size). A
-    NaN cannot settle, so the propagation stops within a few passes and
-    warns."""
+    exit plenum's T forced to NaN (the #1162 review's reproducer): repeated
+    passes ran all 1000 (10-20 s an evaluation at the vane example's size).
+    The NaN is the exit's, which the loop does not read: the loop settles in
+    5 passes, and the residual refuses the NaN state downstream (a kernel
+    raises). A NaN the loop reads stops it at once (the test above)."""
     base = _recirculating_combustor()
     g = FlowNetwork()
     for nid, node in base.nodes.items():
@@ -286,5 +289,45 @@ def test_a_nan_state_stops_the_propagation_at_once() -> None:
         # The residual then refuses the NaN state downstream (a kernel raises).
         with contextlib.suppress(RuntimeError, ValueError, ArithmeticError):
             s._residuals(x)
-    assert n[0] <= 3
-    assert any("did not settle in" in str(m.message) for m in w)
+    assert n[0] <= 5
+    assert not any("did not settle in" in str(m.message) for m in w)
+
+
+def test_a_state_turning_nan_in_a_jacobians_newton_passes_ends_unsettled() -> None:
+    """The plain-plenum loop of the test above with c's T turning NaN from
+    the second pass on: a Jacobian evaluation's Newton pass then has NaN
+    slopes. The propagation ends unsettled, its relay without the loop's
+    seed columns, as before the lagged-loop solve; it raised "SVD did not
+    converge" from the solve's linear algebra instead (#1527 review)."""
+    from combaero.network._eval_context import EvalContext
+
+    base = _recirculating_combustor()
+    g = FlowNetwork()
+    for nid, node in base.nodes.items():
+        g.add_node(PlenumNode("c") if nid == "c" else node)
+    for e in base.elements.values():
+        g.add_element(e)
+    c = g.nodes["c"]
+    orig, calls = c.compute_derived_state, [0]
+
+    def nan_from_second_pass(*a: Any, **k: Any) -> Any:
+        calls[0] += 1
+        r = orig(*a, **k)
+        if calls[0] >= 2:
+            r.derived.Tt = math.nan
+        return r
+
+    c.compute_derived_state = nan_from_second_pass  # type: ignore[method-assign]
+    s = _fresh(g)
+    x0, names0 = _recirculating_x(), _fresh(_recirculating_combustor()).unknown_names
+    x = np.array(s._build_x0(), float)
+    for eid in ("ea", "ef", "cp", "pc", "po"):
+        x[s.unknown_names.index(f"{eid}.m_dot")] = x0[names0.index(f"{eid}.m_dot")]
+    calls[0] = 0
+    ctx = EvalContext()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        relay = s._propagate_states(x, with_relay=True, ctx=ctx, untorn=True)
+    assert not ctx.propagation_settled
+    base_col = len(s.unknown_names)
+    assert all(col < base_col for cols in relay.values() for col in cols)

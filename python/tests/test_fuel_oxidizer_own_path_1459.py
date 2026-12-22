@@ -414,7 +414,7 @@ def test_an_unsettled_own_path_gives_no_enthalpy() -> None:
     """The untorn oxidizer-only propagation (#1493 after #1494) that stops
     unsettled gives None, not its last pass: where the oxidizer's own loop
     has no fixed point (a failed solve's iterate) that pass read 8.4e23 K.
-    Here the loop's root, with the pass cap at 2 for the own path."""
+    Here the loop's root, with the pass cap at 1 for the own path."""
     s = NetworkSolver(_loop("lean", exhaust=False))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -425,5 +425,5 @@ def test_an_unsettled_own_path_gives_no_enthalpy() -> None:
         s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
         fuel = s.network.nodes["fuel"]
         assert s._oxidizer_enthalpy_alone(fuel, x, {"fuel"}, ctx) is not None  # noqa: SLF001
-        s._MAX_PROPAGATION_PASSES = 2  # noqa: SLF001
+        s._MAX_LOOP_PASSES = 1  # noqa: SLF001
         assert s._oxidizer_enthalpy_alone(fuel, x, {"fuel"}, ctx) is None  # noqa: SLF001

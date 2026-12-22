@@ -97,10 +97,14 @@ class _PassState:
     prev_nodes: dict[str, NodeDerived] = field(default_factory=dict)
     prev_film_inf: dict[str, tuple[float, list[float]]] = field(default_factory=dict)
     lagged_read: bool = False
-    relay_borrowed: set[str] = field(default_factory=set)
-    #: Tear nodes (#1451) read ahead of the order this pass: their Tt is the
-    #: unknown's, only their composition (and Pt) sensitivities are borrowed.
-    relay_torn: set[str] = field(default_factory=set)
+    #: The nodes this pass read ahead of its order (their state or their
+    #: relay); a tear among them lags in its composition only (#1451).
+    lagged_nodes: set[str] = field(default_factory=set)
+    #: The film gases (``FILM_INF_PREFIX`` keys) read ahead of the order.
+    lagged_films: set[str] = field(default_factory=set)
+    #: The relay package each lagged key hands its readers this pass
+    #: (``LaggedLoop.seeds``), or None on a pass that is not seeded.
+    seeds: dict[str, dict[int, dict]] | None = None
     #: The tears (#1451) this propagation reads from x: node id -> index of
     #: its Tt unknown. The solver's own, or none for a propagation at flows
     #: other than the solve's (the oxidizer's own path, #1459), whose loop
