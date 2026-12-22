@@ -116,6 +116,8 @@ TODO.md
 !.claude/skills/write-pr/
 !.claude/skills/materials-data/
 !.claude/skills/gui-network/
+!.claude/skills/reflective-review/
+!.claude/skills/dependabot-weekly/
 
 # Copyrighted third-party material (#846). Papers, handbooks, scans, figure
 # crops and supplementary files live in sources/, which is ignored whatever
