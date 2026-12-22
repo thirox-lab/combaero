@@ -5185,6 +5185,12 @@ class NetworkSolver:
             if node.is_flow_boundary and not up_elems and not rev_in and not jct_in:
                 T, Y, _ = node.compute_derived_state([])
                 ctx.nodes[nid] = NodeDerived(Tt=float(T), Y=Y)
+                if nid in self._inline_injections:
+                    # Every leg flows out: its injection is all that arrives.
+                    m_inj = self._boundary_m_dot(node, ctx)
+                    ctx.arrivals[nid] = [
+                        Arrival(m=m_inj, Tt=float(T), Y=list(Y), src=None, elem=None, weight=m_inj)
+                    ]
                 if not with_relay:
                     continue
                 # Seed relay for boundary's own unknowns

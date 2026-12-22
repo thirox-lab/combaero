@@ -116,6 +116,22 @@ def test_an_inline_injection_arrives_from_outside() -> None:
     assert sorted((src or "", Tt) for _, Tt, _, src in streams) == [("", 400.0), ("a", 300.0)]
 
 
+def test_an_inline_injection_arrives_when_every_leg_flows_out() -> None:
+    """Its upstream element reversed, an inline MassFlowBoundary takes no
+    stream from the network, but its own injection still arrives."""
+    air = list(cb.mole_to_mass(cb.species.dry_air()))
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1e5, Tt=300.0, Y=air))
+    g.add_node(MassFlowBoundary("M", m_dot=0.05, Tt=700.0, Y=air))
+    g.add_node(PressureBoundary("o", Pt=1e5, Tt=300.0, Y=air))
+    g.add_element(OrificeElement("e1", "a", "M", Cd=0.7, diameter=0.012, correlation="fixed"))
+    g.add_element(OrificeElement("e2", "M", "o", Cd=0.7, diameter=0.012, correlation="fixed"))
+    s, x = _solved(g)
+    assert x[s.unknown_names.index("e1.m_dot")] < 0.0
+    streams = s._node_inflow_streams("M", _propagated(s, x))  # noqa: SLF001
+    assert [(m, Tt, src) for m, Tt, _, src in streams] == [(0.05, 700.0, None)]
+
+
 def test_a_fuel_start_is_kept_by_the_solver_not_the_node() -> None:
     """The start's oxidizer and note belong to the solve that made them: two
     solvers of one network each keep their own, and the user's node holds

@@ -1,3 +1,3 @@
 - **What arrives at a node is recorded once, by the state propagation.** The fuel controller, the second-law check and the heat checks now read that record. They used to work a node's inflows out again from the network, with a second copy of the mixing rules that a merging tee's branch leg (#1436) and a compressor's outlet temperature (#1443) had each broken.
-  - Results are unchanged.
+  - Converged results are unchanged. A failed solve of a network with a recirculation loop may quote a different oxidizer temperature (`Tt_without_fuel`, or the peak in its message): it now reads the loop temperature the residuals used, not the one derived from it.
   - A `FuelBoundary` no longer carries its last solve's start values, so two solvers of one network cannot read each other's.
