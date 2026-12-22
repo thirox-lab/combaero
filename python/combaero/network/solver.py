@@ -1,5 +1,4 @@
 import contextlib
-import dataclasses
 import inspect
 import math
 import os
@@ -18,6 +17,7 @@ import combaero as cb
 from combaero import _solver_tools
 
 from ._eval_context import EvalContext, NodeDerived, _DerivedStateReturn, _PassState
+from ._lagged_loop import LaggedLoop
 from .components import (
     FLOW_REVERSAL_M_SCALE,
     RAYLEIGH_EXIT_PREFIX,
@@ -4117,56 +4117,23 @@ class NetworkSolver:
         sol_dict[f"{wid}.material_in_range"] = float(all(res.layers_in_range))
         sol_dict[f"{wid}.kT_converged"] = float(res.kT_converged)
 
-    # Propagation passes per evaluation when a state is read ahead of the
-    # order (wall back-edges, recirculation). The passes stop when what they
-    # read settles (_propagation_change); the cap is only a safety bound. A
-    # wall back-edge contracts x1000 per pass; a recirculation loop by the
-    # fraction that goes round again: random 37's root needs 82 passes at
-    # ~0.55, and trial points of failing stress solves up to 674 (#1162).
-    # Every evaluation of a converged stress solve settled within 30.
-    _MAX_PROPAGATION_PASSES = 1000
+    # Passes per evaluation when a state is read ahead of the order (wall
+    # back-edges, recirculation): the first finds what lags, each later one
+    # is a Newton step on the lagged states (_lagged_loop). The cap is a
+    # safety bound only; see _propagate_states for the counts measured.
+    _MAX_LOOP_PASSES = 50
+    # A residual evaluation's plain passes go on while their contraction
+    # predicts at most this many more to settle (_plain_passes_too_slow); a
+    # Newton pass carries the relay, 5-20x a plain pass. Scan (stress, 16
+    # families x seeds 0:30, 4 jobs; total 217 s on main, outcomes the same
+    # at every value): 224 / 221 / 218 / 218 s at 1 / 3 / 10 / 30, all of it
+    # the random family (24.4 / 21.3 / 18.5 / 18.4 s, main 20.0). Its random
+    # 29 and 11 solves are flat from 5 to 100 (1.16 s / 0.51 s; 1.55 / 0.75
+    # at 3); random 12 from 10 to 30. 20 sits in the joint plateau;
+    # test_lagged_loop_solve binds both edges.
+    _PLAIN_PASS_BUDGET = 20.0
     # Lagged T (relative), Y (absolute) and wall-node flow (relative).
     _PROPAGATION_SETTLE_TOL = 1e-13
-    # The early stop (_propagation_cannot_settle): the contraction rate is
-    # the geometric mean over a window of passes. It is read only after a
-    # minimum count of compared passes -- trial points of the failing random-30
-    # solve hold at ~0.998 a pass for ~50 passes before contracting at ~0.96
-    # and settling after 638-817 -- and the stop needs the passes it predicts
-    # to exceed the passes left by a margin, three passes in a row.
-    _PROPAGATION_RATE_WINDOW = 8
-    _PROPAGATION_RATE_MIN_PASSES = 100
-    _PROPAGATION_RATE_MARGIN = 2.0
-    _PROPAGATION_RATE_STRIKES = 3
-    #: A relay that cannot settle stops early only within this many floors
-    #: of it (#1514). Scan against references run to 20,000 passes with the
-    #: early stops off (passes / row-scaled J error):
-    #: - an x86 runner's #1344 point (3 floors, rate 1 - 1e-8): 108 / 2e-8
-    #:   from 10 up (692 at 3, the cap at 1.5);
-    #: - a second runner point (drift flat at 59 floors, settling at 475):
-    #:   the cap there at 30 (on the runner it did not settle), 108 / 4e-9
-    #:   from 60 up;
-    #: - a stress random-64 point (~870 floors at pass 140, falling in
-    #:   bursts as its jumps land): the cap / 0.08 up to 100, 619 / 0.08
-    #:   from 150 to 300, 452 / 0.4 at 500, 140 / 1.0 at 1000.
-    #: Flat from 60 to 300; 150 near its logarithmic middle. (#1501 tears
-    #: random 64's loop, after which that point settles in 8 passes; the
-    #: gate's test pins its plateau by a relay held at a fixed drift.) On 500 nudged
-    #: #1344 paths (at 30) it stopped 6 Jacobian evaluations, the worst
-    #: whose reference settles (in 125 passes, drifting at ~1.5 floors)
-    #: 2.2e-7 off at 108.
-    _RELAY_STOP_FLOORS = 150.0
-    # The jump to a steady contraction's limit (#1494, _steady_lagged_rate):
-    # scanned over 690 trial points of 10 random stress solves and #1344's
-    # reproducer, 38,637 passes in all without the jump; with it, F is within
-    # 2e-7 of the row scale of the unjumped settled F wherever both settle
-    # (each 6e-8 .. 1e-7 from a reference settled to 1e-16).
-    # Spread 1e-3 / 3e-3 / 1e-2 / 3e-2 -> 9,592 / 9,130 / 8,821 / 8,737
-    # passes, flat; at 1e-1 two random-37 points that settle in 184 passes
-    # jump on a still-moving rate and stop unsettled at 103. Ratios 2..5 ->
-    # 8,375 .. 9,963; one ratio leaves 12 points unsettled. Waiting 10 / 20
-    # passes before the first jump: 11,127 / 13,619, one point unsettled.
-    _PROPAGATION_JUMP_RATIOS = 3
-    _PROPAGATION_JUMP_SPREAD = 1e-2
 
     def _two_port_mdot_indices(self) -> dict[str, int]:
         """element id -> index of its own m_dot, for plain 2-port elements
@@ -4437,26 +4404,40 @@ class NetworkSolver:
         For a propagation at flows other than the solve's (#1459), where the
         unknown is the solve's loop temperature, not this one's.
 
-        with_relay=False skips the sensitivity relay (dT/dx, dY/dx), which
+        with_relay=False returns no sensitivity relay (dT/dx, dY/dx), which
         only the Jacobian uses and which dominates a residual evaluation on
-        mixing and wall networks; the states are the same either way.
+        mixing and wall networks; the states are the same either way. Only a
+        loop's Newton passes carry it then, for the loop's slopes.
 
         Streams follow the SIGN of the flow: a reversed element feeds its
-        from_node from its to_node (#481). When a pass reads a state ahead of
-        its order (a wall back-edge, a recirculation loop) the pass is
-        repeated from its own result until the temperatures settle. Every
-        evaluation starts from the nodes' fallback states, so the residual
-        depends on x alone. A propagation stopped unsettled (the pass cap, or
-        a change that stops contracting) returns its last pass: still a
-        function of x alone, but not the settled states (#1451).
+        from_node from its to_node (#481). A pass that reads a state ahead of
+        its order (a wall back-edge, a recirculation loop, a film's gas) reads
+        it *lagged*: the state it is handed, s, comes back as G(s). The
+        propagation's states are the fixed point s = G(s), solved by Newton
+        on the lagged states alone (_lagged_loop.LaggedLoop) with exact
+        slopes: each lagged read hands its readers unit relay columns of its
+        own, so a pass's relay carries dG/ds. The first pass finds what lags,
+        from the nodes' fallback states (every evaluation starts there, so
+        the residual depends on x alone, #1461); each later pass of a
+        Jacobian evaluation reads the Newton point of the one before. A
+        mixing loop at fixed flows is linear in s, so the second pass lands
+        on the fixed point and the third confirms it. A residual evaluation,
+        which needs no relay, first repeats plain passes, each reading the
+        last, while they contract fast (a wall back-edge, x1000 a pass), and
+        turns to Newton once their rate predicts more than
+        _PLAIN_PASS_BUDGET passes to go.
 
-        The relay iterates with them: a node read ahead of its order takes
-        that node's sensitivities from the previous pass, and the passes go on
-        until those settle too. Each pass used to start the relay from empty,
-        so a back-edge dropped its whole chain from the Jacobian -- 19% of
-        d(row)/d(cooling flow) in a two-wall series network (#481). A steady
-        contraction is jumped to its limit, the relay with the states (#1494,
-        #1504).
+        This replaced repeated passes, each reading the last, which took one
+        pass per factor of the loop's gain (up to 1,000 at gains near 1) and
+        needed jumps to the contraction's limit (#1494), their signs (#1510),
+        guards at 0 K (#1505), early stops and a relay of its own that
+        iterated to its fixed point too (#1162, #1504, #1514).
+
+        The relay at the fixed point is exact: the lagged columns are
+        substituted out with ds/dx = (I - dG/ds)^-1 dG/dx (LaggedLoop.
+        substitute). A propagation that does not settle within the cap
+        returns its last pass's states and relay -- still a function of x
+        alone, but not the settled states -- and warns once (#1451).
         """
         if ctx is None:
             ctx = EvalContext()
@@ -4486,25 +4467,22 @@ class NetworkSolver:
         )
         relay: dict = {}
         wall_nodes = self._wall_endpoint_nodes()
-        change, relay_settled = math.inf, True
-        history: list[float] = []
-        since_jump: list[float] = []
-        since_relay_jump: list[float] = []
-        # The sign of each pass's change against the one before (#1510): a
-        # mode the passes multiply by a negative factor alternates, and its
-        # norms contract as steadily as a monotone one's.
-        since_jump_signs: list[float] = []
-        since_relay_signs: list[float] = []
-        prev_delta: np.ndarray | None = None
-        prev_relay_delta: dict | None = None
-        relay_history: list[float] = []
-        strikes = 0
-        relay_strikes = 0
-        cap = self._MAX_PROPAGATION_PASSES
+        change = math.inf
+        loop: LaggedLoop | None = None
+        seeded: LaggedLoop | None = None
+        s_out: np.ndarray | None = None
+        # A Jacobian evaluation carries the relay in every pass, so it seeds
+        # (Newton) from its second; a residual's passes stay plain while they
+        # contract fast enough (_plain_passes_too_slow).
+        newton = with_relay
+        prev_change = math.inf
+        cap = self._MAX_LOOP_PASSES
         for n_pass in range(1, cap + 1):
             pass_state.lagged_read = False
-            pass_state.relay_borrowed = set()
-            pass_state.relay_torn = set()
+            pass_state.lagged_nodes = set()
+            pass_state.lagged_films = set()
+            seeded = loop if newton else None
+            pass_state.seeds = seeded.seeds() if seeded is not None else None
             m_read = {
                 nid: (
                     prev.total_m_dot
@@ -4518,13 +4496,13 @@ class NetworkSolver:
             ctx.T_no_gas = set()
             ctx.pass_sources = {}
             ctx.boundary_arrivals = {}
-            prev_relay = relay
+            # A seeded pass carries the relay, whose seed columns are the
+            # loop's slopes; the first pass only finds what lags.
             relay = self._propagate_pass(
                 x,
                 order,
                 reversed_ids,
-                with_relay,
-                prev_relay,
+                with_relay or seeded is not None,
                 ctx=ctx,
                 pass_state=pass_state,
                 record_boundary_arrivals=record_boundary_arrivals,
@@ -4533,114 +4511,52 @@ class NetworkSolver:
                 return relay
             if n_pass == 1:
                 self._refuse_heated_closed_loop(ctx)
-            change = self._propagation_change(m_read, ctx, pass_state)
-            read_nodes, read_film = pass_state.prev_nodes, pass_state.prev_film_inf
-            pass_state.prev_nodes = ctx.nodes
-            pass_state.prev_film_inf = ctx.film_inf
+            torn = {n for n in pass_state.lagged_nodes if n in pass_state.tears}
+            species = self._present_species(ctx)
+            signature = (
+                tuple(sorted(pass_state.lagged_nodes)),
+                tuple(sorted(pass_state.lagged_films)),
+                frozenset(torn),
+                species,
+            )
+            same = seeded is not None and seeded.signature == signature
+            if loop is None or loop.signature != signature:
+                loop = LaggedLoop(
+                    pass_state.lagged_nodes,
+                    pass_state.lagged_films,
+                    torn,
+                    self._own_pt_columns(pass_state.lagged_nodes),
+                    len(self.unknown_names),
+                    species,
+                    self._n_species,
+                )
+            s_read = loop.vector(pass_state.prev_nodes, pass_state.prev_film_inf)
+            s_out = loop.vector(ctx.nodes, ctx.film_inf)
+            if s_out is None:
+                break
+            change = self._lagged_change(loop, s_read, s_out, m_read, ctx)
             # A NaN state never settles: stop now rather than run the cap.
             if change != change:
                 break
-            # The relay is at its fixed point when every sensitivity a pass
-            # BORROWED from the previous one (read ahead of order, or a node
-            # through its own walls) equals what this pass computed for it.
-            # Junction networks read ahead nearly every evaluation through
-            # chains that carry nothing: they settle in the first pass.
-            relay_settled, relay_drift = (
-                self._relay_change(
-                    relay, prev_relay, pass_state.relay_borrowed, x, ctx, pass_state.relay_torn
-                )
-                if with_relay
-                else (True, 0.0)
+            if change < self._PROPAGATION_SETTLE_TOL and (same or not with_relay):
+                if not with_relay:
+                    return {k: {} for k in relay}
+                return loop.substitute(relay, loop.slopes(relay), s_out)
+            # The next pass reads the fixed point of this pass's linearisation
+            # (Newton); a pass that was not seeded with this loop's columns
+            # has no slopes, and the next reads its states as they are.
+            s_next = s_out
+            if same and s_read is not None:
+                Gs = loop.slopes(relay)
+                s_try = loop.newton_point(s_read, s_out, Gs)
+                if loop.gas_point(s_try, s_read, s_out):
+                    s_next = loop.clean_composition(s_try)
+            elif not newton:
+                newton = self._plain_passes_too_slow(prev_change, change)
+            prev_change = change
+            pass_state.prev_nodes, pass_state.prev_film_inf = loop.with_vector(
+                s_next, ctx.nodes, ctx.film_inf
             )
-            if change < self._PROPAGATION_SETTLE_TOL and relay_settled:
-                return relay
-            # A contraction too slow to settle inside the cap stops early: on
-            # a 62-node vane network (17 ms a pass) a cap run cost 10 s per F.
-            strikes = (
-                strikes + 1 if self._propagation_cannot_settle(history, change, cap - n_pass) else 0
-            )
-            if strikes >= self._PROPAGATION_RATE_STRIKES:
-                break
-            # The relay alone, at settled states, stops the same way: a
-            # sensitivity contracting at a rate within 1e-8 of 1 (a loop
-            # taking 1e-9 of its flow from outside, at an x86 runner's trial
-            # point of the #1344 reproducer) ran every Jacobian evaluation to
-            # the cap. Its drift is in units of its floor, so it settles at 1.
-            # Only within _RELAY_STOP_FLOORS of its floor, which bounds what
-            # the stop costs J: a relay whose drift falls in steps as its
-            # jumps land (a stress random-64 point, ~850 floors at pass 140)
-            # reads as stuck over the rate window, and stopped there J was a
-            # row's scale off, against 0.08 at the cap.
-            if with_relay and change < self._PROPAGATION_SETTLE_TOL:
-                cannot = self._propagation_cannot_settle(
-                    relay_history, relay_drift, cap - n_pass, tol=1.0
-                )
-                relay_strikes = (
-                    relay_strikes + 1 if cannot and relay_drift <= self._RELAY_STOP_FLOORS else 0
-                )
-                if relay_strikes >= self._PROPAGATION_RATE_STRIKES:
-                    break
-            else:
-                relay_history.clear()
-                relay_strikes = 0
-            # A steady contraction is jumped to its limit (#1494): the next
-            # pass reads the extrapolated states, and settles at once where
-            # the lagged map is linear (a mixing loop at fixed flows). The
-            # early stop keeps its own history, so a jump that does not land
-            # still ends there.
-            since_jump.append(change)
-            delta = self._lagged_delta(read_nodes, read_film, ctx)
-            since_jump_signs.append(self._delta_sign(delta, prev_delta))
-            prev_delta = delta
-            rate = self._signed_rate(self._steady_lagged_rate(since_jump), since_jump_signs)
-            # (Settled states, at which only a Jacobian's relay still moves,
-            # are left alone: a rate read off their rounding-level changes
-            # would move them by that rounding times rate / (1 - rate).)
-            if rate is not None and change >= self._PROPAGATION_SETTLE_TOL:
-                jumped = self._extrapolated_lagged(read_nodes, read_film, ctx, rate)
-                if jumped is not None:
-                    pass_state.prev_nodes, pass_state.prev_film_inf = jumped
-                    since_jump.clear()
-                    since_jump_signs.clear()
-                    prev_delta = None
-            # The relay is jumped the same way at settled states, at its own
-            # rate (#1504). There it iterates a linear map with fixed
-            # coefficients (the states'), whose contraction is the states'
-            # own; while the states move, its limit moves with them, and
-            # jumps on a random-37 trial point each overshot 15x, compounding
-            # J to 1e225. Its rate is its own, not the states': their
-            # transients differ, and at the states' rate a #1344 trial
-            # point's sensitivities moved 7x past where they were going.
-            # Unjumped, a Jacobian evaluation at a recirculated fraction near
-            # 1 ran ~1,000 passes, and at 0.99 stopped early with J 0.1 of a
-            # row's scale off.
-            if with_relay and change < self._PROPAGATION_SETTLE_TOL:
-                lagged = pass_state.relay_borrowed | pass_state.relay_torn
-                since_relay_jump.append(relay_drift)
-                r_delta = self._relay_delta(
-                    relay,
-                    prev_relay,
-                    lagged,
-                    x,
-                    ctx,
-                    pass_state.relay_torn - pass_state.relay_borrowed,
-                )
-                since_relay_signs.append(self._delta_sign(r_delta, prev_relay_delta))
-                prev_relay_delta = r_delta
-                relay_rate = self._signed_rate(
-                    self._steady_lagged_rate(since_relay_jump), since_relay_signs
-                )
-                # Not on the last pass: an unsettled exit returns a relay a
-                # pass computed, not an extrapolation (#1504 review).
-                if relay_rate is not None and n_pass < cap:
-                    relay = self._extrapolated_relay(relay, prev_relay, lagged, relay_rate)
-                    since_relay_jump.clear()
-                    since_relay_signs.clear()
-                    prev_relay_delta = None
-            else:
-                since_relay_jump.clear()
-                since_relay_signs.clear()
-                prev_relay_delta = None
         # Not settled: F is the last pass's, a function of x (each evaluation
         # starts from the fallbacks) but not the settled states (#1162, #1451).
         # Reported once per solver, as the penalty residual is.
@@ -4651,13 +4567,17 @@ class NetworkSolver:
                 "NetworkSolver: the state propagation around a back-edge did not "
                 f"settle in {n_pass} passes (largest lagged "
                 f"change {change:.2e}"
-                + ("" if relay_settled else ", sensitivities unsettled")
-                + f"{' at ' + ctx.eval_where if ctx.eval_where else ''}); the "
+                f"{' at ' + ctx.eval_where if ctx.eval_where else ''}); the "
                 "residual at this point is the last pass's, not that of settled states.",
                 RuntimeWarning,
                 stacklevel=2,
             )
-        return relay
+        if not with_relay:
+            return {k: {} for k in relay}
+        if seeded is not None and seeded is loop and s_out is not None:
+            return loop.substitute(relay, loop.slopes(relay), s_out)
+        base = len(self.unknown_names)
+        return {k: {c: p for c, p in v.items() if c < base} for k, v in relay.items()}
 
     def _refuse_heated_closed_loop(self, ctx: EvalContext) -> None:
         """Refuse (ValueError) a trial point where heat goes round a
@@ -4757,240 +4677,6 @@ class NetworkSolver:
                 "temperature no steady value"
             )
 
-    def _propagation_cannot_settle(
-        self, history: list[float], change: float, left: int, tol: float | None = None
-    ) -> bool:
-        """Whether the lagged change, contracting at its observed rate, stays
-        above the settle tolerance through the ``left`` passes the cap allows.
-
-        The rate is the geometric mean over the last _PROPAGATION_RATE_WINDOW
-        passes, which also covers a contraction that alternates between two
-        quantities pass by pass (0.024, 34, 0.024, ... on random 37's trial
-        points). True when the passes that rate needs to reach the tolerance
-        exceed _PROPAGATION_RATE_MARGIN times ``left``, or the change does not
-        contract. ``history`` takes this pass's change; inf (a pass with
-        nothing to compare) restarts it."""
-        if not math.isfinite(change):
-            history.clear()
-            return False
-        history.append(change)
-        w = self._PROPAGATION_RATE_WINDOW
-        if tol is None:
-            tol = self._PROPAGATION_SETTLE_TOL
-        # Settled states (only the relay still moving) predict nothing, and
-        # neither does the transient before the asymptotic rate sets in.
-        if len(history) < self._PROPAGATION_RATE_MIN_PASSES or change < tol:
-            return False
-        if not (change > 0.0 and history[-1 - w] > 0.0):
-            return change > tol
-        rate = (change / history[-1 - w]) ** (1.0 / w)
-        if rate >= 1.0 or not tol > 0.0:
-            return True
-        needed = math.log(tol / change) / math.log(rate)
-        return needed > self._PROPAGATION_RATE_MARGIN * left
-
-    def _steady_lagged_rate(self, changes: list[float]) -> float | None:
-        """The lagged change's contraction rate, when the last
-        _PROPAGATION_JUMP_RATIOS pass-to-pass ratios of ``changes`` (the
-        changes since the last jump) agree to _PROPAGATION_JUMP_SPREAD,
-        relative, and lie in (0, 1): their geometric mean. None while the rate
-        still moves."""
-        k = self._PROPAGATION_JUMP_RATIOS
-        if len(changes) < k + 1:
-            return None
-        tail = changes[-(k + 1) :]
-        if not all(c > 0.0 and math.isfinite(c) for c in tail):
-            return None
-        q = [tail[i + 1] / tail[i] for i in range(k)]
-        lo, hi = min(q), max(q)
-        if not (lo > 0.0 and hi < 1.0) or hi - lo > self._PROPAGATION_JUMP_SPREAD * hi:
-            return None
-        return math.exp(sum(math.log(v) for v in q) / k)
-
-    def _extrapolated_lagged(
-        self,
-        read_nodes: dict[str, NodeDerived],
-        read_film: dict[str, tuple[float, list[float]]],
-        ctx: EvalContext,
-        rate: float,
-    ) -> tuple[dict[str, NodeDerived], dict[str, tuple[float, list[float]]]] | None:
-        """The lagged states moved to the limit of a contraction at ``rate``:
-        s + (s - s_read) r / (1 - r), from this pass's states s and the ones
-        it read, s_read. Exact for a linear lagged map with one dominant mode
-        (a mixing loop at fixed flows); otherwise the passes go on from a
-        closer start, and only a settled pass ends them. Y is clipped at 0 and
-        renormalised. None (no jump) where the two passes hold different
-        states or a jumped T is not a gas state."""
-        if ctx.nodes.keys() != read_nodes.keys() or ctx.film_inf.keys() != read_film.keys():
-            return None
-        f = rate / (1.0 - rate)
-
-        def jump(T: float, T_read: float, Y: Any, Y_read: Any) -> tuple[float, Any] | None:
-            Tj = float(T) + (float(T) - float(T_read)) * f
-            # A jump may not take a gas state out of the gas range. A state
-            # already below 0 K (a trial point the cooling drives past any
-            # gas) has none to keep: it is jumped like any other (#1505).
-            if not math.isfinite(Tj) or (Tj <= 0.0 and T > 0.0 and T_read > 0.0):
-                return None
-            if not len(Y):
-                return Tj, Y
-            Ya = np.asarray(Y, dtype=float)
-            Yj = np.clip(Ya + (Ya - np.asarray(Y_read, dtype=float)) * f, 0.0, None)
-            total = float(Yj.sum())
-            if not (total > 0.0 and math.isfinite(total)):
-                return None
-            return Tj, list(Yj / total)
-
-        nodes: dict[str, NodeDerived] = {}
-        for nid, nd in ctx.nodes.items():
-            j = jump(nd.Tt, read_nodes[nid].Tt, nd.Y, read_nodes[nid].Y)
-            if j is None:
-                return None
-            nodes[nid] = dataclasses.replace(nd, Tt=j[0], Y=j[1])
-        film: dict[str, tuple[float, list[float]]] = {}
-        for key, fi in ctx.film_inf.items():
-            j = jump(fi[0], read_film[key][0], fi[1], read_film[key][1])
-            if j is None:
-                return None
-            film[key] = j
-        return nodes, film
-
-    def _signed_rate(self, rate: float | None, signs: list[float]) -> float | None:
-        """The steady rate with its sign (#1510): minus where every one of the
-        last _PROPAGATION_JUMP_RATIOS changes reversed the one before (a mode
-        the passes multiply by a negative factor, which the jump's
-        s + (s - s_read) r / (1 - r) then lands at r < 0 too), plus where none
-        did, and no jump where they mix. Jumped at |r|, an alternating mode
-        moved (1 + |r|) / (1 - |r|) times its deviation the wrong way."""
-        if rate is None:
-            return None
-        tail = signs[-self._PROPAGATION_JUMP_RATIOS :]
-        if len(tail) < self._PROPAGATION_JUMP_RATIOS:
-            return None
-        if all(v < 0.0 for v in tail):
-            return -rate
-        if all(v > 0.0 for v in tail):
-            return rate
-        return None
-
-    @staticmethod
-    def _delta_sign(delta: Any, prev: Any) -> float:
-        """+1 where this pass's change runs the way the last one did, -1 where
-        it reverses it, 0 where they cannot be compared: read at the
-        component that dominates this change, as the rate is read from the
-        change's largest component (#1518 review: an unweighted dot product
-        let a monotone composition loop elsewhere outvote an alternating
-        temperature that set the rate, which was then jumped the wrong way).
-        Arrays in a fixed order, or dicts keyed by entry."""
-        if delta is None or prev is None:
-            return 0.0
-        if isinstance(delta, dict):
-            if not delta:
-                return 0.0
-            key = max(delta, key=lambda k: abs(delta[k]))
-            d = delta[key] * prev.get(key, 0.0)
-        else:
-            if delta.shape != prev.shape or not delta.size:
-                return 0.0
-            i = int(np.argmax(np.abs(delta)))
-            d = float(delta[i] * prev[i])
-        return 1.0 if d > 0.0 else (-1.0 if d < 0.0 else 0.0)
-
-    def _lagged_delta(
-        self,
-        read_nodes: dict[str, NodeDerived],
-        read_film: dict[str, tuple[float, list[float]]],
-        ctx: EvalContext,
-    ) -> np.ndarray | None:
-        """This pass's change of the lagged states, as one vector: each
-        node's and film gas's T (relative) and Y; None where the two passes
-        hold different states."""
-        if ctx.nodes.keys() != read_nodes.keys() or ctx.film_inf.keys() != read_film.keys():
-            return None
-        parts: list[np.ndarray] = []
-        for nid in sorted(ctx.nodes):
-            nd, rd = ctx.nodes[nid], read_nodes[nid]
-            T, T_read = float(nd.Tt), float(rd.Tt)
-            parts.append(np.array([(T - T_read) / max(abs(T_read), 1.0)]))
-            if len(nd.Y) and len(rd.Y) == len(nd.Y):
-                parts.append(np.asarray(nd.Y, dtype=float) - np.asarray(rd.Y, dtype=float))
-        for key in sorted(ctx.film_inf):
-            (T, Y), (T_read, Y_read) = ctx.film_inf[key], read_film[key]
-            parts.append(np.array([(float(T) - float(T_read)) / max(abs(float(T_read)), 1.0)]))
-            if len(Y) and len(Y_read) == len(Y):
-                parts.append(np.asarray(Y, dtype=float) - np.asarray(Y_read, dtype=float))
-        return np.concatenate(parts) if parts else None
-
-    def _relay_delta(
-        self,
-        relay: dict,
-        prev: dict,
-        lagged: set[str],
-        x: np.ndarray,
-        ctx: EvalContext,
-        torn_only: set[str] | None = None,
-    ) -> dict:
-        """This pass's change of the lagged nodes' sensitivities, each entry
-        (node, column, key, species) in the units of its floor as
-        _relay_change measures the drift: its move for a change of x_j by
-        the column scale, over the state it moves (the node's T or Pt, 1 for
-        a mass fraction). A torn node read ahead carries no T entry, as in
-        _relay_change: its Tt is an unknown."""
-        out: dict = {}
-        ref_mdot: list[float] = []
-        for nid in lagged:
-            skip_T = nid in (torn_only or ())
-            cols, pcols = relay.get(nid, {}), prev.get(nid, {})
-            for idx in cols.keys() | pcols.keys():
-                pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                scale = self._relay_column_scale(idx, x, ref_mdot)
-                for key in pkg.keys() | ppkg.keys():
-                    if skip_T and key == "T":
-                        continue
-                    a, b = pkg.get(key), ppkg.get(key)
-                    if key == "Y":
-                        va = np.zeros(self._n_species) if a is None else np.asarray(a, dtype=float)
-                        vb = np.zeros(self._n_species) if b is None else np.asarray(b, dtype=float)
-                        for k, v in enumerate((va - vb) * scale):
-                            if v:
-                                out[(nid, idx, key, k)] = float(v)
-                    else:
-                        ref = self._relay_reference(nid, key, x, ctx)
-                        if not ref > 0.0:
-                            continue
-                        fa = 0.0 if a is None else float(a)
-                        fb = 0.0 if b is None else float(b)
-                        if fa != fb:
-                            out[(nid, idx, key, 0)] = (fa - fb) * scale / ref
-        return out
-
-    def _extrapolated_relay(self, relay: dict, prev: dict, lagged: set[str], rate: float) -> dict:
-        """``relay`` with the sensitivities of the nodes read lagged moved to
-        the limit of a contraction at ``rate``, as _extrapolated_lagged moves
-        their states: r + (r - r_read) rate / (1 - rate). New containers
-        throughout (relay packages share their Y arrays)."""
-        f = rate / (1.0 - rate)
-        out = dict(relay)
-        for nid in lagged:
-            cols, pcols = relay.get(nid, {}), prev.get(nid, {})
-            new_cols: dict = {}
-            for idx in cols.keys() | pcols.keys():
-                pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                new_pkg: dict = {}
-                for key in pkg.keys() | ppkg.keys():
-                    a, b = pkg.get(key), ppkg.get(key)
-                    if key == "Y":
-                        va = np.zeros(self._n_species) if a is None else np.asarray(a, dtype=float)
-                        vb = np.zeros(self._n_species) if b is None else np.asarray(b, dtype=float)
-                        new_pkg[key] = va + (va - vb) * f
-                    else:
-                        fa = 0.0 if a is None else float(a)
-                        fb = 0.0 if b is None else float(b)
-                        new_pkg[key] = fa + (fa - fb) * f
-                new_cols[idx] = new_pkg
-            out[nid] = new_cols
-        return out
-
     def _wall_endpoint_nodes(self) -> list[str]:
         """Nodes that are a wall's side: their htc reads the node's
         throughput (its NodeDerived ``total_m_dot`` in the context), which a
@@ -5006,49 +4692,64 @@ class NetworkSolver:
                     out.append(end)
         return out
 
-    def _propagation_change(
+    def _own_pt_columns(self, nodes: Any) -> dict[str, int]:
+        """node id -> index of its own Pt unknown, for the nodes that have one."""
+        out: dict[str, int] = {}
+        for nid in nodes:
+            i = self._name_to_index.get(f"{nid}.Pt")
+            if i is not None:
+                out[nid] = i
+        return out
+
+    def _plain_passes_too_slow(self, prev: float, change: float) -> bool:
+        """Whether a residual evaluation's plain passes, contracting at the
+        rate of their last two changes, would need more than
+        _PLAIN_PASS_BUDGET passes more to settle: then the next passes are
+        Newton's. A plain pass skips the relay, a Newton pass carries it; a
+        wall back-edge contracting x1000 a pass settles in three plain ones."""
+        if not (math.isfinite(prev) and prev > 0.0):
+            return False
+        rate = change / prev
+        if not rate < 1.0:
+            return True
+        tol = self._PROPAGATION_SETTLE_TOL
+        if change <= tol:
+            return False
+        return math.log(tol / change) / math.log(rate) > self._PLAIN_PASS_BUDGET
+
+    def _present_species(self, ctx: EvalContext) -> tuple[int, ...]:
+        """The species any node or film gas of this pass holds."""
+        held = np.zeros(self._n_species, dtype=bool)
+        for Y in [nd.Y for nd in ctx.nodes.values()] + [fi[1] for fi in ctx.film_inf.values()]:
+            if len(Y) == self._n_species:
+                held |= np.asarray(Y, dtype=float) != 0.0
+        return tuple(int(i) for i in np.flatnonzero(held))
+
+    def _lagged_change(
         self,
+        loop: LaggedLoop,
+        s_read: np.ndarray | None,
+        s_out: np.ndarray,
         m_read: dict[str, Any],
         ctx: EvalContext,
-        pass_state: _PassState,
     ) -> float:
-        """The largest change, over everything a pass reads lagged, between
-        this pass's result and the previous pass's (what this pass read): each
-        node's and film gas's T (relative) and Y (absolute), and the wall
-        nodes' throughput (``total_m_dot``, relative) as the pass found them (#1162). A
-        state present on one side only -- a first pass with no previous
-        state -- is unsettled (inf); a NaN state returns NaN, on which the
-        propagation stops at once (it cannot settle). T alone settled after two
-        passes on stress random 37 while a lagged Y still moved by 0.025."""
-        worst = 0.0
-        nan = False
-
-        def change(d: float) -> None:
-            # max() drops a NaN; a NaN state never settles.
-            nonlocal worst, nan
-            if d != d:
-                nan = True
-            elif d > worst:
-                worst = d
-
-        if ctx.nodes.keys() != pass_state.prev_nodes.keys():
+        """How far a pass is from the fixed point: the largest gap between
+        each lagged state it derived and the one it read -- T relative, Y
+        absolute -- and between each wall node's throughput and the one its
+        walls read (``total_m_dot``, relative; #1162). inf where a pass read
+        a state the previous one did not hold (the first pass reads the
+        fallbacks); NaN for a NaN state, which never settles."""
+        if np.any(s_out != s_out):
+            return math.nan
+        if s_read is None:
             return math.inf
-        for key, nd in ctx.nodes.items():
-            T, Y = float(nd.Tt), nd.Y
-            prev_nd = pass_state.prev_nodes[key]
-            change(abs(T - float(prev_nd.Tt)) / max(abs(T), 1.0))
-            if len(Y):
-                dY = np.asarray(Y, dtype=float) - np.asarray(prev_nd.Y, dtype=float)
-                change(float(np.max(np.abs(dY))))
-        if ctx.film_inf.keys() != pass_state.prev_film_inf.keys():
-            return math.inf
-        for key, fi in ctx.film_inf.items():
-            T, Y = float(fi[0]), fi[1]
-            prev_fi = pass_state.prev_film_inf[key]
-            change(abs(T - float(prev_fi[0])) / max(abs(T), 1.0))
-            if len(Y):
-                dY = np.asarray(Y, dtype=float) - np.asarray(prev_fi[1], dtype=float)
-                change(float(np.max(np.abs(dY))))
+        d = np.abs(s_out - s_read)
+        if np.any(d != d):
+            return math.nan
+        for sl in loop.slots:
+            if sl.i_T is not None:
+                d[sl.i_T] /= max(abs(float(s_out[sl.i_T])), 1.0)
+        worst = float(np.max(d, initial=0.0))
         for nid, m_prev in m_read.items():
             nd = ctx.nodes.get(nid)
             m = nd.total_m_dot if nd is not None else None
@@ -5056,111 +4757,8 @@ class NetworkSolver:
                 continue
             if m is None or m_prev is None:
                 return math.inf
-            change(abs(float(m) - float(m_prev)) / max(abs(float(m)), 1e-300))
-        return math.nan if nan else worst
-
-    def _relay_change(
-        self,
-        relay: dict,
-        prev: dict,
-        borrowed: set[str],
-        x: np.ndarray,
-        ctx: EvalContext,
-        torn: set[str] | None = None,
-    ) -> tuple[bool, float]:
-        """Whether the relay is at its fixed point, and how far it moved.
-
-        Each BORROWED node's relayed sensitivities are compared with what
-        the pass used for it (the previous pass's; missing = 0). An entry is
-        settled to 1e-9 -- the Jacobian's own accuracy -- relative to the
-        sensitivity, or to the state it moves for a change of x_j by its
-        column scale (_relay_column_scale): the node's T for "T", its Pt for
-        the pressures, 1 for a mass fraction (an O(1) state; the states' Y
-        settle absolutely too, _propagation_change). A sensitivity that
-        decays to 0 settles at 1e-9 of the state it moves, where a relative
-        test alone held a random-37 Jacobian evaluation to 1000 passes
-        (#1162). The composition sensitivities used to go uncompared: a
-        jumped relay then ended with a torn node's dY/dx unsettled, J 0.24 of
-        a row's scale off (#1494 review, #1504). Their floor, scanned from
-        1e-11 to 1e-1 (dY x_j) at the trial points of four stress and #1344
-        solves: J and the passes flat from 1e-11 to 1e-7 (passes +2 % at
-        1e-11), and at the 0.99 loop of test_a_jacobian_at_a_slow_lagged_loop
-        flat up to 1e-2; at 1e-1 that J is 0.16 of a row's scale off.
-
-        The drift is the largest unsettled entry's move in units of its
-        floor (d x_j / (1e-9 state)), 0 when settled: it contracts at the
-        relay's own rate, for _steady_lagged_rate. The relative ratio does
-        not: a sensitivity decaying to 0 keeps it constant, a rate of 1 that
-        jumped a #1344 trial point's relay to 1e199."""
-        tol = 1e-9
-        ref_mdot: list[float] = []
-        drift = 0.0
-        # A tear read ahead (#1451) borrows no T sensitivity (its Tt is an
-        # unknown): only its pressure and composition ones are compared.
-        torn_only = (torn or set()) - borrowed
-        zeros = np.zeros(self._n_species)
-        for nid in (*borrowed, *sorted(torn_only)):
-            keys = ("Pt", "Pt_mix") if nid in torn_only else ("T", "Pt", "Pt_mix")
-            cols = relay.get(nid, {})
-            pcols = prev.get(nid, {})
-            for idx in cols.keys() | pcols.keys():
-                pkg, ppkg = cols.get(idx, {}), pcols.get(idx, {})
-                scale = None
-                for key in (*keys, "Y"):
-                    if key == "Y":
-                        ya, yb = pkg.get("Y"), ppkg.get("Y")
-                        if ya is None and yb is None:
-                            continue
-                        va = zeros if ya is None else np.asarray(ya, dtype=float)
-                        vb = zeros if yb is None else np.asarray(yb, dtype=float)
-                        d = float(np.max(np.abs(va - vb), initial=0.0))
-                        size = max(
-                            float(np.max(np.abs(va), initial=0.0)),
-                            float(np.max(np.abs(vb), initial=0.0)),
-                        )
-                    else:
-                        a, b = pkg.get(key, 0.0), ppkg.get(key, 0.0)
-                        d, size = abs(a - b), max(abs(a), abs(b))
-                    if d != d:
-                        return False, math.nan
-                    if d <= tol * size:
-                        continue
-                    if scale is None:
-                        scale = self._relay_column_scale(idx, x, ref_mdot)
-                    ref = 1.0 if key == "Y" else self._relay_reference(nid, key, x, ctx)
-                    moved = d * scale
-                    if moved <= tol * ref:
-                        continue
-                    drift = max(drift, moved / (tol * ref) if ref > 0.0 else math.inf)
-        return drift == 0.0, drift
-
-    def _relay_column_scale(self, idx: int, x: np.ndarray, ref_mdot: list[float]) -> float:
-        """|x_j|, and at least the median flow (``_reference_scales``) on a
-        flow column: a flow at 0 (random 37's e27.m_dot) would otherwise
-        make every sensitivity to it settled. ``ref_mdot`` caches that
-        median for one settle check."""
-        v = abs(float(x[idx]))
-        if not self._is_mdot_unknown(self.unknown_names[idx]):
-            return v
-        if not ref_mdot:
-            ref_mdot.append(self._reference_scales(x)[1])
-        return max(v, ref_mdot[0])
-
-    def _relay_reference(self, nid: str, key: str, x: np.ndarray, ctx: EvalContext) -> float:
-        """The state a relayed sensitivity moves, for _relay_change's floor:
-        the node's (or film gas's) T for "T", its Pt for the pressures; 0 (no
-        floor) where it has none."""
-        if key == "T":
-            nd = ctx.nodes.get(nid)
-            if nd is not None:
-                return abs(float(nd.Tt))
-            fi = ctx.film_inf.get(nid)
-            return abs(float(fi[0])) if fi is not None else 0.0
-        i = self._name_to_index.get(f"{nid}.Pt")
-        if i is not None:
-            return abs(float(x[i]))
-        node = self.network.nodes.get(nid)
-        return abs(float(getattr(node, "Pt", 0.0) or 0.0)) if node is not None else 0.0
+            worst = max(worst, abs(float(m) - float(m_prev)) / max(abs(float(m)), 1e-300))
+        return worst
 
     def _relay_mix(
         self,
@@ -5465,7 +5063,6 @@ class NetworkSolver:
         order: list[str],
         reversed_ids: set[str],
         with_relay: bool = True,
-        prev_relay: dict | None = None,
         *,
         ctx: EvalContext | None = None,
         pass_state: _PassState | None = None,
@@ -5478,14 +5075,8 @@ class NetworkSolver:
             pass_state = _PassState(tears=self._tear_index)
         # relay[node_id][global_unknown_index] = {'T': dT/dx, 'Y': [dY/dx], 'Pt_mix': dP_total_mix/dx}
         relay = {nid: {} for nid in self.network.nodes}
-        # A node read ahead of its order (a back-edge) gives the previous
-        # pass's sensitivities, as it gives its previous state -- and so does
-        # the node being processed, read through its own walls (a self-loop:
-        # its relay is still being built). The passes iterate T' = a + b T'
-        # to its fixed point.
         done: set[str] = set()
         current: list[str] = [""]
-        prev_relay = prev_relay or {}
 
         def up(n: str) -> dict:
             if n in done and n != current[0]:
@@ -5508,23 +5099,28 @@ class NetworkSolver:
                 # mix, so read ahead it lags, and so do its sensitivities
                 # (#1496; with its seeds the loop's rows were 5e-4 off).
                 return self._boundary_seed_relay(n)
+            # Read ahead of the order (a back-edge), or by the node being
+            # processed through its own walls (its relay is still being
+            # built): the lagged key's seed (_lagged_loop), unit columns that
+            # _propagate_states substitutes out at the fixed point. A pass
+            # before the seeds exist borrows nothing.
+            seed = pass_state.seeds.get(n) if pass_state.seeds is not None else None
+            lagged = pass_state.lagged_nodes if node_n is not None else pass_state.lagged_films
+            lagged.add(n)
             i_tear = pass_state.tears.get(n)
-            if i_tear is not None and (n not in done or n == current[0]):
-                # A tear read ahead of the order (#1451), or by itself through
-                # its own walls (#1451 review: a walled tear chamber's row was
-                # 20 % off, its state the unknown's and its relay the lagged
-                # one): its Tt is the unknown's (d/d itself = 1), its
-                # composition and pressure sensitivities the previous pass's,
-                # as its Y is.
-                pass_state.relay_torn.add(n)
-                torn = {idx: {**pkg, "T": 0.0} for idx, pkg in prev_relay.get(n, {}).items()}
+            if i_tear is not None:
+                # A tear (#1451), also one read by itself through its own
+                # walls (#1451 review: a walled tear chamber's row was 20 %
+                # off, its state the unknown's and its relay the lagged one):
+                # its Tt is the unknown's (d/d itself = 1); only its
+                # composition lags, as its Y does.
+                torn = dict(seed or {})
                 torn[i_tear] = {
                     **torn.get(i_tear, {"Y": np.zeros(self._n_species), "Pt_mix": 0.0}),
                     "T": 1.0,
                 }
                 return torn
-            pass_state.relay_borrowed.add(n)
-            return prev_relay.get(n, {})
+            return seed or {}
 
         has_walls = self.network.thermal_coupling_enabled and bool(self.network.walls)
         film_discharges = self._film_discharges() if has_walls else {}
@@ -6178,6 +5774,7 @@ class NetworkSolver:
             return ctx.film_inf[key]
         if lagged and pass_state is not None and key in pass_state.prev_film_inf:
             pass_state.lagged_read = True
+            pass_state.lagged_films.add(key)
             return pass_state.prev_film_inf[key]
         return None
 
@@ -6359,6 +5956,7 @@ class NetworkSolver:
             # creates never iterated (energy 0.25 to 0.97 relative).
             return state
         pass_state.lagged_read = True
+        pass_state.lagged_nodes.add(node.id)
         prev = pass_state.prev_nodes.get(node.id)
         if prev is not None:
             state.Tt = float(prev.Tt)

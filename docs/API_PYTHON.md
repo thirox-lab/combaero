@@ -1973,9 +1973,10 @@ solver = NetworkSolver(graph)
 # An iterate the model refuses (an exception, NaN/inf) is answered with a
 # residual ten times the last physical one, so the trust region rejects
 # the step and shrinks; a failed solve lists the rejected probes in its
-# message. Each evaluation repeats the state propagation until states read
-# ahead of its order (wall back-edges, a recirculating composition) settle,
-# so the residual is a function of x alone. A recirculation loop's
+# message. States an evaluation's propagation reads ahead of its order
+# (wall back-edges, a recirculating composition) are solved as one small
+# system, Newton with exact slopes: a residual is a function of x alone,
+# and a loop takes 2 to 6 propagation passes whatever its gain. A recirculation loop's
 # temperature is an unknown instead (#1451): per cycle of the declared flow
 # a tear node, chosen at build, gets "<node>.Tt_loop" in unknown_names and
 # __x_solution__ (not in the result's keys; the node reports its own Tt), a

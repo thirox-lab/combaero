@@ -191,7 +191,7 @@ def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
     from combaero.network._eval_context import EvalContext
 
     s = _fresh()
-    s._MAX_PROPAGATION_PASSES = 1
+    s._MAX_LOOP_PASSES = 1
     x = _x(s)
     x2 = x.copy()
     for i, n in enumerate(s.unknown_names):

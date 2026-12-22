@@ -125,19 +125,19 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
 
     The path is chaotic: last-bit differences between machines move the
     trial points, and some (M -> D -> M running reversed) lag the loop's
-    composition at a recirculated fraction near 1, about 100 passes each
-    until the jump to the contraction's limit (#1494). A merge-queue runner
-    took 326,461 passes, 377 s. ``nudge`` seeds a relative 1e-15 change of
-    x at every evaluation, standing in for another machine's rounding: 213
-    to 930 passes on 17 such paths, the Jacobian's relay jumped with the
-    states (#1504). With residual evaluations jumping alone the paths took
-    317 to 7,789, and a CI runner whose rounding tipped Jacobian
-    evaluations over the 1,000-pass cap took 148,613.
+    composition at a recirculated fraction near 1, which repeated passes
+    took about 100 passes each to settle even with their jumps (#1494). A
+    merge-queue runner took 326,461 passes, 377 s. ``nudge`` seeds a relative
+    1e-15 change of x at every evaluation, standing in for another machine's
+    rounding: 213 to 930 passes on 17 such paths with the jumps (#1504), and
+    a CI runner whose rounding tipped Jacobian evaluations over the
+    1,000-pass cap took 148,613. Newton-solved (test_lagged_loop_solve), the
+    five paths here take 106 to 356 passes, at most 3 a propagation.
 
     What is asserted is that claim, per propagation: none runs the cap, and
-    they average under 20 passes (here at most 22 and 7.1 on 17 paths; on an
-    x86 runner, with the relay's early stop (#1514), at most 118 and about
-    10). The total is not: on x86 runners the path itself runs long, the LM
+    they average under 5 passes (here 2.1 to 2.7; repeated passes averaged
+    7.1 at most 22 here, and on an x86 runner at most 118 and about 10). The
+    total is not: on x86 runners the path itself runs long, the LM
     fallback taking ~2,000 iterations from this rootless start where arm64
     ends after ~100 evaluations (#1515), so the total measured path length
     rather than the runaway."""
@@ -206,8 +206,8 @@ def test_a_start_at_1e_11_flows_ends_without_the_pass_runaway(nudge: int | None)
         + f"; {len(per_call)} propagations, max {max(per_call)}"
         + f"; by caller {sorted(by_caller.items(), key=lambda kv: -kv[1])[:6]}"
     )
-    assert max(per_call) < NetworkSolver._MAX_PROPAGATION_PASSES, report  # noqa: SLF001
-    assert passes[0] / len(per_call) < 20.0, report
+    assert max(per_call) < NetworkSolver._MAX_LOOP_PASSES, report  # noqa: SLF001
+    assert passes[0] / len(per_call) < 5.0, report
 
 
 def _runaway_report(total: int, per_eval: list[tuple[bool, int, list[float]]]) -> str:
@@ -262,16 +262,14 @@ def _jacobian_passes_and_fd_error(s: NetworkSolver, x: np.ndarray) -> tuple[int,
     return n_jac, float(err.max())
 
 
-def test_a_jacobian_at_a_slow_lagged_loop_jumps_with_its_states() -> None:
+def test_a_jacobian_at_a_slow_lagged_loop_matches_central_differences() -> None:
     """#1504: M is fed by 'a', 'f' and the loop D -> M, which returns 99 % of
-    M's inflow: M's composition is read lagged and contracts by 0.99 a pass.
-    Residual evaluations jumped that contraction to its limit since #1494;
-    a Jacobian evaluation did not, and stopped early after 103 passes with J
-    0.11 of a row's scale off (0.19 at 0.999). With the states jumped, and
-    the relay at its own rate once they settle, it ends in 11 passes, and J
-    matches central differences to 9e-9 of the row scale (at 0.5 / 0.9 /
-    0.99 / 0.999: 22 / 25 / 11 / 11 passes, 1e-8 / 5e-8 / 9e-9 / 6e-8). The
-    bound, 1e-6, leaves room for the central differences' own error."""
+    M's inflow: M's composition is read lagged, and repeated passes contracted
+    by 0.99 each. A Jacobian evaluation stopped early after 103 of them with
+    J 0.11 of a row's scale off (0.19 at 0.999). Newton-solved, it takes 3
+    passes, and J matches central differences to 1.0e-8 of the row scale (at
+    0.5 / 0.9 / 0.99 / 0.999: 1.1e-8 / 1.2e-8 / 1.0e-8 / 4.5e-8). The bound,
+    1e-6, leaves room for the central differences' own error."""
     s = _solver(1e3)
     loop = 0.99 / 0.01 * 1.1e-4  # e3 = e5: 0.99 of M's inflow comes round again
     x = _x(s, [1.19e5, 1.17e5, 1.16e5, 1.165e5, 1e-4, 1e-3, loop, loop, 1e-5, 700.0])
@@ -501,104 +499,13 @@ _X_RUNNER_MARGINAL = [
 ]  # fmt: skip
 
 
-def test_a_relay_that_cannot_settle_stops_early() -> None:
-    """At settled states a Jacobian evaluation's relay alone was iterated:
-    contracting at 1 - 1e-8 there (1e-9 of the loop's flow from outside), it
-    stays about 3 floors off for good, and every Jacobian evaluation ran the
-    1,000-pass cap, on x86 runners at up to 48 trial points a solve (120,533
-    passes). The relay now stops early by the states' own rule, with its
-    floor as the tolerance: 108 passes, J within 1.7e-8 of a row's scale of
-    the relay run until it settles."""
-    s = _solver(1e3)
-    x = _x(s, _X_RUNNER_MARGINAL)
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*a: object, **k: object) -> object:
-        passes[0] += 1
-        return inner(*a, **k)
-
-    s._propagate_pass = counted  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        # against a reference run until the relay settles (6,881 passes)
-        ref = _solver(1e3)
-        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
-        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
-        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
-    assert passes[0] < 200, passes[0]
-    J, J_ref = J.toarray(), J_ref.toarray()
-    scaled = np.abs(J_ref) * np.abs(x)
-    diff = np.abs(J - J_ref) * np.abs(x)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 1.7e-8 measured
-
-
-#: A second x86 runner point (#1514): D's relay drifts flat at 59 floors
-#: and settles only after 475 passes here (not within the cap there).
+#: A second x86 runner point (#1514): repeated passes left D's relay drifting
+#: flat for hundreds of passes (not settled within the cap there).
 _X_RUNNER_FLAT = [
     120000.00419242363, 114323.4312102898, 111122.82191352315, 111122.82191373582,
     -5.179235492012269e-11, 0.00011112416155967665, -3.433089983819551e-05,
     -8.68281023755798e-11, 9.127589045686353e-17, 447113.3092783884,
 ]  # fmt: skip
-
-
-def test_a_relay_flat_well_above_its_floor_stops_early() -> None:
-    """At _X_RUNNER_FLAT the relay's drift stays at 59 floors for hundreds of
-    passes: a gate of 30 floors let it run to the cap on an x86 runner. At
-    _RELAY_STOP_FLOORS = 150 it stops at 108 passes, J within 4e-9 of a
-    row's scale of the relay run until it settles."""
-    s = _solver(1e3)
-    x = _x(s, _X_RUNNER_FLAT)
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*a: object, **k: object) -> object:
-        passes[0] += 1
-        return inner(*a, **k)
-
-    s._propagate_pass = counted  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        ref = _solver(1e3)
-        ref._MAX_PROPAGATION_PASSES = 20_000  # noqa: SLF001
-        ref._PROPAGATION_RATE_STRIKES = 10**9  # noqa: SLF001
-        _, J_ref = ref._residuals_and_jacobian(x)  # noqa: SLF001
-    assert passes[0] < 200, passes[0]
-    J, J_ref = J.toarray(), J_ref.toarray()
-    scaled = np.abs(J_ref) * np.abs(x)
-    diff = np.abs(J - J_ref) * np.abs(x)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-7  # 4e-9 measured
-
-
-@pytest.mark.parametrize(("drift", "stops"), [(59.0, True), (400.0, False)])
-def test_the_relay_stop_gate_sits_on_its_plateau(drift: float, stops: bool) -> None:
-    """_RELAY_STOP_FLOORS's scan (its comment) is flat from 60 to 300: an x86
-    runner's relay drifting flat at 59 floors must stop, and a stress
-    random-64 relay ~400-870 floors off, falling in bursts as its jumps land,
-    must not (stopped at 500 it was 0.4 of a row's scale off, at 1000 1.0,
-    against 0.08 at the cap). #1501 tears random 64's loop, after which that
-    point settles in 8 passes, so the gate is pinned here by a relay that
-    never settles at a fixed drift, at a point whose states settle at once."""
-    s = _solver(1e3)
-    x = _x(s, _X_RUNNER_MARGINAL)
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*a: object, **k: object) -> object:
-        passes[0] += 1
-        return inner(*a, **k)
-
-    s._propagate_pass = counted  # noqa: SLF001
-    s._relay_change = lambda *a, **k: (False, drift)  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        s._residuals_and_jacobian(x)  # noqa: SLF001
-    if stops:
-        assert passes[0] < 200, passes[0]
-    else:
-        assert passes[0] == NetworkSolver._MAX_PROPAGATION_PASSES, passes[0]  # noqa: SLF001
 
 
 #: A trial point at which D's loop is propagated to about -1900 K: the
@@ -608,73 +515,3 @@ _X_BELOW_0_K = [
     1.19e5, 1.17e5, 1.16e5, 1.165e5,
     -1.5431e-4, 2.6219e-6, 1.69546e-4, 1.68524e-4, 5.2437e-6, 633.58,
 ]  # fmt: skip
-
-
-def test_a_loop_propagated_below_0_k_jumps_its_passes() -> None:
-    """A lagged loop's passes are jumped to their limit (#1494, #1504) unless
-    the jump would take a gas state out of the gas range. A loop already
-    below 0 K has no gas state to keep; refused, it ran 870 plain passes per
-    evaluation at about 0.97 a pass (#1505). Jumped, a residual evaluation
-    settles in 17 passes and a Jacobian evaluation in 21, at the F and J the
-    unjumped passes reach (1.6e-12 and 3.9e-11 of a row's scale)."""
-    s = _solver(-500.0)
-    x = _x(s, _X_BELOW_0_K)
-    passes = [0]
-    inner = s._propagate_pass  # noqa: SLF001
-
-    def counted(*a: object, **k: object) -> object:
-        passes[0] += 1
-        return inner(*a, **k)
-
-    def evaluate() -> tuple[np.ndarray, np.ndarray, int]:
-        passes[0] = 0
-        F = np.asarray(s._residuals(x))  # noqa: SLF001
-        n_F = passes[0]
-        _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-        return F, J.toarray(), max(n_F, passes[0] - n_F)
-
-    s._propagate_pass = counted  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        F, J, n_jumped = evaluate()
-        s._PROPAGATION_JUMP_RATIOS = 10**9  # no jump  # noqa: SLF001
-        F_plain, J_plain, n_plain = evaluate()
-    assert n_jumped < 50, n_jumped
-    assert n_plain > 500, n_plain
-    assert np.allclose(F, F_plain, rtol=1e-9, atol=0.0)
-    scaled = np.abs(J_plain) * np.abs(x)
-    diff = np.abs(J - J_plain) * np.abs(x)
-    assert np.max(diff.max(axis=1) / scaled.max(axis=1)) < 1e-8
-
-
-@pytest.mark.parametrize(
-    ("T", "T_read", "jumped"),
-    [
-        (100.0, 200.0, None),  # a gas state the jump would take below 0 K: refused
-        (-100.0, -50.0, -250.0),  # already below 0 K: jumped (#1505)
-        (-100.0, 50.0, -550.0),  # crossed 0 K on this pass: jumped
-        (100.0, -50.0, 550.0),  # crossed back above 0 K: jumped
-    ],
-)
-def test_the_lagged_jump_refuses_only_to_leave_the_gas_range(
-    T: float, T_read: float, jumped: float | None
-) -> None:
-    """The jump s + (s - s_read) r / (1 - r), here at r = 0.75 (a factor 3),
-    is refused only where this pass and the one it read are above 0 K and
-    the jumped T is not (#1494's guard). A state at or below 0 K on either
-    side has no gas state to keep and is jumped (#1505). No network in the
-    suite or stress reaches the refused case (#1508 review), so it is pinned
-    here directly."""
-    from types import SimpleNamespace
-
-    from combaero.network._eval_context import NodeDerived
-
-    s = _solver(-500.0)
-    Y = list(_AIR)
-    ctx = SimpleNamespace(nodes={"D": NodeDerived(Tt=T, Y=Y)}, film_inf={})
-    out = s._extrapolated_lagged({"D": NodeDerived(Tt=T_read, Y=Y)}, {}, ctx, 0.75)  # noqa: SLF001
-    if jumped is None:
-        assert out is None
-    else:
-        assert out is not None
-        assert out[0]["D"].Tt == pytest.approx(jumped)

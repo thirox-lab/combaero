@@ -1,0 +1,5 @@
+- **States read ahead of the propagation order are solved, not iterated.** A pass can read a node before it derives it: in a recirculation loop, at a reversed element, or across a wall or film back-edge. Each evaluation used to repeat the pass until those states settled, one pass per factor of the loop's gain, with jumps to the contraction's limit and early stops for slow loops. Now the lagged states are one small system, Newton-solved with exact slopes from the pass's own sensitivity relay, and the Jacobian's relay is solved with them. A residual evaluation still repeats its cheap plain passes while they contract fast.
+  - A Jacobian evaluation takes 2 to 7 passes whatever the loop's gain, where it took up to 1,000 (108 at a gain within 1e-8 of 1).
+  - F and J agree with the settled reference as closely as before, or closer.
+  - On the 960-draw stress sweep, outcomes are unchanged except that one more random network converges, and total time is 1.6 % lower.
+  - The pass cap is now 50.
