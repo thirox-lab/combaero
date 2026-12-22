@@ -12,7 +12,8 @@ the backward march (#1365): forward shooting at a saddle has no C1 indicator.
 Two seams come with it, each with its constant:
 - kRayleighTauKappaMin: tau's kappa had no floor, and a short weakly cooled
   duct's kappa (0.018 on F1-607) crowded the steps so far toward sonic that
-  tau's onset sat 1.35e-6 below LSODA's G*;
+  tau's onset sat 1.35e-6 below LSODA's G* (#1420's clock replaced kappa and
+  its floor by kRayleighTauFloor);
 - kRayleighExitGate: the exit's forward root is weighted in by g_L = -N(L) L /
   lam_L, so where a throat leaves through the exit (g_L = 0) G* is the
   backward root, continuous with the throat's.
@@ -33,7 +34,8 @@ COOLED_STATIC = Duct(1.0e6, 1200.0, 824.0167669773003, 0.5, 0.006, 0.0, "haaland
 G_REF_1161 = 982.15134466
 
 # Weakly cooled exit chokes of #1361's F1 sample (f1_random(1500, seed 1)) and
-# their LSODA G*: the two that set kRayleighTauKappaMin's lower edge.
+# their LSODA G*: the two that set kRayleighTauKappaMin's lower edge before
+# #1420 removed kappa.
 F1_414 = Duct(
     724320.608747337, 1429.6056572211146, 1377.620201854943, 0.11796609164105688,
     0.0035769123742710697, 1e-05, "fixed", 0.034074973851119135, label="F1-414",
@@ -69,7 +71,8 @@ def test_the_exit_choke_is_the_forward_onset() -> None:
 def test_a_weakly_cooled_exit_chokes_at_its_reference_flux(duct: Duct, G_ref: float) -> None:
     """kRayleighTauKappaMin's lower edge. G* against LSODA by floor (F1-414 /
     F1-607): none 1.7e-7 / 9.0e-7, 0.1 6.6e-8 / 1.2e-9, 0.2 1.2e-8 / 1.2e-10,
-    0.3 2.6e-9 / 4.6e-11. The backward exit march had 5.8e-9 / 6.1e-10."""
+    0.3 2.6e-9 / 4.6e-11. The backward exit march had 5.8e-9 / 6.1e-10.
+    #1420's clock has no kappa; this test now holds kRayleighTauFloor."""
     assert abs(harness.kernel_g_star(duct) / G_ref - 1.0) < 2e-8
 
 

@@ -184,7 +184,8 @@ def test_no_jump_where_the_duct_starts_to_choke(duct: dict, exit_total: bool) ->
     grid clustered toward L alone it lay up to 4e-5 below, and G jumped by
     that gap: 8.8e-5 on the serghides duct. The tau march (#1363) crowds its
     steps wherever w is small; with kappa (kRayleighTauKappa) at 0.1 the jump
-    is 2.9e-10 here, at 0.01 1.4e-9 (this test's lower edge for kappa)."""
+    is 2.9e-10 here, at 0.01 1.4e-9 (this test's lower edge for kappa).
+    #1420's clock replaced kappa by kRayleighTauFloor."""
     unchoked, choked = _onset(duct, exit_total)
     G_u = _flow(duct, duct["Tte"], P=unchoked, exit_total=exit_total).G
     G_c = _flow(duct, duct["Tte"], P=choked, exit_total=exit_total).G
