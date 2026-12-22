@@ -463,6 +463,40 @@ _STALL_NEAR_MIN_REL = 0.05
 # less time; a 2.5 s window lost one, so the window stays at 5 s.
 _STALL_PROJ_FACTOR = 3.0
 _STALL_PROJ_HORIZON_S = 60.0
+# The stall rules are checked every this many evaluations of a solve.
+_STALL_CHECK_EVERY = 10
+# Far from the root a phase also stalls when its best |F| improves by less
+# than _STALL_COUNT_MIN_REL over its last _STALL_COUNT_EVALS evaluations
+# (_stall_by_count, #1515). The time rules let a crawl run as many evaluations
+# as fit in their windows, which depends on the machine: with the solver's
+# clock frozen (a machine of unbounded speed) the effusion stress draw 19's LM
+# fallback sat flat at |F| = 1.75 for 3,629 evaluations, where the scan
+# machine's (Apple arm64) 5 s window ended it at 590. The windows stay for
+# genuinely slow evaluations.
+# Scan, 16 stress families x seeds 0:60 (960 draws), against main: outcome and
+# root per draw.
+# - Outcomes change only at N = 50 and 75 (f = 0.01) and N = 100 (f = 0.1),
+#   all on legacy_tee 40, whose hybr stalls for ~100 evaluations near its
+#   600th before it converges. The 14 other points (N 150 to 1000, f 0.001
+#   to 0.3) change none. On that draw alone: at f = 0.03 N = 75 cuts it and
+#   N = 100 does not; at N = 200 f = 0.5 cuts it and f = 0.3 does not. Those
+#   two edges hold by the check cadence, not by margin (review of #1515): at
+#   N = 100 three evaluations near the 701st have no gain over 100, and at
+#   N = 200 two near the 904th gain 0.2989, but none falls on a 10th
+#   evaluation. So the true edges are N just above 100 and f just below 0.3;
+#   (200, 0.03) keeps 2x in N and 10x in f from them.
+# - The rule pre-empts the two stops the scan machine's time rules make
+#   (effusion 19 at 590 evaluations, tee3 28's crawl, 0.13 % per 200, at
+#   504) for N <= 400 and f >= 0.003. At N = 500 the crawl is cut only at
+#   514, after that machine's time rule; at f = 0.001 it is not cut.
+# - So the plateau is N in [100, 400] (at f = 0.03) and f in [0.003, 0.3]
+#   (at N = 200); 200 and 0.03 are their log-middles. At (200, 0.03) the
+#   rule fires on 9 of 960 draws, all with the outcome and root of main;
+#   residual evaluations fall by 3.5 % (164,844 to 158,925 and 159,101 on
+#   two runs; draws that end at the 20 s timeout vary).
+#   test_stall_count_rule_1515.py fails off the plateau.
+_STALL_COUNT_EVALS = 200
+_STALL_COUNT_MIN_REL = 0.03
 # A heated node's share of its heat taken up (cb.mixer_heat_per_unit_flow) is
 # 1 at or above MIXER_HEAT_MDOT_FLOOR and 0 when stagnant. A root strictly
 # between, by more than this, sits in the fade below the floor: one the fade
@@ -560,6 +594,71 @@ def _crawl_too_slow(
     if rate <= 0.0:
         return True
     return math.log(best_now / tol) / rate > _STALL_PROJ_FACTOR * budget
+
+
+def _stall_by_count(
+    samples: list[tuple[float, float]],
+    n: int = _STALL_COUNT_EVALS,
+    min_rel: float = _STALL_COUNT_MIN_REL,
+    tol: float = 1e-3,
+    far_factor: float = _STALL_FAR_FACTOR,
+) -> bool:
+    """Return True when the best |F| improved by less than ``min_rel`` over
+    the phase's last ``n`` evaluations, far from the root (#1515).
+
+    ``samples`` as for ``_stall_detected``, one per evaluation: only their
+    order is read, never their times, so the verdict is the same on every
+    machine. The time rules alone let a crawl run as many evaluations as fit
+    in their windows, which is set by the machine's speed. Near the root
+    (``<= far_factor * tol``) it never fires, as ``_crawl_too_slow``.
+    """
+    if len(samples) <= n:
+        return False
+    best_now = samples[-1][1]
+    best_then = samples[-1 - n][1]
+    if best_now <= far_factor * tol or not best_then > 0.0:
+        return False
+    return (best_then - best_now) / best_then < min_rel
+
+
+class _StallWatch:
+    """One solve phase's best-|F| trace and the rules that end the phase.
+
+    A cold attempt's hybr phase and its LM fallback each get one: hybr's
+    stall hands the rest of the budget to the LM fallback, the LM fallback's
+    abandons the attempt for the warm-start retry (SolverStallError). The
+    rules are checked every ``_STALL_CHECK_EVERY`` evaluations of the solve:
+    the two wall-clock ones (``_stall_detected``, ``_crawl_too_slow``), then
+    the evaluation-count one (``_stall_by_count``).
+    """
+
+    def __init__(self) -> None:
+        self.t0 = 0.0  # the phase's start, solve-relative
+        self.samples: list[tuple[float, float]] = []  # (phase time, best |F|)
+        self.fired = False
+
+    def check(
+        self, t_solve: float, best: float, n_eval: int, remaining: float | None, tol: float
+    ) -> str:
+        """Record an evaluation; why the phase is over, or "" to go on."""
+        self.samples.append((t_solve - self.t0, best))
+        if n_eval % _STALL_CHECK_EVERY:
+            return ""
+        why = ""
+        if _stall_detected(self.samples, tol=tol):
+            why = (
+                f"improved less than {_STALL_MIN_REL_IMPROVEMENT:.0%} over the "
+                f"last {_STALL_WINDOW_S:.0f} s"
+            )
+        elif _crawl_too_slow(self.samples, remaining, tol=tol):
+            why = f"projects past {_STALL_PROJ_FACTOR:.0f}x the remaining budget to reach tolerance"
+        elif _stall_by_count(self.samples, _STALL_COUNT_EVALS, _STALL_COUNT_MIN_REL, tol=tol):
+            why = (
+                f"improved less than {_STALL_COUNT_MIN_REL:.0%} over the "
+                f"last {_STALL_COUNT_EVALS} evaluations"
+            )
+        self.fired = self.fired or bool(why)
+        return why
 
 
 class NetworkSolver:
@@ -7148,7 +7247,8 @@ class NetworkSolver:
         (``check_row_kinds``; RESIDUAL-ROW-SCALING).
 
         ``stall_handover`` (default True): a COLD attempt whose best |F|
-        stalls (``_stall_detected``) hands the rest of its budget to the next
+        stalls (``_StallWatch``: two wall-clock rules and an evaluation-count
+        one, #1515) hands the rest of its budget to the next
         rung -- hybr to the LM fallback, the LM fallback to the warm-start
         retry. False turns every stall handover off for this call, its
         retries and nested solves included: each cold rung then runs to its
@@ -8978,16 +9078,11 @@ class NetworkSolver:
         _RECORD_INTERVAL = 0.1
         _eval_count: list[int] = [0]
         _lm_started_at_eval: list[int | None] = [None]
-        # Per-eval (t, best|F|) traces for the stall detector; checked every
-        # _STALL_CHECK_EVERY evals. The hybr trace uses solve-relative
-        # times; the LM-fallback trace uses phase-relative times so the
-        # detector's grace period applies from the start of the LM phase.
-        _stall_samples: list[tuple[float, float]] = []
-        _lm_stall_samples: list[tuple[float, float]] = []
-        _STALL_CHECK_EVERY = 10
-        _stall_fired: list[bool] = [False]
-        _lm_stall_fired: list[bool] = [False]
-        _lm_start_t: list[float] = [0.0]
+        # The stall rules' per-phase traces (_StallWatch): hybr's from the
+        # solve's start, the LM fallback's from its own (set when it starts),
+        # so the time rules' grace period applies from the start of each.
+        _hybr_watch = _StallWatch()
+        _lm_watch = _StallWatch()
         # Stall detection (both phases) only makes sense for COLD
         # attempts, where a later rung (LM fallback / warm-start retry)
         # exists to receive the freed budget. Seeded solves (explicit
@@ -9001,21 +9096,12 @@ class NetworkSolver:
         # solve(stall_handover=False) turns both handovers off (#864).
         _cold_attempt = x0 is None and warmstart_x0 is None and self._stall_handover
 
-        def _stall_reason(samples: list[tuple[float, float]], t_solve: float) -> str:
-            # The plateau/crawl detector first, then the projected-time rule;
-            # the remaining budget is the attempt's, from solve-relative time.
-            if _stall_detected(samples, tol=_RESIDUAL_TOL):
-                return (
-                    f"improved less than {_STALL_MIN_REL_IMPROVEMENT:.0%} over the "
-                    f"last {_STALL_WINDOW_S:.0f} s"
-                )
+        def _stall_reason(watch: _StallWatch, t_solve: float) -> str:
+            # The remaining budget is the attempt's, from solve-relative time.
             remaining = None if timeout is None else timeout - t_solve
-            if _crawl_too_slow(samples, remaining, tol=_RESIDUAL_TOL):
-                return (
-                    f"projects past {_STALL_PROJ_FACTOR:.0f}x the remaining "
-                    "budget to reach tolerance"
-                )
-            return ""
+            return watch.check(
+                t_solve, float(best_res_norm), _eval_count[0], remaining, _RESIDUAL_TOL
+            )
 
         # State for timeout and best iterate tracking (in real space)
         start_time = time.perf_counter()
@@ -9104,16 +9190,12 @@ class NetworkSolver:
                     and _has_compressible
                     and _cold_attempt
                     and _lm_started_at_eval[0] is None
+                    and (_why := _stall_reason(_hybr_watch, _t))
                 ):
-                    _stall_samples.append((_t, float(best_res_norm)))
-                    if _eval_count[0] % _STALL_CHECK_EVERY == 0 and (
-                        _why := _stall_reason(_stall_samples, _t)
-                    ):
-                        _stall_fired[0] = True
-                        raise SolverStallError(
-                            f"hybr stalled: best |F|={best_res_norm:.3e} "
-                            f"{_why}; handing over to the LM fallback."
-                        )
+                    raise SolverStallError(
+                        f"hybr stalled: best |F|={best_res_norm:.3e} "
+                        f"{_why}; handing over to the LM fallback."
+                    )
 
                 # Same detector for the LM fallback phase (phase-relative
                 # times): when LM also plateaus far from tolerance the
@@ -9122,16 +9204,16 @@ class NetworkSolver:
                 # instead of an unbounded LM grind (observed 180 s flat at
                 # |F| ~ 4e3 on nets the retry then solves in seconds).
                 # Cold attempts only -- see _cold_attempt above.
-                elif _has_compressible and _cold_attempt and _lm_started_at_eval[0] is not None:
-                    _lm_stall_samples.append((_t - _lm_start_t[0], float(best_res_norm)))
-                    if _eval_count[0] % _STALL_CHECK_EVERY == 0 and (
-                        _why := _stall_reason(_lm_stall_samples, _t)
-                    ):
-                        _lm_stall_fired[0] = True
-                        raise SolverStallError(
-                            f"LM fallback stalled: best |F|={best_res_norm:.3e} "
-                            f"{_why}; abandoning this attempt."
-                        )
+                if (
+                    _has_compressible
+                    and _cold_attempt
+                    and _lm_started_at_eval[0] is not None
+                    and (_why := _stall_reason(_lm_watch, _t))
+                ):
+                    raise SolverStallError(
+                        f"LM fallback stalled: best |F|={best_res_norm:.3e} "
+                        f"{_why}; abandoning this attempt."
+                    )
 
                 # Scale residuals
                 res_scaled = res * inv_D_f
@@ -9653,7 +9735,7 @@ class NetworkSolver:
             _remaining = (timeout - _elapsed) if timeout is not None else None
             if _remaining is None or _remaining > 2.0:
                 _lm_started_at_eval[0] = _eval_count[0]
-                _lm_start_t[0] = time.perf_counter() - start_time
+                _lm_watch.t0 = time.perf_counter() - start_time
                 _timeout_eff[0] = timeout
                 # For MPCE networks the impulse + sum-mass residual structure
                 # leaves hybr near-singular at low Mach; its "best iterate" is
@@ -9687,7 +9769,7 @@ class NetworkSolver:
                         final_x = best_x
                         success = True
                         outcome = SolveOutcome.CONVERGED
-                        _hybr_end = "stalled at" if _stall_fired[0] else "|F|="
+                        _hybr_end = "stalled at" if _hybr_watch.fired else "|F|="
                         message = (
                             f"Converged with LM fallback "
                             f"(hybr {_hybr_end} {final_norm:.3e}, "
@@ -9708,7 +9790,7 @@ class NetworkSolver:
                     pass
                 except Exception:
                     pass
-                if not success and _lm_stall_fired[0]:
+                if not success and _lm_watch.fired:
                     message = (
                         f"{message} LM fallback also stalled at |F|={float(best_res_norm):.3e}."
                     )
@@ -10030,8 +10112,8 @@ class NetworkSolver:
             "residual_breakdown": _breakdown,
             "worst_residuals": [{"name": n, "residual": v} for n, v in _worst],
             "lm_started_at_eval": _lm_started_at_eval[0],
-            "stall_handover": _stall_fired[0],
-            "lm_stall": _lm_stall_fired[0],
+            "stall_handover": _hybr_watch.fired,
+            "lm_stall": _lm_watch.fired,
             "solver_settings_used": {
                 "method": method,
                 "init_strategy": init_strategy,
