@@ -5055,10 +5055,6 @@ class FuelBoundary(MassFlowBoundary):
         self.Tt_target = float(Tt_target)
         self.branch: FuelBranchLiteral = branch
         self.m_dot_guess = m_dot_guess
-        #: Why the start could not be put on the requested branch, if it could not.
-        self._guess_note = ""
-        #: The oxidizer at the start state [(m_dot, Tt, Y)], for diagnosing a failed solve.
-        self._start_oxidizer: list[tuple[float, float, list[float]]] = []
         #: ln(m_dot) the flow is held at instead of the target, while the
         #: solver's fuel-fixed stage solves the flows first (None: the target).
         self._frozen_ln_m: float | None = None

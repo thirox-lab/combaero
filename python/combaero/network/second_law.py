@@ -525,7 +525,7 @@ class SecondLawReport:
             )
             q = _applied_heat(node, extra_Q=wall_q, target_Q=self.ctx.target_Q)
             q -= float(self.sol.get(f"{nid}.Q_withheld", 0.0))
-            m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
+            m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.ctx))
             if q and m_thru > 0.0:
                 # the node's heat raised its mixed stream to the node's Tt
                 st = self._state(nid)
@@ -663,7 +663,7 @@ class SecondLawReport:
         # (#1485 review: counted twice, 8.4 kW into a side channel refused a
         # genuine root at -0.29).
         q -= side_q
-        m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.x, self.ctx))
+        m_thru = sum(m for m, _, _ in self.solver._node_inflows(nid, self.ctx))
         if q and m_thru > 0.0:
             st = self._state(nid)
             X = _X(st.Y)

@@ -1185,7 +1185,7 @@ def _record_coverage(rep: Report, s: NetworkSolver, x: np.ndarray, x0: np.ndarra
     for nid, n in net.nodes.items():
         derived = nid in ctx.nodes and not isinstance(n, PressureBoundary)
         try:
-            inflows = s._node_inflows(nid, x, ctx=ctx) if derived else []
+            inflows = s._node_inflows(nid, ctx=ctx) if derived else []
         except Exception:  # noqa: BLE001 -- coverage bookkeeping only
             inflows = []
         mix_y[nid], mix_t[nid] = _differ([(t, y) for m, t, y in inflows if m > 0.0])
@@ -1230,6 +1230,13 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
     from combaero.network._eval_context import EvalContext
 
     ctx = EvalContext()
+    # The inflows are the propagation's record: propagate at x first.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            s._propagate_states(x, with_relay=False, ctx=ctx)
+    except Exception:  # noqa: BLE001
+        return False
     for nid in _interior(net):
         cols = node_cols.get(nid, [])
         adj = net.get_upstream_elements(nid) + net.get_downstream_elements(nid)
@@ -1242,7 +1249,7 @@ def _in_band(s: NetworkSolver, x: np.ndarray) -> bool:
         ):
             return True
         try:
-            flows = [m for m, _, _ in s._node_inflows(nid, x, ctx)]
+            flows = [m for m, _, _ in s._node_inflows(nid, ctx)]
         except Exception:  # noqa: BLE001
             continue
         m = sum(f for f in flows if f > 0.0) or sum(abs(f) for f in flows)
