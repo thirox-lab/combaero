@@ -406,7 +406,7 @@ def test_a_machine_after_the_combustor_does_not_take_the_own_path() -> None:
     x = np.asarray(r["__x_solution__"], dtype=float)
     fnode = g.nodes["fuel"]
     ctx = s._last_solve_ctx  # noqa: SLF001
-    fuel_nodes = s._fuel_only_nodes(fnode, x, ctx=ctx)  # noqa: SLF001
+    fuel_nodes = s._fuel_only_nodes(fnode, ctx=ctx)  # noqa: SLF001
     assert s._oxidizer_enthalpy_alone(fnode, x, fuel_nodes, ctx) is None  # noqa: SLF001
 
 

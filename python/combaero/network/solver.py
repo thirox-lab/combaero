@@ -2258,7 +2258,7 @@ class NetworkSolver:
         # included: it is left out whole (#1456 review: subtracting the fuel at the
         # boundary's Tt put a fuel turbomachine's work into the oxidizer, up
         # to +2096 K on Tt_without_fuel).
-        fuel_nodes = self._fuel_only_nodes(fnode, x, ctx=ctx)
+        fuel_nodes = self._fuel_only_nodes(fnode, ctx=ctx)
         m_u, H_u, mY_u = 0.0, 0.0, [0.0] * n
         m_direct = 0.0
         for m, Tt, Y, src in self._node_inflow_streams(fnode.combustor, ctx=ctx):
@@ -2322,7 +2322,7 @@ class NetworkSolver:
         the fuel passes is counted to the oxidizer; a wall's heat is the one
         the oxidizer alone takes there."""
         try:
-            z, inflow = self._premixed_fuel_fraction(fnode, x, fuel_nodes, ctx)
+            z, inflow = self._premixed_fuel_fraction(fnode, fuel_nodes, ctx)
             # The combustor's own products coming back to it (exhaust
             # recirculated into the premix, or into an air line that feeds the
             # combustor, or their heat through a wall): the oxidizer-only
@@ -2419,10 +2419,10 @@ class NetworkSolver:
         return H / m_tot if m_tot > 0.0 else None
 
     def _premixed_fuel_fraction(
-        self, fnode: "FuelBoundary", x: np.ndarray, fuel_nodes: set[str], ctx: EvalContext
+        self, fnode: "FuelBoundary", fuel_nodes: set[str], ctx: EvalContext
     ) -> tuple[dict[str, float], dict[str, list[tuple[float, str | None]]]]:
         """The mass fraction z of this controller's fuel in each node's gas at
-        x, up to its combustor (#1459), and the positive streams into each
+        the propagated point, up to its combustor (#1459), and the positive streams into each
         node it was taken from.
 
         z is 1 on the nodes that hold fuel alone and 0 at a pressure boundary
@@ -2463,7 +2463,7 @@ class NetworkSolver:
             z.update({nid: float(min(max(v, 0.0), 1.0)) for nid, v in zip(order, sol, strict=True)})
         return z, inflow
 
-    def _fuel_only_nodes(self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext) -> set[str]:
+    def _fuel_only_nodes(self, fnode: "FuelBoundary", ctx: EvalContext) -> set[str]:
         """The fuel boundary and the nodes whose every positive inflow at x
         comes from one of them: the nodes holding fuel alone, up to (not
         including) the combustor. Decided from the streams at x, not from the
@@ -7358,7 +7358,7 @@ class NetworkSolver:
                 self._restore_solve_state(saved)
                 return None, ""  # no root on its branch: the primary's reason stands
             m_old = math.exp(float(x_seed[idx[f.m_dot_unknown]]))
-            reseed.append((f, m, m_old, self._fuel_only_nodes(f, x_seed, ctx=seed_ctx)))
+            reseed.append((f, m, m_old, self._fuel_only_nodes(f, ctx=seed_ctx)))
 
         from .components import TeeJunctionElement as _TeeJE
 
@@ -9592,20 +9592,13 @@ class NetworkSolver:
         _target_stagnant: list[str] = []
         _stagnant_ctx = ctx_check
         if _stagnant_ctx is None and self._target_q_columns:
-            # A failed solve has no root propagation: one at the final x, for
-            # its flows (the inflows are the pass's record).
+            # A failed solve has no root propagation: one at final_x, for the
+            # inflows it records. Unguarded, as the report's below: the
+            # propagation has already succeeded at that x.
             _stagnant_ctx = EvalContext()
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    self._propagate_states(final_x, with_relay=False, ctx=_stagnant_ctx)
-            except Exception:  # noqa: BLE001 -- a diagnostic never breaks a solve
-                pass
+            self._propagate_states(final_x, with_relay=False, ctx=_stagnant_ctx)
         for nid, cols in self._target_q_columns.items():
-            try:
-                m_in = sum(m for m, _, _ in self._node_inflows(nid, ctx=_stagnant_ctx))
-            except Exception:  # noqa: BLE001 -- a diagnostic never breaks a solve
-                continue
+            m_in = sum(m for m, _, _ in self._node_inflows(nid, ctx=_stagnant_ctx))
             if not m_in >= cb.MIXER_HEAT_MDOT_FLOOR:
                 _target_stagnant.extend(eb.id for eb, _ in cols)
         if _target_stagnant:
