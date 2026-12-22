@@ -291,3 +291,43 @@ def test_a_nan_state_stops_the_propagation_at_once() -> None:
             s._residuals(x)
     assert n[0] <= 5
     assert not any("did not settle in" in str(m.message) for m in w)
+
+
+def test_a_state_turning_nan_in_a_jacobians_newton_passes_ends_unsettled() -> None:
+    """The plain-plenum loop of the test above with c's T turning NaN from
+    the second pass on: a Jacobian evaluation's Newton pass then has NaN
+    slopes. The propagation ends unsettled, its relay without the loop's
+    seed columns, as before the lagged-loop solve; it raised "SVD did not
+    converge" from the solve's linear algebra instead (#1527 review)."""
+    from combaero.network._eval_context import EvalContext
+
+    base = _recirculating_combustor()
+    g = FlowNetwork()
+    for nid, node in base.nodes.items():
+        g.add_node(PlenumNode("c") if nid == "c" else node)
+    for e in base.elements.values():
+        g.add_element(e)
+    c = g.nodes["c"]
+    orig, calls = c.compute_derived_state, [0]
+
+    def nan_from_second_pass(*a: Any, **k: Any) -> Any:
+        calls[0] += 1
+        r = orig(*a, **k)
+        if calls[0] >= 2:
+            r.derived.Tt = math.nan
+        return r
+
+    c.compute_derived_state = nan_from_second_pass  # type: ignore[method-assign]
+    s = _fresh(g)
+    x0, names0 = _recirculating_x(), _fresh(_recirculating_combustor()).unknown_names
+    x = np.array(s._build_x0(), float)
+    for eid in ("ea", "ef", "cp", "pc", "po"):
+        x[s.unknown_names.index(f"{eid}.m_dot")] = x0[names0.index(f"{eid}.m_dot")]
+    calls[0] = 0
+    ctx = EvalContext()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        relay = s._propagate_states(x, with_relay=True, ctx=ctx, untorn=True)
+    assert not ctx.propagation_settled
+    base_col = len(s.unknown_names)
+    assert all(col < base_col for cols in relay.values() for col in cols)

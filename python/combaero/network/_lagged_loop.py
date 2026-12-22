@@ -188,7 +188,7 @@ class LaggedLoop:
                 d[sl.i_T] = max(abs(float(s[sl.i_T])), 1.0)
         return d
 
-    def _solve(self, Gs: np.ndarray, b: np.ndarray, s: np.ndarray) -> np.ndarray:
+    def _solve(self, Gs: np.ndarray, b: np.ndarray, s: np.ndarray) -> np.ndarray | None:
         """The solution of (I - dG/ds) d = b that lies in the range of
         I - dG/ds.
 
@@ -201,10 +201,14 @@ class LaggedLoop:
         inverse. A mode is free when its singular value is at the rounding
         level of the matrix (numpy's numerical rank: sigma_max n eps), on
         the matrix scaled to the settle test's units, which keeps its
-        eigenvalues and so the loop gains."""
+        eigenvalues and so the loop gains. None where a slope, the right
+        side or the state is not finite: a NaN state has no step (and the
+        SVD of a NaN matrix raises)."""
         d = self._scale(s)
         A = (np.eye(self.size) - Gs) * (d[None, :] / d[:, None])
         bs = b / (d[:, None] if b.ndim == 2 else d)
+        if not (np.all(np.isfinite(A)) and np.all(np.isfinite(bs))):
+            return None
         U, S, _ = np.linalg.svd(A)
         tol = (S[0] if S.size else 0.0) * self.size * np.finfo(float).eps
         rank = int(np.sum(tol < S))
@@ -215,10 +219,14 @@ class LaggedLoop:
             out = Ur @ np.linalg.lstsq(A @ Ur, bs, rcond=None)[0]
         return out * (d[:, None] if b.ndim == 2 else d)
 
-    def newton_point(self, s_read: np.ndarray, s_out: np.ndarray, Gs: np.ndarray) -> np.ndarray:
+    def newton_point(
+        self, s_read: np.ndarray, s_out: np.ndarray, Gs: np.ndarray
+    ) -> np.ndarray | None:
         """The fixed point of G's linearisation at s_read:
-        s_read + (I - dG/ds)^-1 (G(s_read) - s_read)."""
-        return s_read + self._solve(Gs, s_out - s_read, s_read)
+        s_read + (I - dG/ds)^-1 (G(s_read) - s_read); None where it has
+        none to give (``_solve``)."""
+        step = self._solve(Gs, s_out - s_read, s_read)
+        return None if step is None else s_read + step
 
     def gas_point(self, s: np.ndarray, s_read: np.ndarray, s_out: np.ndarray) -> bool:
         """Whether ``s`` keeps every lagged Tt that both the read and the
@@ -255,10 +263,12 @@ class LaggedLoop:
         ds/dx = (I - dG/ds)^-1 dG/dx. Exact for the linear relay."""
         top = self.base + self.size
         x_cols = sorted({c for s in self.slots for c in relay.get(s.key, {}) if c < self.base})
-        if not x_cols:
-            return {k: {c: p for c, p in v.items() if c < self.base} for k, v in relay.items()}
         Gx = self._rows(relay, x_cols)
-        R = self._solve(Gs, Gx, s)
+        R = self._solve(Gs, Gx, s) if x_cols else None
+        if R is None:
+            # Nothing lagged moves with x, or a slope or state is not finite
+            # (an unsettled exit on a NaN state): the lagged columns go.
+            return {k: {c: p for c, p in v.items() if c < self.base} for k, v in relay.items()}
         out: dict = {}
         for key, cols in relay.items():
             virt = [(c - self.base, p) for c, p in cols.items() if self.base <= c < top]

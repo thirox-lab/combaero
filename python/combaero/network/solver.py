@@ -4118,9 +4118,10 @@ class NetworkSolver:
         sol_dict[f"{wid}.kT_converged"] = float(res.kT_converged)
 
     # Passes per evaluation when a state is read ahead of the order (wall
-    # back-edges, recirculation): the first finds what lags, each later one
-    # is a Newton step on the lagged states (_lagged_loop). The cap is a
-    # safety bound only; see _propagate_states for the counts measured.
+    # back-edges, recirculation): the first finds what lags, later ones are
+    # plain or Newton passes (_propagate_states). A safety bound only: the
+    # reproducers of the loop fixes take 2 to 18 (test_lagged_loop_solve),
+    # and 2,544 perturbed stress points none near it.
     _MAX_LOOP_PASSES = 50
     # A residual evaluation's plain passes go on while their contraction
     # predicts at most this many more to settle (_plain_passes_too_slow); a
@@ -4549,7 +4550,7 @@ class NetworkSolver:
             if same and s_read is not None:
                 Gs = loop.slopes(relay)
                 s_try = loop.newton_point(s_read, s_out, Gs)
-                if loop.gas_point(s_try, s_read, s_out):
+                if s_try is not None and loop.gas_point(s_try, s_read, s_out):
                     s_next = loop.clean_composition(s_try)
             elif not newton:
                 newton = self._plain_passes_too_slow(prev_change, change)
@@ -5107,6 +5108,9 @@ class NetworkSolver:
             seed = pass_state.seeds.get(n) if pass_state.seeds is not None else None
             lagged = pass_state.lagged_nodes if node_n is not None else pass_state.lagged_films
             lagged.add(n)
+            # A relay read ahead lags as a state read does: the propagation
+            # solves for it, and its seed columns never leave unsubstituted.
+            pass_state.lagged_read = True
             i_tear = pass_state.tears.get(n)
             if i_tear is not None:
                 # A tear (#1451), also one read by itself through its own

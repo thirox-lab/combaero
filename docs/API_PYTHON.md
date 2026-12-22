@@ -1976,7 +1976,8 @@ solver = NetworkSolver(graph)
 # message. States an evaluation's propagation reads ahead of its order
 # (wall back-edges, a recirculating composition) are solved as one small
 # system, Newton with exact slopes: a residual is a function of x alone,
-# and a loop takes 2 to 6 propagation passes whatever its gain. A recirculation loop's
+# and a Jacobian evaluation takes a few passes whatever the loop's gain
+# (a residual repeats cheaper plain passes while they contract fast). A recirculation loop's
 # temperature is an unknown instead (#1451): per cycle of the declared flow
 # a tear node, chosen at build, gets "<node>.Tt_loop" in unknown_names and
 # __x_solution__ (not in the result's keys; the node reports its own Tt), a
