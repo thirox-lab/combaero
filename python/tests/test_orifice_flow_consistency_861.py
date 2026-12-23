@@ -135,7 +135,11 @@ def test_the_rows_jacobian_matches_central_differences(model: str) -> None:
     row = next(i for i, (owner, _) in enumerate(kinds) if "lat_o" in owner)
     _, J = s._residuals_and_jacobian(x)
     J = J.toarray() if hasattr(J, "toarray") else np.asarray(J)
-    fd_row = fd_jacobian(s, x)[row]
+    # The pipes' flows enter through their part of what enters the node
+    # (#1552): a step of 1e-6 of them reads the inner solve's round-off, 3e-5
+    # of the slope. At 1e-4 a difference meets it to 1e-7.
+    rel = np.array([1e-4 if n.endswith("m_dot") else 1e-6 for n in s.unknown_names])
+    fd_row = fd_jacobian(s, x, rel=rel)[row]
     for j, name in enumerate(s.unknown_names):
         fd = fd_row[j]
         scale = max(abs(fd), 1e-12) if fd != 0.0 else 1.0
