@@ -38,6 +38,7 @@ from combaero.network.components import (
     TeeJunctionElement,
 )
 from combaero.network.ejector_element import EjectorElement
+from combaero.network.orifice_approach import BETA_LIMIT
 
 if TYPE_CHECKING:
     from combaero.network.graph import FlowNetwork
@@ -190,7 +191,9 @@ def _approach_factor(orifice: OrificeElement, side: int) -> FieldResolution:
     pipe counts with (up to BETA_LIMIT at a node other elements share)."""
     pipes = orifice._approach_sides[side]
     beta = pipes.narrowest.beta if pipes is not None else 0.0
-    return FieldResolution(float(cb.velocity_of_approach_factor(beta)), "derived from beta")
+    limited = beta == BETA_LIMIT
+    source = f"derived from beta, counted up to {BETA_LIMIT:g}" if limited else "derived from beta"
+    return FieldResolution(float(cb.velocity_of_approach_factor(beta)), source)
 
 
 def _pass_through_field(item: Any) -> dict[str, FieldResolution]:
