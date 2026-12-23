@@ -317,14 +317,16 @@ def test_a_pipe_past_jobsons_range_brings_the_nozzle_in_by_its_weight(m_e: float
         assert m_n < m < m_j
 
 
-def _merge(pa: float, flip: bool) -> FlowNetwork:
+def _merge(pa: float, flip: bool = False, feed_d: float = 0.012) -> FlowNetwork:
     """The issue's shared node feeding a side jet into a merge chamber."""
-    g = _boundaries(a=(pa, 500.0), z=(pa, 300.0), w=(2.3e5, 400.0), o=(1.8e5, 300.0))
+    g = _boundaries(a=(pa, 500.0), w=(2.3e5, 400.0), o=(1.8e5, 300.0))
     g.add_node(PlenumNode("q"))
     g.add_node(PlenumNode("m"))
     g.add_node(MomentumChamberNode("d", area=math.pi * 0.02**2, main_inlet="mi"))
     g.add_element(_pipe("e", "a", "q", flip=flip))
-    g.add_element(_orifice("s", "z", "q", 0.012))
+    if feed_d > 0.0:
+        g.add_node(PressureBoundary("z", Pt=pa, Tt=300.0, Y=Y_AIR))
+        g.add_element(_orifice("s", "z", "q", feed_d))
     g.add_element(_orifice("x", "q", "d", 0.02))
     g.add_element(_orifice("fm", "w", "m", 0.03))
     g.add_element(LosslessConnectionElement("mi", "m", "d"))
@@ -332,12 +334,18 @@ def _merge(pa: float, flip: bool) -> FlowNetwork:
     return g
 
 
-@pytest.mark.parametrize("pa", [1.84e5, 1.86e5, 1.88e5, 1.90e5])
-def test_a_side_jet_into_a_merge_chamber_recovers_nothing(pa: float) -> None:
-    """It discharges against the chamber's static (#1087). With the recovery
-    of the pipe beyond left on, the row had two zeros and no solve ended."""
+@pytest.mark.parametrize("pa", [1.84e5, 1.86e5, 1.895e5, 1.92e5, 2.0e5])
+def test_a_side_jet_drives_to_the_static_whatever_feeds_it(pa: float) -> None:
+    """Out of a pipe alone, beside a 10 micron leak, or with a second feed
+    (#1544). Exempt between pipes, it drew gas back at 1.86e5 Pa where it now
+    blows, and with the exemption at a shared node the solves around 1.895e5
+    ended in a second-law refusal."""
+    alone = _solve(_merge(pa, feed_d=0.0))
+    assert alone["x.pressure_recovery"] == 0.0
+    assert alone["x.m_dot"] > 0.0 and alone["q.Pt"] > alone["d.P"]
+    leak = _solve(_merge(pa, feed_d=1e-5))
+    assert leak["x.m_dot"] == pytest.approx(alone["x.m_dot"], rel=1e-4)
     r = [_solve(_merge(pa, flip)) for flip in (False, True)]
-    assert r[0]["x.pressure_recovery"] == 0.0 and r[0]["x.beta_flow"] > 0.0
     assert r[1]["x.m_dot"] == pytest.approx(r[0]["x.m_dot"], rel=1e-6)
 
 

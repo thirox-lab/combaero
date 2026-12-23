@@ -240,9 +240,18 @@ def _pipe_net(recover: bool, merge: bool = False) -> FlowNetwork:
     return g
 
 
+def test_a_side_jet_does_not_recover_in_the_pipe_beyond() -> None:
+    # The pipe beyond carries the main stream too: not ISO's plate (#1544).
+    g = _pipe_net(recover=True, merge=True)
+    g.resolve_all_topology()
+    el = g.elements["orf"]
+    assert el.beta > 0.0 and not (el._recovery_fwd or el._recovery_rev)
+    assert el._hole_cd.exit_static is True
+
+
 def test_a_recovering_in_pipe_orifice_keeps_the_pt_pt_drive() -> None:
     # ISO's permanent-loss row (#645) reads both nodes' Pt: excluded.
-    g = _pipe_net(recover=True, merge=True)  # a side jet but for recovery
+    g = _pipe_net(recover=True)
     g.resolve_all_topology()
     el = g.elements["orf"]
     assert el.beta > 0.0 and el._recovery_fwd is True

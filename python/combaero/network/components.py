@@ -6296,9 +6296,7 @@ class OrificeElement(NetworkElement):
         _discharges_to_exit_static holds; elsewhere Pt to Pt as before."""
         self._hole_cd.resolve_drive(graph, exit_static=self._discharges_to_exit_static(graph))
         if self._hole_cd.exit_static:
-            # Its jet's head is lost against the chamber's static: a recovered
-            # drop to the chamber's Pt would cross zero elsewhere than the
-            # drive does.
+            # Its jet's head is lost against the chamber's static (#1544).
             self._recovery_fwd = self._recovery_rev = False
         if self._hole_cd.exit_static and self._orifice_geom_reverse is not None:
             # Reversed it draws from the chamber's static, with no approach
@@ -6309,31 +6307,24 @@ class OrificeElement(NetworkElement):
         """THE gate of the orifice family's static exit drive (#1087): a
         SIDE JET into a merge chamber, i.e. the to-node is a
         MomentumChamberNode with ``main_inlet`` declared and this element is
-        not that main inlet, and the restriction is not closed, not a
-        pass-through and recovers no pressure in a pipe beyond (#645).
-        The jet then discharges against the chamber's static, which the
-        main stream sets. Every other configuration -- the orifice as the
-        chamber's main inlet, a chamber without main_inlet, an orifice in
-        line with a pipe, a recovering metering orifice -- keeps the Pt-Pt
-        form exactly. (resolve_drive itself only asks for a
+        not that main inlet, and the restriction is not closed and not a
+        pass-through. The jet then discharges against the chamber's static,
+        which the main stream sets, and its head is lost there: a pipe beyond
+        carries the main stream too, so ISO's loss between two pipes (#645),
+        one flow through both, is not its (#1544). Every other configuration
+        -- the orifice as the chamber's main inlet, a chamber without
+        main_inlet, a metering orifice between pipes included -- keeps the
+        Pt-Pt form exactly. (resolve_drive itself only asks for a
         MomentumChamberNode: the hole elements pass True unconditionally.)
         On a side jet's reversed leg the flow draws from the chamber static
-        with no velocity of approach (_approach_along)."""
+        with no velocity of approach (_approach_side)."""
         node = graph.nodes.get(self.to_node)
         merge_side_jet = (
             isinstance(node, MomentumChamberNode)
             and node.main_inlet is not None
             and node.main_inlet != self.id
         )
-        if not merge_side_jet or self.closed or self._pass_through:
-            return False
-        # A metering orifice in line with its pipe that recovers in the one
-        # beyond. At a node others share, the pipe may be a branch (#1530).
-        recovers = (self._recovery_fwd, self._recovery_rev)
-        return not any(
-            r and side is not None and side.in_line
-            for r, side in zip(recovers, self._approach_sides, strict=True)
-        )
+        return merge_side_jet and not (self.closed or self._pass_through)
 
     def network_flow_inputs(self) -> list[tuple[str, str]]:
         """The approach pipes' flows and this one's, at a shared node."""
@@ -7584,8 +7575,9 @@ class OrificeElement(NetworkElement):
         model = self._compressible_model_along(forward)
         if model == "nozzle" or self.regime != "compressible" or self._pass_through:
             return {}
-        if self._nozzle_weight(forward, self._approach_along(forward, flows)) > 0.5:
-            return {}  # the row is mostly the nozzle's
+        nozzle_weight = self._nozzle_weight(forward, self._approach_along(forward, flows))
+        if nozzle_weight == 1.0:
+            return {}
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
         up_id, dn_id = (self.from_node, self.to_node)[:: 1 if forward else -1]
         approach = self._approach_along(forward, flows)
@@ -7609,6 +7601,9 @@ class OrificeElement(NetworkElement):
             "Ci": float(r.Ci),
             "expansibility": float(r.expansibility),
             "model_in_range": float(r.in_range),
+            # The nozzle's weight beside this model in the row, from pipes past
+            # its beta range at a shared node (#1530); 0 elsewhere.
+            "nozzle_weight": nozzle_weight,
         }
         if model == "jobson1955":
             out["contraction_C"] = float(r.contraction)

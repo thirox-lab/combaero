@@ -2154,7 +2154,7 @@ fluid. Three modes:
   - Through zero flow the forward and reverse forms blend over `FLOW_REVERSAL_M_SCALE` (1e-4 kg/s).
 - **Orifices and incompressible channels read their upstream side along the flow** (#554), so an element's declared direction is only a sign convention:
   - **Orifices:** the kernel is evaluated from the node the flow comes from: its stagnation state, its density, and the velocity of approach of the pipes on its side (next point). A Cd correlation reads that pipe and that gas too, so a reversed orifice is the same one drawn the other way; the two sides' Cd blend through equal Pt as the flow does. `Cd`, `Cd_in_range`, the `Cd_extrapolated_*` flags and `dP_tap` follow. Under a crossflow term (`inlet_crossflow`, `exit_crossflow`) the base Cd keeps the supply side's gas in both directions.
-    - **The velocity of approach is what the pipes' own flows bring** (#1530), however they are drawn. A pipe that is all the orifice meets at the node carries its whole flow: `beta = d / D`, ISO 5167's case. At a node other elements share, each pipe wider than the bore brings the share `s = (its flow into the node) / (the orifice's flow)`, held to 1 over all pipes together, and `beta_eff^4 = sum s^3 (d/D)^4`: the kinetic energy the flow arrives with, averaged by mass (Idelchik 1966, Eq. 1-25 and 1-30). A branch that takes flow away brings none, and a pipe that brings a tenth of the flow a thousandth of its head. `beta_eff` takes beta's place in E, the approach's static pressure, the Cd and the recovery. Results: `beta_flow` is the one the flow has; `beta` and `beta_reverse` are the geometry's, `d / D` of the narrowest pipe. An orifice of this kind names its pipes in `network_flow_inputs()`, and `residuals` and `diagnostics` need their `flows=`.
+    - **The velocity of approach is what the pipes' own flows bring** (#1530), however they are drawn. A pipe that is all the orifice meets at the node carries its whole flow: `beta = d / D`, ISO 5167's case. At a node other elements share, each pipe wider than the bore brings the share `s = (its flow into the node) / (the orifice's flow)`, held to 1 over all pipes together, and `beta_eff^4 = sum s^3 (d/D)^4`: the kinetic energy the flow arrives with, averaged by mass (Idelchik 1966, Eq. 1-25 and 1-30). A branch that takes flow away brings none, and a pipe that brings a tenth of the flow a thousandth of its head. `beta_eff` takes beta's place in E, the approach's static pressure, the Cd and the recovery. Results: `beta_flow` is the one the flow has; `beta` and `beta_reverse` are the geometry's, `d / D` of the narrowest pipe. An orifice of this kind names its pipes and itself in `network_flow_inputs()`, and `residuals` and `diagnostics` need those `flows=`.
     - The direction comes from the pressures, blended through equal Pt over `ORIFICE_REVERSAL_P_SCALE` (0.1 Pa).
     - An orifice into a dead end (no flow boundary beyond its to-node) is never reversed: every root has zero flow there.
     - **A zero bore is a closed restriction** (#1024). `OrificeElement(diameter=0)` or `area=0`, `EffectiveAreaConnectionElement(effective_area=0)` and `DiameterDischargeCoefficientConnectionElement(diameter=0)` are walls (`element.closed` is True). The row is `m_dot = 0` with the constant Jacobian 1 (row kind "mdot"), and no kernel is evaluated. The diagnostics are `closed = 1`, the pressures either side, and zero flow, area and velocity. The resolve preview reports `closed = 1`, and the start guess seeds the flow at zero. A part of the network that only closed elements join to the rest solves when it holds a `PressureBoundary` of its own. A part they cut off from every `PressureBoundary` is refused at `FlowNetwork.validate()`, naming the closed elements, because nothing sets the pressure of the gas trapped there. The #1004 dead-end test and an orifice's own dead-end test do not search past a closed element. A negative or non-finite bore, area or effective area is refused at construction.
@@ -2345,12 +2345,14 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
   reports 0): the chamber's through-flow is not an approach to the bore.
   Its tap and model diagnostics and its second-law control volume read the
   kernel's pair, so `dP_tap` of a reversed jet is the chamber static minus
-  the supply `Pt`.
+  the supply `Pt`. A pipe on the jet's inlet side and one leaving the chamber
+  make no difference: the pipe beyond carries the main stream too, so the jet
+  does not recover in it (#1544; until then it kept `Pt - Pt` there).
 - **Every other plain orifice or connection is unchanged** and keeps the
-  `Pt - Pt` direction exactly: one in line with a pipe, one that is the
+  `Pt - Pt` direction exactly: one in line with a pipe that is not such a side jet, one that is the
   chamber's `main_inlet`, one into a `MomentumChamberNode` without
-  `main_inlet`, a recovering in-pipe metering orifice (ISO permanent loss,
-  #645), a pass-through bore (#788, #1016) and a closed restriction
+  `main_inlet`, a recovering metering orifice between two pipes with one
+  stream through both (ISO permanent loss, #645), a pass-through bore (#788, #1016) and a closed restriction
   (#1024). The one gate is `OrificeElement._discharges_to_exit_static`.
 - **Supply side.** A duct-fed `EffusionPlateElement` (each `EffusionLiner`
   panel) drives from the duct's TOTAL pressure at its station, rebuilt from
@@ -2753,7 +2755,7 @@ lumped = OrificeElement("lumped", "node1", "node2", Cd=0.8, diameter=0.05, corre
 # rounded/beveled edge or a wider bore. Each flow direction by its own side:
 # the edge it enters by (HoleCd.far_edge) and the pipe in line with it. At a
 # node other elements share, pipes above that beta bring the nozzle in by their
-# weight in beta_eff^4 (#1530). The cooling-plate and connection subclasses keep the nozzle. An explicit choice always wins.
+# weight in beta_eff^4 (#1530; "nozzle_weight" in the results). The cooling-plate and connection subclasses keep the nozzle. An explicit choice always wins.
 # "nozzle": isentropic nozzle at Cd E A, flat past choke. "jobson1955" (any
 # correlation): Jobson's sharp-edged jet, which widens
 # as p2/p1 falls, through choke and beyond, with the approach-velocity extension
