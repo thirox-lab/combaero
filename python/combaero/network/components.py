@@ -6559,7 +6559,6 @@ class OrificeElement(NetworkElement):
             if not sized:
                 return None
             node = graph.nodes.get(node_id)
-            others, unlisted = self._other_streams(graph, node_id, sized)
             return ApproachSide(
                 self.id,
                 node_id,
@@ -6567,10 +6566,10 @@ class OrificeElement(NetworkElement):
                 sized,
                 rest,
                 float(cb.JOBSON_1955_BETA_MAX),
-                others=others,
-                unlisted=unlisted or isinstance(node, FuelBoundary),
+                others=self._other_streams(graph, node_id, sized),
+                unlisted=isinstance(node, FuelBoundary),
                 reservoir=isinstance(node, PressureBoundary),
-                supply=(lambda: node.m_dot) if type(node) is MassFlowBoundary else None,
+                supply=node if type(node) is MassFlowBoundary else None,
             )
 
         self._approach_sides = (
@@ -6655,27 +6654,20 @@ class OrificeElement(NetworkElement):
             for e in graph.get_upstream_elements(node_id) + graph.get_downstream_elements(node_id)
         )
 
-    def _other_streams(
-        self, graph: "FlowNetwork", node_id: str, pipes: list[Any]
-    ) -> tuple[list[Stream], bool]:
-        """(what meets at this node beside this orifice and ``pipes``, dead
-        ends aside; is there a stream whose flow is not its own unknowns': a
-        ``MultiPortChamberBase`` junction's port, which the node's balance
-        has)."""
+    def _other_streams(self, graph: "FlowNetwork", node_id: str, pipes: list[Any]) -> list[Stream]:
+        """What meets at this node beside this orifice and ``pipes``, dead
+        ends aside. (A junction's port has one element outside, so no orifice
+        and pipe share one.)"""
         listed: list[Stream] = []
-        unlisted = False
         ends = ((graph.get_upstream_elements, 1.0), (graph.get_downstream_elements, -1.0))
         for at_node, sign in ends:
             for e in at_node(node_id):
                 if e is self or any(e is p for p in pipes) or self._is_dead_end(graph, node_id, e):
                     continue
-                if isinstance(e, MultiPortChamberBase):
-                    unlisted = True
-                    continue
                 names = e.unknowns()
                 by_index = e.flow_jac_at_node(node_id, list(range(len(names))))
                 listed.append(Stream(e.id, sign, {names[k]: c for k, c in by_index.items()}))
-        return listed, unlisted
+        return listed
 
     def _is_dead_end(self, graph: "FlowNetwork", node_id: str, elem: Any) -> bool:
         """Does ``elem`` lead from this node to no flow boundary, so that every

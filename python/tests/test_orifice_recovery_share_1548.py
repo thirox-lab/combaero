@@ -11,6 +11,8 @@ section it is wide enough for.
 
 from __future__ import annotations
 
+import copy
+import pickle
 import warnings
 
 import numpy as np
@@ -430,3 +432,18 @@ def test_no_jet_no_recovery() -> None:
             h = 1e-4 * m
             up, dn = (side.carried({**f, n: f[n] + s * h})[0] for s in (1.0, -1.0))
             assert side.carried(f)[1][f"{n}.m_dot"] == pytest.approx((up - dn) / (2 * h), rel=1e-3)
+
+
+@pytest.mark.parametrize("how", ["pickle", "deepcopy"])
+def test_a_solved_network_can_be_copied(how: str) -> None:
+    """The copy's orifice reads the copy's flow boundary."""
+    g = _net(pipes=((0.025, 0.1),))
+    g.nodes["v"] = MassFlowBoundary("v", m_dot=0.05, Tt=400.0, Y=Y_AIR)
+    _solve(g)
+    other = pickle.loads(pickle.dumps(g)) if how == "pickle" else copy.deepcopy(g)
+    assert other.elements["x"]._approach_sides[1].supply is other.nodes["v"]
+    other.nodes["v"].m_dot = 0.02
+    r = _solve(other)
+    share = r["t0.m_dot"] / (r["t0.m_dot"] + r["h.m_dot"])
+    assert r["x.pressure_recovery"] == pytest.approx(share, rel=1e-6)
+    assert share == pytest.approx(r["t0.m_dot"] / (r["x.m_dot"] + 0.02), rel=1e-6)

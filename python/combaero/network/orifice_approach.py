@@ -62,7 +62,7 @@ jumped from one to another.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -146,9 +146,8 @@ class ApproachSide:
     ``beta_max``: the range of the expansion model (``ApproachState.beyond``).
 
     For ``carried``: ``others``, what else meets there; ``supply``, a flow
-    boundary's own flow into the node [kg/s]; ``unlisted``, whether a stream
-    neither gives can (the port of a ``MultiPortChamberBase`` junction, a
-    ``FuelBoundary``'s own);
+    boundary, whose ``m_dot`` [kg/s] enters; ``unlisted``, whether a stream
+    neither gives does (a ``FuelBoundary``'s own);
     ``reservoir``, a node held at its pressure, where a jet's head is lost
     whatever else draws from it."""
 
@@ -163,7 +162,7 @@ class ApproachSide:
         others: Sequence[Stream] = (),
         unlisted: bool = False,
         reservoir: bool = False,
-        supply: Callable[[], float] | None = None,
+        supply: Any | None = None,
     ) -> None:
         self.orifice_id = orifice_id
         self.node_id = node_id
@@ -257,7 +256,7 @@ class ApproachSide:
             for e in self.others
         ]
         if self.supply is not None:
-            streams.append((float(self.supply()), {}, 0.0))
+            streams.append((float(self.supply.m_dot), {}, 0.0))
         S = -sum(part * f for f, _, part in streams if f < 0.0)
         if not S > 0.0:
             return 0.0, {}
