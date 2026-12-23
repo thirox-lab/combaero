@@ -140,15 +140,16 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
     if isinstance(item, PressureLossElement):
         return {"area": FieldResolution(_f(item, "area"), _s(item, "_area_source"))}
     if type(item) is OrificeElement:  # not the plate subclasses
-        # The bore never inherits (it is the restriction); the upstream pipe's
-        # diameter does, and sets beta = d / D for the velocity-of-approach
-        # factor. beta = 0 means no correction: no single upstream channel, or
-        # in_pipe=False (a lumped Cd*A restriction). A bore equal to the pipe
+        # The bore never inherits (it is the restriction); the diameter of the
+        # narrowest pipe at its inlet does, and gives beta = d / D and E for a
+        # flow that arrives in it alone; what a pipe at a shared node brings
+        # is known once solved (beta_flow, #1530). beta = 0 means no
+        # correction: no pipe wider than the bore, or in_pipe=False (a lumped Cd*A restriction). A bore equal to the pipe
         # is no orifice (pass_through = 1, beta = 1, zero loss); a larger one
         # is refused, so it arrives here as unresolved (#788). The same for a
         # bore against an adjacent momentum chamber's area (#1016); the
         # field's source says which. Reversed flow
-        # approaches through the to-node's single pipe (#554). E comes from the
+        # approaches through the to-node's pipes (#554). E comes from the
         # C++ factor the kernels use, never re-derived in the frontend.
         beta = _f(item, "beta") or 0.0
         beta_rev = _f(item, "beta_reverse") or 0.0

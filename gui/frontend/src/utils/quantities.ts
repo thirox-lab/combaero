@@ -194,7 +194,7 @@ export const QUANTITY_CATALOGUE: Record<
 		format: (v) => (v > 0 ? "yes (Fanno-Rayleigh)" : "no"),
 	},
 	// Orifice velocity of approach and ISO 5167 taps (#649/#645/#651)
-	beta: { label: "β (declared)", unit: "—", format: (v) => v.toFixed(4) },
+	beta: { label: "β (d / D)", unit: "—", format: (v) => v.toFixed(4) },
 	beta_flow: { label: "β (flow)", unit: "—", format: (v) => v.toFixed(4) },
 	E: { label: "E (approach)", unit: "—", format: (v) => v.toFixed(4) },
 	Cd_pipe_ratio: {

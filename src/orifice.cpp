@@ -70,125 +70,179 @@ double OrificeState::Re_d(double beta) const {
 namespace orifice {
 
 // Clamping helpers for numerical stability near d -> D
-inline double clamp_beta(double b) { return std::min(b, 0.98); }
+constexpr double beta_cap = 0.98;
+inline double clamp_beta(double b) { return std::min(b, beta_cap); }
 inline double clamp_Cd(double c) { return std::min(c, 1.5); }
 
-std::tuple<double, double> tap_positions(OrificeTap tap, double D) {
+// The Reader-Harris/Gallagher formulas are written once over the scalar type:
+// double for (Cd, dCd/dRe_D), DualN<1> for d/dD (#1530).
+namespace {
+
+using D1 = combaero::solver::DualN<1>;
+
+inline double xpow(double a, double c) { return std::pow(a, c); }
+inline D1 xpow(const D1& a, double c) { return combaero::solver::dpow(a, c); }
+inline double xexp(double a) { return std::exp(a); }
+inline D1 xexp(const D1& a) { return combaero::solver::dexp(a); }
+inline double xlog(double a) { return std::log(a); }
+inline D1 xlog(const D1& a) { return combaero::solver::dlog(a); }
+inline double xsqrt(double a) { return std::sqrt(a); }
+inline D1 xsqrt(const D1& a) { return combaero::solver::dsqrt(a); }
+inline double primal(double a) { return a; }
+inline double primal(const D1& a) { return a.v; }
+inline void set(double& to, double v) { to = v; }
+inline void set(D1& to, double v) { to = D1::constant(v); }
+
+} // namespace
+
+namespace {
+
+template <class T> std::tuple<T, T> tap_positions_of(OrificeTap tap, const T& D) {
+    T L;
     switch (tap) {
         case OrificeTap::Corner:
-            return {0.0, 0.0};
-        case OrificeTap::D_D2:
-            return {taps::dd2_L1, taps::dd2_L2};
+            set(L, 0.0);
+            return {L, L};
+        case OrificeTap::D_D2: {
+            T L2;
+            set(L, taps::dd2_L1);
+            set(L2, taps::dd2_L2);
+            return {L, L2};
+        }
         case OrificeTap::Flange: {
-            if (!(D > 0.0)) {
+            if (!(primal(D) > 0.0)) {
                 throw std::invalid_argument(
                     "Flange taps need the pipe diameter: L1 = 25.4 mm / D");
             }
-            const double L = taps::inch_mm / (D * 1000.0);
+            L = taps::inch_mm / (D * 1000.0);
             return {L, L};
         }
     }
     throw std::invalid_argument("unknown OrificeTap");
 }
 
-namespace {
-
 // Reader-Harris/Gallagher, ISO 5167-2:2003 Eq. (4), and its exact d/dRe_D,
 // as printed: no hold and no cap. Only evaluated at Re >= its lower bound.
-std::tuple<double, double> rhg_raw_and_dRe(double beta, double Re, double D,
-                                           OrificeTap tap) {
+template <class T>
+std::tuple<T, T> rhg_raw_and_dRe(const T& beta, const T& Re, const T& D, OrificeTap tap) {
     namespace R = reader_harris;
 
     // beta is held at 0.98 for stability near d -> D; ISO's range ends at
     // 0.75 (metering_cd_in_range says so).
-    const double b = clamp_beta(beta);
-    const double b2 = b * b;
-    const double b4 = b2 * b2;
-    const double b8 = b4 * b4;
+    T b = beta;
+    if (primal(beta) > beta_cap) {
+        set(b, beta_cap);
+    }
+    const T b2 = b * b;
+    const T b4 = b2 * b2;
+    const T b8 = b4 * b4;
 
-    const auto [L1, L2] = tap_positions(tap, D);
-    const double M2 = 2.0 * L2 / (1.0 - b);
+    const auto [L1, L2] = tap_positions_of<T>(tap, D);
+    const T M2 = 2.0 * L2 / (1.0 - b);
 
-    const double A = std::pow(R::A_coef * b / Re, R::A_exp);
-    const double dA = -R::A_exp * A / Re;
+    const T A = xpow(R::A_coef * b / Re, R::A_exp);
+    const T dA = -R::A_exp * A / Re;
 
     // Re terms: 0.000521 (1e6 b / Re)^0.7 + (0.0188 + 0.0063 A) b^3.5 (1e6 / Re)^0.3
-    const double t3 = R::C3 * std::pow(R::re_scale * b / Re, R::C3_exp);
-    const double X = std::pow(R::re_scale / Re, R::C4_re);
-    const double dX = -R::C4_re * X / Re;
-    const double b35 = std::pow(b, R::C4_beta);
+    const T t3 = R::C3 * xpow(R::re_scale * b / Re, R::C3_exp);
+    const T X = xpow(R::re_scale / Re, R::C4_re);
+    const T dX = -R::C4_re * X / Re;
+    const T b35 = xpow(b, R::C4_beta);
 
     // Upstream tap: (0.043 + 0.080 e^-10L1 - 0.123 e^-7L1)(1 - 0.11 A) b^4/(1 - b^4)
-    const double up = (R::C5a + R::C5b * std::exp(-R::C5_exp1 * L1) -
-                       R::C5c * std::exp(-R::C5_exp2 * L1)) *
+    const T up = (R::C5a + R::C5b * xexp(-R::C5_exp1 * L1) -
+                       R::C5c * xexp(-R::C5_exp2 * L1)) *
                       b4 / (1.0 - b4);
 
-    double C = R::C0 + R::C1 * b2 - R::C2 * b8 + t3 +
+    T C = R::C0 + R::C1 * b2 - R::C2 * b8 + t3 +
                (R::C4a + R::C4b * A) * b35 * X + up * (1.0 - R::C5_A_coef * A) -
-               R::C6 * (M2 - R::C6_M_coef * std::pow(M2, R::C6_M_exp)) *
-                   std::pow(b, R::C6_beta);
+               R::C6 * (M2 - R::C6_M_coef * xpow(M2, R::C6_M_exp)) *
+                   xpow(b, R::C6_beta);
 
     // Small pipes, D < 71.12 mm: + 0.011 (0.75 - beta)(2.8 - D/25.4).
-    const double D_mm = D * 1000.0;
-    if (D_mm > 0.0 && D_mm < R::small_pipe_D_mm) {
-        C += R::small_pipe_coef * (R::small_pipe_beta - b) *
-             (R::small_pipe_D_in - D_mm / taps::inch_mm);
+    const T D_mm = D * 1000.0;
+    if (primal(D_mm) > 0.0 && primal(D_mm) < R::small_pipe_D_mm) {
+        C = C + R::small_pipe_coef * (R::small_pipe_beta - b) *
+                    (R::small_pipe_D_in - D_mm / taps::inch_mm);
     }
 
-    const double dC = -R::C3_exp * t3 / Re + b35 * (R::C4b * dA * X + (R::C4a + R::C4b * A) * dX) -
+    const T dC = -R::C3_exp * t3 / Re + b35 * (R::C4b * dA * X + (R::C4a + R::C4b * A) * dX) -
                       up * R::C5_A_coef * dA;
     return {C, dC};
 }
 
 // Lower Re_D bound of Reader-Harris/Gallagher, ISO 5167-2:2003 5.3.1.
-double rhg_re_min(double beta, double D, OrificeTap tap) {
+template <class T> T rhg_re_min(const T& beta, const T& D, OrificeTap tap) {
     namespace R = reader_harris;
+    T held;
+    set(held, R::range_re_min);
     if (tap == OrificeTap::Flange) {
-        return std::max(R::range_re_min, R::range_re_flange * beta * beta * D * 1000.0);
+        const T re = R::range_re_flange * beta * beta * D * 1000.0;
+        return primal(re) > R::range_re_min ? re : held;
     }
-    return beta <= R::range_beta_split ? R::range_re_min : R::range_re_beta2 * beta * beta;
+    if (primal(beta) <= R::range_beta_split) {
+        return held;
+    }
+    return R::range_re_beta2 * beta * beta;
 }
 
 // The #873 hold: the correlation at Re_D >= Re_b (untouched, so bit-identical
 // there), its slope ramped linearly in ln Re_D to 0 over w = blend_ln_re
 // below Re_b, and held below that. The form and its derivative are in
 // orifice.h at metering_cd_and_dRe. raw(Re) is (C, dC/dRe) as printed.
-template <class Raw>
-std::tuple<double, double> held_below_bound(const Raw& raw, double Re_D, double Re_b) {
-    if (Re_D >= Re_b) {
+template <class T, class Raw>
+std::tuple<T, T> held_below_bound(const Raw& raw, const T& Re_D, const T& Re_b) {
+    if (primal(Re_D) >= primal(Re_b)) {
         return raw(Re_D);
     }
     const auto [C_b, dC_b] = raw(Re_b);
-    const double s = dC_b * Re_b;  // dC/d(ln Re_D) at the bound
+    const T s = dC_b * Re_b;  // dC/d(ln Re_D) at the bound
     const double w = metering_hold::blend_ln_re;
     // Also catches Re_D <= 0 (no flow, reverse-flow iterates). A NaN Re_D
     // falls through to the blend and stays NaN.
-    if (Re_D <= Re_b * std::exp(-w)) {
-        return {C_b - 0.5 * s * w, 0.0};
+    if (primal(Re_D) <= primal(Re_b) * std::exp(-w)) {
+        T flat;
+        set(flat, 0.0);
+        return {C_b - 0.5 * s * w, flat};
     }
-    const double t = 1.0 + std::log(Re_D / Re_b) / w;
+    const T t = 1.0 + xlog(Re_D / Re_b) / w;
     return {C_b + 0.5 * s * w * (t * t - 1.0), s * t / Re_D};
 }
 
-std::tuple<double, double> rhg_and_dRe(double beta, double Re_D, double D, OrificeTap tap) {
-    const auto [C, dC] = held_below_bound(
-        [&](double Re) { return rhg_raw_and_dRe(beta, Re, D, tap); }, Re_D,
-        rhg_re_min(beta, D, tap));
+template <class T>
+std::tuple<T, T> rhg_and_dRe(const T& beta, const T& Re_D, const T& D, OrificeTap tap) {
+    const auto [C, dC] = held_below_bound<T>(
+        [&](const T& Re) { return rhg_raw_and_dRe<T>(beta, Re, D, tap); }, Re_D,
+        rhg_re_min<T>(beta, D, tap));
     // The 1.5 cap (a numerical bound for lossless bypass recovery) stays for
     // geometry far outside ISO's: with the hold it is out of reach for corner
     // and D-D/2 taps (the network's), but flange taps in a pipe below ~32 mm
     // sit many diameters from the plate, where Eq. (4)'s downstream term
     // grows without bound at ANY Re_D (#873 scan).
-    if (C >= 1.5) {
-        return {1.5, 0.0};
+    if (primal(C) >= 1.5) {
+        T cap;
+        T flat;
+        set(cap, 1.5);
+        set(flat, 0.0);
+        return {cap, flat};
     }
     return {C, dC};
 }
 
+// dCd/dD at fixed bore d and fixed Re_D (metering_cd_and_dD).
+double rhg_dD(double d, double D, double Re_D, OrificeTap tap) {
+    const D1 pipe = D1::seed(D, 0);
+    return std::get<0>(rhg_and_dRe<D1>(d / pipe, D1::constant(Re_D), pipe, tap)).d[0];
+}
+
 } // namespace
 
+std::tuple<double, double> tap_positions(OrificeTap tap, double D) {
+    return tap_positions_of<double>(tap, D);
+}
+
 double Cd_ReaderHarrisGallagher(double beta, double Re_D, double D, OrificeTap tap) {
-    return std::get<0>(rhg_and_dRe(beta, Re_D, D, tap));
+    return std::get<0>(rhg_and_dRe<double>(beta, Re_D, D, tap));
 }
 
 // Convert between Cd and loss coefficient K
@@ -455,7 +509,7 @@ std::tuple<double, double> metering_cd_and_dRe(MeteringCdCorrelation id,
     }
     switch (id) {
         case MeteringCdCorrelation::ReaderHarrisGallagher:
-            return orifice::rhg_and_dRe(geom.beta(), Re_D, geom.D, geom.tap);
+            return orifice::rhg_and_dRe<double>(geom.beta(), Re_D, geom.D, geom.tap);
         case MeteringCdCorrelation::Constant:
         case MeteringCdCorrelation::UserFunction:
             break;
@@ -465,13 +519,20 @@ std::tuple<double, double> metering_cd_and_dRe(MeteringCdCorrelation id,
         "formula; a Constant or UserFunction Cd belongs to the caller");
 }
 
+std::tuple<double, double> metering_cd_and_dD(MeteringCdCorrelation id,
+                                              const OrificeGeometry& geom,
+                                              double Re_D) {
+    const double Cd = std::get<0>(metering_cd_and_dRe(id, geom, Re_D));  // refuses as it does
+    return {Cd, orifice::rhg_dD(geom.d, geom.D, Re_D, geom.tap)};
+}
+
 double metering_cd_re_min(MeteringCdCorrelation id, const OrificeGeometry& geom) {
     if (!geom.is_valid()) {
         throw std::invalid_argument("Invalid orifice geometry");
     }
     switch (id) {
         case MeteringCdCorrelation::ReaderHarrisGallagher:
-            return orifice::rhg_re_min(geom.beta(), geom.D, geom.tap);
+            return orifice::rhg_re_min<double>(geom.beta(), geom.D, geom.tap);
         case MeteringCdCorrelation::Constant:
         case MeteringCdCorrelation::UserFunction:
             break;
@@ -515,6 +576,19 @@ std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C) {
     const double ds = b4 * C / s;
     const double dk = 2.0 * (a * ds - s * b2) / ((s + a) * (s + a));
     return {k, dk};
+}
+
+std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C) {
+    const double k = std::get<0>(permanent_loss_ratio_and_dC(beta, C));  // refuses as it does
+    const double b2 = beta * beta;
+    const double b3 = b2 * beta;
+    const double s = std::sqrt(1.0 - b2 * b2 * (1.0 - C * C));
+    const double a = C * b2;
+    // dk/dbeta = 2 (a s' - s a') / (s + a)^2, s' = -2 beta^3 (1 - C^2) / s,
+    // a' = 2 C beta.
+    const double ds = -2.0 * b3 * (1.0 - C * C) / s;
+    const double da = 2.0 * C * beta;
+    return {k, 2.0 * (a * ds - s * da) / ((s + a) * (s + a))};
 }
 
 double velocity_of_approach_factor(double beta) {
@@ -1313,15 +1387,17 @@ namespace {
 // zeta1 n^2: the in-pipe loss on the HOLE velocity head (w0 = w1 / n).
 // zeta' and tau come from the wall tables (see orifice::idelchik), so n = 0
 // returns the wall hole's high-Re zeta exactly.
-double pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, double n) {
+template <class T>
+T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const T& n) {
+    using orifice::xsqrt;
     namespace I = orifice::idelchik;
     if (hole.is_inclined() && id != DischargeCdCorrelation::Idelchik1966Thick) {
         refuse_inclination(hole, "discharge_pipe_zeta");
     }
-    const double m = 1.0 - n;
+    const T m = 1.0 - n;
     const auto edge = [m](double zeta_wall) {
         const double s = std::sqrt(zeta_wall) - 1.0;
-        const double a = m + s * std::sqrt(m);
+        const T a = m + s * xsqrt(m);
         return a * a;
     };
     switch (id) {
@@ -1349,7 +1425,7 @@ double pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, 
                 hole.is_inclined()
                     ? I::pipe_thick_inlet + discharge_inclination_dzeta(hole.inclination_deg)
                     : I::pipe_thick_inlet;
-            return (inlet + tau * std::sqrt(m)) * m + m * m + I::pipe_thick_lambda * ld;
+            return (inlet + tau * xsqrt(m)) * m + m * m + I::pipe_thick_lambda * ld;
         }
         case DischargeCdCorrelation::Constant:
             break;
@@ -1422,6 +1498,28 @@ double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeo
     // beta -> 0: k -> 1 and the relation is C^2 = 1 / z0.
     const double c0 = 1.0 / std::sqrt(pipe_zeta0(id, hole, 0.0));
     return pipe_equivalent_c(beta, z0) / c0;
+}
+
+std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation id,
+                                                             const DischargeHoleGeometry& hole,
+                                                             double beta) {
+    if (!(beta > 0.0 && beta < 1.0) || id == DischargeCdCorrelation::Constant) {
+        return {1.0, 0.0};
+    }
+    // C_eq(beta) solves g = k(beta, C) (1 - beta^4) / C^2 - z0(beta^2) = 0:
+    // dC/dbeta = -(dg/dbeta) / (dg/dC).
+    using orifice::D1;
+    const D1 z0 = pipe_zeta0(id, hole, D1::seed(beta * beta, 0));
+    const double c0 = 1.0 / std::sqrt(pipe_zeta0(id, hole, 0.0));
+    const double R = discharge_pipe_cd_ratio(id, hole, beta);
+    const double c = R * c0;
+    const auto [k, dk_dC] = permanent_loss_ratio_and_dC(beta, c);
+    const double dk_db = std::get<1>(permanent_loss_ratio_and_dbeta(beta, c));
+    const double b3 = beta * beta * beta;
+    const double open = 1.0 - b3 * beta;
+    const double g_b = (dk_db * open - 4.0 * b3 * k) / (c * c) - z0.d[0] * 2.0 * beta;
+    const double g_c = open * (dk_dC / (c * c) - 2.0 * k / (c * c * c));
+    return {R, -g_b / g_c / c0};
 }
 
 // -------------------------------------------------------------

@@ -90,6 +90,8 @@ struct OrificeResult {
   double d_mdot_dP_rho_ref = 0.0;  // density reference named by P_rho_ref
   double d_mdot_dTt_up;
   std::vector<double> d_mdot_dY_up;
+  // At fixed pressures, P_static_up included (#1530); 0 outside 0 < beta < 1.
+  double d_mdot_dbeta = 0.0;
 };
 
 struct ChannelResult {
@@ -358,6 +360,7 @@ struct OrificeTapPressure {
   double d_dP_total_up;    // d/dPt_up
   double d_dP_total_down;  // d/dPt_down
   double d_dC;              // through k(C)
+  double d_dbeta;           // through k(beta), at fixed pressures (#1530)
   bool floored;
   bool in_range;
 };

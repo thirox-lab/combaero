@@ -1375,8 +1375,8 @@ const Inspector = () => {
 					(() => {
 						// Bore and pipe diameter from the solver's resolve pass
 						// (/resolve_preview, #559). The bore never inherits (it is the
-						// restriction; unset = the 0.08 m default); the single upstream
-						// channel's D -- inherited or not -- sets beta = d / D.
+						// restriction; unset = the 0.08 m default); the narrowest pipe
+						// at its inlet -- inherited or not -- gives beta = d / D.
 						const geomBore = inheritedField(
 							previewItems,
 							selectedNode.id,
@@ -1396,7 +1396,7 @@ const Inspector = () => {
 						// beta and E come from the solver's resolve pass, E from the
 						// same C++ factor the kernels use; beta = 0 means no
 						// correction. Reversed flow approaches through the to-node's
-						// single pipe (#554).
+						// pipes (#554).
 						const field = (name: string) =>
 							inheritedField(previewItems, selectedNode.id, name);
 						const positive = (v: number | null | undefined) =>
@@ -1486,12 +1486,17 @@ const Inspector = () => {
 												</span>
 												<span className="font-mono">{E.toFixed(4)}</span>
 											</div>
+											<span className="text-[9px] italic text-stone-400">
+												With the whole flow arriving in this pipe. Where others
+												share the node, β (flow) in the results is what it
+												brings.
+											</span>
 										</>
 									)}
 									{pipeD == null && inPipe && (
 										<span className="text-[9px] italic text-stone-400">
-											No single upstream channel: no velocity-of-approach
-											correction (β = 0).
+											No wider pipe upstream: no velocity-of-approach correction
+											(β = 0).
 										</span>
 									)}
 									{!inPipe && (

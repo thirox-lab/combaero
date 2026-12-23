@@ -215,6 +215,15 @@ std::tuple<double, double> metering_cd_and_dRe(MeteringCdCorrelation id,
                                                const OrificeGeometry& geom,
                                                double Re_D);
 
+// (Cd, dCd/dD) of the same Cd at fixed bore geom.d and fixed Re_D: the pipe
+// diameter moves beta = d/D, the flange tap positions, the small-pipe term and
+// the hold's bound with it. For an approach pipe whose effective diameter
+// moves with the flows (#1530); the caller chains Re_D's own dependence on D.
+// Cd is metering_cd_and_dRe's.
+std::tuple<double, double> metering_cd_and_dD(MeteringCdCorrelation id,
+                                              const OrificeGeometry& geom,
+                                              double Re_D);
+
 // The lower Re_D bound Re_b of Reader-Harris/Gallagher's stated range for
 // this geometry: the Re_D below which metering_cd_and_dRe holds Cd (see
 // there). ISO 5167-2:2003 5.3.1:
@@ -244,6 +253,9 @@ bool metering_cd_in_range(MeteringCdCorrelation id, const OrificeGeometry& geom,
 // Incompressible, like the derivation. Refuses beta outside (0, 1) and C <= 0
 // (std::invalid_argument).
 std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C);
+// (k, dk/dbeta) of the same relation at fixed C, for a beta that moves with
+// the flows (#1530).
+std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C);
 
 // ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4). Returns 1
 // outside 0 < beta < 1, the network's convention for "no correction": no
@@ -1108,6 +1120,11 @@ double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometr
 // 1 outside 0 < beta < 1 and for Constant.
 double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
                                double beta);
+// (R, dR/dbeta), by the implicit function on C_eq(beta), for a beta that moves
+// with the flows (#1530). (1, 0) where R is 1 by convention.
+std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation id,
+                                                             const DischargeHoleGeometry& hole,
+                                                             double beta);
 
 // Fixed-Cd discharge correlation from an explicit value. This is the way to
 // pin a measured or literature Cd; make_discharge_correlation(Constant) can

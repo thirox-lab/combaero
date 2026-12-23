@@ -2076,6 +2076,11 @@ bool metering_cd_in_range(MeteringCdCorrelation id, const OrificeGeometry& geom,
 // and dk/dC. Derived for vena-contracta (D-D/2) taps. Throws outside
 // 0 < beta < 1 or C <= 0.
 std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C);
+// (k, dk/dbeta) at fixed C, and (Cd, dCd/dD) of metering_cd_and_dRe's Cd at
+// fixed bore and Re_D: for a beta that moves with the flows (#1530).
+std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C);
+std::tuple<double, double> metering_cd_and_dD(MeteringCdCorrelation id,
+                                              const OrificeGeometry& geom, double Re_D);
 // ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4); 1 outside
 // 0 < beta < 1 (no approach pipe, or bore >= pipe).
 double velocity_of_approach_factor(double beta);
@@ -2183,6 +2188,8 @@ double discharge_cd_re_floor(DischargeCdCorrelation id);
 double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta);
 double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry&,
                                double beta);
+std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(
+    DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta);  // (R, dR/dbeta)
 ```
 
 For the Idelchik members `zeta` is referenced to the hole velocity and carries
@@ -2659,7 +2666,8 @@ struct MixerResult {
 // With a velocity of approach (0 < beta < 1, approach_from_static) the drive
 // is P_static_up - P_static_down: E = 1/sqrt(1 - beta^4) already carries the
 // approach head. Without one it is P_total_up - P_static_down. Both kernels
-// follow the rule.
+// follow the rule. Every orifice result carries d_mdot_dbeta, and
+// OrificeTapPressure d_dbeta, at fixed pressures (#1530).
 inline bool approach_from_static(double beta);
 
 // Orifice flow with discharge coefficient. Density at P_static_up, or at

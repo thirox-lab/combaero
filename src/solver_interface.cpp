@@ -82,6 +82,20 @@ std::vector<bool> streams_in_mix(const std::vector<Stream> &streams) {
 // 1. Incompressible Flow Components
 // -----------------------------------------------------------------------------
 
+namespace {
+
+// d(ln E)/d(beta) of the velocity-of-approach factor E = 1/sqrt(1 - beta^4):
+// 2 beta^3 / (1 - beta^4), and 0 where E is 1 by convention.
+double dlnE_dbeta(double beta) {
+  if (!approach_from_static(beta)) {
+    return 0.0;
+  }
+  const double b3 = beta * beta * beta;
+  return 2.0 * b3 / (1.0 - b3 * beta);
+}
+
+}  // namespace
+
 std::tuple<double, double, double> orifice_mdot_and_jacobian(double dP, double rho,
                                                               double Cd, double area,
                                                               double beta) {
@@ -1735,6 +1749,7 @@ OrificeResult orifice_residuals_and_jacobian(double m_dot, double P_total_up,
   res.d_mdot_dP_static_up = (from_static ? dmdot_ddP : 0.0) + (own_rho_ref ? 0.0 : d_rho_term);
   res.d_mdot_dP_rho_ref = own_rho_ref ? d_rho_term : 0.0;
   res.d_mdot_dTt_up = dmdot_drho * drho_dT;
+  res.d_mdot_dbeta = mdot_calc * dlnE_dbeta(beta);  // linear in E
 
   // Composition, analytic (#964; a forward difference until then, off a
   // central one by up to 1e-5 of the row): d(mdot)/dY = d(mdot)/d(rho)
@@ -2294,6 +2309,7 @@ OrificeResult orifice_compressible_residuals_and_jacobian(
   res.d_mdot_dP_static_up = from_static ? dmdot_dP0 + dmdot_dT0 * dT1_dP1 : 0.0;
   res.d_mdot_dP_rho_ref = 0.0;
   res.d_mdot_dTt_up = dmdot_dT0 * dT1_dTt;
+  res.d_mdot_dbeta = mdot_calc * dlnE_dbeta(beta);  // linear in A_eff = Cd E A
 
   // Composition, analytic (#964; a forward difference until then, off a
   // central one by up to 7e-4 of the row): the nozzle's own gradient at fixed
@@ -2322,9 +2338,9 @@ namespace {
 // Partial indices: upstream total and approach static pressure, upstream total
 // temperature, back pressure, the element's incompressible coefficient, and
 // the two numbers composition enters by: the jet exponent n = gamma(Tt) and
-// the specific gas constant R (#964).
+// the specific gas constant R (#964); and the approach's beta (#1530).
 enum : int { kMdPt = 0, kMdP1 = 1, kMdTt = 2, kMdPb = 3, kMdCd = 4, kMdN = 5, kMdR = 6,
-             kMdCount = 7 };
+             kMdBeta = 7, kMdCount = 8 };
 using MD = DualN<kMdCount>;
 
 // gamma(Tt) carrying d/dTt: gamma = cp / (cp - R), so
@@ -2360,7 +2376,8 @@ ModelEval jobson_eval_raw(double Pt, double P1, double Tt, double Pb, double Cd,
   const MD pd = from_static ? MD::seed(P1, kMdP1) : pt;
   const MD n = gamma_of_Tt(Tt, X);
   const MD R = MD::seed(combaero::specific_gas_constant(X), kMdR);
-  const MD ci = orifice_jobson::ci_from_cd(cd, b, Cv);
+  const MD bd = from_static ? MD::seed(b, kMdBeta) : MD::constant(0.0);
+  const MD ci = orifice_jobson::ci_from_cd(cd, bd, Cv);
   const double E = velocity_of_approach_factor(b);
 
   ModelEval out;
@@ -2369,7 +2386,7 @@ ModelEval jobson_eval_raw(double Pt, double P1, double Tt, double Pb, double Cd,
   bool degenerate = false;
   if (pb.v < pd.v) {
     const MD rho0 = pt / (R * tt);
-    const auto fl = orifice_jobson::flux(pt, rho0, pd, pb, ci, n, b, Cv);
+    const auto fl = orifice_jobson::flux(pt, rho0, pd, pb, ci, n, bd, Cv);
     out.m = Cv * area * fl.g;
     out.C = fl.C.v;
     out.choked = fl.choked;
@@ -2379,7 +2396,7 @@ ModelEval jobson_eval_raw(double Pt, double P1, double Tt, double Pb, double Cd,
   } else if (pb.v > pd.v) {
     // Reverse band of the raw kernel: a reservoir at the back pressure.
     const MD rho0 = pb / (R * tt);
-    const auto fl = orifice_jobson::flux(pb, rho0, pb, pd, ci, n, b, Cv);
+    const auto fl = orifice_jobson::flux(pb, rho0, pb, pd, ci, n, bd, Cv);
     out.m = -(Cv * area) * fl.g;
     out.C = fl.C.v;
     out.choked = fl.choked;
@@ -2474,7 +2491,10 @@ ModelEval iso5167_eval(double Pt, double P1, double Tt, double Pb, double Cd, do
 
   ModelEval out;
   out.Ci = Cd;
-  out.eps = 1.0 - coeff * (1.0 - orifice_jobson::pow_dd(r, 1.0 / n));
+  const MD expansion = 1.0 - orifice_jobson::pow_dd(r, 1.0 / n);
+  out.eps = 1.0 - coeff * expansion;
+  // d(coeff)/d(beta) = (4 c4 + 8 c8 beta^4) beta^3.
+  out.eps.d[kMdBeta] -= (4.0 * ie::c4 + 8.0 * ie::c8 * b4) * b * b * b * expansion.v;
   // ISO's incompressible Eq. (1) at unit C (linear in it), with the network's
   // 1 Pa regularisation of the drive.
   const auto [k1, dk_ddp, dk_drho] = orifice_mdot_and_jacobian(pd.v - pb.v, rho_up.v, 1.0, area, b);
@@ -2483,6 +2503,7 @@ ModelEval iso5167_eval(double Pt, double P1, double Tt, double Pb, double Cd, do
     m_inc.d[i] = Cd * (dk_ddp * (pd.d[i] - pb.d[i]) + dk_drho * rho_up.d[i]);
   }
   m_inc.d[kMdCd] += k1;
+  m_inc.d[kMdBeta] += Cd * k1 * dlnE_dbeta(b);
   out.m = out.eps * m_inc;
   out.in_range = r.v >= ie::min_pressure_ratio;
   return out;
@@ -2501,6 +2522,7 @@ OrificeModelResult model_result(const Eval& eval, const std::vector<double>& Y_u
   res.d_mdot_dP_rho_ref = 0.0;
   res.d_mdot_dTt_up = e.m.d[kMdTt];
   res.d_mdot_dCd = e.m.d[kMdCd];
+  res.d_mdot_dbeta = e.m.d[kMdBeta];
   res.Ci = e.Ci;
   res.contraction = e.C;
   res.expansibility = e.eps.v;
@@ -2807,6 +2829,7 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double beta, double C,
                                                      bool compressible) {
   auto [k, dk_dC] = permanent_loss_ratio_and_dC(beta, C);
+  const double dk_dbeta = std::get<1>(permanent_loss_ratio_and_dbeta(beta, C));
   const double dw = Pt_up - Pt_down;
   OrificeTapPressure out{};
   out.loss_ratio = k;
@@ -2815,6 +2838,7 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
   out.d_dP_total_up = -1.0 / k;
   out.d_dP_total_down = 1.0 / k;
   out.d_dC = dw * dk_dC / (k * k);
+  out.d_dbeta = dw * dk_dbeta / (k * k);
   const double p_floor = ORIFICE_TAP_PRESSURE_FLOOR * P_static_up;
   out.floored = compressible && out.p_tap < p_floor;
   if (out.floored) {
@@ -2823,6 +2847,7 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
     out.d_dP_total_up = 0.0;
     out.d_dP_total_down = 0.0;
     out.d_dC = 0.0;
+    out.d_dbeta = 0.0;
   }
   out.in_range = P_static_up > 0.0 &&
                  out.p_tap >= ORIFICE_RECOVERY_MIN_PRESSURE_RATIO * P_static_up;

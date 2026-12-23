@@ -1642,7 +1642,8 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
                     &solver::OrificeResult::d_mdot_dP_static_up)
       .def_readonly("d_mdot_dP_rho_ref", &solver::OrificeResult::d_mdot_dP_rho_ref)
       .def_readonly("d_mdot_dTt_up", &solver::OrificeResult::d_mdot_dTt_up)
-      .def_readonly("d_mdot_dY_up", &solver::OrificeResult::d_mdot_dY_up);
+      .def_readonly("d_mdot_dY_up", &solver::OrificeResult::d_mdot_dY_up)
+      .def_readonly("d_mdot_dbeta", &solver::OrificeResult::d_mdot_dbeta);
 
   py::class_<solver::ChannelResult>(
       m, "ChannelSolverResult",
@@ -1795,6 +1796,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("d_dP_total_up", &solver::OrificeTapPressure::d_dP_total_up)
       .def_readonly("d_dP_total_down", &solver::OrificeTapPressure::d_dP_total_down)
       .def_readonly("d_dC", &solver::OrificeTapPressure::d_dC)
+      .def_readonly("d_dbeta", &solver::OrificeTapPressure::d_dbeta)
       .def_readonly("floored", &solver::OrificeTapPressure::floored)
       .def_readonly("in_range", &solver::OrificeTapPressure::in_range);
   m.def("orifice_tap_pressure_and_jacobian", &solver::orifice_tap_pressure_and_jacobian,
@@ -6677,6 +6679,11 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       "dCd/dRe_D stay continuous and values at Re_D >= Re_b are Eq. (4)'s\n"
       "own. metering_cd_in_range is False there. Constant and UserFunction\n"
       "raise ValueError: their Cd is the caller's.");
+  m.def("metering_cd_and_dD", &metering_cd_and_dD, py::arg("correlation"), py::arg("geom"),
+        py::arg("Re_D"),
+        "(Cd, dCd/dD) of metering_cd_and_dRe's Cd at fixed bore geom.d and\n"
+        "fixed Re_D: for an approach pipe whose effective diameter moves with\n"
+        "the flows (#1530).");
   m.def("metering_cd_re_min", &metering_cd_re_min, py::arg("correlation"), py::arg("geom"),
         "Lower Re_D bound of Reader-Harris/Gallagher's stated range for this\n"
         "geometry, where metering_cd_and_dRe's hold begins (ISO 5167-2:2003\n"
@@ -6696,6 +6703,9 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "k = [s - C b^2] / [s + C b^2], s = sqrt(1 - b^4 (1 - C^2)).\n"
         "Derived for vena-contracta (D-D/2) taps. Raises ValueError outside\n"
         "0 < beta < 1 or C <= 0.");
+  m.def("permanent_loss_ratio_and_dbeta", &permanent_loss_ratio_and_dbeta, py::arg("beta"),
+        py::arg("C"),
+        "(k, dk/dbeta) of permanent_loss_ratio_and_dC's relation at fixed C.");
   m.def("velocity_of_approach_factor", &velocity_of_approach_factor, py::arg("beta"),
         "ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4).\n"
         "Returns 1 outside 0 < beta < 1 (no approach pipe, or a bore at\n"
@@ -6951,6 +6961,10 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "orifice in a straight pipe, zeta1 = DH / (rho w1^2 / 2), referenced to\n"
         "the PIPE velocity. High-Re, incompressible. Raises ValueError outside\n"
         "0 < beta < 1 and for Constant.");
+  m.def("discharge_pipe_cd_ratio_and_dbeta", &discharge_pipe_cd_ratio_and_dbeta,
+        py::arg("correlation"), py::arg("hole"), py::arg("beta"),
+        "(R, dR/dbeta) of discharge_pipe_cd_ratio, for a beta that moves with\n"
+        "the flows (#1530).");
   m.def("discharge_pipe_cd_ratio", &discharge_pipe_cd_ratio, py::arg("correlation"),
         py::arg("hole"), py::arg("beta"),
         "R with C_pipe = Cd_wall R: carries a plenum-measured discharge Cd into a\n"

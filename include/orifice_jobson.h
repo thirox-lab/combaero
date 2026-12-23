@@ -8,6 +8,8 @@
 // evaluate the same function, so the reproduction tests exercise the code the
 // solver runs. See orifice.h for the physics and the beta extension.
 //
+// beta too may carry a partial: an orifice whose approach pipe brings only a
+// part of its flow has an effective beta that moves with the flows (#1530).
 // Scalar inputs are DualN<N>: p0, rho0 the upstream stagnation state; p1 the
 // approach STATIC pressure (p1 = p0 for a reservoir), whose density follows
 // the isentrope through (p0, rho0); p the back pressure, p < p1; Ci the
@@ -32,14 +34,19 @@ template <int N> DualN<N> pow_dd(const DualN<N>& x, const DualN<N>& y) {
 // flow is Cv times the theoretical one and the approach velocity is the
 // actual flow's, so the incompressible limit reads
 // Cv Ci / sqrt(1 - (Cv Ci)^2 beta^4) = Cd E, E = 1/sqrt(1 - beta^4).
-template <int N> DualN<N> ci_from_cd(const DualN<N>& Cd, double beta, double Cv) {
-  if (!(beta > 0.0 && beta < 1.0)) {
+template <int N>
+DualN<N> ci_from_cd(const DualN<N>& Cd, const DualN<N>& beta, double Cv) {
+  if (!(beta.v > 0.0 && beta.v < 1.0)) {
     return Cd / Cv;
   }
-  const double b4 = beta * beta * beta * beta;
-  const double E = 1.0 / std::sqrt(1.0 - b4);
+  const DualN<N> b4 = beta * beta * beta * beta;
+  const DualN<N> E = 1.0 / solver::dsqrt(1.0 - b4);
   const DualN<N> k = Cd * E;
   return k / solver::dsqrt(1.0 + k * k * b4) / Cv;
+}
+
+template <int N> DualN<N> ci_from_cd(const DualN<N>& Cd, double beta, double Cv) {
+  return ci_from_cd(Cd, DualN<N>::constant(beta), Cv);
 }
 
 template <int N> struct Flux {
@@ -66,9 +73,10 @@ template <int N> struct Flux {
 // pressure ratio; one-sided derivatives exactly at r_c, where they agree.
 template <int N>
 Flux<N> flux(const DualN<N>& p0, const DualN<N>& rho0, const DualN<N>& p1, const DualN<N>& p,
-             const DualN<N>& Ci, const DualN<N>& n, double beta, double Cv = 1.0) {
-  const double b2 = (beta > 0.0 && beta < 1.0) ? beta * beta : 0.0;
-  const double b4 = b2 * b2;
+             const DualN<N>& Ci, const DualN<N>& n, const DualN<N>& beta, double Cv = 1.0) {
+  const DualN<N> b2 =
+      (beta.v > 0.0 && beta.v < 1.0) ? beta * beta : DualN<N>::constant(0.0);
+  const DualN<N> b4 = b2 * b2;
   // f(Ci, beta, Cv) + Cv beta^2 = 1/Ci - 1/(2 Ci^2) + Cv^2 beta^4 / 2.
   const DualN<N> f_eff = 1.0 / Ci - 0.5 / (Ci * Ci) + 0.5 * Cv * Cv * b4;
   const DualN<N> rho1 = rho0 * pow_dd(p1 / p0, 1.0 / n);
@@ -96,6 +104,12 @@ Flux<N> flux(const DualN<N>& p0, const DualN<N>& rho0, const DualN<N>& p1, const
   out.g = 2.0 * c / (B + root);
   out.C = out.g / out.G;
   return out;
+}
+
+template <int N>
+Flux<N> flux(const DualN<N>& p0, const DualN<N>& rho0, const DualN<N>& p1, const DualN<N>& p,
+             const DualN<N>& Ci, const DualN<N>& n, double beta, double Cv = 1.0) {
+  return flux(p0, rho0, p1, p, Ci, n, DualN<N>::constant(beta), Cv);
 }
 
 }  // namespace combaero::orifice_jobson

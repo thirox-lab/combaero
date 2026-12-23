@@ -1779,3 +1779,49 @@ TEST(HoleInclination, InPipeLossTakesTheSameInletCoefficient) {
         n2 * discharge_pipe_zeta(C::Idelchik1966Thick, inclined_hole(3.0, 30.0), beta);
     EXPECT_NEAR(z30 - z90, discharge_inclination_dzeta(30.0), 1e-3);
 }
+
+// d/dbeta (or d/dD) of the relations a beta that moves with the network's
+// flows enters by (#1530), against central differences; the values are the
+// fixed-beta functions' own.
+TEST(OrificeMovingBeta, DerivativesMatchCentralDifferences) {
+    DischargeHoleGeometry hole;
+    hole.d = 0.01;
+    hole.L = 0.02;
+    hole.r = 0.001;
+    const double h = 1e-5;
+    for (double b : {0.1, 0.45, 0.7}) {
+        for (auto id : {DischargeCdCorrelation::Idelchik1966Sharp,
+                        DischargeCdCorrelation::Idelchik1966Thick,
+                        DischargeCdCorrelation::Idelchik1966Rounded}) {
+            const auto [R, dR] = discharge_pipe_cd_ratio_and_dbeta(id, hole, b);
+            EXPECT_EQ(R, discharge_pipe_cd_ratio(id, hole, b));
+            EXPECT_NEAR(dR, (discharge_pipe_cd_ratio(id, hole, b + h) -
+                             discharge_pipe_cd_ratio(id, hole, b - h)) / (2.0 * h), 1e-6);
+        }
+        const auto [k, dk] = permanent_loss_ratio_and_dbeta(b, 0.6);
+        EXPECT_EQ(k, std::get<0>(permanent_loss_ratio_and_dC(b, 0.6)));
+        EXPECT_NEAR(dk, (std::get<0>(permanent_loss_ratio_and_dC(b + h, 0.6)) -
+                         std::get<0>(permanent_loss_ratio_and_dC(b - h, 0.6))) / (2.0 * h), 1e-7);
+        const auto id = MeteringCdCorrelation::ReaderHarrisGallagher;
+        for (auto tap : {OrificeTap::Corner, OrificeTap::D_D2, OrificeTap::Flange}) {
+            for (double Re_D : {2.0e3, 4.9e3, 3.0e5}) {
+                OrificeGeometry g;
+                g.d = 0.02;
+                g.D = g.d / b;
+                g.tap = tap;
+                const auto [C, dC] = metering_cd_and_dD(id, g, Re_D);
+                EXPECT_EQ(C, std::get<0>(metering_cd_and_dRe(id, g, Re_D)));
+                const double D = g.D;
+                const double e = 1e-5 * D;
+                g.D = D + e;
+                const double up = std::get<0>(metering_cd_and_dRe(id, g, Re_D));
+                g.D = D - e;
+                const double dn = std::get<0>(metering_cd_and_dRe(id, g, Re_D));
+                EXPECT_NEAR(dC * D, (up - dn) / (2.0 * e) * D, 1e-7);
+            }
+        }
+    }
+    const auto none = discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation::Idelchik1966Sharp,
+                                                        hole, 0.0);
+    EXPECT_EQ(none, std::make_tuple(1.0, 0.0));
+}
