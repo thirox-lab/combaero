@@ -6027,8 +6027,12 @@ class OrificeElement(NetworkElement):
         # (#645): C_pipe = Cd_wall R. 1 without a pipe; set in resolve_topology.
         self._pipe_cd_ratio_fwd = 1.0
         self._pipe_cd_ratio_rev = 1.0
-        # OrificeGeometry built in resolve_topology
+        # The Cd's OrificeGeometry with the approach pipe of each flow
+        # direction, built in resolve_topology; the reverse one None where a
+        # single geometry serves both (a plate, no pipes).
         self._orifice_geom: object | None = None
+        self._orifice_geom_reverse: object | None = None
+        self._reverse_pipe_diameter: float | None = None
         # The build-time selection for a plenum-fed bore (beta = 0);
         # resolve_topology re-selects with the pipes' beta.
         if not self._compressible_model_explicit:
@@ -6144,6 +6148,7 @@ class OrificeElement(NetworkElement):
         self.beta = 0.0
         self.beta_reverse = 0.0
         self._orifice_geom = None
+        self._orifice_geom_reverse = None
         self._pass_through = False
         self._recovery_fwd = False
         self._recovery_rev = False
@@ -6258,6 +6263,10 @@ class OrificeElement(NetworkElement):
         and discharges against the from-node's Pt. Only where
         _discharges_to_exit_static holds; elsewhere Pt to Pt as before."""
         self._hole_cd.resolve_drive(graph, exit_static=self._discharges_to_exit_static(graph))
+        if self._hole_cd.exit_static and self._orifice_geom_reverse is not None:
+            # Reversed it draws from the chamber's static, with no approach
+            # pipe (_approach_along): its Cd reads none either.
+            self._orifice_geom_reverse = self._cd_geometry(None)
 
     def _discharges_to_exit_static(self, graph: "FlowNetwork") -> bool:
         """THE gate of the orifice family's static exit drive (#1087): a
@@ -6303,6 +6312,22 @@ class OrificeElement(NetworkElement):
             bool(getattr(self, "_recovery_rev", False)),
         )
 
+    def _cd_geometry(self, D_pipe: float | None) -> Any:
+        """The geometry a Cd correlation reads for a flow approaching in a
+        pipe of this diameter; none (a plenum): 1 m, beta ~ 0, where
+        Reader-Harris/Gallagher extrapolates to ~0.597."""
+        d_bore = math.sqrt(4.0 * self.area / math.pi)
+        D_up = D_pipe if D_pipe and D_pipe > 0 else 1.0
+        if D_up <= d_bore:
+            D_up = d_bore * 10.0
+        geom = cb.OrificeGeometry()
+        geom.d = d_bore
+        geom.D = D_up
+        geom.t = self.plate_thickness
+        geom.r = self.edge_radius
+        geom.tap = _NETWORK_TAP
+        return geom
+
     def _resolve_orifice_geometry(self, graph: "FlowNetwork") -> None:
         """Pipe discovery, beta, recovery and the Cd geometry (#554, #645,
         #788, #1016)."""
@@ -6324,6 +6349,9 @@ class OrificeElement(NetworkElement):
             e for e in downstream_elements if isinstance(e, ChannelElement) and e.id != self.id
         ]
 
+        # Found afresh on every resolve: a pipe since removed leaves nothing.
+        self.upstream_diameter = self.downstream_diameter = None
+        self._upstream_source = ""
         if len(upstream_channels) == 1:
             self.upstream_diameter = upstream_channels[0].diameter
             # Provenance of the pipe diameter that sets beta (#559).
@@ -6346,6 +6374,7 @@ class OrificeElement(NetworkElement):
         d_bore = math.sqrt(4.0 * self.area / math.pi)
         self.beta = 0.0
         self._orifice_geom = None
+        self._orifice_geom_reverse = None
         self._pass_through = False
         self._pass_through_reason = ""
 
@@ -6435,22 +6464,8 @@ class OrificeElement(NetworkElement):
         self._recovery_rev = self.beta_reverse > 0.0 and _recovers(from_pipes)
 
         if self.use_correlation:
-            # Build geometry descriptor for Cd correlation.
-            # D=0 when no upstream channel known (plenum connection) -> beta=0 -> RHG extrapolates to ~0.597.
-            D_up = (
-                self.upstream_diameter
-                if self.upstream_diameter and self.upstream_diameter > 0
-                else 1.0
-            )
-            if D_up <= d_bore:
-                D_up = d_bore * 10.0
-            geom = cb.OrificeGeometry()
-            geom.d = d_bore
-            geom.D = D_up
-            geom.t = self.plate_thickness
-            geom.r = self.edge_radius
-            geom.tap = _NETWORK_TAP
-            self._orifice_geom = geom
+            self._orifice_geom = self._cd_geometry(self.upstream_diameter)
+            self._orifice_geom_reverse = self._cd_geometry(self._reverse_pipe_diameter)
 
         # A discharge-hole Cd is plenum-measured (Idelchik's wall, M-S,
         # Lichtarowicz): in a pipe it becomes the vena-contracta C that gives
@@ -7415,11 +7430,12 @@ class OrificeElement(NetworkElement):
             and self._orifice_geom is not None
             and _TAPS[self.tap] != _NETWORK_TAP
         ):
-            g = self._orifice_geom
+            g = self._orifice_geom if forward else self._orifice_geom_reverse
+            g = g or self._orifice_geom
             at_tap = cb.OrificeGeometry()
             at_tap.d, at_tap.D, at_tap.t, at_tap.r = g.d, g.D, g.t, g.r
             at_tap.tap = _TAPS[self.tap]
-            mu = cb.transport_state(state_in.T, state_in.P, state_in.X).mu
+            mu = cb.transport_state(up.T, up.P, up.X).mu
             m = abs(float(state_in.m_dot))
             Re_D = 4.0 * m / (math.pi * g.D * mu) if (mu > 0.0 and m > 1e-12) else 1e4
             c_net = float(cb.metering_cd_and_dRe(metering, g, Re_D)[0])

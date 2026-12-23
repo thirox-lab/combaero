@@ -6,8 +6,11 @@ correlation (#582), and the row is m - m*. Where |K| dCd/da sits just under 1
 contracting fixed-point step at a rate of 1 - g' per iteration. Its 50
 iterations then end short of the root, and the stop was returned silently.
 On the stress family `random` with Lichtarowicz forced on its orifices, 73
-such stops were more than 1e-6 off (up to 1.7%). The state below is one of
-them, from seed 4: m* was 2.3356e-5 kg/s and the root is 1.9346e-5.
+such stops were more than 1e-6 off (up to 1.7%). The state below is near one
+of them, from seed 4, inside the orifice's reversal band (0.1 Pa): the loop
+stops at 2.7414e-5 kg/s and the root is 2.5639e-5. (Its Pt difference was
+-0.01085 Pa while the Cd read the declared inlet's gas in both directions;
+since it follows the flow, the slow contraction sits at -0.00966 Pa.)
 """
 
 from __future__ import annotations
@@ -67,7 +70,7 @@ def _states() -> tuple[OrificeElement, object, object]:
         components.OrificeElement._self_consistent_residuals = orig
     si, so = seen[-1]
     si.Pt, si.P, si.Tt, si.m_dot = (
-        210304.62477269676,
+        210304.63561925475 - 0.00966051,
         210311.42965211833,
         828.5067017707306,
         6.0913e-4,
@@ -85,4 +88,4 @@ def test_the_row_is_m_minus_a_root() -> None:
     probe = copy.copy(si)
     probe.m_dot = m_star
     assert el._effective_Cd(probe, so, {}) * aK == pytest.approx(m_star, rel=1e-9)
-    assert m_star == pytest.approx(1.9346e-5, rel=1e-4)
+    assert m_star == pytest.approx(2.5639e-5, rel=1e-4)

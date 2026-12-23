@@ -1,0 +1,188 @@
+"""A reversed orifice takes its Cd from the side the flow enters.
+
+The kernel reads the pressures, the density and the velocity of approach of
+the node the flow comes from (#554); the Cd correlation kept the declared
+inlet's pipe and gas. A plate between a 15 mm and a 40 mm pipe took its
+reversed Reader-Harris/Gallagher Cd at the 15 mm pipe's beta: 0.6243 where
+the same plate drawn the other way gives 0.6084, 2.2 % more flow.
+"""
+
+from __future__ import annotations
+
+import copy
+import warnings
+
+import numpy as np
+import pytest
+
+import combaero as cb
+from combaero.network import (
+    ChannelElement,
+    FlowNetwork,
+    LosslessConnectionElement,
+    MomentumChamberNode,
+    NetworkMixtureState,
+    NetworkSolver,
+    OrificeElement,
+    PlenumNode,
+    PressureBoundary,
+)
+
+_AIR = list(cb.mole_to_mass(cb.species.dry_air()))
+_CO2 = [1.0 if n == "CO2" else 0.0 for n in cb.species.names]
+
+_HOLES = [
+    ("ReaderHarrisGallagher", {}),
+    ("McGreehanSchotsch", {"plate_thickness": 0.01, "edge_radius": 0.001}),
+    ("IdelchikThick", {"plate_thickness": 0.01}),
+]
+
+
+def _net(correlation: str, kw: dict, regime: str, *, mirrored: bool) -> FlowNetwork:
+    """1.1 bar, 900 K CO2 at b drives through a 40 mm pipe, a 10 mm orifice
+    and a 15 mm pipe to a. Drawn a -> b (all reversed), or mirrored, b -> a."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.1e5, Tt=900.0, Y=_CO2))
+    g.add_node(PlenumNode("u"))
+    g.add_node(PlenumNode("d"))
+
+    def ends(p: str, q: str) -> tuple[str, str]:
+        return (q, p) if mirrored else (p, q)
+
+    g.add_element(ChannelElement("c1", *ends("a", "u"), length=0.5, diameter=0.015))
+    g.add_element(ChannelElement("c2", *ends("d", "b"), length=0.5, diameter=0.04))
+    g.add_element(
+        OrificeElement(
+            "x", *ends("u", "d"), diameter=0.01, correlation=correlation, regime=regime, **kw
+        )
+    )
+    return g
+
+
+def _solve(g: FlowNetwork) -> dict:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(g).solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    return r
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize(("correlation", "kw"), _HOLES)
+def test_a_reversed_orifice_is_the_same_orifice_drawn_the_other_way(
+    correlation: str, kw: dict, regime: str
+) -> None:
+    rev = _solve(_net(correlation, kw, regime, mirrored=False))
+    fwd = _solve(_net(correlation, kw, regime, mirrored=True))
+    assert rev["x.m_dot"] < 0.0 < fwd["x.m_dot"]
+    assert -rev["x.m_dot"] == pytest.approx(fwd["x.m_dot"], rel=1e-6)
+    for key in ("Cd", "Cd_base", "Cd_in_range", "Cd_extrapolated_Re", "beta_flow", "dP_tap"):
+        assert rev[f"x.{key}"] == pytest.approx(fwd[f"x.{key}"], rel=1e-5), key
+
+
+def test_a_tap_other_than_the_networks_reads_the_entry_pipe() -> None:
+    """dP_tap at corner taps scales by the Cd ratio at the entry pipe's beta."""
+    kw = {"tap": "Corner"}
+    rev = _solve(_net("ReaderHarrisGallagher", kw, "compressible", mirrored=False))
+    fwd = _solve(_net("ReaderHarrisGallagher", kw, "compressible", mirrored=True))
+    assert rev["x.dP_tap"] == pytest.approx(fwd["x.dP_tap"], rel=1e-5)
+
+
+def _resolved(correlation: str, kw: dict, regime: str) -> OrificeElement:
+    s = NetworkSolver(_net(correlation, kw, regime, mirrored=False))
+    s._build_x0()  # noqa: SLF001
+    return s.network.elements["x"]
+
+
+@pytest.mark.parametrize("dpt", [-400.0, -1.0, -0.15, -0.02, 0.02, 0.15, 1.0, 400.0])
+@pytest.mark.parametrize(("correlation", "kw"), _HOLES)
+def test_the_cds_partials_are_exact_through_the_reversal(
+    correlation: str, kw: dict, dpt: float
+) -> None:
+    """Hot CO2 on one side, air on the other, different pipes: the two sides'
+    Cd differ, and the blend between them has a slope in both Pt."""
+    x = _resolved(correlation, kw, "compressible")
+    m = 2e-3 if dpt > 0.0 else -2e-3
+
+    def states(v: dict[str, float]) -> tuple[NetworkMixtureState, NetworkMixtureState]:
+        a = NetworkMixtureState(P=v["u.P"], Pt=v["u.Pt"], Tt=v["u.Tt"], m_dot=v["x.m_dot"], Y=_AIR)
+        b = NetworkMixtureState(P=v["d.P"], Pt=v["d.Pt"], Tt=v["d.Tt"], m_dot=v["x.m_dot"], Y=_CO2)
+        return a, b
+
+    v0 = {"u.Pt": 1e5 + dpt, "d.Pt": 1e5, "u.P": 1e5 + dpt, "d.P": 1e5}
+    v0 |= {"u.Tt": 300.0, "d.Tt": 900.0, "x.m_dot": m}
+    d = x._dCd_dnames(*states(v0))  # noqa: SLF001
+    cd = x._effective_Cd(*states(v0))  # noqa: SLF001
+    for key, step in (
+        ("u.Pt", 1e-4),
+        ("d.Pt", 1e-4),
+        ("u.Tt", 1e-2),
+        ("d.Tt", 1e-2),
+        ("x.m_dot", 1e-8),
+    ):
+        hi, lo = copy.copy(v0), copy.copy(v0)
+        hi[key] += step
+        lo[key] -= step
+        fd = (x._effective_Cd(*states(hi)) - x._effective_Cd(*states(lo))) / (2.0 * step)  # noqa: SLF001
+        # Compared as the change of Cd over 0.1 Pa, 1 K or the whole flow.
+        size = {"u.Pt": 0.1, "d.Pt": 0.1, "u.Tt": 1.0, "d.Tt": 1.0, "x.m_dot": abs(m)}[key]
+        assert abs(d.get(key, 0.0) - fd) * size < 1e-7 * cd, (key, d.get(key), fd)
+
+
+def test_the_two_sides_differ_here() -> None:
+    """The cases above have something to tell apart."""
+    x = _resolved("ReaderHarrisGallagher", {}, "compressible")
+    a = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=2e-3, Y=_AIR)
+    b = NetworkMixtureState(P=9.9e4, Pt=9.9e4, Tt=900.0, m_dot=2e-3, Y=_CO2)
+    forward = x._effective_Cd(a, b)  # noqa: SLF001
+    a.P = a.Pt = 9.8e4
+    a.m_dot = -2e-3
+    assert abs(x._effective_Cd(a, b) - forward) > 5e-3  # noqa: SLF001
+
+
+def test_a_pipe_taken_away_leaves_no_beta_behind() -> None:
+    """The approach pipe is found afresh on every resolve."""
+    g = _net("ReaderHarrisGallagher", {}, "compressible", mirrored=True)
+    x = g.elements["x"]
+    x.resolve_topology(g)
+    assert x.beta == pytest.approx(0.25)
+    g._upstream_of_node["d"].remove("c2")  # noqa: SLF001
+    x.resolve_topology(g)
+    assert x.beta == 0.0
+    assert x.upstream_diameter is None
+    np.testing.assert_allclose(x.beta_reverse, 0.01 / 0.015)
+
+
+def test_a_side_jet_drawing_from_a_chamber_reads_no_pipe() -> None:
+    """Reversed, a side jet's hole draws from the chamber's static with no
+    approach pipe (#1087): its Cd is the plenum one, not that of the pipe
+    that drains the chamber."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("cool", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("feed", Pt=1.5e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("out", Pt=1.2e5, Tt=300.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("ch", area=np.pi * 0.01**2 / 4.0, main_inlet="main"))
+    g.add_element(LosslessConnectionElement("main", "feed", "ch"))
+    g.add_element(ChannelElement("p2", "ch", "out", length=0.05, diameter=0.01))
+    g.add_element(OrificeElement("x", "cool", "ch", diameter=0.004))
+    x = g.elements["x"]
+    g.resolve_all_topology()
+    assert x.beta_reverse == pytest.approx(0.4)
+    assert x._orifice_geom_reverse.D == x._orifice_geom.D == 1.0  # noqa: SLF001
+
+
+def test_the_range_flag_is_the_entry_pipes() -> None:
+    """ISO 5167's range needs an approach pipe of 50 mm or more: the plate
+    has one on the to-side only, so it is in range reversed, not forward."""
+    flags = {}
+    for hi, lo in ((1.05e5, 1.0e5), (1.0e5, 1.05e5)):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=hi, Tt=300.0, Y=_AIR))
+        g.add_node(PressureBoundary("b", Pt=lo, Tt=300.0, Y=_AIR))
+        g.add_node(PlenumNode("d"))
+        g.add_element(OrificeElement("x", "a", "d", diameter=0.03))
+        g.add_element(ChannelElement("c", "d", "b", length=0.5, diameter=0.06))
+        r = _solve(g)
+        flags[r["x.m_dot"] > 0.0] = r["x.Cd_in_range"]
+    assert flags == {True: 0.0, False: 1.0}
