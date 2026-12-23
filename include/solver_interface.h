@@ -282,7 +282,7 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
 // maps the recovered drop to the downstream TAP pressure the kernels expand
 // to:
 //   p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C).
-// `carried` = r, the share of the jet's flow the pipes beyond carry away
+// `carried` = r, the share of the jet that recovers in the pipes beyond
 // (#1548): that share loses k dp, the rest its whole head, dp plus the
 // approach head q = Pt_up - P_static_up. Averaged by mass,
 //   Pt_up - Pt_down = [r k + (1 - r)] dp + (1 - r) q,  p_tap = P_static_up - dp.

@@ -25,7 +25,7 @@ from .hole_cd import (
     _resolve_jet_row,
     _with_correlation,
 )
-from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState
+from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState, Stream
 from .pressure_loss import ConstantFractionLoss, LinearThetaFractionLoss, PressureLossContext
 
 # Physics configuration types for network introspectability
@@ -6405,7 +6405,7 @@ class OrificeElement(NetworkElement):
         """The downstream total a recovering jet's loss is counted to, and
         its derivatives: the far node's Pt for the share of the flow that
         runs from pipe to pipe (what the approach pipes bring times what the
-        pipes beyond carry away), its static for the rest, whose jet's head is
+        pipes beyond recover), its static for the rest, whose jet's head is
         lost as from a plenum or into one. So the flow meets those as either
         share vanishes."""
         s = approach.share * r
@@ -6556,8 +6556,22 @@ class OrificeElement(NetworkElement):
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
         def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
             sized = [p for p in pipes if p.diameter]
-            limit = float(cb.JOBSON_1955_BETA_MAX)
-            return ApproachSide(self.id, node_id, d_bore, sized, rest, limit) if sized else None
+            if not sized:
+                return None
+            node = graph.nodes.get(node_id)
+            others, unlisted = self._other_streams(graph, node_id, sized)
+            return ApproachSide(
+                self.id,
+                node_id,
+                d_bore,
+                sized,
+                rest,
+                float(cb.JOBSON_1955_BETA_MAX),
+                others=others,
+                unlisted=unlisted or isinstance(node, FuelBoundary),
+                reservoir=isinstance(node, PressureBoundary),
+                supply=(lambda: node.m_dot) if type(node) is MassFlowBoundary else None,
+            )
 
         self._approach_sides = (
             _side(self.from_node, ends[0].live, ends[0].rest_feed),
@@ -6586,9 +6600,9 @@ class OrificeElement(NetworkElement):
             )
 
         # Pressure recovery (#645), per flow direction: with a velocity of
-        # approach, the pipes on the far side recover the pressure of the
-        # share of the jet they carry away (#1548), so the row charges ISO's
-        # permanent loss on it. A plain node beyond takes the jet's head as
+        # approach, the pipes on the far side recover the pressure of a
+        # share of the jet (#1548, ``ApproachSide.carried``), and the row
+        # charges ISO's permanent loss on it. A plain node beyond takes the jet's head as
         # lost. Every correlation: a discharge-hole Cd enters through its
         # in-pipe C below.
         both = all(side is not None for side in self._approach_sides)
@@ -6640,6 +6654,28 @@ class OrificeElement(NetworkElement):
             and not self._is_dead_end(graph, node_id, e)
             for e in graph.get_upstream_elements(node_id) + graph.get_downstream_elements(node_id)
         )
+
+    def _other_streams(
+        self, graph: "FlowNetwork", node_id: str, pipes: list[Any]
+    ) -> tuple[list[Stream], bool]:
+        """(what meets at this node beside this orifice and ``pipes``, dead
+        ends aside; is there a stream whose flow is not its own unknowns': a
+        ``MultiPortChamberBase`` junction's port, which the node's balance
+        has)."""
+        listed: list[Stream] = []
+        unlisted = False
+        ends = ((graph.get_upstream_elements, 1.0), (graph.get_downstream_elements, -1.0))
+        for at_node, sign in ends:
+            for e in at_node(node_id):
+                if e is self or any(e is p for p in pipes) or self._is_dead_end(graph, node_id, e):
+                    continue
+                if isinstance(e, MultiPortChamberBase):
+                    unlisted = True
+                    continue
+                names = e.unknowns()
+                by_index = e.flow_jac_at_node(node_id, list(range(len(names))))
+                listed.append(Stream(e.id, sign, {names[k]: c for k, c in by_index.items()}))
+        return listed, unlisted
 
     def _is_dead_end(self, graph: "FlowNetwork", node_id: str, elem: Any) -> bool:
         """Does ``elem`` lead from this node to no flow boundary, so that every

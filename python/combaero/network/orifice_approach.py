@@ -31,9 +31,20 @@ orifice: a network does not know where in the pipe's stream the orifice sits.
 
 One pipe that brings all of it gives beta_i, one that takes flow away 0.
 
-The jet's recovery beyond (#645) is weighed alike (#1548): the pipes at the
-far node carry the share r of the jet away, and that share recovers as behind
-a plate between pipes, the rest loses its head (``carried``).
+The jet's recovery beyond (#645) is weighed too (#1548). What enters a node
+mixes there, so of each jet into it a pipe beyond carries the share it has of
+everything that leaves. A pipe narrower than the bore, which only a shared
+node can have, stands in the way of (D / d)^2 of the jet's section, and the
+rest meets the wall around it. That is a geometric argument of ours, not a
+sourced one: ISO's relation is for pipes no narrower than the bore. So
+
+    r = sum_i min(1, D_i^2 / d^2) f_i / (what leaves the node)
+
+of the jet recovers as behind a plate between pipes; the rest loses its head
+(``carried``). The pipes' flow over the ORIFICE's credits the same gas to
+every orifice at the node and other feeds' gas to the jet: six orifices into
+one manifold then had two solutions, a full recovery that feeds itself and
+none.
 
 Where pipes alone meet the orifice nothing can arrive from rest, so every
 solution has S >= |m|. Below that, at a solver's iterate only, the share
@@ -50,7 +61,8 @@ jumped from one to another.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,16 +81,39 @@ from typing import Any
 BETA_LIMIT = 0.90
 
 
+#: Below this Reynolds number, of all that leaves the node taken through the
+#: hole, the hole makes no jet and nothing recovers. The order of magnitude is
+#: physical, the value a choice: starts of 1e-15 to 1e-13 kg/s on #1242's
+#: network solve 0 of 6 times at 0, 3 at 1e-6 and 6 at every value tried from
+#: 1e-4 to 1000 (0.01, 0.1, 1, 3, 10, 30, 100, 300 between).
+JET_RE_MIN = 10.0
+#: The viscosity [Pa s] it is formed with: a scale, air's at 300 K.
+_JET_MU = 1.8e-5
+
+
+@dataclass(frozen=True)
+class Stream:
+    """What an element beside the pipes and the orifice brings to the node:
+    ``sign`` turns its flow there into one INTO the node, ``by_name`` holds
+    that flow's derivatives by its own unknowns."""
+
+    id: str
+    sign: float
+    by_name: Mapping[str, float]
+
+
 @dataclass(frozen=True)
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
     node, ``beta`` is the ratio it counts with: the bore over its diameter
-    ``D``, at a shared node up to BETA_LIMIT."""
+    ``D``, at a shared node up to BETA_LIMIT. ``mouth``: the part of the
+    bore's section it takes up, at most 1."""
 
     id: str
     D: float
     beta: float
     sign: float
+    mouth: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -108,7 +143,14 @@ class ApproachSide:
     """The approach pipes on one side of an orifice. ``rest_feed``: can flow
     arrive there from rest, through anything but these pipes? One pipe
     without is ``in_line``: it carries the orifice's flow, at any iterate.
-    ``beta_max``: the range of the expansion model (``ApproachState.beyond``)."""
+    ``beta_max``: the range of the expansion model (``ApproachState.beyond``).
+
+    For ``carried``: ``others``, what else meets there; ``supply``, a flow
+    boundary's own flow into the node [kg/s]; ``unlisted``, whether a stream
+    neither gives can (the port of a ``MultiPortChamberBase`` junction, a
+    ``FuelBoundary``'s own);
+    ``reservoir``, a node held at its pressure, where a jet's head is lost
+    whatever else draws from it."""
 
     def __init__(
         self,
@@ -118,12 +160,21 @@ class ApproachSide:
         pipes: list[Any],
         rest_feed: bool,
         beta_max: float = 1.0,
+        others: Sequence[Stream] = (),
+        unlisted: bool = False,
+        reservoir: bool = False,
+        supply: Callable[[], float] | None = None,
     ) -> None:
         self.orifice_id = orifice_id
         self.node_id = node_id
         self.bore = bore
         self.rest_feed = rest_feed
         self.beta_max = beta_max
+        self.others = tuple(others)
+        self.unlisted = unlisted
+        self.reservoir = reservoir
+        self.supply = supply
+        self._no_jet = JET_RE_MIN * _JET_MU * 0.25 * math.pi * bore
         self.in_line = len(pipes) == 1 and not rest_feed
         self.pipes = [
             ApproachPipe(
@@ -131,6 +182,7 @@ class ApproachSide:
                 float(e.diameter),
                 bore / e.diameter if self.in_line else min(bore / e.diameter, BETA_LIMIT),
                 1.0 if e.to_node == node_id else -1.0,
+                min(1.0, (e.diameter / bore) ** 2),
             )
             for e in pipes
         ]
@@ -143,24 +195,32 @@ class ApproachSide:
         return max(p.D for p in self.pipes)
 
     def flow_inputs(self) -> list[tuple[str, str]]:
-        """(element id, node id) of the flows ``at`` reads: the pipes' and
-        the orifice's own (``network_flow_inputs``)."""
+        """(element id, node id) of the flows read here: the pipes', the
+        orifice's own and, by ``carried``, the others'
+        (``network_flow_inputs``)."""
         if self.in_line:
             return []
-        return [(eid, self.node_id) for eid in (*(p.id for p in self.pipes), self.orifice_id)]
+        ids = (*(p.id for p in self.pipes), self.orifice_id, *(e.id for e in self.others))
+        return [(eid, self.node_id) for eid in ids]
 
-    def _weight(self, S: float, own: float) -> tuple[float, float, float]:
-        """(w, dw/dS, dw/d|m|) of the shares f_i w of the orifice's flow
-        ``own`` = |m| in pipes that carry S > 0 together."""
+    @staticmethod
+    def _weight(S: float, own: float, can_differ: bool) -> tuple[float, float, float]:
+        """(w, dw/dS, dw/d(own)), w = 1 / max(S, own), for S > 0. Where S <
+        own only at a solver's iterate (not ``can_differ``), S w follows
+        phi (2 - phi), phi = S / own, and joins 1 with no slope."""
         if own <= S:
             return 1.0 / S, -1.0 / S**2, 0.0
-        if self.rest_feed:
+        if can_differ:
             return 1.0 / own, 0.0, -1.0 / own**2
         phi = S / own
         return (2.0 - phi) / own, -1.0 / own**2, -2.0 * (1.0 - phi) / own**2
 
-    def _checked(self, flows: Mapping[str, float] | None) -> Mapping[str, float]:
-        needed = [eid for eid, _ in self.flow_inputs()]
+    def _checked(
+        self, flows: Mapping[str, float] | None, others: bool = False
+    ) -> Mapping[str, float]:
+        needed = [*(p.id for p in self.pipes), self.orifice_id]
+        if others:
+            needed += [e.id for e in self.others]
         if flows is None or any(eid not in flows for eid in needed):
             raise ValueError(
                 f"OrificeElement {self.orifice_id!r}: its approach at {self.node_id!r} follows "
@@ -169,24 +229,53 @@ class ApproachSide:
         return flows
 
     def carried(self, flows: Mapping[str, float] | None) -> tuple[float, dict[str, float]]:
-        """(r, dr/d(name)): the share of the orifice's flow these pipes carry
-        AWAY from the node, for a jet into it (#1548): their flows out over
-        the orifice's, as ``at`` counts what they bring."""
+        """(r, dr/d(name)): the share of a jet into the node that these pipes
+        recover (#1548): theirs of all that leaves, by the part of the jet
+        each is wide enough for.
+
+        What enters, the jet included, equals what leaves at every solution;
+        ``_weight`` joins the two at an iterate where it does not, so r stays
+        within 0..1 and meets 0 as the pipes' flows do. An ``unlisted`` stream
+        is what the others leave to balance.
+
+        Where less leaves than a jet needs (``JET_RE_MIN``) r falls to 0 with
+        it. A ratio of flows has no slope there to solve with: from a start
+        of 1e-14 kg/s, the first step to a main flow of grams took the ratio
+        at the start for a constant."""
+        if self.reservoir:
+            return 0.0, {}
         if self.in_line:
             return 1.0, {}
-        flows = self._checked(flows)
-        out = [max(-p.sign * float(flows[p.id]), 0.0) for p in self.pipes]
-        S, m_dot = sum(out), float(flows[self.orifice_id])
+        flows = self._checked(flows, others=True)
+        m_dot = float(flows[self.orifice_id])
+        # (flow in, its derivatives by name, the part of the jet it recovers)
+        streams: list[tuple[float, Mapping[str, float], float]] = [
+            (p.sign * float(flows[p.id]), {f"{p.id}.m_dot": p.sign}, p.mouth) for p in self.pipes
+        ]
+        streams += [
+            (e.sign * float(flows[e.id]), {n: e.sign * c for n, c in e.by_name.items()}, 0.0)
+            for e in self.others
+        ]
+        if self.supply is not None:
+            streams.append((float(self.supply()), {}, 0.0))
+        S = -sum(part * f for f, _, part in streams if f < 0.0)
         if not S > 0.0:
             return 0.0, {}
-        w, w_S, w_m = self._weight(S, abs(m_dot))
-        d = {
-            f"{p.id}.m_dot": -p.sign * (w + S * w_S)
-            for p, f in zip(self.pipes, out, strict=True)
-            if f > 0.0
-        }
-        if w_m != 0.0:
-            d[OWN_FLOW_AT_ITERATE] = (1.0 if m_dot > 0.0 else -1.0) * S * w_m
+        out = -sum(f for f, _, _ in streams if f < 0.0)
+        into = abs(m_dot) + sum(f for f, _, _ in streams if f > 0.0)
+        w, w_out, w_in = self._weight(out, into, self.unlisted)
+        if w * self._no_jet > 1.0:
+            leaves = 1.0 / w
+            w, w_leaves, _ = self._weight(leaves, self._no_jet, False)
+            w_out, w_in = (-w_leaves * leaves**2 * c for c in (w_out, w_in))
+        d: dict[str, float] = {}
+        for f, by_name, part in streams:
+            slope = -(w * part + S * w_out) if f < 0.0 else S * w_in if f > 0.0 else 0.0
+            if slope != 0.0:
+                for name, c in by_name.items():
+                    d[name] = d.get(name, 0.0) + slope * c
+        if w_in != 0.0:
+            d[OWN_FLOW_AT_ITERATE] = (1.0 if m_dot > 0.0 else -1.0) * S * w_in
         return min(S * w, 1.0), d
 
     def at(self, flows: Mapping[str, float] | None) -> ApproachState:
@@ -200,7 +289,7 @@ class ApproachSide:
         own = abs(m_dot)
         if not brought > 0.0:
             return NO_APPROACH
-        w, w_S, w_m = self._weight(brought, own)
+        w, w_S, w_m = self._weight(brought, own, self.rest_feed)
         shares = [f * w for f in into]
         b4 = sum(s**3 * p.beta**4 for p, s in zip(self.pipes, shares, strict=True))
         if not b4 > 0.0:
