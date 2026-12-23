@@ -47,15 +47,11 @@ export function unresolvedReason(
  *   one that sets beta in reverse. A refusal against a momentum chamber
  *   (#1016) is left out: the orifice-family note shows it.
  * - "equal": the bore equals the upstream pipe (the solver's pass-through).
- * - "larger": the bore exceeds the upstream pipe, before the preview has
- *   said so (it then says "refused").
- * - null: nothing to say.
+ * - null: nothing to say. A bore wider than a pipe is refused only in line
+ *   with it (#1540), which the resolve pass knows.
  */
 export type OrificePipeNote =
-	| { kind: "refused"; reason: string }
-	| { kind: "equal" }
-	| { kind: "larger" }
-	| null;
+	{ kind: "refused"; reason: string } | { kind: "equal" } | null;
 
 export function orificePipeNote(args: {
 	preview: PreviewItems | null | undefined;
@@ -65,14 +61,12 @@ export function orificePipeNote(args: {
 	pipeD: number | null;
 	/** The pipe's pass-through verdict (not a chamber's). */
 	passThrough: boolean;
-	boreDiameter: number;
 }): OrificePipeNote {
 	const reason = unresolvedReason(args.preview, args.nodeId);
 	if (reason && !reason.includes("momentum chamber"))
 		return { kind: "refused", reason };
 	if (!args.inPipe || args.pipeD == null) return null;
 	if (args.passThrough) return { kind: "equal" };
-	if (args.boreDiameter > args.pipeD) return { kind: "larger" };
 	return null;
 }
 

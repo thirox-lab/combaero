@@ -1387,8 +1387,6 @@ const Inspector = () => {
 							selectedNode.id,
 							"pipe_diameter",
 						);
-						const boreDiameter: number =
-							selectedNode.data.diameter ?? geomBore?.value ?? 0.08;
 						const pipeD =
 							geomPipe?.value != null && geomPipe.value > 0
 								? geomPipe.value
@@ -1426,7 +1424,8 @@ const Inspector = () => {
 						// #788: in_pipe = false is a lumped Cd*A restriction (no pipe
 						// diameter, beta = 0). In a pipe, a bore equal to it is no
 						// orifice (the solver's pass_through verdict); a larger one is
-						// refused, and the resolve pass reports it unresolved.
+						// refused, and the resolve pass reports it unresolved. Both only
+						// in line with the pipe (#1540).
 						const inPipe = selectedNode.data.in_pipe !== false;
 						// The pipe's verdict only: a chamber's (#1016) has its own note.
 						const passThrough =
@@ -1440,7 +1439,6 @@ const Inspector = () => {
 							inPipe,
 							pipeD,
 							passThrough,
-							boreDiameter,
 						});
 						return (
 							<>
@@ -1495,8 +1493,8 @@ const Inspector = () => {
 									)}
 									{pipeD == null && inPipe && (
 										<span className="text-[9px] italic text-stone-400">
-											No wider pipe upstream: no velocity-of-approach correction
-											(β = 0).
+											No pipe upstream: no velocity-of-approach correction (β =
+											0).
 										</span>
 									)}
 									{!inPipe && (
@@ -1551,13 +1549,6 @@ const Inspector = () => {
 									<p className="text-[9px] text-amber-700">
 										Bore = pipe D: no orifice — zero loss, the flow passes
 										unchanged. Untick "In a pipe" for a lumped Cd·A restriction.
-									</p>
-								)}
-								{pipeNote?.kind === "larger" && (
-									<p className="text-[9px] text-amber-700">
-										Bore larger than the pipe it sits in: the solver refuses
-										this geometry. Untick "In a pipe" for a lumped Cd·A
-										restriction.
 									</p>
 								)}
 

@@ -5790,8 +5790,9 @@ class OrificeElement(NetworkElement):
     exit- or supply-crossflow term: those fields must stay "auto"/"none".
 
     The bore against the pipe it sits in (#788, ``in_pipe=True``, the
-    default): on the from side the pipe in line with it, else the single
-    channel drawn into that node; the single channel at the to-node:
+    default): the pipe in line with it on either side, nothing else at the
+    node between them. At a node other elements share it is a hole in that
+    node's wall, of any size against a pipe there (#1540). In line:
       - d < D: an orifice in a pipe, as above.
       - d == D (to ORIFICE_BORE_PIPE_RTOL, on either side): NO orifice. Zero
         loss, the flow passes unchanged: the row is Pt_in - Pt_out = 0, like
@@ -6514,20 +6515,15 @@ class OrificeElement(NetworkElement):
             self._rest_feed(graph, self.from_node, from_live),
             self._rest_feed(graph, self.to_node, to_live),
         )
-        if len(from_live) == 1 and not rest_feed[0]:
-            self.upstream_diameter = from_live[0].diameter
-            self._upstream_source = f"channel '{from_live[0].id}'"
-
-        # The bore against the pipe it sits in (#788): the one it is in line
-        # with, else the single channel drawn into the from-node, and the
-        # single one at the to-node. Equal is no orifice, larger is refused.
-        # A statement about the geometry, read from the drawing: whether a
-        # pipe at a shared node feeds the orifice is known only once solved.
-        pipes = []
-        if self.upstream_diameter and self.upstream_diameter > 0:
-            pipes.append((self.upstream_diameter, self._upstream_source))
-        if len(to_pipes) == 1 and to_pipes[0].diameter and to_pipes[0].diameter > 0:
-            pipes.append((to_pipes[0].diameter, f"channel '{to_pipes[0].id}'"))
+        # The bore against the pipe it sits in (#788), on either side: the one
+        # it is in line with, however drawn. Equal is no orifice, larger is
+        # refused. At a node other elements share it is a hole in that node's
+        # wall, which may be of any size against a pipe there (#1540).
+        pipes = [
+            (live[0].diameter, f"channel '{live[0].id}'")
+            for live, rest in zip((from_live, to_live), rest_feed, strict=True)
+            if len(live) == 1 and not rest and live[0].diameter
+        ]
         pass_through = ""
         for D, source in pipes:
             if d_bore > D * (1.0 + ORIFICE_BORE_PIPE_RTOL):
@@ -6549,19 +6545,13 @@ class OrificeElement(NetworkElement):
             self._set_pass_through(pass_through)
             return
 
-        # The approach pipes: every one wider than the bore. A narrower one at
-        # a shared node is no pipe this bore could sit in. beta, beta_reverse
-        # and the diameters below are the geometry's, the narrowest pipe's:
-        # the ratio a flow that arrives in it alone would have.
+        # The approach pipes. beta, beta_reverse and the diameters below are
+        # the geometry's, the narrowest pipe's: the ratio a flow that arrives
+        # in it alone would have, at a shared node up to BETA_LIMIT.
         def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
-            wider = [
-                p
-                for p in pipes
-                if p.diameter and d_bore < p.diameter * (1.0 - ORIFICE_BORE_PIPE_RTOL)
-            ]
-            rest = rest or len(wider) < len(pipes)
+            sized = [p for p in pipes if p.diameter]
             limit = float(cb.JOBSON_1955_BETA_MAX)
-            return ApproachSide(self.id, node_id, d_bore, wider, rest, limit) if wider else None
+            return ApproachSide(self.id, node_id, d_bore, sized, rest, limit) if sized else None
 
         self._approach_sides = (
             _side(self.from_node, from_live, rest_feed[0]),
@@ -6590,12 +6580,12 @@ class OrificeElement(NetworkElement):
             )
 
         # Pressure recovery (#645), per flow direction: the approach pipe sets
-        # beta, and a single wider pipe on the far side recovers the jet's
+        # beta, and a single pipe on the far side recovers the jet's
         # pressure, so the row charges ISO's permanent loss. A plain node
         # beyond (no pipe) takes the jet's head as lost. Every correlation:
         # a discharge-hole Cd enters through its in-pipe C below.
         def _recovers(pipes: list[ChannelElement]) -> bool:
-            return len(pipes) == 1 and bool(pipes[0].diameter) and d_bore < pipes[0].diameter
+            return len(pipes) == 1 and bool(pipes[0].diameter)
 
         self._recovery_fwd = self.beta > 0.0 and _recovers(to_pipes)
         self._recovery_rev = self.beta_reverse > 0.0 and _recovers(from_pipes)

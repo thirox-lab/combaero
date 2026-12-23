@@ -4,6 +4,8 @@
   loss, the flow passes unchanged, the row is Pt_in - Pt_out with the
   constant Jacobian of a lossless connection;
 * bore > pipe is refused;
+* both only in line with the pipe: at a node other elements share the orifice
+  is a hole in the node's wall, of any size against a pipe there (#1540);
 * a lumped Cd*A restriction is written explicitly, in_pipe=False: no pipe
   diameter, beta = 0, the wall hole the old silent fallback produced.
 """
@@ -29,6 +31,7 @@ from combaero.network import (
     PressureBoundary,
 )
 from combaero.network.components import ORIFICE_BORE_PIPE_RTOL, NetworkMixtureState
+from combaero.network.orifice_approach import BETA_LIMIT
 from gui.backend.graph_builder import build_network_from_schema
 from gui.backend.resolve_preview import resolve_preview
 from gui.backend.schemas import NetworkGraphSchema
@@ -259,3 +262,155 @@ def test_the_gui_previews_a_bore_above_its_pipe_as_unresolved() -> None:
     rep = resolve_preview(build_network_from_schema(NetworkGraphSchema(**g)))
     assert rep["orf"].status == "unresolved"
     assert "in_pipe=False" in rep["orf"].reason
+
+
+# --- in line only (#1540) --------------------------------------------------------
+
+
+def _shared(bore: float, flip: bool = False, far: bool = False, corr: str = "fixed") -> FlowNetwork:
+    """A 10 mm pipe and a second feed into a plenum with the orifice out of it;
+    ``far``: the same at the orifice's outlet, a pipe and a second way out."""
+    n = FlowNetwork()
+    for nid, Pt, Tt in (("a", 2.4e5, 500.0), ("z", 2.2e5, 300.0), ("o", 1.8e5, 300.0)):
+        n.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=Y_AIR))
+    n.add_node(PlenumNode("q"))
+
+    def pipe(eid: str, up: str, down: str) -> ChannelElement:
+        ends = (down, up) if flip else (up, down)
+        return ChannelElement(eid, *ends, length=0.3, diameter=0.01, regime="incompressible")
+
+    def plate(eid: str, up: str, down: str, d: float, corr: str = "fixed") -> OrificeElement:
+        Cd = 0.7 if corr == "fixed" else None
+        return OrificeElement(eid, up, down, Cd=Cd, diameter=d, correlation=corr)
+
+    if far:
+        n.add_element(plate("x", "a", "q", bore, corr))
+        n.add_element(pipe("e", "q", "o"))
+        n.add_element(plate("s", "q", "z", 0.008))
+        n.add_element(plate("s2", "q", "o", 0.008))
+    else:
+        n.add_element(pipe("e", "a", "q"))
+        n.add_element(plate("s", "z", "q", 0.008))
+        n.add_element(plate("x", "q", "o", bore, corr))
+    return n
+
+
+def _flow(n: FlowNetwork) -> dict:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(n).solve()
+    assert r["__success__"], r["__message__"]
+    return r
+
+
+@pytest.mark.parametrize("corr", ["fixed", "ReaderHarrisGallagher"])
+@pytest.mark.parametrize("far", [False, True], ids=["inlet", "outlet"])
+@pytest.mark.parametrize("bore", [0.0099, 0.01, 0.012, 0.03])
+def test_at_a_shared_node_it_is_an_orifice_however_the_pipe_is_drawn(
+    bore: float, far: bool, corr: str
+) -> None:
+    r, f = (_flow(_shared(bore, flip, far, corr)) for flip in (False, True))
+    assert f["x.m_dot"] == pytest.approx(r["x.m_dot"], rel=1e-6)
+    assert r["x.dPt"] > 100.0
+
+
+@pytest.mark.parametrize("far", [False, True], ids=["inlet", "outlet"])
+def test_the_flow_rises_steadily_through_the_pipes_diameter(far: bool) -> None:
+    """Counted with no velocity of approach, a pipe no wider than the bore
+    made the flow fall by a quarter where the bore reached its diameter."""
+    bores = [0.008, 0.009, 0.0098, 0.00999, 0.01, 0.01001, 0.0102, 0.011, 0.013, 0.02]
+    m = np.array([_flow(_shared(d, far=far))["x.m_dot"] for d in bores])
+    assert np.all(np.diff(m) > 0.0)
+    at = bores.index(0.01)
+    assert m[at + 1] / m[at - 1] - 1.0 < 5e-3
+
+
+def test_a_narrow_pipe_counts_up_to_the_limit_and_leaves_a_loss() -> None:
+    """At a shared node beta stops at BETA_LIMIT (its scan is at the constant):
+    from 0.98 on, networks stopped solving on a loss that vanishes, and below
+    0.9 it would step away from an orifice in line. In line it has no limit."""
+    n = _shared(0.02)
+    n.resolve_all_topology()
+    x = n.elements["x"]
+    assert x.beta == BETA_LIMIT and x.upstream_diameter == 0.01
+    assert 0.1 < 1.0 - BETA_LIMIT**4 < 0.35
+    alone = _net(0.049)
+    alone.resolve_all_topology()
+    assert alone.elements["o"].beta == pytest.approx(0.98)
+
+
+@pytest.mark.parametrize("bore", [0.007, 0.0094])
+def test_a_leak_beside_the_pipe_does_not_change_the_orifice(bore: float) -> None:
+    """In line, and with a 10 micron feed at the node between them."""
+
+    def net(leak: float) -> FlowNetwork:
+        n = _shared(bore)
+        s = OrificeElement("s", "z", "q", Cd=0.7, diameter=leak, correlation="fixed")
+        n.elements["s"] = s
+        return n
+
+    r = _flow(net(1e-5))
+    n = FlowNetwork()
+    for nid, Pt, Tt in (("a", 2.4e5, 500.0), ("o", 1.8e5, 300.0)):
+        n.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=Y_AIR))
+    n.add_node(PlenumNode("q"))
+    n.add_element(ChannelElement("e", "a", "q", length=0.3, diameter=0.01, regime="incompressible"))
+    n.add_element(OrificeElement("x", "q", "o", Cd=0.7, diameter=bore, correlation="fixed"))
+    assert r["x.m_dot"] == pytest.approx(_flow(n)["x.m_dot"], rel=1e-4)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("bore", [0.01, 0.012])
+def test_in_line_the_rule_holds_in_both_drawings(bore: float, flip: bool) -> None:
+    n = FlowNetwork()
+    n.add_node(PressureBoundary("a", Pt=2e5, Tt=300.0, Y=Y_AIR))
+    n.add_node(PressureBoundary("o", Pt=1.8e5, Tt=300.0, Y=Y_AIR))
+    n.add_node(PlenumNode("q"))
+    ends = ("q", "a") if flip else ("a", "q")
+    n.add_element(ChannelElement("e", *ends, length=0.3, diameter=0.01))
+    n.add_element(OrificeElement("x", "q", "o", Cd=0.7, diameter=bore, correlation="fixed"))
+    if bore > 0.01:
+        with pytest.raises(ValueError, match="larger than the pipe it sits in"):
+            n.resolve_all_topology()
+    else:
+        n.resolve_all_topology()
+        assert n.elements["x"]._pass_through is True  # noqa: SLF001
+
+
+@pytest.mark.parametrize("bore", [0.01, 0.014])
+def test_the_rows_partials_past_the_pipes_diameter(bore: float) -> None:
+    s = NetworkSolver(_shared(bore, flip=True))
+    s.network.resolve_all_topology()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        s._build_x0()
+    names = s.unknown_names
+    at = {"q.Pt": 2.1e5, "q.P": 2.1e5, "s.m_dot": 0.008, "x.m_dot": 0.03}
+    row = next(i for i, (o, _) in enumerate(s._row_kinds(np.ones(len(names)))) if "x" in o)
+    for m_e in (-0.012, -0.02, -0.0295):  # drawn out of q: it brings 0.4, 0.67, 0.98
+        x = np.array([{**at, "e.m_dot": m_e}[n] for n in names])
+        _, J = s._residuals_and_jacobian(x)
+        J = np.asarray(J.toarray() if hasattr(J, "toarray") else J)[row]
+        fd = fd_jacobian(s, x)[row]
+        np.testing.assert_allclose(J * np.abs(x), fd * np.abs(x), atol=2e-7)
+
+
+def test_the_recovery_does_not_step_at_the_bore_either() -> None:
+    """The pipe beyond, at a node with a second way out, narrowed through the
+    bore's diameter: it recovers the jet on both sides of it."""
+
+    def flow(D_far: float) -> float:
+        n = FlowNetwork()
+        for nid, Pt, Tt in (("a", 2.4e5, 500.0), ("o", 1.8e5, 300.0)):
+            n.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=Y_AIR))
+        n.add_node(PlenumNode("q"))
+        n.add_node(PlenumNode("d"))
+        n.add_element(ChannelElement("e", "a", "q", length=0.3, diameter=0.014))
+        n.add_element(OrificeElement("x", "q", "d", Cd=0.7, diameter=0.01, correlation="fixed"))
+        n.add_element(ChannelElement("t", "d", "o", length=0.05, diameter=D_far))
+        n.add_element(OrificeElement("s", "d", "o", Cd=0.7, diameter=0.01, correlation="fixed"))
+        r = _flow(n)
+        assert r["x.pressure_recovery"] == 1.0
+        return r["x.m_dot"]
+
+    assert flow(0.00999) == pytest.approx(flow(0.01001), rel=5e-3)
