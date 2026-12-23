@@ -246,7 +246,7 @@ AreaChangeElementFlow area_change_element_flow(
 // direction the flow runs (forward F0 -> F1). m_scale > 0 [kg/s] blends the
 // two directions' zeta by a sigmoid of m_dot / m_scale; it was 1e-4 by
 // default, a small passage's own flow (#1542).
-// Analytic partials in m_dot, rho and mu (mu through Re, sharp expansion only).
+// Analytic partials in m_dot, rho and mu (mu through Re, sharp only).
 struct AreaChangeResult {
     double dP;       // Total pressure drop [Pa], signed
     double dS_dm;    // d(dP)/d(m_dot)  [Pa*s/kg]

@@ -3,7 +3,7 @@
 ``ConstantFractionLoss`` / ``LinearThetaFractionLoss`` without ``m_ref`` hold
 dPt = xi Pt at every flow except zero. Where the network forces a smaller drop
 across one, its only root is the blend of its forward and reverse forms at
-|m_dot| < FLOW_REVERSAL_M_SCALE, and the solve converged there reporting
+a few ``reversal_width``, and the solve converged there reporting
 success with nothing to say the loss law is not met.
 
 ``fraction_unanchored`` flags it (1) when its flow component is DRIVEN,

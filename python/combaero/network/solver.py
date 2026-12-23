@@ -21,6 +21,7 @@ from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateRetur
 from ._lagged_loop import LaggedLoop
 from .components import (
     FLOW_REVERSAL_M_SCALE,
+    LOSS_MISSING_FLAG,
     RAYLEIGH_EXIT_PREFIX,
     ChannelElement,
     CombustorNode,
@@ -1375,8 +1376,8 @@ class NetworkSolver:
         """Per unanchored fraction loss (``PressureLossElement.unanchored_fraction``,
         #1004): its |m_dot| in ``sol``, its component's drive
         (``_component_drive``), whether it is a dead end (``_dead_end``) and
-        the flag: 1 where |m_dot| is below FLOW_REVERSAL_M_SCALE, on the blend
-        of its forward and reverse forms, in a driven component and not in a
+        the flag: 1 where the blend of its forward and reverse forms takes more
+        than LOSS_MISSING_FLAG of its loss (``loss_missing``), in a driven component and not in a
         dead end; 0 otherwise; NaN where its flow is not finite. Only the
         flow is read from the result; the rest is inputs and topology."""
         cand = [
@@ -1402,7 +1403,8 @@ class NetworkSolver:
                 if not math.isfinite(m):
                     flag = math.nan
                 else:
-                    flag = 1.0 if (m < FLOW_REVERSAL_M_SCALE and drive and not dead) else 0.0
+                    missing = self.network.elements[eid].loss_missing(m) > LOSS_MISSING_FLAG
+                    flag = 1.0 if (missing and drive and not dead) else 0.0
                 out[eid] = {"m_dot": m, "drive": drive, "dead_end": dead, "flag": flag}
         return out
 
@@ -1432,11 +1434,11 @@ class NetworkSolver:
             sol["__message__"] = (
                 f"{sol.get('__message__', '')} PressureLossElement "
                 + ", ".join(f"'{eid}'" for eid in flagged)
-                + ": a fraction loss without m_ref at ~zero flow (its forward/"
-                "reverse blend) at this point in a driven network: it holds dPt = "
-                "xi Pt at every flow but zero, so a network that gives it a smaller "
-                "drop has no root but zero flow through it. Set its m_ref (design "
-                "flow), or use a head loss."
+                + ": a fraction loss without m_ref on the blend of its two "
+                "directions, where part of its loss is missing. It holds dPt = xi Pt "
+                "at every flow but zero, so a network that gives it a smaller drop has "
+                "no root but zero flow through it: set its m_ref (design flow), or use "
+                "a head loss. If it stands for a small passage, set its area."
             ).strip()
         return sol
 
