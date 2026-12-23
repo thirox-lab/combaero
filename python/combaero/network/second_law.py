@@ -87,7 +87,7 @@ import numpy as np
 import combaero as cb
 from combaero import _solver_tools
 
-from .components import _applied_heat
+from .components import MassFlowBoundary, _applied_heat
 
 #: Below this, sigma_norm counts as negative. Chosen from a sweep of 238 element
 #: instances across the suite's networks plus 50 random junctions: the most
@@ -822,30 +822,41 @@ class SecondLawReport:
             rows.append({"node": node, "via": via, "m_dot_in": m_in, "H_in": H})
 
         rev_jct = self.solver._reversed_junctions(self.x)
-        mixing = self.solver._mixing_boundaries(self.solver._reversed_elements(self.x), rev_jct)
         for nid, node in self.net.nodes.items():
             if not node.is_flow_boundary:
                 continue
             ups = self.net.get_upstream_elements(nid)
             downs = self.net.get_downstream_elements(nid)
-            if nid in mixing and downs:
-                # A MassFlowBoundary its neighbours' gas flows into (between
-                # elements, or a source with a reversed leg, #1263): only its
-                # own stream crosses here. A supply enters at the given state;
-                # what it withdraws leaves at the node's (booked at the given
-                # Tt, a valid root was refused at 0.22 relative). A
-                # PressureBoundary between elements is a reservoir: each
-                # element's stream crosses at it, below (taken for an
-                # injection of 0 kg/s, it refused every such root).
-                m_own = self.solver._own_supply(nid, self.ctx)
+            elements = {e.id: e for e in [*ups, *downs]}
+            if isinstance(node, MassFlowBoundary):
+                # Its own stream alone crosses here (#1263): a supply at the
+                # given Tt and Y, a withdrawal at the node's state (booked at
+                # the given one, a valid root was refused at 0.22 relative).
+                # Never by its elements' streams: at the state the node
+                # delivers, a wrong mix closes the balance too. Its flow is
+                # the net one its elements carry: at a root its own to the
+                # solve's tolerance, which is the mass row's to judge.
+                m_own = 0.0
+                for e in elements.values():
+                    ind = self.solver._unknown_indices.get(e.id, [])
+                    if e.id in rev_jct:
+                        ports, flows, _ = rev_jct[e.id]
+                        m_own -= flows[ports.index(nid)]
+                    elif ind:
+                        m = float(e.flow_at_node(nid, self.x, ind))
+                        m_own += m if nid in e.all_source_nodes() else -m
+                via = next(iter(elements)) if len(elements) == 1 else nid
                 if m_own < 0.0:
                     st = self._state(nid)
-                    add(nid, nid, m_own, float(st.Tt), st.Y)
+                    add(nid, via, m_own, float(st.Tt), st.Y)
                 else:
                     Y_own = node.Y if node.Y is not None else self.solver._default_Y
-                    add(nid, nid, m_own, float(node.Tt), Y_own)
+                    add(nid, via, m_own, float(node.Tt), Y_own)
                 continue
-            for element in {e.id: e for e in [*ups, *downs]}.values():
+            # A PressureBoundary is a reservoir, between elements too: each
+            # element's stream crosses at it (taken for an injection of
+            # 0 kg/s there, it refused every such root).
+            for element in elements.values():
                 ind = self.solver._unknown_indices.get(element.id, [])
                 if not ind:
                     continue

@@ -19,15 +19,21 @@ from _jacobian_sweep import Case, _dense, point, resolved_solver
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
     CombustorNode,
     CompressorElement,
+    ConvectiveSurface,
+    EnergyBoundary,
     FlowNetwork,
     FuelBoundary,
+    HeatLoss,
     MassFlowBoundary,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    ThermalWall,
+    WallLayer,
 )
 from combaero.network._eval_context import EvalContext
 
@@ -261,3 +267,117 @@ def test_a_withdrawal_is_no_arrival(reversed_leg: bool) -> None:
     s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
     ((m, Tt, _, src),) = s._node_inflow_streams("S", ctx)  # noqa: SLF001
     assert (m, Tt, src) == (pytest.approx(abs(r["e1.m_dot"])), 500.0, "a")
+
+
+def _walled(*, reversed_leg: bool) -> FlowNetwork:
+    """a's gas flows into S through a duct a 1200 K stream heats."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("hi", Pt=2e5, Tt=1200.0, Y=_AIR))
+    g.add_node(PressureBoundary("ho", Pt=1.9e5, Tt=300.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("S", m_dot=0.05, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("h"))
+    g.add_node(PlenumNode("p"))
+    g.add_node(PressureBoundary("o", Pt=1e5, Tt=300.0, Y=_AIR))
+    for eid, a, b in (("e1", *(("S", "a") if reversed_leg else ("a", "S"))), ("h1", "hi", "h")):
+        surface = ConvectiveSurface(area=np.pi * 0.03 * 1.5)
+        g.add_element(ChannelElement(eid, a, b, length=1.5, diameter=0.03, surface=surface))
+    _orifice(g, "h2", "h", "ho", 0.02)
+    _orifice(g, "e2", "S", "p", 0.024)
+    _orifice(g, "e3", "p", "o", 0.024)
+    g.add_wall(ThermalWall("w", element_a="h1", element_b="e1", layers=[WallLayer(0.002, 25.0)]))
+    return g
+
+
+@pytest.mark.parametrize("reversed_leg", [True, False])
+def test_a_boundary_takes_the_wall_heat_its_duct_brings(reversed_leg: bool) -> None:
+    """The arriving gas is the heated one: its wall heat used to be booked as
+    leaving at the boundary while the gas went on without it (p 60 K cold),
+    and the Jacobian carried it all the same (1.6e-2 off)."""
+    s, r = _solve(_walled(reversed_leg=reversed_leg))
+    m_a = abs(r["e1.m_dot"])
+    assert r["w.Q"] > 1000.0
+    h = (0.05 * _h(300.0, _AIR) + m_a * _h(500.0, _AIR) + r["w.Q"]) / (0.05 + m_a)
+    assert _h(r["p.Tt"], _AIR) == pytest.approx(h, rel=1e-8)
+    assert "S.Q_wall_out" not in r
+    assert r["w.Q_to_boundary"] == 0.0
+    assert _worst_fd(s, np.array(r["__x_solution__"], dtype=float)) < 1e-6
+
+
+@pytest.mark.no_closure_check
+@pytest.mark.parametrize(
+    ("into_s", "m_dot"), [(True, 0.002), (False, -0.002), (False, 0.002), (True, -0.002)]
+)
+def test_the_ledger_refuses_a_wrong_mix_at_any_boundary(
+    into_s: bool, m_dot: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S passes b's or a's gas on in all four. Booked by its elements'
+    streams, at the state it delivers, a mix 100 K off closed the balance
+    where S was declared a sink."""
+
+    def net() -> FlowNetwork:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=2e5, Tt=500.0, Y=_AIR))
+        g.add_node(PressureBoundary("b", Pt=1.8e5, Tt=800.0, Y=_AIR))
+        g.add_node(MassFlowBoundary("S", m_dot=m_dot, Tt=300.0, Y=_AIR))
+        _orifice(g, "e1", *(("a", "S") if into_s else ("S", "a")), 0.012)
+        _orifice(g, "e2", *(("b", "S") if into_s else ("S", "b")), 0.012)
+        return g
+
+    _, r = _solve(net())
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-9
+    mix = MassFlowBoundary.compute_derived_state
+
+    def off(self, streams, **kw):  # noqa: ANN001, ANN003, ANN202
+        Tt, Y, res = mix(self, streams, **kw)
+        return (Tt + 100.0 if streams else Tt), Y, res
+
+    monkeypatch.setattr(MassFlowBoundary, "compute_derived_state", off)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(net()).solve(timeout=60)
+    assert not r["__success__"]
+    assert abs(r["__ledger__"]["energy_closure_rel"]) > 0.05
+
+
+def test_a_heated_loop_through_a_boundary_without_supply_is_refused() -> None:
+    """As through a plenum (#1344): the loop's heat has nothing to carry it
+    away (28,500 K before the cap ended it). With a supply it has."""
+
+    def point(m_dot: float) -> EvalContext:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("B", Pt=2e5, Tt=400.0, Y=_AIR))
+        g.add_node(MassFlowBoundary("S", m_dot=m_dot, Tt=300.0, Y=_AIR))
+        g.add_node(PlenumNode("P1"))
+        g.add_node(PlenumNode("P2"))
+        g.nodes["P1"].add_energy_boundary(EnergyBoundary("Q", Q=500.0))
+        for eid, a, b in (("a", "S", "P1"), ("b", "P1", "P2"), ("c", "P2", "S"), ("d", "P1", "B")):
+            _orifice(g, eid, a, b, 0.02)
+        s = NetworkSolver(g)
+        x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+        for eid, m in (("a", 0.02), ("b", 0.02), ("c", 0.02), ("d", 1e-9)):
+            x[s.unknown_names.index(f"{eid}.m_dot")] = m
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx, untorn=True)  # noqa: SLF001
+        return ctx
+
+    with pytest.raises(ValueError, match="no inflow from outside"):
+        point(0.0)
+    assert point(0.005).nodes["P1"].Tt < 1000.0
+
+
+@pytest.mark.parametrize("m_dot", [1e-8, 5e-7, 2e-6])
+def test_a_walled_outlet_at_a_tiny_set_flow_is_accepted(m_dot: float) -> None:
+    """Below 1 mg/s a node takes up part of its heat only, and a root that
+    does is refused where the fade could have made it. The one flow into this
+    outlet is given: the root is the network's, what is withheld reported."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2e5, Tt=500.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("S", m_dot=m_dot, Tt=300.0, Y=_AIR))
+    surface = ConvectiveSurface(area=np.pi * 0.03 * 0.5)
+    g.add_element(ChannelElement("e", "a", "S", length=0.5, diameter=0.03, surface=surface))
+    loss = HeatLoss(T_ext=900.0, h=50.0)
+    g.add_wall(ThermalWall("w", "e", None, side_b=loss, layers=[WallLayer(0.002, 20.0)]))
+    _, r = _solve(g)
+    assert r["e.m_dot"] == pytest.approx(m_dot, rel=1e-6)
+    assert (r["S.Q_withheld"] != 0.0) == (m_dot < 1e-6)

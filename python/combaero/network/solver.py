@@ -3237,7 +3237,7 @@ class NetworkSolver:
             self._torn_order(tears) if tears else self._compute_topological_order()
         )
 
-        # Identify interior nodes that can receive thermal-wall heat (topology-only;
+        # Identify the nodes that can receive thermal-wall heat (topology-only;
         # per-evaluation wall heat lives in EvalContext.wall_Q, #1460).
         self._wall_coupled_nodes = set()
         if self.network.thermal_coupling_enabled and self.network.walls:
@@ -3764,7 +3764,7 @@ class NetworkSolver:
         return order
 
     def _setup_wall_coupled_nodes(self) -> None:
-        """Record interior nodes that can receive heat from ThermalWalls.
+        """Record the nodes that can receive heat from ThermalWalls.
 
         Per-evaluation wall heat is accumulated in ``ctx.wall_Q[nid]`` inside
         ``_evaluate_walls_for_node`` rather than attaching synthetic
@@ -3796,7 +3796,9 @@ class NetworkSolver:
 
         for nid in affected_nodes:
             node = self.network.nodes[nid]
-            if not hasattr(node, "energy_boundaries"):
+            # A MassFlowBoundary mixes what flows into it, heat included
+            # (#1263); a PressureBoundary's state is given.
+            if not hasattr(node, "energy_boundaries") and not isinstance(node, MassFlowBoundary):
                 continue
             self._wall_coupled_nodes.add(nid)
 
@@ -4651,14 +4653,17 @@ class NetworkSolver:
             for nid, arr in ctx.arrivals.items()
         }
         nodes = self.network.nodes
-        # Nodes fed by other non-boundary nodes only, and their streams
-        # among each other.
+        # Nodes fed by other nodes only, and their streams among each other.
+        # A MassFlowBoundary is a node here: its supply is a stream from
+        # outside, and one that nothing flows into is in no loop.
         unfed = {
             n
             for n, srcs in sources.items()
             if srcs
-            and not nodes[n].is_flow_boundary
-            and all(src is not None and not nodes[src].is_flow_boundary for src, _ in srcs)
+            and not isinstance(nodes[n], PressureBoundary)
+            and all(
+                src is not None and not isinstance(nodes[src], PressureBoundary) for src, _ in srcs
+            )
         }
         if not unfed:
             return
@@ -5606,6 +5611,13 @@ class NetworkSolver:
             if isinstance(node, MassFlowBoundary)
             and any(self._delivering_elements(nid, reversed_ids, rev_jct))
         }
+
+    def _passes_flow_on(self, nid: str) -> bool:
+        """Whether two or more elements meet at nid, so that what flows in
+        through one can leave through another."""
+        ups = self.network.get_upstream_elements(nid)
+        downs = self.network.get_downstream_elements(nid)
+        return len({e.id for e in (*ups, *downs)}) > 1
 
     def _is_sink(self, nid: str) -> bool:
         """A flow boundary with elements into it only: its m_dot counts out
@@ -9630,6 +9642,10 @@ class NetworkSolver:
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
+                if isinstance(node, MassFlowBoundary) and not self._passes_flow_on(nid):
+                    # Its one element carries the flow it is given: the fade
+                    # cannot make that root. What it withholds is reported.
+                    continue
                 m_in = sum(m for m, _, _ in self._node_inflows(nid, ctx=ctx_check))
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
                 taken = m_in * phi
@@ -10033,8 +10049,8 @@ class NetworkSolver:
                 sol_dict[f"{wid}.effectiveness"] = float(wall_res.effectiveness)
                 sol_dict[f"{wid}.counterflow"] = float(counterflow)
 
-                # Heat injected into a node that cannot take it -- a boundary,
-                # whose state is fixed -- leaves the network with the stream
+                # Heat injected into a node that cannot take it -- a pressure
+                # boundary, whose state is fixed -- leaves the network with the stream
                 # crossing that boundary: the network is the control volume
                 # and the far side is out of scope. Report it, so the balance
                 # closes: the stream leaves with m h(T_upstream) + Q_wall_out.

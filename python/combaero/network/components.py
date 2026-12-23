@@ -4980,22 +4980,17 @@ class MassFlowBoundary(NetworkNode):
         return res, jac
 
     def compute_derived_state(
-        self, upstream_states: list[NetworkMixtureState]
+        self, upstream_states: list[NetworkMixtureState], *, extra_Q: float = 0.0
     ) -> tuple[float, list[float], Any]:
-        """
-        Computes (Tt, Y, Jac) for a MassFlowBoundary.
-        - If upstream_states exists, it acts as a SINK (Outlet): inherits state via mixing.
-        - If upstream_states is empty, it acts as a SOURCE (Inlet): uses user settings.
-        """
-
+        """(Tt, Y, mixer result): the mix of the streams, with the wall heat
+        ``extra_Q`` [W] their ducts bring (#1263), or the given Tt and Y where
+        nothing flows in. The solver lists the boundary's own supply among
+        the streams."""
         if upstream_states:
-            # SINK behavior: Automatically mix upstream streams using C++ core logic
-            # This ensures energy conservation and correct species transport at outlets.
             streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
-            mix_res = _solver_tools.mixer_from_streams_and_jacobians(streams)
+            mix_res = _solver_tools.mixer_from_streams_and_jacobians(streams, Q=extra_Q)
             return mix_res.Tt_mix, mix_res.Y_mix, mix_res
 
-        # SOURCE behavior: Use developer/user-defined boundary constants
         Y = self.Y if self.Y is not None else list(cb.mole_to_mass(cb.species.dry_air()))
         return self.Tt, Y, None
 

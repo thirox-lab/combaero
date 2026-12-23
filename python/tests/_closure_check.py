@@ -45,15 +45,8 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
     # supply at its given Tt and Y, a withdrawal (m_dot < 0) at the node's
     # state. Checked against what it was given, not against the state it
     # delivers: a source that dropped its own stream from its mix passed when
-    # it was left out of the control volume (#1263). A sink that takes flow
-    # out (elements into it only, m_dot >= 0) stays outside, as a
-    # PressureBoundary does.
-    injections = {
-        n: o
-        for n, o in nodes.items()
-        if isinstance(o, MassFlowBoundary)
-        and (net.get_downstream_elements(n) or float(o.m_dot) < 0.0)
-    }
+    # it was left out of the control volume (#1263).
+    injections = {n: o for n, o in nodes.items() if isinstance(o, MassFlowBoundary)}
     bnd = {
         n
         for n, o in nodes.items()
@@ -126,7 +119,7 @@ def closure(solver: Any, result: dict) -> dict[str, float] | None:
     for n, o in injections.items():
         # a FuelBoundary's flow is solved: the result's
         m_own = float(result.get(f"{n}.m_dot", o.m_dot))
-        if not net.get_downstream_elements(n):
+        if net.get_upstream_elements(n) and not net.get_downstream_elements(n):
             m_own = -m_own  # a sink's m_dot counts out of the network
         Y = o.Y if o.Y is not None else list(cb.mole_to_mass(cb.species.dry_air()))
         X = cb.mass_to_mole(list(Y))
