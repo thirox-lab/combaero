@@ -47,6 +47,7 @@ hole count and Reynolds number, its nodes, its duct or crossflow sources);
 that topology is why the inputs and the mapping stay here.
 """
 
+import copy
 import dataclasses
 import math
 import warnings
@@ -796,6 +797,10 @@ class _Context:
     dpt_up: dict[str, float] | None = None
     a_exit: float = 0.0
     jet: _JetContext | None = None
+    # The gas the base Cd's Reynolds number reads, and its node: the side the
+    # flow enters from (see _HoleCdChain.entry_weight).
+    src: Any = None
+    src_id: str = ""
 
 
 class _HoleCdChain:
@@ -1211,8 +1216,59 @@ class _HoleCdChain:
         flows: dict[str, float] | None = None,
     ) -> float:
         """The element's Cd: the hole's (hole_cd), under the impingement
-        crossflow law where one acts."""
-        return float(self._evaluate(state_in, state_out, flows, jet=True)[0].Cd)
+        crossflow law where one acts. Of the side the flow enters from
+        (entry_weight), blended through zero drive as the flow is."""
+        w, _ = self.entry_weight(state_in, state_out, flows)
+        cd = 0.0
+        if w > 0.0:
+            cd = w * float(self._evaluate(state_in, state_out, flows, jet=True)[0].Cd)
+        if w < 1.0:
+            r, _ = self._evaluate(state_in, state_out, flows, jet=True, reverse=True)
+            cd += (1.0 - w) * float(r.Cd)
+        return cd
+
+    def entry_weight(
+        self,
+        state_in: "NetworkMixtureState",
+        state_out: "NetworkMixtureState",
+        flows: dict[str, float] | None = None,
+    ) -> tuple[float, dict[str, float]]:
+        """(w, dw/d(name)): the weight of the from-side as the side the flow
+        enters the hole from, 1 forward and 0 reversed, by the same rule and
+        blend as the element's flow (``_flow_and_partials``).
+
+        A correlation's Cd reads the pipe the flow approaches in and that
+        gas's viscosity, so it follows the flow as the kernel's pressures,
+        density and beta do (#554). It read the declared inlet's both ways: a
+        Reader-Harris/Gallagher plate between a 15 mm and a 40 mm pipe took
+        its reversed Cd at the 15 mm pipe's beta, 0.6243 for 0.6084.
+
+        1 where the Cd has no entry side of its own ('fixed') and under a
+        crossflow term (U1/Vi, Rowbury's exit term, a jet law), whose own
+        direction rule the base Cd then keeps to."""
+        from .components import _pressure_blend
+
+        el = self._el
+        if (
+            not el.use_correlation
+            or el._orifice_geom is None
+            or self.supply_duct
+            or self.exit_xf is not None
+            or self.jet_crossflow != "none"
+            or getattr(el, "_to_side_closed", False)
+            or not (float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0)
+        ):
+            return 1.0, {}
+        pair = self.drive_pair(state_in, state_out, flows)
+        if pair is None:
+            w, dw = _pressure_blend(float(state_in.Pt) - float(state_out.Pt))
+            d = {f"{el.from_node}.Pt": 1.0, f"{el.to_node}.Pt": -1.0}
+        else:
+            w, dw = _pressure_blend(pair.p_rev - pair.p_dn)
+            d = dict(pair.dp_rev)
+            for name, c in pair.dp_dn.items():
+                d[name] = d.get(name, 0.0) - c
+        return w, ({name: dw * c for name, c in d.items()} if dw != 0.0 else {})
 
     def dcd(
         self,
@@ -1227,10 +1283,30 @@ class _HoleCdChain:
         hole's otherwise. The
         own-flow column through the discharge chamber rides under
         _DCD_DM_VIA_CHAMBER (see there)."""
-        r, ctx = self._evaluate(
-            state_in, state_out, flows, jet=True, continue_re_floor=continue_re_floor
-        )
-        return self._dcd_by_name(r, ctx, state_in)
+        w, dw = self.entry_weight(state_in, state_out, flows)
+
+        def side(reverse: bool) -> tuple[float, dict[str, float]]:
+            r, ctx = self._evaluate(
+                state_in,
+                state_out,
+                flows,
+                jet=True,
+                continue_re_floor=continue_re_floor,
+                reverse=reverse,
+            )
+            return float(r.Cd), self._dcd_by_name(r, ctx)
+
+        if w == 1.0:
+            return side(False)[1]
+        if w == 0.0:
+            return side(True)[1]
+        (cd_f, d_f), (cd_r, d_r) = side(False), side(True)
+        out: dict[str, float] = {}
+        for name in dict.fromkeys([*d_f, *d_r]):
+            out[name] = w * d_f.get(name, 0.0) + (1.0 - w) * d_r.get(name, 0.0)
+        for name, c in dw.items():
+            out[name] = out.get(name, 0.0) + (cd_f - cd_r) * c
+        return out
 
     # --- one evaluation of the chain (C++ hole_cd_compose) --------------------
 
@@ -1242,17 +1318,19 @@ class _HoleCdChain:
         *,
         jet: bool,
         continue_re_floor: bool = False,
+        reverse: bool = False,
     ) -> tuple[Any, "_Context"]:
         """The chain's inputs from the network state, composed by C++'s
         hole_cd_compose (include/hole_cd.h). Returns its HoleCdResult and the
         context the partials' mapping onto unknown names needs (each input's
         own derivatives by name). ``jet=False``: the hole's own Cd, no
-        jet-crossflow law."""
+        jet-crossflow law. ``reverse=True``: the base Cd of the flow entering
+        from the to-node's side (entry_weight)."""
         el = self._el
-        geom = el._orifice_geom
+        geom, src, src_id = self._entry_side(state_in, state_out, reverse)
         model = cb.HoleCdModel()
         inp = cb.HoleCdInputs()
-        ctx = _Context()
+        ctx = _Context(src=src, src_id=src_id)
         hole = _NO_HOLE
         orifice = _NO_ORIFICE
         if not el.use_correlation or geom is None:
@@ -1271,10 +1349,10 @@ class _HoleCdChain:
                 orifice = geom
                 D_up = geom.D
                 if D_up > 0.0:
-                    mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
+                    mu = cb.transport_state(src.Tt, src.P, src.X).mu
                     ctx.mu_fallback = not mu > 0.0
                     mu = 1.8e-5 if ctx.mu_fallback else mu
-                    m_dot_abs = abs(state_in.m_dot)
+                    m_dot_abs = abs(src.m_dot)
                     if m_dot_abs > 1e-12:
                         inp.Re_D = (4.0 * m_dot_abs) / (math.pi * D_up * mu)
                         ctx.re_d_moves = True
@@ -1293,7 +1371,7 @@ class _HoleCdChain:
                 model.continue_re_floor = continue_re_floor
                 hole = self.discharge_hole()
                 inp.U1_over_Vi, ctx.du = self.supply_crossflow(state_in, state_out, flows)
-                inp.Re = ctx.Re = el._hole_reynolds(state_in)
+                inp.Re = ctx.Re = el._hole_reynolds(src)
                 ctx.base = "discharge"
             else:
                 raise ValueError(
@@ -1315,6 +1393,22 @@ class _HoleCdChain:
         if jet and self.jet_crossflow != "none" and not self.jet_crossflow_suspended:
             self._jet_inputs(state_in, state_out, flows, model, inp, ctx)
         return cb.hole_cd_compose(model, hole, orifice, inp), ctx
+
+    def _entry_side(
+        self,
+        state_in: "NetworkMixtureState",
+        state_out: "NetworkMixtureState",
+        reverse: bool,
+    ) -> tuple[Any, "NetworkMixtureState", str]:
+        """(Cd geometry, gas, node id) of the side the flow enters from. The
+        element's flow is the from-state's; a plate without pipes has one
+        geometry for both sides."""
+        el = self._el
+        if not reverse:
+            return el._orifice_geom, state_in, el.from_node
+        src = copy.copy(state_out)
+        src.m_dot = state_in.m_dot
+        return el._orifice_geom_reverse or el._orifice_geom, src, el.to_node
 
     def _exit_inputs(
         self,
@@ -1461,9 +1555,7 @@ class _HoleCdChain:
 
     # --- the partials by unknown name -----------------------------------------
 
-    def _dcd_by_name(
-        self, r: Any, ctx: "_Context", state_in: "NetworkMixtureState"
-    ) -> dict[str, float]:
+    def _dcd_by_name(self, r: Any, ctx: "_Context") -> dict[str, float]:
         """C++'s dCd/d(input) mapped onto the network's unknowns: each input's
         derivatives by name, chained. The jet law's own partials where its Cd
         replaces the hole's (none where it has no drive), plus the hole's
@@ -1501,7 +1593,7 @@ class _HoleCdChain:
             )
             if not any(float(v) != 0.0 for v in hole_moves):
                 return out
-        m = float(state_in.m_dot)
+        m = float(ctx.src.m_dot)
         if ctx.base == "discharge":
             # Through the hole Reynolds number (linear in m_dot, so dRe/dm =
             # Re/m; C++ zeroes dCd/dRe below the correlation's floor unless
@@ -1514,7 +1606,7 @@ class _HoleCdChain:
                 sgn = 1.0 if m > 0 else -1.0
                 out[key] = out.get(key, 0.0) + dCd_dRe * Re / abs(m) * sgn
                 if el._orifice_geom.d > 0.0:
-                    for name, d in self._re_viscosity_dnames(state_in, Re).items():
+                    for name, d in self._re_viscosity_dnames(ctx, Re).items():
                         out[name] = out.get(name, 0.0) + dCd_dRe * d
             dCd_dU = float(r.dCd_dU1_over_Vi)
             for name, d in ctx.du.items():
@@ -1530,7 +1622,7 @@ class _HoleCdChain:
             sgn = 1.0 if m > 0 else -1.0
             out[key] = out.get(key, 0.0) + dCd_dRe * Re_D / abs(m) * sgn
             if not ctx.mu_fallback:
-                for name, d in self._re_viscosity_dnames(state_in, Re_D).items():
+                for name, d in self._re_viscosity_dnames(ctx, Re_D).items():
                     out[name] = out.get(name, 0.0) + dCd_dRe * d
         if r.exit_active and r.exit.dCd_dk != 0.0:
             self._exit_dcd_by_name(r, ctx, m, out)
@@ -1568,7 +1660,8 @@ class _HoleCdChain:
             hole.inclination_deg = self.inclination_deg
         return hole
 
-    def _re_viscosity_dnames(self, state_in: "NetworkMixtureState", Re: float) -> dict[str, float]:
+    @staticmethod
+    def _re_viscosity_dnames(ctx: "_Context", Re: float) -> dict[str, float]:
         """d(Re)/d(upstream T, P) through mu: Re ~ |m| / mu, so
         dRe/dx = -Re dmu/dx / mu. The Cd's temperature column, missing until
         a heated plenum feeding a Re-dependent orifice showed its row 1e-3 off
@@ -1577,18 +1670,18 @@ class _HoleCdChain:
         until #964 -- with a Reader-Harris/Gallagher Cd behind a combustor
         the row's fuel-flow column was 7e-4 off. Empty where Re used the mu
         fallback."""
-        el = self._el
-        X = list(state_in.X)
-        mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(state_in.Tt, state_in.P, X)
+        src, nid = ctx.src, ctx.src_id
+        X = list(src.X)
+        mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(src.Tt, src.P, X)
         if not mu > 0.0:
             return {}
-        out = {f"{el.from_node}.Tt": -Re * float(dmu_dT) / mu}
+        out = {f"{nid}.Tt": -Re * float(dmu_dT) / mu}
         if dmu_dP != 0.0:
-            out[f"{el.from_node}.P"] = -Re * float(dmu_dP) / mu
-        dmu_dY = _solver_tools.viscosity_mass_gradient(state_in.Tt, state_in.P, X)
+            out[f"{nid}.P"] = -Re * float(dmu_dP) / mu
+        dmu_dY = _solver_tools.viscosity_mass_gradient(src.Tt, src.P, X)
         for k, d in enumerate(dmu_dY):
             if d != 0.0:
-                out[f"{el.from_node}.Y[{k}]"] = -Re * float(d) / mu
+                out[f"{nid}.Y[{k}]"] = -Re * float(d) / mu
         return out
 
     def supply_crossflow(
@@ -1847,8 +1940,9 @@ class _HoleCdChain:
 
     # --- range flags and diagnostics ------------------------------------------
 
-    def in_range(self, state_in: "NetworkMixtureState") -> bool:
-        """Is the Cd inside its source's stated range?
+    def in_range(self, geom: Any, src: "NetworkMixtureState", in_pipe: bool) -> bool:
+        """Is the Cd inside its source's stated range, on the side the flow
+        enters from (``_entry_side``; ``in_pipe``: a pipe approaches there)?
 
         A flag for diagnostics, never a selector. True for 'fixed' (the value
         is the caller's). The normed metering family asks C++'s
@@ -1858,25 +1952,24 @@ class _HoleCdChain:
         """
         el = self._el
         metering = _METERING_SELECTORS.get(el.correlation)
-        if metering is not None and el._orifice_geom is not None:
-            D_up = el._orifice_geom.D
-            mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
-            m = abs(float(state_in.m_dot))
+        if metering is not None and geom is not None:
+            D_up = geom.D
+            mu = cb.transport_state(src.Tt, src.P, src.X).mu
+            m = abs(float(src.m_dot))
             Re_D = 4.0 * m / (math.pi * D_up * mu) if (mu > 0.0 and D_up > 0.0) else 0.0
-            in_pipe = bool(el.upstream_diameter)
-            return in_pipe and bool(cb.metering_cd_in_range(metering, el._orifice_geom, Re_D))
+            return in_pipe and bool(cb.metering_cd_in_range(metering, geom, Re_D))
         selector = _DISCHARGE_SELECTORS.get(el.correlation)
-        if selector is None or el._orifice_geom is None:
+        if selector is None or geom is None:
             return True
         return bool(
             cb.discharge_cd_in_range(
                 selector,
                 self.discharge_hole(),
-                cb.DischargeHoleState(Re=el._hole_reynolds(state_in)),
+                cb.DischargeHoleState(Re=el._hole_reynolds(src)),
             )
         )
 
-    def envelope(self, state_in: "NetworkMixtureState") -> dict[str, float]:
+    def envelope(self, src: "NetworkMixtureState") -> dict[str, float]:
         """Which input of a discharge-hole Cd lies outside its source's range,
         by variable (C++ discharge_cd_envelope): 1.0 per variable that is.
 
@@ -1896,7 +1989,7 @@ class _HoleCdChain:
         env = cb.discharge_cd_envelope(
             selector,
             self.discharge_hole(),
-            cb.DischargeHoleState(Re=el._hole_reynolds(state_in)),
+            cb.DischargeHoleState(Re=el._hole_reynolds(src)),
         )
         out["Cd_extrapolated_Re"] = float(env.re)
         out["Cd_extrapolated_l_d"] = float(env.l_over_d)
@@ -1933,7 +2026,19 @@ class _HoleCdChain:
                       & Hersh envelope flags (0 where the law does not act).
         """
         el = self._el
-        r, ctx = self._evaluate(state_in, state_out, flows, jet=True)
+        w, _ = self.entry_weight(state_in, state_out, flows)
+        reverse = w < 0.5
+        r, ctx = self._evaluate(state_in, state_out, flows, jet=True, reverse=reverse)
+        cd, cd_base = float(r.Cd), float(r.cd_base)
+        if 0.0 < w < 1.0:
+            # In the reversal band the row's Cd is the two sides' blend; the
+            # flags below are those of the side with the larger weight.
+            other, _ = self._evaluate(state_in, state_out, flows, jet=True, reverse=not reverse)
+            w_other = w if reverse else 1.0 - w
+            cd += w_other * (float(other.Cd) - cd)
+            cd_base += w_other * (float(other.cd_base) - cd_base)
+        geom, src, _ = self._entry_side(state_in, state_out, reverse)
+        in_pipe = el._approach_along(not reverse)[0] > 0.0
         nan = math.nan
         # On the element's total drive (#1087): the base Cd, referenced to
         # p1 + f q1 (HoleCd.supply_recovery), converted exactly while the
@@ -1966,11 +2071,11 @@ class _HoleCdChain:
         else:
             ratio = 1.0
         out: dict[str, float | str] = {
-            "Cd": float(r.Cd) * drive_ratio,
+            "Cd": cd * drive_ratio,
             "Cd_correlation": str(el.correlation),
-            "Cd_base": float(r.cd_base) * drive_ratio,
-            "Cd_in_range": float(self.in_range(state_in)),
-            **self.envelope(state_in),
+            "Cd_base": cd_base * drive_ratio,
+            "Cd_in_range": float(self.in_range(geom, src, in_pipe)),
+            **self.envelope(src),
             "Cd_inclination_model": self.inclination_model,
             "Cd_inclination_applied": float(self.inclination_deg < 90.0),
             "Cd_inclination_dzeta": self.inclination_dzeta(),

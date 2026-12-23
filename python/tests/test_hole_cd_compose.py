@@ -12,6 +12,7 @@ rule's association moved from Python into C++ (dCd/dCd0 dCd0/dRe is formed
 before dRe/dm is applied), which changes the last bits only.
 """
 
+import copy
 import math
 import sys
 import warnings
@@ -36,6 +37,7 @@ from combaero.network.graph import FlowNetwork
 from combaero.network.hole_cd import (
     _DISCHARGE_SELECTORS,
     _METERING_SELECTORS,
+    _Context,
     _HoleCdChain,
 )
 from combaero.network.impingement_array import ImpingementArray
@@ -52,22 +54,38 @@ _EXIT_REL = 1e-13
 # --- the oracle: the Python composition before the port --------------------------
 
 
+def _entry(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
+    """(gas, node, Cd geometry) of the side the flow enters from, which a
+    correlation's Cd reads where no supply or crossflow term is on: the higher
+    of the two pressures the flow runs between."""
+    el = ch._el
+    plain = ch.exit_xf is None and ch.jet_crossflow == "none" and not ch.supply_duct
+    p_from, p_to = ch.drive_pressures(state_in, state_out, flows)
+    if not plain or p_from >= p_to:
+        return state_in, el.from_node, el._orifice_geom
+    assert p_to - p_from > 3.0  # outside the blend through zero drive
+    src = copy.copy(state_out)
+    src.m_dot = state_in.m_dot
+    return src, el.to_node, el._orifice_geom_reverse or el._orifice_geom
+
+
 def _oracle_base_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
     el = ch._el
     if not el.use_correlation or el._orifice_geom is None:
         return max(1e-4, min(el._seed_Cd, 1.0))
-    D_up = el._orifice_geom.D
+    src, _, geom = _entry(ch, state_in, state_out, flows)
+    D_up = geom.D
     if D_up > 0.0:
-        ts = cb.transport_state(state_in.Tt, state_in.P, state_in.X)
+        ts = cb.transport_state(src.Tt, src.P, src.X)
         mu = ts.mu if ts.mu > 0.0 else 1.8e-5
-        m_dot_abs = abs(state_in.m_dot)
+        m_dot_abs = abs(src.m_dot)
         Re_D = (4.0 * m_dot_abs) / (math.pi * D_up * mu) if m_dot_abs > 1e-12 else 1e4
     else:
         Re_D = 1e5
-    Re_hole = el._hole_reynolds(state_in)
+    Re_hole = el._hole_reynolds(src)
     metering = _METERING_SELECTORS.get(el.correlation)
     if metering is not None:
-        return float(cb.metering_cd_and_dRe(metering, el._orifice_geom, Re_D)[0])
+        return float(cb.metering_cd_and_dRe(metering, geom, Re_D)[0])
     u1_vi, _ = ch.supply_crossflow(state_in, state_out, flows)
     return float(
         cb.discharge_cd(
@@ -78,21 +96,21 @@ def _oracle_base_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
     )
 
 
-def _oracle_metering_dcd(ch, state_in):  # noqa: ANN001, ANN202
+def _oracle_metering_dcd(ch, src, nid, geom):  # noqa: ANN001, ANN202
     el = ch._el
-    D_up = el._orifice_geom.D
-    m = float(state_in.m_dot)
+    D_up = geom.D
+    m = float(src.m_dot)
     if not (D_up > 0.0) or abs(m) <= 1e-12:
         return {}
-    mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
+    mu = cb.transport_state(src.Tt, src.P, src.X).mu
     mu_fallback = not mu > 0.0
     mu = 1.8e-5 if mu_fallback else mu
     Re = 4.0 * abs(m) / (math.pi * D_up * mu)
     metering = _METERING_SELECTORS.get(el.correlation)
-    dCd_dRe = float(cb.metering_cd_and_dRe(metering, el._orifice_geom, Re)[1])
+    dCd_dRe = float(cb.metering_cd_and_dRe(metering, geom, Re)[1])
     out = {f"{el.id}.m_dot": dCd_dRe * Re / abs(m) * (1.0 if m > 0 else -1.0)}
     if not mu_fallback:
-        for name, d in ch._re_viscosity_dnames(state_in, Re).items():
+        for name, d in ch._re_viscosity_dnames(_Context(src=src, src_id=nid), Re).items():
             out[name] = out.get(name, 0.0) + dCd_dRe * d
     return out
 
@@ -101,11 +119,12 @@ def _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa
     el = ch._el
     if el._orifice_geom is None or not el.use_correlation:
         return {}
+    src, nid, geom = _entry(ch, state_in, state_out, flows)
     selector = _DISCHARGE_SELECTORS.get(el.correlation)
     if selector is None:
-        return _oracle_metering_dcd(ch, state_in)
+        return _oracle_metering_dcd(ch, src, nid, geom)
     u1_vi, du = ch.supply_crossflow(state_in, state_out, flows)
-    Re = el._hole_reynolds(state_in)
+    Re = el._hole_reynolds(src)
     _, dCd_dRe, dCd_dU = cb.discharge_cd_and_derivatives(
         selector, ch.discharge_hole(), cb.DischargeHoleState(Re=Re, U1_over_Vi=u1_vi)
     )
@@ -116,7 +135,7 @@ def _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa
     if abs(m) > 1e-12:
         out[f"{el.id}.m_dot"] = float(dCd_dRe) * Re / abs(m) * (1.0 if m > 0 else -1.0)
         if el._orifice_geom.d > 0.0:
-            for name, d in ch._re_viscosity_dnames(state_in, Re).items():
+            for name, d in ch._re_viscosity_dnames(_Context(src=src, src_id=nid), Re).items():
                 out[name] = out.get(name, 0.0) + float(dCd_dRe) * d
     for name, d in du.items():
         out[name] = out.get(name, 0.0) + float(dCd_dU) * d
