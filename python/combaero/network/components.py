@@ -3315,6 +3315,20 @@ def _hole_spacing_error(
 #: area_change.cpp). Outside a few scales either form holds alone.
 FLOW_REVERSAL_M_SCALE = 1e-4
 
+#: The Reynolds number over which a smooth incompressible duct blends its two
+#: ends' gas through zero flow (#1542). Laminar friction gives the drop a
+#: finite slope there, mu / rho of the end it reads, so a switch would leave a
+#: corner; the blend is as narrow as that needs. Scan on 400 ducts bridging a
+#: hot and a cold plenum near zero flow: 398 to 400 solve at every width from
+#: 1 to 300 and none is lost against the fixed 1e-4 kg/s this replaces, 2 are
+#: with a switch; 212 stress networks: the same 181 at each. Past 30 of these
+#: (Re = 300) the row is one end's alone, to the bit. The fixed flow was Re =
+#: 1600 in a 3 mm duct of warm air, and its drop 16 % off.
+DUCT_REVERSAL_RE = 10.0
+#: The viscosity that turns it into a flow [Pa s], air's at 300 K: a width
+#: needs no state, and a constant one adds no column to the row.
+DUCT_REVERSAL_MU = 1.85e-5
+
 
 #: Pressure [Pa] over which an orifice blends its forward and reverse forms,
 #: logistic in (Pt_from - Pt_to) / scale (#554). Outside ~30 scales -- 3 Pa --
@@ -12594,7 +12608,7 @@ class ChannelElement(NetworkElement):
         along the flow, which for a reversed channel is the declared outlet;
         reading the declared inlet regardless made a reversed duct pass the
         wrong flow. Forward and reverse forms blend through zero flow over
-        FLOW_REVERSAL_M_SCALE, as the area change and the pressure loss do.
+        DUCT_REVERSAL_RE, a width of the duct's own.
 
         A channel connects stagnation pressures: Pt_up - Pt_down = dP_friction
         (+ q_exit at a static sink). The static-vs-stagnation distinction lives
@@ -12609,7 +12623,9 @@ class ChannelElement(NetworkElement):
             lambda src, dst, src_id, dst_id: self._incompressible_drop(
                 src, dst, src_id, dst_id, m_dot, f_mult
             ),
-            *_flow_blend(m_dot),
+            *_flow_blend(
+                m_dot, DUCT_REVERSAL_RE * DUCT_REVERSAL_MU * math.pi * self.diameter / 4.0
+            ),
         )
 
     def _row_following_the_flow(
