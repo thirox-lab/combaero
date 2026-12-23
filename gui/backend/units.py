@@ -119,6 +119,7 @@ UNIT_MAP: dict[str, str] = {
     "Cd_extrapolated_Re": "-",
     "Cd_extrapolated_l_d": "-",
     "Cd_extrapolated_edge": "-",
+    "Cd_entry_reversed": "-",  # 1: the Cd reads the to-node side (pipe, gas, edge)
     "Cd_inclination_applied": "-",
     "Cd_inclination_dzeta": "-",  # inclined-inlet increment on zeta' (0 when off or at 90 deg)
     "Cd_inlet_crossflow_applied": "-",
@@ -584,6 +585,7 @@ INPUT_UNIT_MAP: dict[str, str] = {
     # Dimensionless: coefficients, ratios, multipliers, counts and flags
     "Cd": "-",
     "supply_recovery": "-",  # HoleCd: recovered fraction f of a duct-fed hole's supply head
+    "Cd_reverse": "-",  # HoleCd: the fixed Cd of a reversed flow
     "Cv": "-",  # orifice: Jobson velocity coefficient
     "C_D": "-",
     "xi": "-",

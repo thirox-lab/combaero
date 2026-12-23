@@ -9,6 +9,7 @@ import {
 	inletCrossflowLabel,
 	resolvedCorrelation,
 	resolvedExitCrossflow,
+	showsFarEdge,
 	showsSupplyRecovery,
 	withCorrelation,
 	withInletCrossflow,
@@ -17,6 +18,7 @@ import type {
 	HoleCdCorrelation,
 	HoleCdData,
 	HoleCdExitCrossflow,
+	HoleCdFarEdge,
 	HoleCdInclination,
 	HoleCdInletCrossflow,
 	HoleCdNodeType,
@@ -127,6 +129,38 @@ const HoleCdEditor: React.FC<HoleCdEditorProps> = ({
 							refuses it without one.
 						</p>
 					)}
+				</div>
+			)}
+			{correlation === "fixed" && type === "orifice" && (
+				<div className="flex flex-col gap-1">
+					<label htmlFor={`${id}_Cd_reverse`} className={labelCls}>
+						Fixed Cd, Reversed Flow
+					</label>
+					<NumericInput
+						id={`${id}_Cd_reverse`}
+						value={hc.Cd_reverse ?? null}
+						onChange={(val) => set({ Cd_reverse: val })}
+						onClear={() => set({ Cd_reverse: null })}
+						className="p-1.5 h-8 text-sm border rounded bg-white"
+						placeholder="same as forward"
+						min={0}
+					/>
+				</div>
+			)}
+			{showsFarEdge(type, hc) && (
+				<div className="flex flex-col gap-1">
+					<label htmlFor={`${id}_far_edge`} className={labelCls}>
+						Outlet Edge (Reversed Inlet)
+					</label>
+					<select
+						id={`${id}_far_edge`}
+						className={selectCls}
+						value={hc.far_edge ?? "sharp"}
+						onChange={(e) => set({ far_edge: e.target.value as HoleCdFarEdge })}
+					>
+						<option value="sharp">Sharp</option>
+						<option value="same">Same as inlet</option>
+					</select>
 				</div>
 			)}
 			{showInclination && (

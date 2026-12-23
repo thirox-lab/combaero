@@ -25,6 +25,7 @@ from combaero.network.hole_cd import (
     CD_INCLINATION_MODELS,
     HOLE_CD_CORRELATIONS,
     HOLE_CD_EXIT_CROSSFLOW_MODELS,
+    HOLE_CD_FAR_EDGES,
     HOLE_CD_INLET_CROSSFLOW_MODELS,
     HOLE_CD_SUPPLY_DRIVES,
 )
@@ -64,6 +65,7 @@ def test_hole_cd_data_mirrors_the_library_spec() -> None:
     assert _literal("inlet_crossflow") == set(HOLE_CD_INLET_CROSSFLOW_MODELS)
     assert _literal("exit_crossflow") == set(HOLE_CD_EXIT_CROSSFLOW_MODELS)
     assert _literal("supply_drive") == set(HOLE_CD_SUPPLY_DRIVES)
+    assert _literal("far_edge") == set(HOLE_CD_FAR_EDGES)
     assert HoleCd(**HoleCdData().model_dump()) == HoleCd()
 
 
@@ -207,6 +209,8 @@ def test_a_fixed_cd_must_be_positive_and_finite(cd: float) -> None:
 def test_a_slot_keeps_its_cd_at_most_one() -> None:
     with pytest.raises(ValidationError, match="at most 1"):
         schemas.SlotFilmData(hole_cd={"correlation": "fixed", "Cd": 1.2})
+    with pytest.raises(ValidationError, match="Cd_reverse = 1.2: a slot's fixed Cd is at most 1"):
+        schemas.SlotFilmData(hole_cd={"correlation": "fixed", "Cd": 0.9, "Cd_reverse": 1.2})
     assert schemas.SlotFilmData(hole_cd={"correlation": "fixed", "Cd": 1.0}).hole_cd.Cd == 1.0
     # The other types had no upper bound in v0.11.1 and get none.
     assert OrificeData(hole_cd={"correlation": "fixed", "Cd": 1.2}).hole_cd.Cd == 1.2

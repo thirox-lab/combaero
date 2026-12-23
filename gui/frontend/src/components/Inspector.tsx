@@ -18,7 +18,7 @@ import {
 	type HeatSourceMode,
 	heatedNodeId,
 } from "../utils/heatSource";
-import { resolvedCorrelation } from "../utils/holeCd";
+import { resolvedCorrelation, showsFarEdge } from "../utils/holeCd";
 import { warningsFor } from "../utils/incompressible";
 import {
 	inheritedField,
@@ -1568,7 +1568,11 @@ const Inspector = () => {
 								{/* Conditional Inputs based on correlation */}
 								{(correlation === "IdelchikThick" ||
 									correlation === "McGreehanSchotsch" ||
-									correlation === "Lichtarowicz") && (
+									correlation === "Lichtarowicz" ||
+									// A sharp outlet edge makes these a sharp hole of
+									// this length for a reversed flow.
+									(showsFarEdge("orifice", selectedNode.data.hole_cd) &&
+										selectedNode.data.hole_cd?.far_edge !== "same")) && (
 									<LengthInput
 										id={`plate_thickness_${selectedNode.id}`}
 										label="Hole Length (L)"
@@ -1739,7 +1743,7 @@ const Inspector = () => {
 										0.75. Default: Jobson for an incompressible-referenced Cd
 										(RHG, Idelchik, Lichtarowicz, McGreehan-Schotsch) on a
 										sharp-edged bore at β ≤ 0.75; the nozzle for fixed Cd, a
-										rounded or beveled edge or a wider bore.
+										rounded or beveled entry edge or a wider bore.
 									</span>
 									{(selectedNode.data.compressible_model || "default") ===
 										"default" &&
@@ -1749,6 +1753,9 @@ const Inspector = () => {
 												{field("jobson1955")?.value === 1
 													? "Jobson 1955"
 													: "isentropic nozzle"}
+												{field("jobson1955_reverse")?.value === 1 &&
+													field("jobson1955")?.value !== 1 &&
+													"; reversed: Jobson 1955 (sharp outlet edge)"}
 											</span>
 										)}
 									{selectedNode.data.compressible_model === "iso5167" &&

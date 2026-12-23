@@ -7,6 +7,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -393,6 +394,10 @@ class HoleCdData(BaseModel):
     # (None = 0, the held normal-hole data; 1 = the full head). HoleCd refuses
     # it on a hole that is not duct-fed and with supply_drive "static".
     supply_recovery: float | None = None
+    # The to-node side's edge, which a reversed flow enters by: sharp, or the
+    # inlet's own. And the 'fixed' correlation's reversed value (None: Cd).
+    far_edge: Literal["sharp", "same"] = "sharp"
+    Cd_reverse: float | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -407,12 +412,12 @@ class HoleCdData(BaseModel):
             raise ValueError(_removed_correlation_message(corr, _ANY_HOLE_PICK))
         return data
 
-    @field_validator("Cd")
+    @field_validator("Cd", "Cd_reverse")
     @classmethod
-    def positive_cd(cls, v: float | None) -> float | None:
+    def positive_cd(cls, v: float | None, info: ValidationInfo) -> float | None:
         if v is not None and not (math.isfinite(v) and v > 0.0):
             raise ValueError(
-                f"Cd = {v!r}: a fixed discharge coefficient must be a positive finite "
+                f"{info.field_name} = {v!r}: a fixed discharge coefficient must be a positive finite "
                 "number (0 would pass no flow and divide by zero)."
             )
         return v
@@ -704,9 +709,10 @@ class SlotFilmData(HoleNodeData):
     @model_validator(mode="after")
     def slot_cd_at_most_one(self) -> "SlotFilmData":
         # The slot's v0.11.1 bound, Cd in (0, 1]; HoleCdData has the > 0.
-        cd = self.hole_cd.Cd
-        if cd is not None and cd > 1.0:
-            raise ValueError(f"hole_cd.Cd = {cd!r}: a slot's fixed Cd is at most 1.")
+        for name in ("Cd", "Cd_reverse"):
+            cd = getattr(self.hole_cd, name)
+            if cd is not None and cd > 1.0:
+                raise ValueError(f"hole_cd.{name} = {cd!r}: a slot's fixed Cd is at most 1.")
         return self
 
 

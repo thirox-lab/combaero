@@ -220,6 +220,7 @@
 		"effusion_plate": [
 			"Cd",
 			"Cd_base",
+			"Cd_entry_reversed",
 			"Cd_exit_crossflow_applied",
 			"Cd_exit_crossflow_delta",
 			"Cd_exit_crossflow_extrapolated_grazing_velocity",
@@ -397,6 +398,7 @@
 		"film_cooling": [
 			"Cd",
 			"Cd_base",
+			"Cd_entry_reversed",
 			"Cd_exit_crossflow_applied",
 			"Cd_exit_crossflow_delta",
 			"Cd_exit_crossflow_extrapolated_grazing_velocity",
@@ -699,6 +701,7 @@
 		"orifice": [
 			"Cd",
 			"Cd_base",
+			"Cd_entry_reversed",
 			"Cd_exit_crossflow_applied",
 			"Cd_exit_crossflow_delta",
 			"Cd_exit_crossflow_extrapolated_grazing_velocity",
@@ -820,6 +823,7 @@
 		"slot_film": [
 			"Cd",
 			"Cd_base",
+			"Cd_entry_reversed",
 			"Cd_exit_crossflow_applied",
 			"Cd_exit_crossflow_delta",
 			"Cd_exit_crossflow_extrapolated_grazing_velocity",
@@ -1101,6 +1105,7 @@
 	"units": {
 		"Cd": "-",
 		"Cd_base": "-",
+		"Cd_entry_reversed": "-",
 		"Cd_exit_crossflow_applied": "-",
 		"Cd_exit_crossflow_delta": "-",
 		"Cd_exit_crossflow_extrapolated_grazing_velocity": "-",

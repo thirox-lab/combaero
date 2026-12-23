@@ -684,3 +684,40 @@ def test_the_hole_cd_table_matches_the_inspectors_rules() -> None:
             choices = consts[text] if text in consts else re.findall(r'"([^"]+)"', text)
             got = {v for v in offered.get(field, ()) if v is not None}
             assert got == set(choices), (kind, field)
+
+
+@pytest.mark.parametrize(
+    ("spec", "edge"),
+    [
+        (HoleCd(correlation="IdelchikRounded", far_edge="same"), {"edge_radius": 0.002}),
+        (HoleCd(correlation="IdelchikRounded"), {"edge_radius": 0.002, "plate_thickness": 0.02}),
+        (HoleCd(correlation="fixed", Cd=0.8, Cd_reverse=0.6), {}),
+    ],
+)
+def test_a_reversed_orifices_edge_choices_round_trip(spec: HoleCd, edge: dict) -> None:
+    net = FlowNetwork()
+    net.add_node(PressureBoundary("lo", Pt=1.0e5, Tt=300.0))
+    net.add_node(PressureBoundary("hi", Pt=1.3e5, Tt=300.0))
+    net.add_element(OrificeElement("x", "lo", "hi", diameter=0.01, hole_cd=spec, **edge))
+    doc, d, g = _both(net)
+    data = next(n for n in doc["nodes"] if n["id"] == "x")["data"]
+    assert data["hole_cd"]["far_edge"] == spec.far_edge
+    assert data["hole_cd"]["Cd_reverse"] == spec.Cd_reverse
+    assert d["x.m_dot"] < 0.0
+    assert d["x.Cd_entry_reversed"] == 1.0
+    _same(d, g, ["x.m_dot", "x.Cd"])
+
+
+def test_a_film_nodes_far_edge_has_no_field_and_is_refused() -> None:
+    row = FilmCoolingElement(
+        "film",
+        "cool",
+        "ch",
+        hole_diameter=1.0e-3,
+        holes_per_row=10,
+        lateral_pitch=3.0e-3,
+        wall_thickness=3.0e-3,
+        hole_cd=HoleCd(far_edge="same"),
+    )
+    with pytest.raises(UnsupportedForGUIError, match="hole_cd.far_edge='same'"):
+        network_to_gui(_chamber_net(row))

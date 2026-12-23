@@ -25,6 +25,7 @@ import combaero as cb
 from combaero.network import (
     ChannelElement,
     FlowNetwork,
+    HoleCd,
     MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
@@ -406,9 +407,9 @@ def test_a_reversed_hole_takes_the_factor_of_the_pipe_it_flows_from() -> None:
             "a",
             "b",
             diameter=0.05,
-            correlation="IdelchikRounded",
             edge_radius=0.002,
             regime=reg,
+            hole_cd=HoleCd(correlation="IdelchikRounded", far_edge="same"),
         )
     )
     g.add_element(ChannelElement("p2", "b", "ho", length=0.05, diameter=0.07, regime=reg))

@@ -112,6 +112,10 @@ CD_EXIT_CROSSFLOW_REGIONS = ("suction_surface", "pressure_surface", "leading_edg
 #: ImpingementPlateElement's crossflow Cd laws (#800).
 _CD_CROSSFLOW_LAWS = ("rogers_hersh_1976", "florschuetz_metzger_su_1982", "none")
 
+#: The sharp-edged hole of the correlations whose diagrams carry an edge and no
+#: wall thickness, for a flow entering by a sharp far edge.
+_SHARP_TWIN = {"IdelchikRounded": "IdelchikThick", "IdelchikBeveled": "IdelchikThick"}
+
 #: HoleCd.correlation: 'fixed', the normed metering family (ISO 5167) and the
 #: discharge-hole family. Which of them an element takes is the element's
 #: rule (the cooling plates refuse the metering family at validate).
@@ -205,6 +209,10 @@ HOLE_CD_SUPPLY_DRIVES = ("auto", "static")
 HOLE_CD_KWARGS_DEPRECATED_IN = "0.12.0"
 HOLE_CD_KWARGS_REMOVED_IN = "0.13.0"
 
+#: The hole's edge on its to-node side (HoleCd.far_edge): sharp whatever the
+#: inlet's is, or the same as the inlet's.
+HOLE_CD_FAR_EDGES = ("sharp", "same")
+
 #: The hole-Cd diagnostic group (_HoleCdChain.diagnostics): the same keys on
 #: every hole element (OrificeElement and its subclasses), present whether or
 #: not a term is on. The four ``*_model`` / ``Cd_correlation`` keys are text.
@@ -216,6 +224,7 @@ HOLE_CD_DIAGNOSTIC_KEYS = (
     "Cd_extrapolated_Re",
     "Cd_extrapolated_l_d",
     "Cd_extrapolated_edge",
+    "Cd_entry_reversed",
     "Cd_inclination_model",
     "Cd_inclination_applied",
     "Cd_inclination_dzeta",
@@ -356,6 +365,29 @@ class HoleCd:
         MomentumChamberNode refuses it at validate. The lean- and
         direction-dependent recovery is #1124, the route to another
         default.
+    far_edge : str
+        The hole's edge on its to-node side, which a reversed flow enters
+        by, one of HOLE_CD_FAR_EDGES. The element's edge_radius and
+        bevel_depth are those of its declared inlet. "sharp" (the default):
+        the far edge has neither, so a hole rounded or beveled on one side
+        is a sharp one in reverse: McGreehan-Schotsch's own at r = 0, and
+        Idelchik's 4-18a in a wall of the element's plate_thickness for his
+        rounded and beveled holes. "same": both edges alike, one Cd both
+        ways between equal pipes. No difference on a sharp-edged hole, with
+        a correlation that reads no edge, or under a crossflow term (U1/Vi,
+        Rowbury, a jet law), which keeps the declared inlet's base Cd both
+        ways (#1535; Cd_entry_reversed reads 0 there). The
+        shape of the edge the flow LEAVES by is not modelled in either
+        direction: the inlet separation sets a short hole's Cd (Hay &
+        Lampard 1996), and a flared exit recovers 0.2 to 0.3 of the jet's
+        head at low pressure ratio, least in a hole of l/d 1 (Hay & Lampard
+        1995), so a long hole rounded at its exit reads low.
+    Cd_reverse : float | None
+        The 'fixed' correlation's value with the flow reversed; None: Cd
+        both ways. Positive, with 'fixed' only, and refused under a
+        crossflow term. The two values blend within 3 Pa of equal pressures;
+        more than about 4 apart they make the flow non-monotone in there, so
+        this is no check valve.
     """
 
     correlation: str | None = None
@@ -365,6 +397,8 @@ class HoleCd:
     exit_crossflow: str = "auto"
     supply_drive: str = "auto"
     supply_recovery: float | None = None
+    far_edge: str = "sharp"
+    Cd_reverse: float | None = None
 
     def __post_init__(self) -> None:
         if self.correlation is not None and self.correlation not in HOLE_CD_CORRELATIONS:
@@ -382,7 +416,19 @@ class HoleCd:
                     "For a fixed discharge coefficient pass correlation='fixed'; to use "
                     "the correlation, drop Cd."
                 )
+        if self.Cd_reverse is not None:
+            if not (math.isfinite(self.Cd_reverse) and self.Cd_reverse > 0.0):
+                raise ValueError(
+                    f"HoleCd: Cd_reverse={self.Cd_reverse!r} must be a positive finite number."
+                )
+            if self.correlation is not None and self.correlation != "fixed":
+                raise ValueError(
+                    f"HoleCd: Cd_reverse={self.Cd_reverse!r} with correlation="
+                    f"{self.correlation!r}. A correlation computes its reversed Cd from the "
+                    "far edge (far_edge) and the entry pipe; a given one goes with 'fixed' only."
+                )
         for name, allowed in (
+            ("far_edge", HOLE_CD_FAR_EDGES),
             ("inclination", CD_INCLINATION_MODELS),
             ("inlet_crossflow", HOLE_CD_INLET_CROSSFLOW_MODELS),
             ("exit_crossflow", HOLE_CD_EXIT_CROSSFLOW_MODELS),
@@ -833,6 +879,9 @@ class _HoleCdChain:
         self._el = owner
         self.inclination_deg = 90.0
         self.inclination_model = "none"
+        # The same for the sharp hole a rounded or beveled Idelchik one is
+        # when entered by its far edge (discharge_correlation).
+        self.inclination_sharp = (90.0, "none")
         self.exit_xf: _ExitCrossflowSpec | None = None
         self.supply_duct = False
         self.duct_fed = False
@@ -882,6 +931,10 @@ class _HoleCdChain:
         model = _resolve_cd_inclination(name, spec.inclination, correlation, hole_type, angle_deg)
         self.inclination_deg = _cd_inclination_deg(name, model, correlation, angle_deg)
         self.inclination_model = model
+        sharp = _SHARP_TWIN.get(correlation, correlation)
+        sharp_model = _resolve_cd_inclination(name, spec.inclination, sharp, hole_type, angle_deg)
+        sharp_deg = _cd_inclination_deg(name, sharp_model, sharp, angle_deg)
+        self.inclination_sharp = (sharp_deg, sharp_model)
         exit_model = "none" if spec.exit_crossflow == "auto" else spec.exit_crossflow
         self.exit_xf = _exit_crossflow_spec(
             name,
@@ -1237,21 +1290,21 @@ class _HoleCdChain:
         enters the hole from, 1 forward and 0 reversed, by the same rule and
         blend as the element's flow (``_flow_and_partials``).
 
-        A correlation's Cd reads the pipe the flow approaches in and that
-        gas's viscosity, so it follows the flow as the kernel's pressures,
-        density and beta do (#554). It read the declared inlet's both ways: a
+        A correlation's Cd reads the pipe the flow approaches in, that gas's
+        viscosity and the edge the flow enters by (HoleCd.far_edge), so it
+        follows the flow as the kernel's pressures, density and beta do
+        (#554). A fixed Cd does where Cd_reverse is given. It read the declared inlet's both ways: a
         Reader-Harris/Gallagher plate between a 15 mm and a 40 mm pipe took
         its reversed Cd at the 15 mm pipe's beta, 0.6243 for 0.6084.
 
-        1 where the Cd has no entry side of its own ('fixed') and under a
+        1 where the Cd has no entry side of its own ('fixed' alone) and under a
         crossflow term (U1/Vi, Rowbury's exit term, a jet law), whose own
         direction rule the base Cd then keeps to."""
         from .components import _pressure_blend
 
         el = self._el
         if (
-            not el.use_correlation
-            or el._orifice_geom is None
+            (el._orifice_geom is None if el.use_correlation else el.hole_cd.Cd_reverse is None)
             or self.supply_duct
             or self.exit_xf is not None
             or self.jet_crossflow != "none"
@@ -1338,7 +1391,8 @@ class _HoleCdChain:
             # bore == pipe, no orifice) has no Cd: the seed's stands in (#872),
             # clamped <= 1 (A_eff <= A_geom) in C++.
             model.base = cb.HoleCdBase.Fixed
-            model.fixed_cd = el._seed_Cd
+            cd_reverse = None if el.use_correlation else el.hole_cd.Cd_reverse
+            model.fixed_cd = cd_reverse if reverse and cd_reverse is not None else el._seed_Cd
         else:
             metering = _METERING_SELECTORS.get(el.correlation)
             if metering is not None:
@@ -1367,9 +1421,9 @@ class _HoleCdChain:
                 # hole at the 1e5 fallback), and McGreehan-Schotsch the
                 # supply-side crossflow U1/Vi (0 for a plenum-fed hole).
                 model.base = cb.HoleCdBase.Discharge
-                model.discharge = _DISCHARGE_SELECTORS[el.correlation]
+                model.discharge = self.discharge_selector(reverse)
                 model.continue_re_floor = continue_re_floor
-                hole = self.discharge_hole()
+                hole = self.discharge_hole(reverse)
                 inp.U1_over_Vi, ctx.du = self.supply_crossflow(state_in, state_out, flows)
                 inp.Re = ctx.Re = el._hole_reynolds(src)
                 ctx.base = "discharge"
@@ -1647,17 +1701,54 @@ class _HoleCdChain:
 
     # --- 1. the base Cd -----------------------------------------------------
 
-    def discharge_hole(self) -> "cb.DischargeHoleGeometry":
-        """One real hole, as the discharge-hole correlations see it."""
+    def enters_sharp(self, reverse: bool) -> bool:
+        """Whether the flow enters by a sharp far edge where the declared
+        inlet's is not: reversed, HoleCd.far_edge "sharp", and an inlet edge
+        this correlation reads. An edge it does not read changes nothing in
+        either direction."""
+        el = self._el
+        inlet = {
+            "IdelchikRounded": el.edge_radius,
+            "IdelchikBeveled": el.bevel_depth,
+            "McGreehanSchotsch": el.edge_radius,
+        }.get(el.correlation, 0.0)
+        return reverse and el.hole_cd.far_edge == "sharp" and inlet > 0.0
+
+    def discharge_correlation(self, reverse: bool = False) -> str:
+        """The base correlation evaluated in this flow direction. A rounded or beveled Idelchik hole (diagrams 4-18b, c, which carry
+        no wall thickness) entered by its sharp edge is his sharp hole in a
+        wall of that thickness, diagram 4-18a: at their own zero edge it had a
+        thin plate's Cd at any depth, 25 % low at l/d 2, where the flow has
+        reattached (Hay & Lampard 1995: at l/d 1.5 to 2)."""
+        correlation = str(self._el.correlation)
+        if self.enters_sharp(reverse):
+            return _SHARP_TWIN.get(correlation, correlation)
+        return correlation
+
+    def discharge_selector(self, reverse: bool = False) -> Any:
+        """Its C++ discharge-hole selector, None for a metering or fixed Cd."""
+        return _DISCHARGE_SELECTORS.get(self.discharge_correlation(reverse))
+
+    def inclination(self, reverse: bool = False) -> tuple[float, str]:
+        """(angle, model) of the inclined-inlet term in this direction."""
+        if self.enters_sharp(reverse):
+            return self.inclination_sharp
+        return self.inclination_deg, self.inclination_model
+
+    def discharge_hole(self, reverse: bool = False) -> "cb.DischargeHoleGeometry":
+        """One real hole, as the discharge-hole correlations see it: with the
+        edge the flow enters by, the far one where ``reverse``
+        (HoleCd.far_edge)."""
         el = self._el
         hole = cb.DischargeHoleGeometry(
             d=el._orifice_geom.d,
             L=el.plate_thickness,
-            r=el.edge_radius,
+            r=0.0 if self.enters_sharp(reverse) else el.edge_radius,
         )
-        hole.bevel = el.bevel_depth
-        if self.inclination_deg < 90.0:
-            hole.inclination_deg = self.inclination_deg
+        hole.bevel = el.bevel_depth  # read by the beveled diagram alone
+        angle, _ = self.inclination(reverse)
+        if angle < 90.0:
+            hole.inclination_deg = angle
         return hole
 
     @staticmethod
@@ -1730,21 +1821,41 @@ class _HoleCdChain:
             d[key] = d.get(key, 0.0) + r.d_dT * dT_dY
         return float(r.U1_over_Vi), d
 
-    def pipe_cd_ratio(self, beta: float) -> float:
+    def pipe_cd_ratio(self, beta: float, reverse: bool = False) -> float:
         """C_pipe / Cd_wall of a discharge-hole Cd carried into an approach
-        pipe of this beta (#645); 1 for any other correlation."""
+        pipe of this beta (#645), at the entry edge of that direction; 1 for
+        any other correlation."""
         el = self._el
-        selector = _DISCHARGE_SELECTORS.get(el.correlation)
+        selector = self.discharge_selector(reverse)
         if not (el.use_correlation and selector is not None):
             return 1.0
-        return float(cb.discharge_pipe_cd_ratio(selector, self.discharge_hole(), beta))
+        return float(cb.discharge_pipe_cd_ratio(selector, self.discharge_hole(reverse), beta))
 
     def validate(self) -> None:
         """Lichtarowicz refuses short holes (l/d < 1.5, the source's own
         hysteresis warning). Ask it once here, so the refusal names this
         element at set-up rather than surfacing mid-solve. The limit lives
-        in C++ only."""
+        in C++ only.
+
+        And a Cd_reverse a crossflow term would leave unread is refused."""
         el = self._el
+        if el.hole_cd.Cd_reverse is not None:
+            exit_term = self.exit_xf is not None or self.jet_crossflow != "none"
+            on = [
+                field_name
+                for field_name, active in (
+                    ("inlet_crossflow", self.supply_duct),
+                    ("exit_crossflow", exit_term),
+                )
+                if active
+            ]
+            if on:
+                off = ", ".join(f"{field_name}='none'" for field_name in on)
+                raise ValueError(
+                    f"{type(el).__name__} {el.id!r}: HoleCd(Cd_reverse=...) under a crossflow "
+                    f"term, which keeps one base Cd in both directions. Switch the term off "
+                    f"({off}) or drop Cd_reverse."
+                )
         if el.correlation == "Lichtarowicz" and el._orifice_geom is not None:
             try:
                 cb.discharge_cd(
@@ -1940,7 +2051,7 @@ class _HoleCdChain:
 
     # --- range flags and diagnostics ------------------------------------------
 
-    def in_range(self, geom: Any, src: "NetworkMixtureState", in_pipe: bool) -> bool:
+    def in_range(self, geom: Any, src: "NetworkMixtureState", in_pipe: bool, reverse: bool) -> bool:
         """Is the Cd inside its source's stated range, on the side the flow
         enters from (``_entry_side``; ``in_pipe``: a pipe approaches there)?
 
@@ -1958,18 +2069,18 @@ class _HoleCdChain:
             m = abs(float(src.m_dot))
             Re_D = 4.0 * m / (math.pi * D_up * mu) if (mu > 0.0 and D_up > 0.0) else 0.0
             return in_pipe and bool(cb.metering_cd_in_range(metering, geom, Re_D))
-        selector = _DISCHARGE_SELECTORS.get(el.correlation)
+        selector = self.discharge_selector(reverse)
         if selector is None or geom is None:
             return True
         return bool(
             cb.discharge_cd_in_range(
                 selector,
-                self.discharge_hole(),
+                self.discharge_hole(reverse),
                 cb.DischargeHoleState(Re=el._hole_reynolds(src)),
             )
         )
 
-    def envelope(self, src: "NetworkMixtureState") -> dict[str, float]:
+    def envelope(self, src: "NetworkMixtureState", reverse: bool) -> dict[str, float]:
         """Which input of a discharge-hole Cd lies outside its source's range,
         by variable (C++ discharge_cd_envelope): 1.0 per variable that is.
 
@@ -1983,12 +2094,12 @@ class _HoleCdChain:
         """
         el = self._el
         out = {"Cd_extrapolated_Re": 0.0, "Cd_extrapolated_l_d": 0.0, "Cd_extrapolated_edge": 0.0}
-        selector = _DISCHARGE_SELECTORS.get(el.correlation)
+        selector = self.discharge_selector(reverse)
         if selector is None or el._orifice_geom is None:
             return out
         env = cb.discharge_cd_envelope(
             selector,
-            self.discharge_hole(),
+            self.discharge_hole(reverse),
             cb.DischargeHoleState(Re=el._hole_reynolds(src)),
         )
         out["Cd_extrapolated_Re"] = float(env.re)
@@ -1996,9 +2107,9 @@ class _HoleCdChain:
         out["Cd_extrapolated_edge"] = float(env.edge)
         return out
 
-    def inclination_dzeta(self) -> float:
+    def inclination_dzeta(self, reverse: bool = False) -> float:
         """The inclined-inlet increment on zeta' (0.0 when off or at 90 deg)."""
-        return float(cb.discharge_inclination_dzeta(self.inclination_deg))
+        return float(cb.discharge_inclination_dzeta(self.inclination(reverse)[0]))
 
     def diagnostics(
         self,
@@ -2013,7 +2124,9 @@ class _HoleCdChain:
 
         The terms, in the order they compose (see the module docstring):
           base        Cd_correlation, Cd_base (term 1, before any exit or
-                      jet crossflow term), the range flags;
+                      jet crossflow term), the range flags, Cd_entry_reversed
+                      (1 where it reads the to-node's side: its pipe, gas
+                      and edge);
           inclination Cd_inclination_model / _applied / _dzeta;
           inlet       Cd_inlet_crossflow_model / _applied / _U1_over_Vi (a
                       duct-fed hole's U1/Vi, reported where the term is off;
@@ -2072,13 +2185,14 @@ class _HoleCdChain:
             ratio = 1.0
         out: dict[str, float | str] = {
             "Cd": cd * drive_ratio,
-            "Cd_correlation": str(el.correlation),
+            "Cd_correlation": self.discharge_correlation(reverse),
             "Cd_base": cd_base * drive_ratio,
-            "Cd_in_range": float(self.in_range(geom, src, in_pipe)),
-            **self.envelope(src),
-            "Cd_inclination_model": self.inclination_model,
-            "Cd_inclination_applied": float(self.inclination_deg < 90.0),
-            "Cd_inclination_dzeta": self.inclination_dzeta(),
+            "Cd_in_range": float(self.in_range(geom, src, in_pipe, reverse)),
+            **self.envelope(src, reverse),
+            "Cd_entry_reversed": float(reverse),
+            "Cd_inclination_model": self.inclination(reverse)[1],
+            "Cd_inclination_applied": float(self.inclination(reverse)[0] < 90.0),
+            "Cd_inclination_dzeta": self.inclination_dzeta(reverse),
             "Cd_inlet_crossflow_model": "mcgreehan_schotsch" if self.supply_duct else "none",
             "Cd_inlet_crossflow_applied": float(self.supply_duct),
             "Cd_inlet_crossflow_U1_over_Vi": float(u1_vi),

@@ -96,7 +96,9 @@ Every node built as a hole element -- `orifice`, `effusion_plate`,
 its discharge coefficient as one object, `hole_cd`: the library's `HoleCd`
 field for field (`HoleCdData` in `gui/backend/schemas.py`), which the
 builder passes through unchanged. Fields: `correlation`, `Cd` (with
-`"fixed"` only), `inclination`, `inlet_crossflow`, `exit_crossflow`. `null` or
+`"fixed"` only), `inclination`, `inlet_crossflow`, `exit_crossflow`,
+`supply_drive`, `supply_recovery`, `far_edge` and `Cd_reverse` (with `"fixed"`
+only; the Inspector edits these two on the orifice node). `null` or
 `"auto"` is the node type's own default (`HoleCd`'s docstring lists them);
 a choice the element has no such term for is refused when the network is
 built. The Inspector edits it as one "Hole Cd" section offering only each
@@ -116,8 +118,8 @@ the loose fields and `hole_cd` is refused.
 Also refused on load: the pre-release node keys `cd_inclination` and
 `cd_exit_crossflow` (development builds only; move them into
 `hole_cd.inclination` / `hole_cd.exit_crossflow`), an unknown key inside
-`hole_cd`, a fixed `Cd` that is not positive and finite, and a slot's `Cd`
-above 1. A `"fixed"` `hole_cd` without `Cd` takes the element's default where
+`hole_cd`, a fixed `Cd` or `Cd_reverse` that is not positive and finite, and a
+slot's above 1. A `"fixed"` `hole_cd` without `Cd` takes the element's default where
 it has one (0.79 on the impingement array) and is refused elsewhere.
 
 #### Compressor and Turbine (`compressor`, `turbine`)

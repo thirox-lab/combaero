@@ -409,3 +409,22 @@ def test_python_channel_without_opt_in_still_refuses() -> None:
     net.resolve_all_topology()
     assert net.elements["ch"].diameter == 0.07
     assert net.elements["ch"]._area_source == "default"
+
+
+def test_orifice_reports_the_expansion_model_per_direction() -> None:
+    """A rounded inlet takes the nozzle, the sharp far edge a reversed flow
+    enters by Jobson's sharp-edged jet (#861's rule at the entry edge)."""
+    from combaero.network import HoleCd, OrificeElement
+
+    seen = {}
+    for far_edge in ("sharp", "same"):
+        net = FlowNetwork()
+        net.add_node(PressureBoundary("in", Pt=2e5, Tt=300.0, Y=Y_AIR))
+        net.add_node(PressureBoundary("out", Pt=1e5, Tt=300.0, Y=Y_AIR))
+        spec = HoleCd(correlation="McGreehanSchotsch", far_edge=far_edge)
+        net.add_element(
+            OrificeElement("ori", "in", "out", diameter=0.01, edge_radius=0.001, hole_cd=spec)
+        )
+        f = resolve_preview(net)["ori"].fields
+        seen[far_edge] = (f["jobson1955"].value, f["jobson1955_reverse"].value)
+    assert seen == {"sharp": (0.0, 1.0), "same": (0.0, 0.0)}

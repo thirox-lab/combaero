@@ -282,7 +282,7 @@ export const withCorrelation = (
 	correlation: HoleCdCorrelation | null,
 	remembered?: number | null,
 ): HoleCdData => {
-	const { Cd, ...rest } = hc ?? {};
+	const { Cd, Cd_reverse, ...rest } = hc ?? {};
 	const next: HoleCdData = { ...rest, correlation };
 	const resolved = correlation ?? HOLE_CD_RULES[type].defaultCorrelation;
 	if (resolved !== "IdelchikThick" && next.inclination === "idelchik_3_2")
@@ -292,10 +292,23 @@ export const withCorrelation = (
 		next.inlet_crossflow === "mcgreehan_schotsch"
 	)
 		next.inlet_crossflow = "auto";
-	if (resolved === "fixed")
+	if (resolved === "fixed") {
 		next.Cd = Cd ?? remembered ?? HOLE_CD_RULES[type].fixedCd;
+		if (Cd_reverse != null) next.Cd_reverse = Cd_reverse;
+	}
 	return next;
 };
+
+/** Whether the editor offers the far edge (HoleCd.far_edge): on the orifice
+ *  node, with a correlation that reads the inlet's edge. */
+export const showsFarEdge = (
+	type: HoleCdNodeType,
+	hc: HoleCdData | null | undefined,
+): boolean =>
+	type === "orifice" &&
+	["IdelchikRounded", "IdelchikBeveled", "McGreehanSchotsch"].includes(
+		resolvedCorrelation(type, hc),
+	);
 
 /** Whether the editor offers the recovered supply-head fraction f
  *  (HoleCd.supply_recovery): on a duct-fed node type only, with the supply
