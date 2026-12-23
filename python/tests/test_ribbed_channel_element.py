@@ -14,6 +14,8 @@ Friction and heat transfer are weighted alike (#1106):
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 import combaero as cb
@@ -278,16 +280,16 @@ def test_ribbed_drop_follows_the_flow_but_its_derivative_does_not() -> None:
     """The odd-quantity case: magnitude from the correlation, sign from the
     flow. dP is odd in m_dot, so d(dP)/d(m_dot) is EVEN and must not flip at
     zero. Getting that backwards puts a sign error in the Jacobian exactly at
-    the crossing."""
+    the crossing. Compared on the duct drawn the other way, whose gas is still
+    its own end's (#1539)."""
     el = _rib_element()
-    out = {}
-    for m in (0.35, -0.35):
-        a, b = _element_states(m)
-        res, jac = el.residuals(a, b)
-        out[m] = (a.Pt - b.Pt - res[0], jac[0]["ch.m_dot"])
-
-    assert out[0.35][0] == pytest.approx(-out[-0.35][0], rel=1e-12)
-    assert out[0.35][1] == pytest.approx(out[-0.35][1], rel=1e-12)
+    a, b = _element_states(0.35)
+    res, jac = el.residuals(a, b)
+    rb, ra = (copy.copy(st) for st in (b, a))
+    ra.m_dot = rb.m_dot = -0.35
+    res_r, jac_r = el.residuals(rb, ra)
+    assert res_r[0] == pytest.approx(-res[0], rel=1e-12)
+    assert jac_r[0]["ch.m_dot"] == pytest.approx(jac[0]["ch.m_dot"], rel=1e-12)
 
 
 def test_ribbed_drop_exceeds_smooth_at_the_same_flow() -> None:

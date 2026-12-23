@@ -2148,7 +2148,7 @@ fluid. Three modes:
 - **A discrete loss (`PressureLossElement`) follows the flow** (#550).
   - "In" is the upstream node of the flow as it runs, and the correlation sees `|m_dot|`.
   - Through zero flow the forward and reverse forms blend over `FLOW_REVERSAL_M_SCALE` (1e-4 kg/s).
-- **Orifices and incompressible channels read their upstream side along the flow** (#554), so an element's declared direction is only a sign convention:
+- **Orifices, incompressible channels, and ribbed and pin-fin channels read their upstream side along the flow** (#554, #1539), so an element's declared direction is only a sign convention:
   - **Orifices:** the kernel is evaluated from the node the flow comes from: its stagnation state, its density, and the velocity of approach of the pipe on its side (`beta`, or `beta_reverse` from the to-node's pipe). A Cd correlation reads that pipe and that gas too, so a reversed orifice is the same one drawn the other way; the two sides' Cd blend through equal Pt as the flow does. `Cd`, `Cd_in_range`, the `Cd_extrapolated_*` flags and `dP_tap` follow. Under a crossflow term (`inlet_crossflow`, `exit_crossflow`) the base Cd keeps the supply side's gas in both directions.
     - The direction comes from the pressures, blended through equal Pt over `ORIFICE_REVERSAL_P_SCALE` (0.1 Pa).
     - An orifice into a dead end (no flow boundary beyond its to-node) is never reversed: every root has zero flow there.
@@ -4101,7 +4101,8 @@ surface = ConvectiveSurface(
 )
 ```
 
-`n_ribbed_walls` accepts 1, 2 or 4 (an integral float such as `2.0` is taken as
+`e_D` and `p_e` must be positive (`ValueError`, #1541); their defaults, 0.06 and
+10, are the GUI's. `n_ribbed_walls` accepts 1, 2 or 4 (an integral float such as `2.0` is taken as
 that count). Anything else -- three walls has no unambiguous geometry -- raises
 `ValueError` when the model is built. Every rib set was measured on two opposite ribbed walls, so 1 and 4
 set `extrapolated` (reported, not refused).

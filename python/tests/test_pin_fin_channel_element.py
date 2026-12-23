@@ -7,6 +7,7 @@ the per-row drop and its Jacobian, and the inline-friction refusal.
 
 from __future__ import annotations
 
+import copy
 import math
 
 import pytest
@@ -168,14 +169,15 @@ def test_drop_jacobian_matches_central_differences(m_dot: float) -> None:
 
 
 def test_drop_is_odd_and_its_derivative_even_in_the_flow() -> None:
+    """Of the same duct drawn the other way: the gas is its own end's (#1539)."""
     el = _element(PinFinModel())
-    out = {}
-    for m in (0.02, -0.02):
-        a, b = _states(m)
-        res, jac = el.residuals(a, b)
-        out[m] = (a.Pt - b.Pt - res[0], jac[0]["ch.m_dot"])
-    assert out[0.02][0] == pytest.approx(-out[-0.02][0], rel=1e-12)
-    assert out[0.02][1] == pytest.approx(out[-0.02][1], rel=1e-12)
+    a, b = _states(0.02)
+    res, jac = el.residuals(a, b)
+    rb, ra = (copy.copy(st) for st in (b, a))
+    ra.m_dot = rb.m_dot = -0.02
+    res_r, jac_r = el.residuals(rb, ra)
+    assert res_r[0] == pytest.approx(-res[0], rel=1e-12)
+    assert jac_r[0]["ch.m_dot"] == pytest.approx(jac[0]["ch.m_dot"], rel=1e-12)
 
 
 def test_drop_is_the_per_row_definition_not_a_quarter_of_it() -> None:
