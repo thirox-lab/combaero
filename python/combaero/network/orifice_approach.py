@@ -55,20 +55,21 @@ from typing import Any
 #: the hole at least as fast as it passes it, and the plate would take nothing
 #: from it. That limit is singular (E at beta = 1, a loss that vanishes), and a
 #: stream that crosses a node with others in it does not arrive whole. Scan on
-#: the 300 stress networks `random`, of which 260 solve with such pipes left
-#: out: 260, 260, 259, 259 solve at 0.80, 0.85, 0.90, 0.95, then 255, 253, 248
-#: at 0.98, 0.99, 0.999 (200 other seeds: 164 left out, 164 at 0.90, 163 at
-#: 0.95). The largest value before that knee distorts least: flows move by at
-#: most 0.4 % of a network's largest between it and 1. In line with its pipe
-#: an orifice has its own beta, up to the pass-through.
-BETA_LIMIT = 0.95
+#: the 300 stress networks `random`, 268 of them with such a pipe, of which
+#: 258 solve with these pipes left out: 258, 257, 257, 257 solve at 0.75,
+#: 0.80, 0.85, 0.90, then 253 and 243 at 0.95 and 0.98, in up to 40 % more
+#: time. The largest value before that knee is the nearest to an orifice in
+#: line, which has its own beta up to the pass-through. A network's flows move
+#: by at most 3 % of its largest between 0.85 and 0.90, 7 % between 0.75 and
+#: 0.90 (medians below 1e-3).
+BETA_LIMIT = 0.90
 
 
 @dataclass(frozen=True)
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
-    node, ``beta`` is the bore over its diameter ``D``, at a
-    shared node up to BETA_LIMIT."""
+    node, ``beta`` is the ratio it counts with: the bore over its diameter
+    ``D``, at a shared node up to BETA_LIMIT."""
 
     id: str
     D: float
@@ -130,7 +131,7 @@ class ApproachSide:
             for e in pipes
         ]
         #: Its beta is the largest beta_eff the side can reach.
-        self.narrowest = max(self.pipes, key=lambda p: p.beta)
+        self.narrowest = min(self.pipes, key=lambda p: p.D)
         self._whole = ApproachState(self.narrowest.beta, self.narrowest.D, 1.0)
 
     @property

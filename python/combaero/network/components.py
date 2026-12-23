@@ -5729,6 +5729,20 @@ def _is_closed_restriction(elem: object) -> bool:
     return isinstance(elem, OrificeElement) and elem.closed
 
 
+class _PipesAtNode(NamedTuple):
+    """The channels at one end of an orifice (OrificeElement._pipes_at)."""
+
+    open: list["ChannelElement"]  # those that lead to a flow boundary
+    live: list["ChannelElement"]  # the same, or all where none does
+    rest_feed: bool  # can flow arrive in anything else?
+
+    @property
+    def in_line(self) -> "ChannelElement | None":
+        if len(self.live) == 1 and not self.rest_feed and self.live[0].diameter:
+            return self.live[0]
+        return None
+
+
 class OrificeElement(NetworkElement):
     """
     Orifice flow element with incompressible or compressible formulation.
@@ -6480,18 +6494,6 @@ class OrificeElement(NetworkElement):
         # A flow approaches from its own side (#554): the from-node's forward,
         # the to-node's reversed, in the pipes there, drawn either way.
         self.beta_reverse = 0.0
-        to_pipes = [
-            e
-            for e in graph.get_upstream_elements(self.to_node)
-            + graph.get_downstream_elements(self.to_node)
-            if isinstance(e, ChannelElement) and e.id != self.id
-        ]
-        from_pipes = [
-            e
-            for e in graph.get_upstream_elements(self.from_node)
-            + graph.get_downstream_elements(self.from_node)
-            if isinstance(e, ChannelElement) and e.id != self.id
-        ]
         # The reverse approach pipe's diameter: its static state is the
         # orifice's p1 in reverse (#651).
         self._reverse_pipe_diameter = None
@@ -6503,27 +6505,17 @@ class OrificeElement(NetworkElement):
             # nothing, in either direction.
             self.upstream_diameter = None
             self._upstream_source = ""
-            to_pipes, from_pipes = [], []
 
-        # The pipes that can carry this flow: one into a dead end does not
-        # (all of them dead ends, there is no flow to ask about).
-        from_live, to_live = (
-            [p for p in pipes if not self._is_dead_end(graph, node_id, p)] or pipes
-            for node_id, pipes in ((self.from_node, from_pipes), (self.to_node, to_pipes))
-        )
-        rest_feed = (
-            self._rest_feed(graph, self.from_node, from_live),
-            self._rest_feed(graph, self.to_node, to_live),
-        )
         # The bore against the pipe it sits in (#788), on either side: the one
         # it is in line with, however drawn. Equal is no orifice, larger is
         # refused. At a node other elements share it is a hole in that node's
         # wall, which may be of any size against a pipe there (#1540).
-        pipes = [
-            (live[0].diameter, f"channel '{live[0].id}'")
-            for live, rest in zip((from_live, to_live), rest_feed, strict=True)
-            if len(live) == 1 and not rest and live[0].diameter
-        ]
+        ends = (self._pipes_at(graph, self.from_node), self._pipes_at(graph, self.to_node))
+        in_line = [end.in_line for end in ends]
+        if in_line[0] is not None:
+            self.upstream_diameter = in_line[0].diameter
+            self._upstream_source = f"channel '{in_line[0].id}'"
+        pipes = [(p.diameter, f"channel '{p.id}'") for p in in_line if p is not None]
         pass_through = ""
         for D, source in pipes:
             if d_bore > D * (1.0 + ORIFICE_BORE_PIPE_RTOL):
@@ -6547,24 +6539,24 @@ class OrificeElement(NetworkElement):
 
         # The approach pipes. beta, beta_reverse and the diameters below are
         # the geometry's, the narrowest pipe's: the ratio a flow that arrives
-        # in it alone would have, at a shared node up to BETA_LIMIT.
+        # in it alone would have; it counts at a shared node up to BETA_LIMIT.
         def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
             sized = [p for p in pipes if p.diameter]
             limit = float(cb.JOBSON_1955_BETA_MAX)
             return ApproachSide(self.id, node_id, d_bore, sized, rest, limit) if sized else None
 
         self._approach_sides = (
-            _side(self.from_node, from_live, rest_feed[0]),
-            _side(self.to_node, to_live, rest_feed[1]),
+            _side(self.from_node, ends[0].live, ends[0].rest_feed),
+            _side(self.to_node, ends[1].live, ends[1].rest_feed),
         )
         self.upstream_diameter, self._upstream_source = None, ""
         if self._approach_sides[0] is not None:
             p = self._approach_sides[0].narrowest
-            self.beta, self.upstream_diameter = p.beta, p.D
+            self.beta, self.upstream_diameter = d_bore / p.D, p.D
             self._upstream_source = f"channel '{p.id}'"
         if self._approach_sides[1] is not None:
             p = self._approach_sides[1].narrowest
-            self.beta_reverse, self._reverse_pipe_diameter = p.beta, p.D
+            self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D
             self._reverse_pipe_source = f"channel '{p.id}'"
 
         # The compressible model, selected once here from the correlation and
@@ -6580,15 +6572,15 @@ class OrificeElement(NetworkElement):
             )
 
         # Pressure recovery (#645), per flow direction: the approach pipe sets
-        # beta, and a single pipe on the far side recovers the jet's
+        # beta, and a single wider pipe on the far side recovers the jet's
         # pressure, so the row charges ISO's permanent loss. A plain node
         # beyond (no pipe) takes the jet's head as lost. Every correlation:
         # a discharge-hole Cd enters through its in-pipe C below.
         def _recovers(pipes: list[ChannelElement]) -> bool:
-            return len(pipes) == 1 and bool(pipes[0].diameter)
+            return len(pipes) == 1 and bool(pipes[0].diameter) and d_bore < pipes[0].diameter
 
-        self._recovery_fwd = self.beta > 0.0 and _recovers(to_pipes)
-        self._recovery_rev = self.beta_reverse > 0.0 and _recovers(from_pipes)
+        self._recovery_fwd = self.beta > 0.0 and _recovers(ends[1].open)
+        self._recovery_rev = self.beta_reverse > 0.0 and _recovers(ends[0].open)
 
         if self.use_correlation:
             self._orifice_geom = self._cd_geometry(self.upstream_diameter)
@@ -6602,6 +6594,28 @@ class OrificeElement(NetworkElement):
         # flow at beta 0.5 between pipes.
         self._pipe_cd_ratio_fwd = self._hole_cd.pipe_cd_ratio(self.beta)
         self._pipe_cd_ratio_rev = self._hole_cd.pipe_cd_ratio(self.beta_reverse, reverse=True)
+
+    def _pipes_at(self, graph: "FlowNetwork", node_id: str) -> "_PipesAtNode":
+        """The channels this orifice meets at ``node_id``, none where it is
+        declared outside any pipe (``in_pipe=False``)."""
+        if not self.in_pipe:
+            return _PipesAtNode([], [], False)
+        pipes = [
+            e
+            for e in graph.get_upstream_elements(node_id) + graph.get_downstream_elements(node_id)
+            if isinstance(e, ChannelElement) and e.id != self.id
+        ]
+        # One into a dead end carries no flow; all of them dead ends, there is
+        # no flow to ask about.
+        open_ = [p for p in pipes if not self._is_dead_end(graph, node_id, p)]
+        live = open_ or pipes
+        return _PipesAtNode(open_, live, self._rest_feed(graph, node_id, live))
+
+    def in_line_pipes(self, graph: "FlowNetwork") -> list["ChannelElement"]:
+        """The pipes this orifice is in line with, at either end: nothing else
+        but dead ends and closed plates meets at the node between them."""
+        ends = (self._pipes_at(graph, n) for n in (self.from_node, self.to_node))
+        return [end.in_line for end in ends if end.in_line is not None]
 
     def _rest_feed(self, graph: "FlowNetwork", node_id: str, pipes: list[Any]) -> bool:
         """Can flow arrive at this node other than in ``pipes``: a flow
@@ -6880,7 +6894,8 @@ class OrificeElement(NetworkElement):
             or self._compressible_model_along(forward) != "jobson1955"
         ):
             return 0.0
-        return approach.beyond
+        # The shares of a pipe that brings it all sum to 1 to round-off only.
+        return approach.beyond if approach.beyond < 1.0 - 1e-12 else 1.0
 
     def _kernel_with(
         self,

@@ -160,14 +160,12 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
                 _f(item, "upstream_diameter"), _s(item, "_upstream_source")
             ),
             "beta": FieldResolution(beta, "derived from bore / pipe D"),
-            "E": FieldResolution(float(cb.velocity_of_approach_factor(beta)), "derived from beta"),
+            "E": _approach_factor(item, 0),
             "pipe_diameter_reverse": FieldResolution(
                 _f(item, "_reverse_pipe_diameter"), _s(item, "_reverse_pipe_source")
             ),
             "beta_reverse": FieldResolution(beta_rev, "derived from bore / pipe D"),
-            "E_reverse": FieldResolution(
-                float(cb.velocity_of_approach_factor(beta_rev)), "derived from beta"
-            ),
+            "E_reverse": _approach_factor(item, 1),
             # The compressible model the element runs (#861): 1 = jobson1955,
             # 0 = anything else; selected at build unless the user set one.
             # Per flow direction: a reversed flow can enter by another edge.
@@ -185,6 +183,14 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
         # chamber is resolved (#1016). A wider one is refused: unresolved.
         return _pass_through_field(item)
     return {}
+
+
+def _approach_factor(orifice: OrificeElement, side: int) -> FieldResolution:
+    """E of a flow that arrives in the narrowest pipe alone, at the beta that
+    pipe counts with (up to BETA_LIMIT at a node other elements share)."""
+    pipes = orifice._approach_sides[side]
+    beta = pipes.narrowest.beta if pipes is not None else 0.0
+    return FieldResolution(float(cb.velocity_of_approach_factor(beta)), "derived from beta")
 
 
 def _pass_through_field(item: Any) -> dict[str, FieldResolution]:

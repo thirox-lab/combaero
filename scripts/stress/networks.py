@@ -407,27 +407,16 @@ def _fit_orifices_into_their_chambers(net: FlowNetwork) -> None:
 
 def _lump_orifices_at_or_above_their_pipe(net: FlowNetwork) -> None:
     """Declare the draws' lumped restrictions (#788). The family draws an
-    orifice as a lumped Cd*A restriction, so its bore may meet or exceed a
-    neighbouring channel's diameter. Until 0.8.0 the element silently read
-    that as a wall hole (beta = 0); now a bore equal to its pipe is no orifice
-    and a larger one is refused. Mark those draws in_pipe=False -- the same
-    wall hole, said -- with no random draw, so every seed draws the network
-    it drew before. The pipes are the ones that set beta: the single
-    upstream channel forward, the single to-side channel in reverse. Rows
-    are bit-identical except where a draw sat between a pipe narrower than
-    its bore and a wider one: that was a wall hole one way and an in-pipe
-    orifice the other, and is a wall hole both ways now (17 of seeds
-    0-299)."""
+    orifice as a lumped Cd*A restriction, so its bore may meet or exceed the
+    diameter of a pipe it is in line with, which is no orifice or refused.
+    Mark those draws in_pipe=False, a hole in a wall, with no random draw, so
+    every seed keeps its network. At a node other elements share any bore is
+    an orifice (#1540) and stays one here; until then most such draws were
+    lumped too, and the family did not reach that case."""
     for e in net.elements.values():
         if type(e) is not OrificeElement or e.diameter is None:
             continue
-        up = [c for c in net.get_upstream_elements(e.from_node) if isinstance(c, ChannelElement)]
-        to = [
-            c
-            for c in net.get_upstream_elements(e.to_node) + net.get_downstream_elements(e.to_node)
-            if isinstance(c, ChannelElement)
-        ]
-        pipes = [g[0].diameter for g in (up, to) if len(g) == 1 and g[0].diameter]
+        pipes = [p.diameter for p in e.in_line_pipes(net) if p.diameter]
         if any(e.diameter >= D * (1.0 - ORIFICE_BORE_PIPE_RTOL) for D in pipes):
             e.in_pipe = False
 
@@ -819,7 +808,6 @@ def impingement(seed: int) -> tuple[FlowNetwork, list[str]]:
     return g, tags
 
 
-
 def impingement_bypass(seed: int) -> tuple[FlowNetwork, list[str]]:
     """An impingement array under an initial (bypass) crossflow (#467, #800).
 
@@ -854,6 +842,7 @@ def impingement_bypass(seed: int) -> tuple[FlowNetwork, list[str]]:
         bypass_entry_K=r.choice([0.0, 0.5]),
     ).add_to(g, "sup", "ex", bypass="byp")
     return g, ["impingement_bypass", f"rows:{n}", f"feed:{feed}"]
+
 
 def effusion(seed: int) -> tuple[FlowNetwork, list[str]]:
     r = random.Random(seed)
@@ -1004,7 +993,6 @@ def bleed_station(seed: int) -> tuple[FlowNetwork, list[str]]:
     return g, ["bleed_station", "bleed" if bleed else "inject", regime]
 
 
-
 def jet_chain(seed: int) -> tuple[FlowNetwork, list[str]]:
     """A crossflow chain fed by inclined jets (#813): each station's hole
     declares m w cos(theta), which the station takes into its momentum.
@@ -1059,6 +1047,7 @@ def jet_chain(seed: int) -> tuple[FlowNetwork, list[str]]:
     tags = ["jet_chain", f"stations:{n}", regime, "closed" if closed else "reservoir"]
     tags.append("angled" if any(a < 90.0 for a in angles) else "normal")
     return g, tags
+
 
 def series(seed: int) -> tuple[FlowNetwork, list[str]]:
     r = random.Random(seed)
