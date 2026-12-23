@@ -141,15 +141,15 @@ def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     assert all(abs(a - b) <= 1e-9 * max(abs(b), 1.0) for a, b in zip(x, x_real, strict=True))
 
 
-@pytest.mark.slow
 def test_a_crawl_is_cut_before_the_time_rule_would_cut_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The plateau's upper edge in N and lower edge in f. One of tee3 28's
-    retry rungs crawls, 0.13 % per 200 evaluations at |F| ~ 114, until the
-    projected-time rule ends it after 504 evaluations on the machine the scan
-    ran on. With the clock frozen the count rule must end it first: at N = 500
-    it no longer does, nor at f = 0.001. About 15 s, the clock frozen."""
-    r, fired, _ = _solve_stress("tee3", 28, monkeypatch, frozen=True)
+    """The plateau's upper edge in N and lower edge in f, on a slow crawl
+    (tee3 31), the clock frozen. 504 evaluations is where the projected-time
+    rule ended the scan's crawl (tee3 28, which no longer crawls since its
+    source mixes its backflow, #1263). The count rule must end this one
+    first: it does at N = 400 (479) and f = 0.003 (419), no longer at N = 500
+    (579) or f = 0.001 (529)."""
+    r, fired, _ = _solve_stress("tee3", 31, monkeypatch, frozen=True)
     assert r["__outcome__"] == "no_progress"
-    assert fired and min(fired) <= 504, fired  # 214 measured
+    assert fired and min(fired) <= 504, fired  # 279 measured

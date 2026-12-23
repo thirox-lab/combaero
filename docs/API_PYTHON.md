@@ -2126,8 +2126,11 @@ fluid. Three modes:
   otherwise `NetworkSolver` refuses it with `TypeError` (the duct would read
   as adiabatic). No other element is passed `eval_ctx`, so a
   `**kwargs`-forwarding override of any other element is unaffected.
-- **A `MassFlowBoundary` between elements** is an injection: its `m_dot`
-  joins the node at its own `Tt` and `Y`.
+- **A `MassFlowBoundary` mixes what flows into it with its own supply**
+  (#1263): `m_dot` joins at its own `Tt` and `Y`, and the elements it feeds
+  take the mix. That holds between elements and for a source whose outgoing
+  element runs reversed, so an element's declared direction does not change
+  the result. A withdrawal (`m_dot < 0`) leaves at the mix.
 - **Where the network ends** is a property of the node class, read by graph
   validation, the solver and the GUI export (#545):
 

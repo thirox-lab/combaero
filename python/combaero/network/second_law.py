@@ -822,15 +822,28 @@ class SecondLawReport:
             rows.append({"node": node, "via": via, "m_dot_in": m_in, "H_in": H})
 
         rev_jct = self.solver._reversed_junctions(self.x)
+        mixing = self.solver._mixing_boundaries(self.solver._reversed_elements(self.x), rev_jct)
         for nid, node in self.net.nodes.items():
             if not node.is_flow_boundary:
                 continue
             ups = self.net.get_upstream_elements(nid)
             downs = self.net.get_downstream_elements(nid)
-            if ups and downs:
-                # an injection: only its own stream crosses here
-                Y_inj = node.Y if node.Y is not None else self.solver._default_Y
-                add(nid, nid, self.solver._boundary_m_dot(node, self.ctx), float(node.Tt), Y_inj)
+            if nid in mixing and downs:
+                # A MassFlowBoundary its neighbours' gas flows into (between
+                # elements, or a source with a reversed leg, #1263): only its
+                # own stream crosses here. A supply enters at the given state;
+                # what it withdraws leaves at the node's (booked at the given
+                # Tt, a valid root was refused at 0.22 relative). A
+                # PressureBoundary between elements is a reservoir: each
+                # element's stream crosses at it, below (taken for an
+                # injection of 0 kg/s, it refused every such root).
+                m_own = self.solver._own_supply(nid, self.ctx)
+                if m_own < 0.0:
+                    st = self._state(nid)
+                    add(nid, nid, m_own, float(st.Tt), st.Y)
+                else:
+                    Y_own = node.Y if node.Y is not None else self.solver._default_Y
+                    add(nid, nid, m_own, float(node.Tt), Y_own)
                 continue
             for element in {e.id: e for e in [*ups, *downs]}.values():
                 ind = self.solver._unknown_indices.get(element.id, [])
