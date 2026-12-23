@@ -338,6 +338,14 @@ def build_pressure_loss(data, area: float = 0.1):
     return None
 
 
+def _named_surface_model(data, node_id: str):
+    """``map_surface_model`` of the node ``node_id``, which a refusal names."""
+    try:
+        return map_surface_model(data)
+    except ValueError as exc:
+        raise ValueError(f"The surface of '{node_id}': {exc}") from exc
+
+
 def map_surface_model(data):
     """Maps UI SurfaceModelData to combaero.network models."""
     if isinstance(data, SmoothModelData) or data.type == "smooth":
@@ -839,7 +847,7 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 surface=ConvectiveSurface(
                     # No wetted-area field: a wall drawn to it gives one (#1022).
                     area=0.0,
-                    model=map_surface_model(data.surface),
+                    model=_named_surface_model(data.surface, node_id),
                     Nu_multiplier=data.Nu_multiplier
                     * (schema.solver_settings.Nu_multiplier or 1.0),
                     f_multiplier=data.f_multiplier * (schema.solver_settings.f_multiplier or 1.0),
@@ -859,7 +867,7 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 surface=ConvectiveSurface(
                     # No wetted-area field: a wall drawn to it gives one (#1022).
                     area=0.0,
-                    model=map_surface_model(data.surface),
+                    model=_named_surface_model(data.surface, node_id),
                     Nu_multiplier=data.Nu_multiplier
                     * (schema.solver_settings.Nu_multiplier or 1.0),
                     f_multiplier=data.f_multiplier * (schema.solver_settings.f_multiplier or 1.0),
@@ -1471,7 +1479,7 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 friction_model=data.friction_model,
                 surface=ConvectiveSurface(
                     area=conv_area,
-                    model=map_surface_model(data.surface),
+                    model=_named_surface_model(data.surface, elem_id),
                     Nu_multiplier=data.Nu_multiplier
                     * (schema.solver_settings.Nu_multiplier or 1.0),
                     f_multiplier=data.f_multiplier * (schema.solver_settings.f_multiplier or 1.0),
@@ -1664,7 +1672,7 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
             surface = ConvectiveSurface(
                 # No wetted-area field: a wall drawn to it gives one (#1022).
                 area=0.0,
-                model=map_surface_model(data.surface),
+                model=_named_surface_model(data.surface, elem_id),
                 Nu_multiplier=data.Nu_multiplier,
                 f_multiplier=data.f_multiplier,
             )

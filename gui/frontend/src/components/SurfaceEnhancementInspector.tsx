@@ -157,7 +157,7 @@ const SurfaceEnhancementInspector: React.FC<Props> = ({
 							e/Dh (Rib Height Ratio)
 						</label>
 						<NumericInput
-							value={surface.e_D || 0.05}
+							value={surface.e_D ?? 0.06}
 							onChange={(val) => updateFields({ e_D: val })}
 							className="p-1 border rounded text-xs"
 						/>
@@ -167,7 +167,7 @@ const SurfaceEnhancementInspector: React.FC<Props> = ({
 							P/e (Rib Pitch Ratio)
 						</label>
 						<NumericInput
-							value={surface.p_e || 10.0}
+							value={surface.p_e ?? 10.0}
 							onChange={(val) => updateFields({ p_e: val })}
 							className="p-1 border rounded text-xs"
 						/>
@@ -175,7 +175,7 @@ const SurfaceEnhancementInspector: React.FC<Props> = ({
 					<div className="flex flex-col gap-1">
 						<label className="text-[10px] text-stone-500">Angle (deg)</label>
 						<NumericInput
-							value={surface.alpha_deg || 90.0}
+							value={surface.alpha_deg ?? 90.0}
 							onChange={(val) => updateFields({ alpha_deg: val })}
 							className="p-1 border rounded text-xs"
 						/>
@@ -185,7 +185,7 @@ const SurfaceEnhancementInspector: React.FC<Props> = ({
 							W/H (Channel Aspect Ratio)
 						</label>
 						<NumericInput
-							value={surface.W_H || 1.0}
+							value={surface.W_H ?? 1.0}
 							onChange={(val) => updateFields({ W_H: val })}
 							className="p-1 border rounded text-xs"
 						/>

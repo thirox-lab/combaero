@@ -96,6 +96,9 @@ class RibbedModel:
         cannot pass for a published one.
     e_D, p_e, alpha_deg : float
         Rib height / hydraulic diameter, pitch / height, and angle to the flow.
+        ``e_D`` and ``p_e`` must be positive: ribs of no height left the wall
+        law at a friction factor of 1.6e7 (#1541). The defaults are a rib
+        inside the set's data, as the GUI's.
     W_H : float
         Channel width / height. It lives here rather than on the element
         because a channel is defined by its hydraulic diameter, which does not
@@ -123,8 +126,8 @@ class RibbedModel:
     """
 
     correlation_set: object = None
-    e_D: float = 0.0
-    p_e: float = 0.0
+    e_D: float = 0.06
+    p_e: float = 10.0
     alpha_deg: float = 90.0
     W_H: float = 1.0
     n_ribbed_walls: int = 2
@@ -134,6 +137,13 @@ class RibbedModel:
         # Settled once here, not at solve time: an integral float (2.0, e.g.
         # from JSON) is the count it names; anything else has no wall rule
         # (three walls has no unambiguous geometry), so it is refused.
+        for name in ("e_D", "p_e"):
+            value = float(getattr(self, name))
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(
+                    f"RibbedModel.{name} must be positive and finite, got {value!r}. "
+                    "A duct without ribs takes a SmoothModel."
+                )
         n = self.n_ribbed_walls
         allowed = (1, 2, 4)
         count: int | None = None
@@ -11915,6 +11925,16 @@ class _SurfaceFeed(NamedTuple):
     dP: dict[str, float]
 
 
+class _SurfaceFriction(NamedTuple):
+    """A ribbed or pin-fin channel's friction law, dP = K f(Re) mdot |mdot| /
+    (rho A_c^2) with Re = mdot D_c / (mu A_c)."""
+
+    K: float
+    D_c: float
+    A_c: float
+    factor: Callable[[float], tuple[float, float]]  # Re -> (f, df/dRe)
+
+
 class ChannelElement(NetworkElement):
     """Duct with frictional pressure drop and optional convective surface.
 
@@ -11936,8 +11956,8 @@ class ChannelElement(NetworkElement):
         factor (ribs: Han's four-sided Fanning f, area-weighted with the smooth
         walls and taken to Darcy in ``rib_channel_friction``; pins: Metzger's per-row
         ``dP / (2 rho Vmax^2 N)``), and the element uses it directly rather
-        than as a multiplier on pipe friction -- see ``_ribbed_residuals`` and
-        ``_pin_fin_residuals``. Impingement surfaces leave the drop to the
+        than as a multiplier on pipe friction -- see ``_ribbed_friction`` and
+        ``_pin_fin_friction``. Impingement surfaces leave the drop to the
         smooth path (model the jet plate with an ``OrificeElement``).
         Provenance lives with each correlation set: ``rib_correlation.h``,
         ``pin_fin_correlation.h``, ``impingement_correlation.h``.
@@ -12028,12 +12048,14 @@ class ChannelElement(NetworkElement):
         return [f"{self.id}.m_dot"]
 
     def _surface_rest_feed(
-        self, state_in: NetworkMixtureState, m_dot: float, area: float
+        self, state: NetworkMixtureState, m_dot: float, area: float, forward: bool = True
     ) -> "_SurfaceFeed | None":
         """The duct's static state a ribbed or pin-fin drop reads where the
         channel leaves a node at rest (#926), else None (the node state).
+        ``forward``: ``state`` is the from node's, else the to node's, which
+        a reversed channel leaves (#1539).
 
-        Those residuals read the from node's (Tt, P). On a node whose gas is
+        The drop reads the upstream node's (Tt, P). On a node whose gas is
         at rest (``state_at_rest``: a plenum, a combustor, a PressureBoundary
         or MassFlowBoundary) that is the reservoir, P = Pt: its density is
         rho(Tt, Pt), about M^2 / 2 above the duct's static density (13% at
@@ -12042,32 +12064,29 @@ class ChannelElement(NetworkElement):
         isentropic acceleration from the node's (Tt, Pt) to the duct's mass
         flux |m| / A (C++ ``duct_htc_static_state``, the state its heat
         transfer already reads, #636). Partials in m_dot, the node's Tt and
-        Pt, and its mass fractions are the state's own analytic ones. An end
-        where a boundary takes the flow at its static pressure (an outflow
-        losing its head) keeps the node state, as ``_rest_end_states`` does;
-        a moving node (a momentum chamber) carries its own static state and
-        keeps it too. A crossflow segment solves between its own stations.
+        Pt, and its mass fractions are the state's own analytic ones. Asked
+        only of the end the gas leaves. A moving node (a momentum chamber)
+        carries its own static state and keeps it. A crossflow segment solves between its own stations.
         """
-        node = getattr(self, "_upstream_node", None)
+        node = getattr(self, "_upstream_node" if forward else "_downstream_node", None)
+        node_id = self.from_node if forward else self.to_node
         if not self._rest_end_state_from_duct or area <= 0.0:
             return None
         if not bool(getattr(node, "state_at_rest", False)):
             return None
-        if m_dot < 0.0 and hasattr(node, "exit_head_lost") and bool(node.exit_head_lost(True)):
-            return None
         G = abs(float(m_dot)) / area
-        X = list(state_in.X)
-        s = cb.duct_htc_static_state(float(state_in.Tt), float(state_in.Pt), G, X)
-        sd = cb.duct_htc_static_state_dY(float(state_in.Tt), float(state_in.Pt), G, X, s)
+        X = list(state.X)
+        s = cb.duct_htc_static_state(float(state.Tt), float(state.Pt), G, X)
+        sd = cb.duct_htc_static_state_dY(float(state.Tt), float(state.Pt), G, X, s)
         dG_dm = (1.0 if m_dot >= 0.0 else -1.0) / area
         m_key = f"{self.id}.m_dot"
-        t_key, p_key = f"{self.from_node}.Tt", f"{self.from_node}.Pt"
+        t_key, p_key = f"{node_id}.Tt", f"{node_id}.Pt"
 
         def chain(d_dG: float, d_dTt: float, d_dPt: float, d_dY: Any) -> dict[str, float]:
             out = {m_key: d_dG * dG_dm, t_key: d_dTt, p_key: d_dPt}
             for i, v in enumerate(d_dY):
                 if v != 0.0:
-                    out[f"{self.from_node}.Y[{i}]"] = float(v)
+                    out[f"{node_id}.Y[{i}]"] = float(v)
             return out
 
         return _SurfaceFeed(
@@ -12079,7 +12098,7 @@ class ChannelElement(NetworkElement):
             dP=chain(s.dP_dG, s.dP_dTt, s.dP_dPt, sd.dP_dY),
         )
 
-    def _ribbed_residuals(self, state_in: NetworkMixtureState, state_out: NetworkMixtureState):
+    def _ribbed_friction(self) -> "_SurfaceFriction":
         """Ribbed channel: the correlation owns the friction factor.
 
         No multiplier on pipe friction. C++ ``rib_channel_friction`` returns
@@ -12091,20 +12110,66 @@ class ChannelElement(NetworkElement):
         no e+ term) and ``phi`` the ribbed wall fraction -- Han's own area
         weighting (Han and Park 1988 Eq. 6), so two ribbed walls give exactly
         his measured passage fbar, times 4 (#1106). Routing it through a
-        locally restated smooth friction factor is what #331 removed.
+        locally restated smooth friction factor is what #331 removed. Only
+        the smooth walls make ``f_D'`` nonzero; it vanishes for four ribbed
+        walls.
 
-        The drop is ``f_D (L/D) mdot |mdot| / (2 rho A^2)`` with
-        ``Re = mdot D / (mu A)`` (signed), so
+        The drop is ``f_D (L/D) mdot |mdot| / (2 rho A^2)``, ``Re = mdot D /
+        (mu A)``.
+        """
+        model = self.surface.model
+        area = float(self.area or 0.0)
+        dh = self.Dh or self.diameter or 1.0
+        geom = cb.RibGeometry(
+            e_D=model.e_D, p_e=model.p_e, W_H=model.W_H, alpha_deg=model.alpha_deg
+        )
+        rib_set = model.correlation_set or cb.han_1988_orthogonal()
 
-            d(dP)/dmdot = (L/D)/(2 rho A^2) (2 |mdot| f_D + mdot |mdot| f_D' D/(mu A))
+        def factor(Re: float) -> tuple[float, float]:
+            f, df = cb.rib_channel_friction(rib_set, geom, Re, model.n_ribbed_walls)
+            return float(f), float(df)
 
-        which is even in ``mdot`` and so does not flip sign at zero -- the drop
-        carries the sign. Only the smooth walls make ``f_D'`` nonzero; it
-        vanishes for four ribbed walls.
+        return _SurfaceFriction((self.length / dh) / 2.0, dh, area, factor)
+
+    def _pin_fin_friction(self) -> "_SurfaceFriction":
+        """Pin-fin array: the correlation owns the drop, per row.
+
+            dP = 2 rho Vmax^2 N f(Re_D),   Vmax = mdot / (rho A_min)
+               = 2 N f mdot |mdot| / (rho A_min^2)
+            Re_D = mdot D / (mu A_min)
+
+        with ``A_min = A_channel * (A_min/A_frontal)`` from the array geometry
+        and ``f`` the canonical per-row factor of ``pin_fin_correlation.h``,
+        which depends on Re, unlike the ribs'.
+        """
+        model = self.surface.model
+        a_min = float(self.area or 0.0) * cb.pin_fin_amin_over_afrontal(model.geometry())
+
+        def factor(Re: float) -> tuple[float, float]:
+            _, _, f, df, _, _ = self.surface._pin_fin_terms(Re, 0.7)
+            return float(f), float(df)
+
+        return _SurfaceFriction(2.0 * model.N_rows, model.pin_diameter, a_min, factor)
+
+    def _surface_drop(
+        self,
+        friction: "_SurfaceFriction",
+        src: NetworkMixtureState,
+        src_id: str,
+        m_dot: float,
+    ) -> tuple[float, float, dict[str, float]]:
+        """(dP, d(dP)/dm, d(dP)/d(name)) of a ribbed or pin-fin channel whose
+        gas comes from ``src``:
+
+            dP = K f(Re) mdot |mdot| / (rho A_c^2) + exit head,
+            Re = mdot D_c / (mu A_c)                             (signed)
+            d(dP)/dmdot = K/(rho A_c^2) (2 |mdot| f + mdot |mdot| f' D_c/(mu A_c))
+
+        which is even in ``mdot`` and so does not flip sign at zero -- the
+        drop carries the sign.
 
         ``dP`` depends on the upstream state through ``rho`` (``-dP/rho``,
-        #378) and, through the smooth walls' f_s, through ``mu`` in Re
-        (``dP/f_D f_D' (-Re/mu) dmu``), both from analytic property
+        #378) and through ``mu`` in Re, both from analytic property
         derivatives (``density_and_jacobians``, ``viscosity_and_jacobians``).
         Composition sensitivity at fixed (T, P) remains the accepted gap
         every channel-friction path here shares.
@@ -12114,182 +12179,77 @@ class ChannelElement(NetworkElement):
         node's (#926, ``_surface_rest_feed``): they then move with m_dot and
         the node's Tt and Pt (and its Y, through the static state).
         """
-        m_dot = state_in.m_dot
-        model = self.surface.model
+        area = float(self.area or 0.0)
         f_mult = self.surface.f_multiplier
-
-        area = self.area or 0.0
-        feed = self._surface_rest_feed(state_in, m_dot, area)
+        feed = self._surface_rest_feed(src, m_dot, area, forward=src_id == self.from_node)
+        T, P = (src.Tt, src.P) if feed is None else (feed.T, feed.P)
+        mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T, P, src.X)
         if feed is None:
-            rho_raw, drho_raw_dT, drho_raw_dP = _solver_tools.density_and_jacobians(
-                state_in.Tt, state_in.P, state_in.X
-            )
+            rho_raw, drho_raw_dT, drho_raw_dP = _solver_tools.density_and_jacobians(T, P, src.X)
             rho, drho_draw = _safe_rho(rho_raw)
             drho = {
-                f"{self.from_node}.Tt": drho_draw * drho_raw_dT,
-                f"{self.from_node}.P": drho_draw * drho_raw_dP,
+                f"{src_id}.Tt": drho_draw * drho_raw_dT,
+                f"{src_id}.P": drho_draw * drho_raw_dP,
             }
+            dmu = {f"{src_id}.Tt": dmu_dT, f"{src_id}.P": dmu_dP}
         else:
-            # The duct's own static state at a reservoir end (#926).
+            # The duct's own static state at a reservoir end (#926), T and P
+            # both functions of the feed's Tt, Pt, the flux and the composition.
             rho, drho_draw = _safe_rho(feed.rho)
             drho = {k: drho_draw * v for k, v in feed.drho.items()}
-        if area <= 0.0:
-            return [state_in.Pt - state_out.Pt], {
-                0: {
-                    f"{self.from_node}.Pt": 1.0,
-                    f"{self.to_node}.Pt": -1.0,
-                }
-            }
-
-        dh = self.Dh or self.diameter or 1.0
-        if feed is None:
-            mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(
-                state_in.Tt, state_in.P, state_in.X
-            )
-            dmu = {f"{self.from_node}.Tt": dmu_dT, f"{self.from_node}.P": dmu_dP}
-        else:
-            mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(feed.T, feed.P, state_in.X)
             dmu = {
                 k: dmu_dT * feed.dT.get(k, 0.0) + dmu_dP * feed.dP.get(k, 0.0)
                 for k in dict.fromkeys([*feed.dT, *feed.dP])
             }
-        Re = m_dot * dh / (area * mu) if mu > 0.0 else 0.0
+        K, D_c, A_c, factor = friction
+        dRe_dmdot = D_c / (A_c * mu) if mu > 0.0 else 0.0
+        Re = m_dot * dRe_dmdot
+        f, df_dRe = (f_mult * v for v in factor(Re))
 
-        f, df_dRe = cb.rib_channel_friction(
-            model.correlation_set or cb.han_1988_orthogonal(),
-            cb.RibGeometry(
-                e_D=model.e_D,
-                p_e=model.p_e,
-                W_H=model.W_H,
-                alpha_deg=model.alpha_deg,
-            ),
-            Re,
-            model.n_ribbed_walls,
-        )
-        f *= f_mult
-        df_dRe *= f_mult
-
-        coeff = (self.length / dh) / (2.0 * rho * area * area)
-        dP = coeff * f * m_dot * abs(m_dot)
-        dRe_dmdot = dh / (area * mu) if mu > 0.0 else 0.0
-        d_dP_d_mdot = coeff * (2.0 * abs(m_dot) * f + m_dot * abs(m_dot) * df_dRe * dRe_dmdot)
-        q_exit, dq_dmdot = self._exit_head(m_dot, rho, area)
-        dP += q_exit
-        d_dP_d_mdot += dq_dmdot
-        # Through rho (dP ~ 1/rho at fixed f, the exit head too) and through
-        # mu in Re (the smooth walls' f_s only).
-        d_dP_drho = -dP / rho if rho > 0.0 else 0.0
-        d_dP_dmu = coeff * m_dot * abs(m_dot) * df_dRe * (-Re / mu) if mu > 0.0 else 0.0
-
-        res = [state_in.Pt - state_out.Pt - dP]
-        row: dict[str, float] = {
-            f"{self.id}.m_dot": -d_dP_d_mdot,
-            f"{self.from_node}.Pt": 1.0,
-            f"{self.to_node}.Pt": -1.0,
-        }
-        for k in dict.fromkeys([*drho, *dmu]):
-            d = d_dP_drho * drho.get(k, 0.0) + d_dP_dmu * dmu.get(k, 0.0)
-            row[k] = row[k] - d if k in row else -d
-        return res, {0: row}
-
-    def _pin_fin_residuals(self, state_in: NetworkMixtureState, state_out: NetworkMixtureState):
-        """Pin-fin array: the correlation owns the drop, per row.
-
-            dP = 2 rho Vmax^2 N f(Re_D),   Vmax = mdot / (rho A_min)
-               = 2 N f mdot |mdot| / (rho A_min^2)
-            Re_D = mdot D / (mu A_min)                          (signed)
-
-        with ``A_min = A_channel * (A_min/A_frontal)`` from the array geometry
-        and ``f`` the canonical per-row factor of ``pin_fin_correlation.h``.
-        Unlike ribs, pin friction DOES depend on Re, so
-
-            d(dP)/dmdot = 2N/(rho A_min^2) (2 |mdot| f + mdot |mdot| f' D/(mu A_min))
-
-        which is even in mdot, as the ribbed path's. Upstream T and P enter
-        through rho (``-dP/rho``) and through mu in Re
-        (``dP/df * f' * (-Re/mu) * dmu``), both from analytic or tabulated
-        property derivatives (``density_and_jacobians``,
-        ``viscosity_and_jacobians``). Composition sensitivity is the same
-        accepted gap as every other channel-friction path here.
-
-        Where the channel leaves a node at rest (a plenum or a boundary
-        reservoir), rho and mu are the duct's own static state there, not the
-        node's (#926, ``_surface_rest_feed``), chained onto m_dot and the
-        node's Tt, Pt and Y (mu's direct composition term stays the gap).
-        """
-        m_dot = state_in.m_dot
-        model = self.surface.model
-        f_mult = self.surface.f_multiplier
-
-        area = self.area or 0.0
-        feed = self._surface_rest_feed(state_in, m_dot, area)
-        if feed is None:
-            rho_raw, drho_raw_dT, drho_raw_dP = _solver_tools.density_and_jacobians(
-                state_in.Tt, state_in.P, state_in.X
-            )
-            rho, drho_draw = _safe_rho(rho_raw)
-            drho = {
-                f"{self.from_node}.Tt": drho_draw * drho_raw_dT,
-                f"{self.from_node}.P": drho_draw * drho_raw_dP,
-            }
-        else:
-            # The duct's own static state at a reservoir end (#926).
-            rho, drho_draw = _safe_rho(feed.rho)
-            drho = {k: drho_draw * v for k, v in feed.drho.items()}
-        if area <= 0.0:
-            return [state_in.Pt - state_out.Pt], {
-                0: {
-                    f"{self.from_node}.Pt": 1.0,
-                    f"{self.to_node}.Pt": -1.0,
-                }
-            }
-
-        if feed is None:
-            mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(
-                state_in.Tt, state_in.P, state_in.X
-            )
-            dmu = {f"{self.from_node}.Tt": dmu_dT, f"{self.from_node}.P": dmu_dP}
-        else:
-            mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(feed.T, feed.P, state_in.X)
-            # mu at the duct's static (T, P), both functions of the feed's
-            # Tt, Pt, the flux and the composition. mu's own composition
-            # dependence at fixed (T, P) is the accepted gap below.
-            dmu = {
-                k: dmu_dT * feed.dT.get(k, 0.0) + dmu_dP * feed.dP.get(k, 0.0)
-                for k in dict.fromkeys([*feed.dT, *feed.dP])
-            }
-        D = model.pin_diameter
-        a_min = area * cb.pin_fin_amin_over_afrontal(model.geometry())
-        Re = m_dot * D / (a_min * mu) if mu > 0.0 else 0.0
-
-        _, _, f, df_dRe, _, _ = self.surface._pin_fin_terms(Re, 0.7)
-        f *= f_mult
-        df_dRe *= f_mult
-
-        coeff = 2.0 * model.N_rows / (rho * a_min * a_min)
-        dP = coeff * f * m_dot * abs(m_dot)
-        dRe_dmdot = D / (a_min * mu) if mu > 0.0 else 0.0
-        d_dP_d_mdot = coeff * (2.0 * abs(m_dot) * f + m_dot * abs(m_dot) * df_dRe * dRe_dmdot)
+        coeff = K / (rho * A_c * A_c)
+        m_abs_m = m_dot * abs(m_dot)
         # The exit head at the channel's own area, not the pins' A_min.
         q_exit, dq_dmdot = self._exit_head(m_dot, rho, area)
-        dP += q_exit
-        d_dP_d_mdot += dq_dmdot
-
+        dP = coeff * f * m_abs_m + q_exit
+        dP_dm = coeff * (2.0 * abs(m_dot) * f + m_abs_m * df_dRe * dRe_dmdot) + dq_dmdot
         # Through rho (dP ~ 1/rho at fixed f, the exit head too) and through
-        # mu in Re (the pin friction only).
+        # mu in Re.
         d_dP_drho = -dP / rho if rho > 0.0 else 0.0
-        d_dP_dmu = coeff * m_dot * abs(m_dot) * df_dRe * (-Re / mu) if mu > 0.0 else 0.0
-
-        res = [state_in.Pt - state_out.Pt - dP]
-        row: dict[str, float] = {
-            f"{self.id}.m_dot": -d_dP_d_mdot,
-            f"{self.from_node}.Pt": 1.0,
-            f"{self.to_node}.Pt": -1.0,
+        d_dP_dmu = coeff * m_abs_m * df_dRe * (-Re / mu) if mu > 0.0 else 0.0
+        d = {
+            k: d_dP_drho * drho.get(k, 0.0) + d_dP_dmu * dmu.get(k, 0.0)
+            for k in dict.fromkeys([*drho, *dmu])
         }
-        for k in dict.fromkeys([*drho, *dmu]):
-            d = d_dP_drho * drho.get(k, 0.0) + d_dP_dmu * dmu.get(k, 0.0)
-            row[k] = row[k] - d if k in row else -d
-        return res, {0: row}
+        return dP, dP_dm + d.pop(f"{self.id}.m_dot", 0.0), d
+
+    def _surface_residuals(
+        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        """Pt_from - Pt_to = dP(m) of a ribbed or pin-fin channel, the drop
+        following the flow as a smooth duct's does (#1539): it read the
+        declared inlet's gas in both directions, the outlet's in a reversed
+        channel (+68 % flow with 700 K at one end and 300 K at the other).
+
+        No blend between the directions: every shipped set's f grows slower
+        than 1 / Re, so the drop and its slope both vanish at zero flow and
+        the switch is C1. The
+        smooth duct's blend is 0.1 g/s wide, the flow of a small pin bank."""
+        if not (self.area or 0.0) > 0.0:
+            return [state_in.Pt - state_out.Pt], {
+                0: {
+                    f"{self.from_node}.Pt": 1.0,
+                    f"{self.to_node}.Pt": -1.0,
+                }
+            }
+        ribbed = isinstance(self.surface.model, RibbedModel)
+        friction = self._ribbed_friction() if ribbed else self._pin_fin_friction()
+        m_dot = state_in.m_dot
+        return self._row_following_the_flow(
+            state_in,
+            state_out,
+            lambda src, dst, src_id, dst_id: self._surface_drop(friction, src, src_id, m_dot),
+            1.0 if m_dot >= 0.0 else 0.0,
+        )
 
     @property
     def residual_scale_kind(self) -> str:
@@ -12528,10 +12488,8 @@ class ChannelElement(NetworkElement):
         # one is a tuning knob and stays. See issue #339.
         f_mult = self.surface.f_multiplier if self.surface else 1.0
 
-        if self.surface and isinstance(self.surface.model, RibbedModel):
-            return self._ribbed_residuals(state_in, state_out)
-        if self.surface and isinstance(self.surface.model, PinFinModel):
-            return self._pin_fin_residuals(state_in, state_out)
+        if self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
+            return self._surface_residuals(state_in, state_out)
 
         if self.regime == "compressible":
             # Mass-flow form, like the compressible orifice: m - m_calc, with
@@ -12645,22 +12603,40 @@ class ChannelElement(NetworkElement):
         inline chamber leak its dynamic head as a free pressure gain.
         """
         m_dot = state_in.m_dot
-        w, dw = _flow_blend(m_dot)
+        return self._row_following_the_flow(
+            state_in,
+            state_out,
+            lambda src, dst, src_id, dst_id: self._incompressible_drop(
+                src, dst, src_id, dst_id, m_dot, f_mult
+            ),
+            *_flow_blend(m_dot),
+        )
+
+    def _row_following_the_flow(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        drop: Callable[..., tuple[float, float, dict[str, float]]],
+        w: float,
+        dw: float = 0.0,
+    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        """The row Pt_from - Pt_to - dP(m) and its partials, ``drop(src, dst,
+        src_id, dst_id)`` -> (dP, d(dP)/dm, d(dP)/d(name)) evaluated with the
+        node the gas comes from as ``src``: the from node with weight ``w``
+        (``dw`` = dw/dm), the to node with the rest."""
+
+        def forward() -> tuple[float, float, dict[str, float]]:
+            return drop(state_in, state_out, self.from_node, self.to_node)
+
+        def reverse() -> tuple[float, float, dict[str, float]]:
+            return drop(state_out, state_in, self.to_node, self.from_node)
+
         if w == 1.0:
-            dP, dP_dm, dd = self._incompressible_drop(
-                state_in, state_out, self.from_node, self.to_node, m_dot, f_mult
-            )
+            dP, dP_dm, dd = forward()
         elif w == 0.0:
-            dP, dP_dm, dd = self._incompressible_drop(
-                state_out, state_in, self.to_node, self.from_node, m_dot, f_mult
-            )
+            dP, dP_dm, dd = reverse()
         else:
-            f_dP, f_dm, f_d = self._incompressible_drop(
-                state_in, state_out, self.from_node, self.to_node, m_dot, f_mult
-            )
-            r_dP, r_dm, r_d = self._incompressible_drop(
-                state_out, state_in, self.to_node, self.from_node, m_dot, f_mult
-            )
+            (f_dP, f_dm, f_d), (r_dP, r_dm, r_d) = forward(), reverse()
             dP = w * f_dP + (1.0 - w) * r_dP
             dP_dm = w * f_dm + (1.0 - w) * r_dm + dw * (f_dP - r_dP)
             dd = {
@@ -12710,8 +12686,9 @@ class ChannelElement(NetworkElement):
           pressure; where a boundary takes the flow at its static pressure
           (an outflow losing its head) its state is the duct face's.
 
-        * ribbed or pin-fin surface: the from end's state its own drop reads
-          (``_surface_rest_feed``, #926); the to end keeps the node state.
+        * ribbed or pin-fin surface: the state its own drop reads at the end
+          the gas comes from (``_surface_rest_feed``, #926); the other keeps
+          the node state.
 
         An end on a moving node (a momentum chamber, Pt > P) carries its own
         static state and is left alone. Reporting only: no residual reads
@@ -12734,11 +12711,12 @@ class ChannelElement(NetworkElement):
         if area <= 0.0 or m == 0.0:
             return ends
         if self.surface is not None and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
-            # The state its drop reads at the from end (#926); the to end,
-            # which its residual does not read, keeps the node state.
-            feed = self._surface_rest_feed(state_in, m, area)
+            # The state its drop reads at the end the gas comes from (#926);
+            # the other, which its residual does not read, keeps the node's.
+            src = state_in if m > 0.0 else state_out
+            feed = self._surface_rest_feed(src, m, area, forward=m > 0.0)
             if feed is not None:
-                ends[0] = (feed.T, feed.P, list(state_in.X))
+                ends[0 if m > 0.0 else 1] = (feed.T, feed.P, list(src.X))
             return ends
         if self.regime == "compressible":
             if flow is None or not float(flow.G) > 0.0:
@@ -12848,8 +12826,12 @@ class ChannelElement(NetworkElement):
                 incompressible=incompressible,
             )
 
-        # Already at the duct's own inlet static state (#636), not the node's.
-        h_res = self.htc_and_T(state_in)
+        # At the state of the gas the duct carries, as the wall and the row
+        # read it: the to node's in a reversed one (#1543). Already at the
+        # duct's own inlet static state (#636), not the node's.
+        h_state = state_in if m_diag >= 0.0 else copy.copy(state_out)
+        h_state.m_dot = state_in.m_dot
+        h_res = self.htc_and_T(h_state)
         surface_diag: dict[str, float] = {}
         enhanced = self.surface is not None and isinstance(
             self.surface.model, (RibbedModel, PinFinModel)
@@ -12867,7 +12849,7 @@ class ChannelElement(NetworkElement):
             # enhanced (ribbed, pin-fin) surface, whose residual uses it.
             surface_diag["f_surface"] = float(h_res.f)
         else:
-            Nu, htc, T_aw = 0.0, 0.0, state_in.Tt
+            Nu, htc, T_aw = 0.0, 0.0, h_state.Tt
             # No correlation evaluated (a surface of zero area; at zero flow
             # it gives its laminar limit, #1245): the keys stay, undefined.
             surface_diag = {
@@ -12888,7 +12870,11 @@ class ChannelElement(NetworkElement):
             dh_diag = self.Dh or self.diameter or 1.0
             e_D = self.roughness / dh_diag if dh_diag > 0 else 0.0
             f_mult = self.surface.f_multiplier if self.surface else 1.0
-            f = f_mult * cb._core.friction_and_jacobian(self.friction_model, re_in, e_D).result[0]
+            # At the end the gas comes from, as the row (#1543).
+            re_f = re_in
+            if m_diag < 0.0 and self.area and cs_out.transport.mu > 0.0:
+                re_f = abs(m_diag) * dh_diag / (self.area * cs_out.transport.mu)
+            f = f_mult * cb._core.friction_and_jacobian(self.friction_model, re_f, e_D).result[0]
 
         duct: dict[str, float] = {}
         if flow is not None:
