@@ -306,7 +306,7 @@ def test_split_tee_4_6_1200_30_stage2_reseeds_t1_branch(monkeypatch: pytest.Monk
 
     seed_ctx = EvalContext()
     s._propagate_states(xs, with_relay=False, ctx=seed_ctx)  # noqa: SLF001
-    assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
+    assert "f1" in s._fuel_only_nodes(f, ctx=seed_ctx)  # noqa: SLF001
 
     m_old = math.exp(float(xs[idx[f.m_dot_unknown]]))
     m_new = math.exp(float(x2[idx[f.m_dot_unknown]]))
@@ -348,12 +348,12 @@ def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> N
     xs = np.asarray(seed["__x_solution__"], dtype=float)
     seed_ctx = EvalContext()
     s._propagate_states(xs, with_relay=False, ctx=seed_ctx)  # noqa: SLF001
-    assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
+    assert "f1" in s._fuel_only_nodes(f, ctx=seed_ctx)  # noqa: SLF001
     with monkeypatch.context() as mp:
         mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-8)
-        assert "f1" in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
+        assert "f1" in s._fuel_only_nodes(f, ctx=seed_ctx)  # noqa: SLF001
         mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-9)
-        assert "f1" not in s._fuel_only_nodes(f, xs, ctx=seed_ctx)  # noqa: SLF001
+        assert "f1" not in s._fuel_only_nodes(f, ctx=seed_ctx)  # noqa: SLF001
 
     # Defined upper edge: a 1e-6 kg/s air bleed into 0.01 kg/s fuel (ratio 9.999e-5)
     # must keep fp out of _fuel_only_nodes.
@@ -381,9 +381,9 @@ def test_fuel_stream_rel_tol_plateau_edges(monkeypatch: pytest.MonkeyPatch) -> N
     fb = g_bleed.nodes["fuel"]
     bleed_ctx = EvalContext()
     sb._propagate_states(xb, with_relay=False, ctx=bleed_ctx)  # noqa: SLF001
-    assert "fp" not in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
+    assert "fp" not in sb._fuel_only_nodes(fb, ctx=bleed_ctx)  # noqa: SLF001
     with monkeypatch.context() as mp:
         mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-5)
-        assert "fp" not in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
+        assert "fp" not in sb._fuel_only_nodes(fb, ctx=bleed_ctx)  # noqa: SLF001
         mp.setattr(solver_mod, "_FUEL_STREAM_REL_TOL", 1e-4)
-        assert "fp" in sb._fuel_only_nodes(fb, xb, ctx=bleed_ctx)  # noqa: SLF001
+        assert "fp" in sb._fuel_only_nodes(fb, ctx=bleed_ctx)  # noqa: SLF001

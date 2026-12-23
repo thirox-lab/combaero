@@ -10,7 +10,7 @@ PRs of #1460.
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 
 @dataclass
@@ -53,6 +53,26 @@ class _DerivedStateReturn:
         return (self.derived.Tt, self.derived.Y, self.mix_res)[idx]
 
 
+class Arrival(NamedTuple):
+    """One stream the propagation mixed into a node, as the pass mixed it.
+
+    ``m`` is the stream's flow [kg/s] into the node (a multi-source element's
+    partial flow, a reversed element's -m_dot), ``Tt`` and ``Y`` its state as
+    it arrives (a turbomachine's at its outlet), ``src`` the node it comes
+    from (None for an inline MassFlowBoundary's own injection) and ``elem``
+    the element that carries it (None for an injection). ``weight`` is its
+    weight in the mix: ``m``, except a zero-flow feed's (#1500), which mixes
+    in at a small weight below the node's other flow; 0 at every root, as
+    its flow is."""
+
+    m: float
+    Tt: float
+    Y: list[float]
+    src: str | None
+    elem: Any
+    weight: float
+
+
 @dataclass
 class EvalContext:
     """Per-evaluation propagation and post-solve reporting state for NetworkSolver."""
@@ -61,7 +81,11 @@ class EvalContext:
     film_inf: dict[str, tuple[float, list[float]]] = field(default_factory=dict)
     rev_junctions: dict[str, Any] = field(default_factory=dict)
     T_no_gas: set[str] = field(default_factory=set)
-    pass_sources: dict[str, list[tuple[Any, Any]]] = field(default_factory=dict)
+    #: What the last pass mixed into each node it derived from streams: one
+    #: record, read by every consumer of a node's inflows (the fuel
+    #: controller, the second law, the closed-loop check), so none re-traces
+    #: the propagation's rules. Pure sources (no inflow) have no entry.
+    arrivals: dict[str, list[Arrival]] = field(default_factory=dict)
     boundary_arrivals: dict[tuple[str, str], tuple[float, list[float]]] = field(
         default_factory=dict
     )

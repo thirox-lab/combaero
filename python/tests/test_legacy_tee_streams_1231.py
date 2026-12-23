@@ -132,8 +132,8 @@ def test_a_reversed_branch_delivers_the_straight_stream_to_its_node() -> None:
         assert math.isclose(T, T_s, rel_tol=1e-12), nid
         assert np.allclose(Y, Y_s, rtol=1e-12, atol=1e-15), nid
     # And the node inflows the heat checks read: one stream each, at the leg's flow.
-    assert [m for m, _, _ in s._node_inflows("pb", x, ctx=ctx)] == [0.3]
-    assert [m for m, _, _ in s._node_inflows("pc", x, ctx=ctx)] == [1.0]
+    assert [m for m, _, _ in s._node_inflows("pb", ctx=ctx)] == [0.3]
+    assert [m for m, _, _ in s._node_inflows("pc", ctx=ctx)] == [1.0]
 
 
 def test_a_forward_tee_still_mixes_its_legs_at_the_common_node() -> None:

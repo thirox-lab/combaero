@@ -95,7 +95,7 @@ def pass_slope_errors(s: Any, x: np.ndarray, rel_step: float = 1e-6) -> tuple[fl
         ctx = copy.copy(seen["ctx"])
         ctx.nodes, ctx.film_inf = {}, {}
         ctx.wall_Q, ctx.wall_results, ctx.target_Q = {}, {}, {}
-        ctx.T_no_gas, ctx.pass_sources, ctx.boundary_arrivals = set(), {}, {}
+        ctx.T_no_gas, ctx.arrivals, ctx.boundary_arrivals = set(), {}, {}
         ctx.rayleigh_exit = {}
         inner(xv, order, reversed_ids, False, ctx=ctx, pass_state=ps)
         out = loop.vector(ctx.nodes, ctx.film_inf)
