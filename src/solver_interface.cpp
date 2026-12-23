@@ -2827,18 +2827,27 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double Pt_up,
                                                      double Pt_down,
                                                      double beta, double C,
-                                                     bool compressible) {
+                                                     bool compressible,
+                                                     double carried) {
+  if (!(carried >= 0.0 && carried <= 1.0)) {
+    throw std::invalid_argument(
+        "orifice_tap_pressure_and_jacobian: carried must be within 0 and 1");
+  }
   auto [k, dk_dC] = permanent_loss_ratio_and_dC(beta, C);
   const double dk_dbeta = std::get<1>(permanent_loss_ratio_and_dbeta(beta, C));
-  const double dw = Pt_up - Pt_down;
+  const double lost = 1.0 - carried;
+  const double q = Pt_up - P_static_up;
+  const double ratio = carried * k + lost;
+  const double dp = (Pt_up - Pt_down - lost * q) / ratio;
   OrificeTapPressure out{};
   out.loss_ratio = k;
-  out.p_tap = P_static_up - dw / k;
-  out.d_dP_static_up = 1.0;
-  out.d_dP_total_up = -1.0 / k;
-  out.d_dP_total_down = 1.0 / k;
-  out.d_dC = dw * dk_dC / (k * k);
-  out.d_dbeta = dw * dk_dbeta / (k * k);
+  out.p_tap = P_static_up - dp;
+  out.d_dP_static_up = 1.0 - lost / ratio;
+  out.d_dP_total_up = -carried / ratio;
+  out.d_dP_total_down = 1.0 / ratio;
+  out.d_dC = dp * carried * dk_dC / ratio;
+  out.d_dbeta = dp * carried * dk_dbeta / ratio;
+  out.d_dcarried = (dp * (k - 1.0) - q) / ratio;
   const double p_floor = ORIFICE_TAP_PRESSURE_FLOOR * P_static_up;
   out.floored = compressible && out.p_tap < p_floor;
   if (out.floored) {
@@ -2848,6 +2857,7 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
     out.d_dP_total_down = 0.0;
     out.d_dC = 0.0;
     out.d_dbeta = 0.0;
+    out.d_dcarried = 0.0;
   }
   out.in_range = P_static_up > 0.0 &&
                  out.p_tap >= ORIFICE_RECOVERY_MIN_PRESSURE_RATIO * P_static_up;

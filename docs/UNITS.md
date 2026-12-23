@@ -1062,7 +1062,7 @@ All functions use consistent units to avoid conversion errors.
 | `sonic_static_pressure`                       | Tt: K, G: kg/(m^2*s), Y: kg/kg                                                                                           | SonicStatic                                 |
 | `approach_static_pressure`                    | Pt: Pa, Tt: K, G: kg/(m^2*s), Y: kg/kg, incompressible: bool                                                             | ApproachStatic                              |
 | `discharge_total_pressure`                    | P_static: Pa, Tt: K, G: kg/(m^2*s), Y: kg/kg, incompressible: bool                                                       | DischargeTotal                              |
-| `orifice_tap_pressure_and_jacobian`           | P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, compressible: bool                                     | OrificeTapPressure                          |
+| `orifice_tap_pressure_and_jacobian`           | P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, compressible: bool, carried: -                         | OrificeTapPressure                          |
 
 ### geometry.h - Geometric Utilities
 
@@ -1925,6 +1925,7 @@ All functions use consistent units to avoid conversion errors.
 | `OrificeTapPressure::d_dP_total_down`           | -                                                                                                                                  | -                                     |
 | `OrificeTapPressure::d_dC`                      | -                                                                                                                                  | Pa                                    |
 | `OrificeTapPressure::d_dbeta`                   | -                                                                                                                                  | Pa                                    |
+| `OrificeTapPressure::d_dcarried`                | -                                                                                                                                  | Pa                                    |
 | `OrificeTapPressure::floored`                   | -                                                                                                                                  | - (bool)                              |
 | `OrificeTapPressure::in_range`                  | -                                                                                                                                  | - (bool)                              |
 | `orifice_flow_state`                            | geom: OrificeGeometry, dP: Pa, T: K, P: Pa, X: mol/mol, Z: -, kappa: -, correlation: -                                             | OrificeFlowResult struct              |

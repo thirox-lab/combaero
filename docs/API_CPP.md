@@ -2667,7 +2667,8 @@ struct MixerResult {
 // is P_static_up - P_static_down: E = 1/sqrt(1 - beta^4) already carries the
 // approach head. Without one it is P_total_up - P_static_down. Both kernels
 // follow the rule. Every orifice result carries d_mdot_dbeta, and
-// OrificeTapPressure d_dbeta, at fixed pressures (#1530).
+// OrificeTapPressure d_dbeta, at fixed pressures (#1530), and d_dcarried, in
+// the share of the jet that recovers (`carried`, default 1; #1548).
 inline bool approach_from_static(double beta);
 
 // Orifice flow with discharge coefficient. Density at P_static_up, or at

@@ -31,6 +31,10 @@ orifice: a network does not know where in the pipe's stream the orifice sits.
 
 One pipe that brings all of it gives beta_i, one that takes flow away 0.
 
+The jet's recovery beyond (#645) is weighed alike (#1548): the pipes at the
+far node carry the share r of the jet away, and that share recovers as behind
+a plate between pipes, the rest loses its head (``carried``).
+
 Where pipes alone meet the orifice nothing can arrive from rest, so every
 solution has S >= |m|. Below that, at a solver's iterate only, the share
 follows phi (2 - phi), phi = S / |m|, in place of phi: it joins 1 with a zero
@@ -145,30 +149,58 @@ class ApproachSide:
             return []
         return [(eid, self.node_id) for eid in (*(p.id for p in self.pipes), self.orifice_id)]
 
-    def at(self, flows: Mapping[str, float] | None) -> ApproachState:
-        """The approach at these flows, whichever way the orifice's own runs."""
-        if self.in_line:
-            return self._whole
+    def _weight(self, S: float, own: float) -> tuple[float, float, float]:
+        """(w, dw/dS, dw/d|m|) of the shares f_i w of the orifice's flow
+        ``own`` = |m| in pipes that carry S > 0 together."""
+        if own <= S:
+            return 1.0 / S, -1.0 / S**2, 0.0
+        if self.rest_feed:
+            return 1.0 / own, 0.0, -1.0 / own**2
+        phi = S / own
+        return (2.0 - phi) / own, -1.0 / own**2, -2.0 * (1.0 - phi) / own**2
+
+    def _checked(self, flows: Mapping[str, float] | None) -> Mapping[str, float]:
         needed = [eid for eid, _ in self.flow_inputs()]
         if flows is None or any(eid not in flows for eid in needed):
             raise ValueError(
                 f"OrificeElement {self.orifice_id!r}: its approach at {self.node_id!r} follows "
                 f"the flows of {needed!r}; pass them as flows= (network_flow_inputs)."
             )
+        return flows
+
+    def carried(self, flows: Mapping[str, float] | None) -> tuple[float, dict[str, float]]:
+        """(r, dr/d(name)): the share of the orifice's flow these pipes carry
+        AWAY from the node, for a jet into it (#1548): their flows out over
+        the orifice's, as ``at`` counts what they bring."""
+        if self.in_line:
+            return 1.0, {}
+        flows = self._checked(flows)
+        out = [max(-p.sign * float(flows[p.id]), 0.0) for p in self.pipes]
+        S, m_dot = sum(out), float(flows[self.orifice_id])
+        if not S > 0.0:
+            return 0.0, {}
+        w, w_S, w_m = self._weight(S, abs(m_dot))
+        d = {
+            f"{p.id}.m_dot": -p.sign * (w + S * w_S)
+            for p, f in zip(self.pipes, out, strict=True)
+            if f > 0.0
+        }
+        if w_m != 0.0:
+            d[OWN_FLOW_AT_ITERATE] = (1.0 if m_dot > 0.0 else -1.0) * S * w_m
+        return min(S * w, 1.0), d
+
+    def at(self, flows: Mapping[str, float] | None) -> ApproachState:
+        """The approach at these flows, whichever way the orifice's own runs."""
+        if self.in_line:
+            return self._whole
+        flows = self._checked(flows)
         into = [max(p.sign * float(flows[p.id]), 0.0) for p in self.pipes]
         brought = sum(into)
         m_dot = float(flows[self.orifice_id])
         own = abs(m_dot)
         if not brought > 0.0:
             return NO_APPROACH
-        # s_i = f_i w(S, |m|), with w's partials.
-        if brought >= own:
-            w, w_S, w_m = 1.0 / brought, -1.0 / brought**2, 0.0
-        elif self.rest_feed:
-            w, w_S, w_m = 1.0 / own, 0.0, -1.0 / own**2
-        else:
-            phi = brought / own
-            w, w_S, w_m = (2.0 - phi) / own, -1.0 / own**2, -2.0 * (1.0 - phi) / own**2
+        w, w_S, w_m = self._weight(brought, own)
         shares = [f * w for f in into]
         b4 = sum(s**3 * p.beta**4 for p, s in zip(self.pipes, shares, strict=True))
         if not b4 > 0.0:

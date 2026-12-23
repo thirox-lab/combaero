@@ -1797,15 +1797,17 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("d_dP_total_down", &solver::OrificeTapPressure::d_dP_total_down)
       .def_readonly("d_dC", &solver::OrificeTapPressure::d_dC)
       .def_readonly("d_dbeta", &solver::OrificeTapPressure::d_dbeta)
+      .def_readonly("d_dcarried", &solver::OrificeTapPressure::d_dcarried)
       .def_readonly("floored", &solver::OrificeTapPressure::floored)
       .def_readonly("in_range", &solver::OrificeTapPressure::in_range);
   m.def("orifice_tap_pressure_and_jacobian", &solver::orifice_tap_pressure_and_jacobian,
         py::arg("P_static_up"), py::arg("Pt_up"), py::arg("Pt_down"),
-        py::arg("beta"), py::arg("C"), py::arg("compressible"),
+        py::arg("beta"), py::arg("C"), py::arg("compressible"), py::arg("carried") = 1.0,
         "p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C): the\n"
         "tap pressure that a recovered drop between two pipes implies, with\n"
         "its derivatives (d_dP_total_up/down are with respect to Pt_up/down).\n"
-        "k is ISO 5167-2's permanent-loss ratio.\n"
+        "k is ISO 5167-2's permanent-loss ratio. carried: the share of the jet\n"
+        "the pipes beyond carry away; the rest loses its whole head (#1548).\n"
         "Compressible, p_tap is floored below any critical ratio.");
 
 

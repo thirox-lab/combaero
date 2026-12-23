@@ -223,9 +223,9 @@ export const QUANTITY_CATALOGUE: Record<
 		format: (v) => v.toFixed(3),
 	},
 	pressure_recovery: {
-		label: "Pressure recovery",
+		label: "Pressure recovery (share of jet)",
 		unit: "—",
-		format: (v) => (v > 0 ? "yes" : "no"),
+		format: (v) => v.toFixed(3),
 	},
 	recovery_in_range: {
 		label: "Recovery in ISO range",

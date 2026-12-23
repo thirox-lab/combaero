@@ -387,8 +387,7 @@ def test_the_rows_partials_past_the_pipes_diameter(bore: float) -> None:
 def test_a_hairline_pipe_or_a_dead_end_beyond_recovers_nothing(kind: str, D_beside: float) -> None:
     """Beside a wide vent at the orifice's outlet: a pipe narrower than the
     bore, or one that leads nowhere, took the jet's pressure recovery with it,
-    27 % more flow. (A wider pipe that carries almost nothing still does,
-    #1548.)"""
+    27 % more flow. It recovers the share it carries (#1548)."""
 
     def flow(beside: bool) -> dict:
         n = FlowNetwork()
@@ -411,8 +410,8 @@ def test_a_hairline_pipe_or_a_dead_end_beyond_recovers_nothing(kind: str, D_besi
         return _flow(n)
 
     r, plain = flow(True), flow(False)
-    assert r["x.pressure_recovery"] == 0.0
-    assert r["x.m_dot"] == pytest.approx(plain["x.m_dot"], rel=1e-3)
+    assert r["x.pressure_recovery"] < 5e-3
+    assert r["x.m_dot"] == pytest.approx(plain["x.m_dot"], rel=2e-3)
 
 
 @pytest.mark.parametrize(("bore", "step"), [(0.0089, 1e-4), (0.0095, 0.045), (0.00999, 0.07)])
