@@ -27,11 +27,13 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
     RibbedModel,
+    SmoothModel,
 )
 from combaero.network.components import NetworkMixtureState
 
 Y_AIR = list(cb.species.dry_air_mass())
 MODELS = {"ribbed": RibbedModel, "pin_fin": PinFinModel}
+ALL_MODELS = {**MODELS, "smooth": SmoothModel}
 
 
 def _net(kind: str, regime: str, flip: bool, middle: str = "none") -> FlowNetwork:
@@ -50,7 +52,7 @@ def _net(kind: str, regime: str, flip: bool, middle: str = "none") -> FlowNetwor
             ChannelElement("tail", "m", "b", length=0.5, diameter=0.02, regime="incompressible")
         )
     ends = (end, "a") if flip else ("a", end)
-    surface = ConvectiveSurface(area=0.01, model=MODELS[kind]())
+    surface = ConvectiveSurface(area=0.01, model=ALL_MODELS[kind]())
     g.add_element(
         ChannelElement("ch", *ends, length=0.1, diameter=0.01, regime=regime, surface=surface)
     )
@@ -122,6 +124,26 @@ def test_the_direction_switch_is_smooth_and_takes_no_flow_to_make(kind: str) -> 
         assert abs(dP) < 1e-3 and 0.0 <= slope < 5e-3 * typical
 
 
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize("kind", ["pin_fin", "ribbed", "smooth"])
+def test_the_report_is_of_the_gas_the_duct_carries(kind: str, regime: str) -> None:
+    """f, htc and the rest of the surface group, beside a plenum that also
+    takes cold gas: reported at that plenum, a reversed channel's htc and T_aw
+    were not those its wall reads (#1543), nor a pin bank's f its row's."""
+
+    def net(flip: bool) -> FlowNetwork:
+        g = _net(kind, regime, flip, "plenum")
+        g.add_node(PressureBoundary("c", Pt=2.3e5, Tt=300.0, Y=Y_AIR))
+        g.add_element(OrificeElement("j", "c", "m", Cd=0.7, diameter=0.008, correlation="fixed"))
+        return g
+
+    (_, fwd), (_, rev) = (_solve(net(flip)) for flip in (False, True))
+    assert rev["ch.m_dot"] == pytest.approx(-fwd["ch.m_dot"], rel=1e-5)
+    assert abs(fwd["m.Tt"] - 700.0) > 100.0
+    for key in ("f", "htc", "T_aw", "Nu", "Re_surface", "f_surface", "surface_extrapolated"):
+        assert rev[f"ch.{key}"] == pytest.approx(fwd[f"ch.{key}"], rel=1e-5), key
+
+
 @pytest.mark.parametrize("field", ["e_D", "p_e"])
 @pytest.mark.parametrize("value", [0.0, -0.1, math.nan, math.inf])
 def test_ribs_of_no_size_are_refused(field: str, value: float) -> None:
@@ -161,3 +183,11 @@ def test_each_end_answers_for_itself(kind: str) -> None:
     feed = el._surface_rest_feed(hot, -m, area, forward=False)
     assert feed is not None and feed.P < 0.99 * hot.P
     assert el._surface_rest_feed(far, -m, area, forward=True) is None
+
+
+def test_a_gui_file_with_ribs_of_no_height_names_its_channel() -> None:
+    from gui.backend.graph_builder import _named_surface_model
+    from gui.backend.schemas import RibbedModelData
+
+    with pytest.raises(ValueError, match="surface of 'duct_7'.*e_D"):
+        _named_surface_model(RibbedModelData(e_D=0.0), "duct_7")

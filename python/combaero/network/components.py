@@ -11840,20 +11840,15 @@ class ChannelElement(NetworkElement):
         isentropic acceleration from the node's (Tt, Pt) to the duct's mass
         flux |m| / A (C++ ``duct_htc_static_state``, the state its heat
         transfer already reads, #636). Partials in m_dot, the node's Tt and
-        Pt, and its mass fractions are the state's own analytic ones. An end
-        where a boundary takes the flow at its static pressure (an outflow
-        losing its head) keeps the node state, as ``_rest_end_states`` does;
-        a moving node (a momentum chamber) carries its own static state and
-        keeps it too. A crossflow segment solves between its own stations.
+        Pt, and its mass fractions are the state's own analytic ones. Asked
+        only of the end the gas leaves. A moving node (a momentum chamber)
+        carries its own static state and keeps it. A crossflow segment solves between its own stations.
         """
         node = getattr(self, "_upstream_node" if forward else "_downstream_node", None)
         node_id = self.from_node if forward else self.to_node
         if not self._rest_end_state_from_duct or area <= 0.0:
             return None
         if not bool(getattr(node, "state_at_rest", False)):
-            return None
-        enters_node = m_dot < 0.0 if forward else m_dot > 0.0
-        if enters_node and hasattr(node, "exit_head_lost") and bool(node.exit_head_lost(True)):
             return None
         G = abs(float(m_dot)) / area
         X = list(state.X)
@@ -12011,8 +12006,9 @@ class ChannelElement(NetworkElement):
         declared inlet's gas in both directions, the outlet's in a reversed
         channel (+68 % flow with 700 K at one end and 300 K at the other).
 
-        No blend between the directions: f grows slower than 1 / Re, so the
-        drop and its slope both vanish at zero flow and the switch is C1. The
+        No blend between the directions: every shipped set's f grows slower
+        than 1 / Re, so the drop and its slope both vanish at zero flow and
+        the switch is C1. The
         smooth duct's blend is 0.1 g/s wide, the flow of a small pin bank."""
         if not (self.area or 0.0) > 0.0:
             return [state_in.Pt - state_out.Pt], {
@@ -12606,8 +12602,12 @@ class ChannelElement(NetworkElement):
                 incompressible=incompressible,
             )
 
-        # Already at the duct's own inlet static state (#636), not the node's.
-        h_res = self.htc_and_T(state_in)
+        # At the state of the gas the duct carries, as the wall and the row
+        # read it: the to node's in a reversed one (#1543). Already at the
+        # duct's own inlet static state (#636), not the node's.
+        h_state = state_in if m_diag >= 0.0 else copy.copy(state_out)
+        h_state.m_dot = state_in.m_dot
+        h_res = self.htc_and_T(h_state)
         surface_diag: dict[str, float] = {}
         enhanced = self.surface is not None and isinstance(
             self.surface.model, (RibbedModel, PinFinModel)
@@ -12625,7 +12625,7 @@ class ChannelElement(NetworkElement):
             # enhanced (ribbed, pin-fin) surface, whose residual uses it.
             surface_diag["f_surface"] = float(h_res.f)
         else:
-            Nu, htc, T_aw = 0.0, 0.0, state_in.Tt
+            Nu, htc, T_aw = 0.0, 0.0, h_state.Tt
             # No correlation evaluated (a surface of zero area; at zero flow
             # it gives its laminar limit, #1245): the keys stay, undefined.
             surface_diag = {
@@ -12646,7 +12646,11 @@ class ChannelElement(NetworkElement):
             dh_diag = self.Dh or self.diameter or 1.0
             e_D = self.roughness / dh_diag if dh_diag > 0 else 0.0
             f_mult = self.surface.f_multiplier if self.surface else 1.0
-            f = f_mult * cb._core.friction_and_jacobian(self.friction_model, re_in, e_D).result[0]
+            # At the end the gas comes from, as the row (#1543).
+            re_f = re_in
+            if m_diag < 0.0 and self.area and cs_out.transport.mu > 0.0:
+                re_f = abs(m_diag) * dh_diag / (self.area * cs_out.transport.mu)
+            f = f_mult * cb._core.friction_and_jacobian(self.friction_model, re_f, e_D).result[0]
 
         duct: dict[str, float] = {}
         if flow is not None:
