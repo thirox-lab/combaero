@@ -3310,10 +3310,23 @@ def _hole_spacing_error(
     return ""
 
 
-#: Mass flow [kg/s] over which a directional loss blends its forward and
-#: reverse forms, logistic in m_dot / scale (C++ ``sigmoid`` in
-#: area_change.cpp). Outside a few scales either form holds alone.
+#: Mass flow [kg/s] over which an element whose row JUMPS at zero flow blends
+#: its forward and reverse forms, logistic in m_dot / scale: a fraction loss
+#: without a design flow. Outside a few scales either form
+#: holds alone. A loss that vanishes with the flow switches at zero instead:
+#: blended, its two forms cancel over the width, and a 1 mm passage passed
+#: three times its flow (#1542).
 FLOW_REVERSAL_M_SCALE = 1e-4
+
+#: Mass flux [kg/(s m^2)] over which a port discharge blends its two
+#: directions, of its chamber's area. Between them lies a real state: with the
+#: boundary's pressure above the chamber's static and below its total, the
+#: port passes nothing, and the row meets that on the blend, at some 1e-4 m/s.
+#: A fixed 1e-4 kg/s was a small port's own flow, 9 % too much at 1 mm (#1542).
+#: Of 600 random chambers with one port and one or two inlets 571 solve at
+#: 1e-4 and 5e-5, 569 at 3e-5, 568 at 2e-4, 566 at 1e-3, 560 at 1e-2, 563 at
+#: 1e-5, and 545 with a switch, which has no such state.
+PORT_REVERSAL_FLUX = 1e-4
 
 
 #: Pressure [Pa] over which an orifice blends its forward and reverse forms,
@@ -3756,8 +3769,8 @@ def _discharge_total_row(
 
     ``fwd_spec`` / ``rev_spec`` are ``(area, incompressible)`` when discharging
     into a static-coupled boundary in that direction, or ``None`` for plain
-    ``Pt_in - Pt_out = 0``. Forward and reverse legs blend smoothly through zero
-    flow via ``_flow_blend``.
+    ``Pt_in - Pt_out = 0``. The two legs differ by the exit's dynamic head,
+    which vanishes with the flow squared, so they switch at zero (#1542).
     """
     if fwd_spec is None and rev_spec is None:
         return [state_in.Pt - state_out.Pt], {0: {f"{from_node}.Pt": 1.0, f"{to_node}.Pt": -1.0}}
@@ -3765,7 +3778,6 @@ def _discharge_total_row(
     m = float(state_in.m_dot)
     m_sign = 1.0 if m >= 0.0 else -1.0
     m_abs = abs(m)
-    w, dw_dm = _flow_blend(m)
 
     def _leg(
         spec: tuple[float, bool] | None,
@@ -3800,21 +3812,8 @@ def _discharge_total_row(
                 row[f"{up_id}.Y[{k}]"] = -sgn * float(dy)
         return res, row
 
-    if w == 1.0:
-        r_f, j_f = _leg(fwd_spec, True)
-        return [r_f], {0: j_f}
-    if w == 0.0:
-        r_r, j_r = _leg(rev_spec, False)
-        return [r_r], {0: j_r}
-    r_f, j_f = _leg(fwd_spec, True)
-    r_r, j_r = _leg(rev_spec, False)
-    out_j: dict[str, float] = {}
-    for k in dict.fromkeys([*j_f, *j_r]):
-        out_j[k] = w * j_f.get(k, 0.0) + (1.0 - w) * j_r.get(k, 0.0)
-    if dw_dm:
-        key = f"{elem_id}.m_dot"
-        out_j[key] = out_j.get(key, 0.0) + dw_dm * (r_f - r_r)
-    return [w * r_f + (1.0 - w) * r_r], {0: out_j}
+    r, j = _leg(fwd_spec, True) if m >= 0.0 else _leg(rev_spec, False)
+    return [r], {0: j}
 
 
 def _exit_head_recovered(
@@ -11125,8 +11124,9 @@ class PortDischargeElement(NetworkElement):
     - **into the chamber:** the boundary is a stagnation source, Pt equal.
 
     A boundary with coupling="total" keeps the Pt equality both ways. The two
-    directions blend in the link's flow over FLOW_REVERSAL_M_SCALE, where they
-    differ only by the chamber's dynamic head, which vanishes with the flow.
+    directions blend in the link's flow over PORT_REVERSAL_FLUX, where a port
+    passes nothing: the boundary's pressure between the chamber's static and
+    its total, as beside a stream that crosses it.
     An incompressible chamber has no sonic limit, so no floor.
     """
 
@@ -11191,7 +11191,10 @@ class PortDischargeElement(NetworkElement):
         # spurious root here: inflow from the boundary with the chamber's
         # static pinned to it and its Pt above it.
         m_name = f"{self.id}.m_dot"
-        w, dw = _flow_blend(float(state_in.m_dot))
+        area = float(getattr(getattr(self, "_chamber", None), "area", 0.0) or 0.0)
+        w, dw = _flow_blend(
+            float(state_in.m_dot), PORT_REVERSAL_FLUX * area or FLOW_REVERSAL_M_SCALE
+        )
         if w == 0.0:
             return [r_in], {0: j_in}
         r_out, j_out, _ = self._outflow_row(state_in, state_out)
@@ -11279,9 +11282,10 @@ class PressureLossElement(NetworkElement):
     runs, and the correlation sees ``|m_dot|`` and that node's state. A
     reversed element used to apply its loss in the declared direction, which
     for a constant fraction raised total pressure by ``1 / (1 - xi)`` (#550),
-    and a head loss returned no loss at all. Through zero flow the forward
-    and reverse forms are blended (``FLOW_REVERSAL_M_SCALE``), as the area
-    change does.
+    and a head loss returned no loss at all. The two forms switch at zero
+    flow, where a loss that follows the flow vanishes with its slope. One
+    that does not, a fraction loss without ``m_ref``, jumps there and is
+    blended over ``FLOW_REVERSAL_M_SCALE`` (``_jumps_at_zero_flow``).
 
     Four standard correlations are provided in :mod:`combaero.network.pressure_loss`:
 
@@ -11633,6 +11637,31 @@ class PressureLossElement(NetworkElement):
 
         return res, row
 
+    def _jumps_at_zero_flow(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> bool:
+        """Does the loss keep a value as the flow vanishes, so that its sign
+        jumps with the flow's? A built-in model says; a user's correlation is
+        asked for the loss at 1e-9 of the blend's flow against that at all of
+        it: any power of the flow is gone there."""
+        if getattr(self.correlation, "pressure_loss_model", None) is not None:
+            return self.unanchored_fraction
+        graph = getattr(self, "_graph_ref", None)
+
+        def loss(up: NetworkMixtureState, dn: NetworkMixtureState, m: float) -> float:
+            ctx = self._build_ctx(up, dn, graph, eval_ctx=eval_ctx)
+            ctx.mdot_total = m
+            return abs(float(self.correlation(ctx)[0]))
+
+        scale = FLOW_REVERSAL_M_SCALE
+        return any(
+            loss(up, dn, 1e-9 * scale) > 1e-3 * loss(up, dn, scale)
+            for up, dn in ((state_in, state_out), (state_out, state_in))
+        )
+
     def residuals(
         self,
         state_in: NetworkMixtureState,
@@ -11642,6 +11671,8 @@ class PressureLossElement(NetworkElement):
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         m = float(state_in.m_dot)
         w, dw_dm = _flow_blend(m)
+        if 0.0 < w < 1.0 and not self._jumps_at_zero_flow(state_in, state_out, eval_ctx):
+            w, dw_dm = (1.0 if m >= 0.0 else 0.0), 0.0
         parts: list[tuple[float, float, Callable[[], dict[str, float]]]] = []
         if w > 0.0:
             r_f, j_f = self._directed(

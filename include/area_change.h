@@ -242,8 +242,10 @@ AreaChangeElementFlow area_change_element_flow(
 // Incompressible kernels at a given density (standalone use)
 // -----------------------------------------------------------------------------
 //
-// dP = zeta_eff m_dot |m_dot| / (2 rho F_small^2), the zeta above, with the
-// direction blended by a sigmoid of m_dot / m_scale (forward F0 -> F1).
+// dP = zeta m_dot |m_dot| / (2 rho F_small^2), the zeta above for the
+// direction the flow runs (forward F0 -> F1). m_scale > 0 [kg/s] blends the
+// two directions' zeta by a sigmoid of m_dot / m_scale; it was 1e-4 by
+// default, a small passage's own flow (#1542).
 // Analytic partials in m_dot, rho and mu (mu through Re, sharp expansion only).
 struct AreaChangeResult {
     double dP;       // Total pressure drop [Pa], signed
@@ -255,14 +257,14 @@ struct AreaChangeResult {
 // D_h: hydraulic diameter of the small section for Re (0 = circular).
 AreaChangeResult sharp_area_change(double m_dot, double rho, double mu,
                                    double F0, double F1,
-                                   double m_scale = 1e-4,
+                                   double m_scale = 0.0,
                                    double D_h = 0.0);
 
 // length: axial length of the cone [m]; circular faces.
 AreaChangeResult conical_area_change(double m_dot, double rho, double mu,
                                      double F0, double F1,
                                      double length,
-                                     double m_scale = 1e-4);
+                                     double m_scale = 0.0);
 
 } // namespace combaero
 
