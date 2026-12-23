@@ -5,7 +5,7 @@ import os
 import time
 import traceback
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
@@ -503,6 +503,9 @@ _STALL_CHECK_EVERY = 10
 #   (effusion 19 at 590 evaluations, tee3 28's crawl, 0.13 % per 200, at
 #   504) for N <= 400 and f >= 0.003. At N = 500 the crawl is cut only at
 #   514, after that machine's time rule; at f = 0.001 it is not cut.
+#   Since #1263 tee3 28 no longer crawls; tee3 31's crawl holds the same two
+#   edges: cut at 279, 479 at N = 400, 579 at N = 500, 419 at f = 0.003, 529
+#   at f = 0.001.
 # - So the plateau is N in [100, 400] (at f = 0.03) and f in [0.003, 0.3]
 #   (at N = 200); 200 and 0.03 are their log-middles. At (200, 0.03) the
 #   rule fires on 9 of 960 draws, all with the outcome and root of main;
@@ -2228,13 +2231,15 @@ class NetworkSolver:
         """The fuel flowing out of the boundary [kg/s]: its unknown at a root,
         and what actually left it where the mass rows do not close. Read by
         port (``flow_at_node``), as the boundary's mass row reads it, so a
-        fuel line that is a tee's leg counts too (#1436)."""
+        fuel line that is a tee's leg counts too (#1436). Net of what a
+        reversed leg brings back (#1263): the gross outflow counted that air
+        as fuel, phi 1.52 for a combustor at 0.39."""
         out = 0.0
         for e in self.network.get_downstream_elements(fnode.id):
             ind = self._unknown_indices.get(e.id)
             if ind:
-                out += max(float(e.flow_at_node(fnode.id, x, ind)), 0.0)
-        return out
+                out += float(e.flow_at_node(fnode.id, x, ind))
+        return max(out, 0.0)
 
     def _fuel_inflows(
         self, fnode: "FuelBoundary", x: np.ndarray, ctx: EvalContext
@@ -2399,7 +2404,9 @@ class NetworkSolver:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    self._propagate_states(xp, with_relay=False, ctx=ctx_alone, untorn=True)
+                    self._propagate_states(
+                        xp, with_relay=False, ctx=ctx_alone, untorn=True, without_fuel=fnode.id
+                    )
             finally:
                 self._propagation_cap_warned = warned
             if not ctx_alone.propagation_settled:
@@ -2433,7 +2440,9 @@ class NetworkSolver:
         CO2 in biogas; #1493 review). Solved as one linear system, so a loop
         around the premix is settled exactly (#1493 review round 2: a sweep
         capped at the node count stopped short at the loop's recirculation
-        ratio per sweep, z 0.2941 against 0.3013)."""
+        ratio per sweep, z 0.2941 against 0.3013). A boundary something flows
+        into is no fuel-alone node: its own supply is fuel, what arrives is
+        not (#1263)."""
         nodes = self.network.nodes
         inflow: dict[str, list[tuple[float, str | None]]] = {}
         for nid, node in nodes.items():
@@ -2451,7 +2460,7 @@ class NetworkSolver:
         for nid, streams in inflow.items():
             m_tot = sum(m for m, _ in streams)
             for m, src in streams:
-                if src in fuel_nodes:
+                if src in fuel_nodes or (src is None and nid == fnode.id):
                     b[at[nid]] += m / m_tot
                 elif src in at:
                     A[at[nid], at[src]] -= m / m_tot
@@ -2464,9 +2473,9 @@ class NetworkSolver:
         return z, inflow
 
     def _fuel_only_nodes(self, fnode: "FuelBoundary", ctx: EvalContext) -> set[str]:
-        """The fuel boundary and the nodes whose every positive inflow at x
-        comes from one of them: the nodes holding fuel alone, up to (not
-        including) the combustor. Decided from the streams at x, not from the
+        """The fuel boundary, unless something flows into it (#1263), and the
+        nodes whose every positive inflow at x comes from one of them: the
+        nodes holding fuel alone, up to (not including) the combustor. Decided from the streams at x, not from the
         topology: a node one element feeds can still take two sources (a
         merging tee, an ejector), an injection (an inline MassFlowBoundary)
         or air through a reversed element, and two fuel branches can rejoin
@@ -2486,11 +2495,13 @@ class NetworkSolver:
                         cand.append(nid)
                         stack.append(nid)
         inflow_src: dict[str, list[str | None]] = {}
-        for nid in cand:
+        for nid in (fnode.id, *cand):
             pos = [(m, src) for m, _, _, src in self._node_inflow_streams(nid, ctx=ctx) if m > 0.0]
             m_tot = sum(m for m, _ in pos)
             cut = _FUEL_STREAM_REL_TOL * m_tot
             inflow_src[nid] = [src for m, src in pos if m > cut]
+        if any(src is not None for src in inflow_src[fnode.id]):
+            return set()
         fuel = {fnode.id}
         changed = True
         while changed:
@@ -3226,7 +3237,7 @@ class NetworkSolver:
             self._torn_order(tears) if tears else self._compute_topological_order()
         )
 
-        # Identify interior nodes that can receive thermal-wall heat (topology-only;
+        # Identify the nodes that can receive thermal-wall heat (topology-only;
         # per-evaluation wall heat lives in EvalContext.wall_Q, #1460).
         self._wall_coupled_nodes = set()
         if self.network.thermal_coupling_enabled and self.network.walls:
@@ -3753,7 +3764,7 @@ class NetworkSolver:
         return order
 
     def _setup_wall_coupled_nodes(self) -> None:
-        """Record interior nodes that can receive heat from ThermalWalls.
+        """Record the nodes that can receive heat from ThermalWalls.
 
         Per-evaluation wall heat is accumulated in ``ctx.wall_Q[nid]`` inside
         ``_evaluate_walls_for_node`` rather than attaching synthetic
@@ -3785,7 +3796,9 @@ class NetworkSolver:
 
         for nid in affected_nodes:
             node = self.network.nodes[nid]
-            if not hasattr(node, "energy_boundaries"):
+            # A MassFlowBoundary mixes what flows into it, heat included
+            # (#1263); a PressureBoundary's state is given.
+            if not hasattr(node, "energy_boundaries") and not isinstance(node, MassFlowBoundary):
                 continue
             self._wall_coupled_nodes.add(nid)
 
@@ -4413,6 +4426,7 @@ class NetworkSolver:
         ctx: EvalContext | None = None,
         record_boundary_arrivals: bool = False,
         untorn: bool = False,
+        without_fuel: str | None = None,
     ) -> dict:
         """Derive every node's T and Y (and the relay) at x into ``ctx``.
 
@@ -4420,6 +4434,10 @@ class NetworkSolver:
         like any node read ahead of the order, and the passes settle its Tt.
         For a propagation at flows other than the solve's (#1459), where the
         unknown is the solve's loop temperature, not this one's.
+
+        without_fuel names a FuelBoundary that supplies nothing here (the
+        oxidizer's own path): the gas flowing back through it (#1263) is then
+        all it delivers.
 
         with_relay=False returns no sensitivity relay (dT/dx, dY/dx), which
         only the Jacobian uses and which dominates a residual evaluation on
@@ -4462,7 +4480,9 @@ class NetworkSolver:
         # (propagation, mass rows, ledger) sees the current iterate. A start
         # estimate never reads it (``_given_m_dot``, #1163).
         for node in self.network.nodes.values():
-            if isinstance(node, FuelBoundary):
+            if node.id == without_fuel:
+                ctx.fuel_m_dot[node.id] = 0.0
+            elif isinstance(node, FuelBoundary):
                 ln_m = float(x[self._name_to_index[node.m_dot_unknown]])
                 self._refuse_vanishing_fuel(node, ln_m, x, ctx=ctx)
                 ctx.fuel_m_dot[node.id] = math.exp(ln_m)
@@ -4477,6 +4497,7 @@ class NetworkSolver:
         ctx.propagation_settled = True
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
+        pass_state.mixing = self._mixing_boundaries(reversed_ids, ctx.rev_junctions)
         order = (
             self._signed_order(reversed_ids, ctx.rev_junctions)
             if reversed_ids or ctx.rev_junctions
@@ -4632,14 +4653,17 @@ class NetworkSolver:
             for nid, arr in ctx.arrivals.items()
         }
         nodes = self.network.nodes
-        # Nodes fed by other non-boundary nodes only, and their streams
-        # among each other.
+        # Nodes fed by other nodes only, and their streams among each other.
+        # A MassFlowBoundary is a node here: its supply is a stream from
+        # outside, and one that nothing flows into is in no loop.
         unfed = {
             n
             for n, srcs in sources.items()
             if srcs
-            and not nodes[n].is_flow_boundary
-            and all(src is not None and not nodes[src].is_flow_boundary for src, _ in srcs)
+            and not isinstance(nodes[n], PressureBoundary)
+            and all(
+                src is not None and not isinstance(nodes[src], PressureBoundary) for src, _ in srcs
+            )
         }
         if not unfed:
             return
@@ -4804,8 +4828,6 @@ class NetworkSolver:
         # Iterate over stream_info (one entry per upstream stream, including
         # multiple entries for multi-port elements like TeeJunctionElement).
         for i, (s_up, elem, src_nid, coeffs) in enumerate(stream_info):
-            if elem is None:
-                continue  # a fixed injection: nothing to relay
             # A turbomachine's stream arrives at Tt_out(Tt_in, Y), f Pt_in (#893).
             tm = getattr(s_up, "_turbomachine", None)
             t_jac = mix_res.dTt_mix_d_stream[i]
@@ -4814,8 +4836,9 @@ class NetworkSolver:
             y_jacs = [mix_res.dY_mix_d_stream[k][i] for k in range(n_species)]
 
             # 1. Direct dependency on upstream mass flow (if it's a solver unknown)
-            m_indices = self._unknown_indices.get(elem.id)
-            if m_indices:
+            # A boundary's own supply (no element) has its flow's columns only.
+            m_indices = None if elem is None else self._unknown_indices.get(elem.id)
+            if m_indices or (elem is None and coeffs):
                 # flow_jac_at_node maps each unknown index to its coefficient
                 # in d(stream_i.m_dot)/d(x). For 2-port: {idx: 1.0}. For tee:
                 # may involve 2 unknowns (m_dot_com and m_dot_branch).
@@ -4825,10 +4848,11 @@ class NetworkSolver:
                 # nid too. Taking it at src_nid gave a branching tee's
                 # straight sink d/d(m_com) only and dropped the -1 on
                 # m_branch.
-                jac_node = nid if len(elem.all_source_nodes()) == 1 else src_nid
-                flow_jac = (
-                    coeffs if coeffs is not None else elem.flow_jac_at_node(jac_node, m_indices)
-                )
+                if coeffs is not None:
+                    flow_jac = coeffs
+                else:
+                    jac_node = nid if len(elem.all_source_nodes()) == 1 else src_nid
+                    flow_jac = elem.flow_jac_at_node(jac_node, m_indices)
                 for idx, coeff in flow_jac.items():
                     node_relay = out.setdefault(
                         idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt_mix": 0.0}
@@ -4839,7 +4863,7 @@ class NetworkSolver:
                         node_relay["Y"][k] += y_jacs[k].d_mdot * coeff
 
             # 2. Recursive dependency on upstream P/T/Y via src_nid relay
-            if src_nid in relay:
+            if elem is not None and src_nid in relay:
                 for idx, sens_src in up(src_nid).items():
                     node_relay = out.setdefault(
                         idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt_mix": 0.0}
@@ -5108,18 +5132,17 @@ class NetworkSolver:
                 node_n is not None
                 and node_n.is_flow_boundary
                 and n not in done
-                and n not in self._inline_injections
+                and n not in pass_state.mixing
             ):
                 # A flow boundary read ahead of its order gives its OWN state,
                 # not the previous pass's (_get_node_state_with_prev): its
                 # fixed T and Y, its pressures from x. Its sensitivities are
-                # those of that state -- the own-unknown seeds -- never the
-                # mix of a reversed stream it derives later in the pass. A
-                # borrowed mix put 1.85e12 on a splitter outlet's row where
-                # the residual has no such dependence (#1253).
-                # An inline injection is no such boundary: its state is the
-                # mix, so read ahead it lags, and so do its sensitivities
-                # (#1496; with its seeds the loop's rows were 5e-4 off).
+                # those of that state -- the own-unknown seeds. A borrowed
+                # mix put 1.85e12 on a splitter outlet's row where the
+                # residual had no such dependence (#1253).
+                # A mass-flow boundary that something flows into is no such
+                # boundary: its state is the mix, so read ahead it lags, and
+                # so do its sensitivities (#1496, #1263).
                 return self._boundary_seed_relay(n)
             # Read ahead of the order (a back-edge), or by the node being
             # processed through its own walls (its relay is still being
@@ -5168,26 +5191,15 @@ class NetworkSolver:
             # and a junction port fed by a legacy tee, which has no index of
             # its own to reverse by (#1301).
             rev_jct = ctx.rev_junctions
-            up_elems = [
-                e
-                for e in self.network.get_upstream_elements(nid)
-                if e.id not in reversed_ids and e.id not in rev_jct
-            ]
-            rev_in = [e for e in self.network.get_downstream_elements(nid) if e.id in reversed_ids]
-            jct_in = [
-                e
-                for e in self.network.get_upstream_elements(nid)
-                + self.network.get_downstream_elements(nid)
-                if e.id in rev_jct
-            ]
+            up_elems, rev_in, jct_in = self._delivering_elements(nid, reversed_ids, rev_jct)
 
             # Boundaries with NO inflow are pure sources
             if node.is_flow_boundary and not up_elems and not rev_in and not jct_in:
                 T, Y, _ = node.compute_derived_state([])
                 ctx.nodes[nid] = NodeDerived(Tt=float(T), Y=Y)
-                if nid in self._inline_injections:
+                if nid in self._inline_injections and self._own_supply(nid, ctx) > 0.0:
                     # Every leg flows out: its injection is all that arrives.
-                    m_inj = self._boundary_m_dot(node, ctx)
+                    m_inj = self._own_supply(nid, ctx)
                     ctx.arrivals[nid] = [
                         Arrival(m=m_inj, Tt=float(T), Y=list(Y), src=None, elem=None, weight=m_inj)
                     ]
@@ -5270,23 +5282,29 @@ class NetworkSolver:
                     state_up._m_dot_jac_names = total_jac
                     state_up._src_node = src_nid
                     stream_info.append((state_up, elem, src_nid, jac))
-            # A MassFlowBoundary between elements injects its own stream: the
-            # mass row already counts its m_dot, so the mixing must too, at
-            # its own Tt and Y (#481). Fixed, so it has no relay column.
-            if (
-                isinstance(node, MassFlowBoundary)
-                and self.network.get_upstream_elements(nid)
-                and self.network.get_downstream_elements(nid)
-            ):
+            # A MassFlowBoundary that something flows into mixes its own
+            # supply with it: the mass row already counts its m_dot, so the
+            # mixing must too, at its own Tt and Y, whichever way its elements
+            # are declared (#481 between elements; #1263 a source with a
+            # reversed leg delivered the arriving gas alone, 500 K for a
+            # 352 K mix, and jumped there at the leg's reversal). What a
+            # boundary withdraws leaves at the mix, so it is no stream here.
+            # Its Tt and Y are fixed; a FuelBoundary's flow is an unknown.
+            m_own = self._own_supply(nid, ctx) if isinstance(node, MassFlowBoundary) else 0.0
+            if m_own > 0.0 and (stream_info or nid in self._inline_injections):
                 own = self._get_node_state(node, x, ctx)
                 inj = NetworkMixtureState(
                     P=own.P,
                     Pt=own.Pt,
                     Tt=float(node.Tt),
-                    m_dot=self._boundary_m_dot(node, ctx),
+                    m_dot=m_own,
                     Y=node.Y if node.Y is not None else self._default_Y,
                 )
-                stream_info.append((inj, None, nid, {}))
+                own_jac: dict[int, float] = {}
+                if isinstance(node, FuelBoundary):
+                    # d(m_dot)/d(ln m_dot) = m_dot
+                    own_jac[self._name_to_index[node.m_dot_unknown]] = m_own
+                stream_info.append((inj, None, nid, own_jac))
             flows = [float(s.m_dot) for s, _, _, _ in stream_info]
             zf_here = [
                 i
@@ -5561,6 +5579,59 @@ class NetworkSolver:
     def _node_inflows(self, nid: str, ctx: EvalContext) -> list[tuple[float, float, list[float]]]:
         """(m_dot, Tt, Y) of every stream INTO nid; see _node_inflow_streams."""
         return [(m, Tt, Y) for m, Tt, Y, _ in self._node_inflow_streams(nid, ctx)]
+
+    def _delivering_elements(
+        self,
+        nid: str,
+        reversed_ids: set[str],
+        rev_jct: Mapping[str, Any],
+    ) -> tuple[list[Any], list[Any], list[Any]]:
+        """The elements that can deliver into nid by the sign of their flow
+        (#481): (forward ones that end at it, reversed 2-port ones that start
+        at it, junctions with a reversed port on it, which deliver by port)."""
+        ups = self.network.get_upstream_elements(nid)
+        downs = self.network.get_downstream_elements(nid)
+        return (
+            [e for e in ups if e.id not in reversed_ids and e.id not in rev_jct],
+            [e for e in downs if e.id in reversed_ids],
+            [e for e in ups + downs if e.id in rev_jct],
+        )
+
+    def _mixing_boundaries(
+        self, reversed_ids: set[str], rev_jct: Mapping[str, Any]
+    ) -> frozenset[str]:
+        """The MassFlowBoundaries whose state at this evaluation is a mix of
+        what flows into them (with their own supply), not their given Tt and
+        Y: read ahead of the propagation order, they lag like any node, so
+        every reader takes the same gas (#1263: a splitter's inlet handed one
+        outlet its own 1100 K and its later readers the 445 K mix)."""
+        return self._inline_injections | {
+            nid
+            for nid, node in self.network.nodes.items()
+            if isinstance(node, MassFlowBoundary)
+            and any(self._delivering_elements(nid, reversed_ids, rev_jct))
+        }
+
+    def _passes_flow_on(self, nid: str) -> bool:
+        """Whether two or more elements meet at nid, so that what flows in
+        through one can leave through another."""
+        ups = self.network.get_upstream_elements(nid)
+        downs = self.network.get_downstream_elements(nid)
+        return len({e.id for e in (*ups, *downs)}) > 1
+
+    def _is_sink(self, nid: str) -> bool:
+        """A flow boundary with elements into it only: its m_dot counts out
+        of the network, any other's into it."""
+        return bool(
+            self.network.get_upstream_elements(nid)
+            and not self.network.get_downstream_elements(nid)
+        )
+
+    def _own_supply(self, nid: str, ctx: EvalContext | None) -> float:
+        """The flow a MassFlowBoundary puts into the network [kg/s], negative
+        where it withdraws: +m_dot, or -m_dot for a sink."""
+        m = self._boundary_m_dot(self.network.nodes[nid], ctx)
+        return -m if self._is_sink(nid) else m
 
     @staticmethod
     def _boundary_m_dot(node: Any, ctx: EvalContext | None) -> float:
@@ -5954,14 +6025,13 @@ class NetworkSolver:
         floors as ``_get_node_state``.
         """
         state = self._get_node_state(node, x, ctx)
-        if node.id in ctx.nodes or (
-            node.is_flow_boundary and node.id not in self._inline_injections
-        ):
-            # A source or sink boundary's state is its own. An inline
-            # MassFlowBoundary's is the mix of what arrives with its
-            # injection (#1496), so read ahead it lags like any node: before,
-            # its set Tt stood in, and a loop through it that a reversal
-            # creates never iterated (energy 0.25 to 0.97 relative).
+        if node.id in ctx.nodes or (node.is_flow_boundary and node.id not in pass_state.mixing):
+            # A boundary nothing flows into, and a PressureBoundary always,
+            # is at its own state. A MassFlowBoundary that something flows
+            # into is at the mix (#1496, #1263), so read ahead it lags like
+            # any node: before, its set Tt stood in, and a loop through it
+            # that a reversal creates never iterated (energy 0.25 to 0.97
+            # relative).
             return state
         pass_state.lagged_read = True
         pass_state.lagged_nodes.add(node.id)
@@ -6414,7 +6484,7 @@ class NetworkSolver:
                 if isinstance(node, MassFlowBoundary):
                     # If connected as a sink (has upstream, no downstream), subtract from balance.
                     # Otherwise (source or injection) add to balance.
-                    sink = bool(upstream_elems and not downstream_elems)
+                    sink = self._is_sink(node_id)
                     if sink:
                         m_dot_out += self._boundary_m_dot(node, ctx)
                     else:
@@ -9572,6 +9642,10 @@ class NetworkSolver:
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
+                if isinstance(node, MassFlowBoundary) and not self._passes_flow_on(nid):
+                    # Its one element carries the flow it is given: the fade
+                    # cannot make that root. What it withholds is reported.
+                    continue
                 m_in = sum(m for m, _, _ in self._node_inflows(nid, ctx=ctx_check))
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
                 taken = m_in * phi
@@ -9975,8 +10049,8 @@ class NetworkSolver:
                 sol_dict[f"{wid}.effectiveness"] = float(wall_res.effectiveness)
                 sol_dict[f"{wid}.counterflow"] = float(counterflow)
 
-                # Heat injected into a node that cannot take it -- a boundary,
-                # whose state is fixed -- leaves the network with the stream
+                # Heat injected into a node that cannot take it -- a pressure
+                # boundary, whose state is fixed -- leaves the network with the stream
                 # crossing that boundary: the network is the control volume
                 # and the far side is out of scope. Report it, so the balance
                 # closes: the stream leaves with m h(T_upstream) + Q_wall_out.

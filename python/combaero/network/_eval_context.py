@@ -135,3 +135,7 @@ class _PassState:
     #: temperature is not the unknown's and lags to its own fixed point.
     #: Required, so that no pass state is untorn by default.
     tears: dict[str, int] = field(kw_only=True)
+    #: The mass-flow boundaries that deliver a mix at this evaluation, not
+    #: their given state (``NetworkSolver._mixing_boundaries``): read ahead
+    #: of the order they lag, as a node does (#1263).
+    mixing: frozenset[str] = frozenset()

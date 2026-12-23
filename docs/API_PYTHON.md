@@ -1417,18 +1417,20 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   (`Q / (C_min dT)`), `{wall}.counterflow` (1.0 or 0.0).
 
 Each side's heat goes into that element's `to_node` (or the node itself when
-the wall names a node). A **boundary** cannot take it -- its state is fixed --
-so heat a wall puts there leaves the network with the stream crossing that
+the wall names a node). A **pressure boundary** cannot take it -- its state is
+fixed -- so heat a wall puts there leaves the network with the stream crossing that
 boundary, and the result reports it:
 
 ```python
 res["coupling_wall.Q"]              # W, side a -> side b
 res["coupling_wall.Q_to_boundary"]  # W, the part that landed on boundaries (0 if none)
-res["outlet.Q_wall_out"]            # W, wall heat leaving through boundary "outlet"
+res["outlet.Q_wall_out"]            # W, wall heat leaving through PressureBoundary "outlet"
 ```
 
 With it the network's energy balance closes:
-`sum_out m h(T_upstream) + sum_boundaries Q_wall_out = sum_in m h(T_in)`
+`sum_out m h(T_out) + sum_boundaries Q_wall_out = sum_in m h(T_in)`, with
+`T_out` the upstream node's Tt at a `PressureBoundary` (its wall heat is in
+`Q_wall_out`) and the boundary's own Tt at a `MassFlowBoundary` (which holds it)
 (`python/tests/test_energy_conservation_cooling.py` checks it to 1e-9 for
 every cooling configuration).
 
@@ -2126,8 +2128,12 @@ fluid. Three modes:
   otherwise `NetworkSolver` refuses it with `TypeError` (the duct would read
   as adiabatic). No other element is passed `eval_ctx`, so a
   `**kwargs`-forwarding override of any other element is unaffected.
-- **A `MassFlowBoundary` between elements** is an injection: its `m_dot`
-  joins the node at its own `Tt` and `Y`.
+- **A `MassFlowBoundary` mixes what flows into it with its own supply**
+  (#1263): `m_dot` joins at its own `Tt` and `Y`, and the elements it feeds
+  take the mix. That holds between elements and for a source whose outgoing
+  element runs reversed, so an element's declared direction does not change
+  the result. A withdrawal (`m_dot < 0`) leaves at the mix. The wall heat
+  its ducts bring joins the mix too.
 - **Where the network ends** is a property of the node class, read by graph
   validation, the solver and the GUI export (#545):
 

@@ -108,8 +108,6 @@ ABSTRACT = {
 #: combustor's mix, and is counted there.)
 NO_COMPOSITION = {
     "PressureBoundary": "a fixed state: nothing it receives mixes into it",
-    "MassFlowBoundary": "a fixed state at the network's edge; one feeding a node mid-network "
-    "is that node's stream, counted at the node",
     "WallNode": "a dead end on one element: at most one stream arrives, nothing mixes",
 }
 #: Classes that cannot run reversed. None: every class has a leg that can.

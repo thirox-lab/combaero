@@ -270,7 +270,7 @@ def test_the_ledger_counts_an_injection_at_its_own_state() -> None:
         {
             "node": "inj",
             "via": "inj",
-            "m_dot_in": 0.05,
+            "m_dot_in": pytest.approx(0.05, rel=1e-12),
             "H_in": pytest.approx(0.05 * cb.h_mass(800.0, cb.mass_to_mole(Y_inj))),
         }
     ]
