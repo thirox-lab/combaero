@@ -57,6 +57,8 @@ from typing import TYPE_CHECKING, Any
 import combaero as cb
 from combaero import _solver_tools
 
+from .orifice_approach import OWN_FLOW_AT_ITERATE
+
 if TYPE_CHECKING:
     from .components import NetworkMixtureState, OrificeElement
     from .graph import FlowNetwork
@@ -645,12 +647,12 @@ class _DrivePair:
 # self-consistent solves vary the hole flow at fixed chamber state, so this
 # part is not the inner slope; the residuals fold it into the m_dot column
 # as an ordinary dependency (_fold_chamber_own_flow).
-_DCD_DM_VIA_CHAMBER = "__dCd_dm_via_chamber__"
+_DCD_DM_VIA_CHAMBER = OWN_FLOW_AT_ITERATE
 
 
 def _own_flow_key(name: str, element_id: str) -> str:
-    """Fold _DCD_DM_VIA_CHAMBER into the element's own m_dot column."""
-    return f"{element_id}.m_dot" if name == _DCD_DM_VIA_CHAMBER else name
+    """Fold OWN_FLOW_AT_ITERATE into the element's own m_dot column."""
+    return f"{element_id}.m_dot" if name == OWN_FLOW_AT_ITERATE else name
 
 
 def _resolve_cd_inclination(
@@ -847,6 +849,10 @@ class _Context:
     # flow enters from (see _HoleCdChain.entry_weight).
     src: Any = None
     src_id: str = ""
+    # metering: the approach pipe's D by name, where it moves (#1530)
+    dD: dict[str, float] = field(default_factory=dict)
+    D: float = 0.0
+    dCd_dD: float = 0.0  # at fixed Re_D
 
 
 class _HoleCdChain:
@@ -1380,10 +1386,10 @@ class _HoleCdChain:
         jet-crossflow law. ``reverse=True``: the base Cd of the flow entering
         from the to-node's side (entry_weight)."""
         el = self._el
-        geom, src, src_id = self._entry_side(state_in, state_out, reverse)
+        geom, src, src_id, dD = self._entry_side(state_in, state_out, reverse, flows)
         model = cb.HoleCdModel()
         inp = cb.HoleCdInputs()
-        ctx = _Context(src=src, src_id=src_id)
+        ctx = _Context(src=src, src_id=src_id, dD=dD)
         hole = _NO_HOLE
         orifice = _NO_ORIFICE
         if not el.use_correlation or geom is None:
@@ -1415,6 +1421,9 @@ class _HoleCdChain:
                         inp.Re_D = 1e4
                 else:
                     inp.Re_D = 1e5  # typical reference when no upstream channel
+                if ctx.dD:
+                    ctx.D = float(geom.D)
+                    ctx.dCd_dD = float(cb.metering_cd_and_dD(metering, geom, inp.Re_D)[1])
             elif el.correlation in _DISCHARGE_SELECTORS:
                 # The discharge-hole family reads the HOLE Reynolds number
                 # (Re_D was wrong by 1-8% in a pipe, and froze a plenum-fed
@@ -1453,16 +1462,25 @@ class _HoleCdChain:
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         reverse: bool,
-    ) -> tuple[Any, "NetworkMixtureState", str]:
-        """(Cd geometry, gas, node id) of the side the flow enters from. The
-        element's flow is the from-state's; a plate without pipes has one
-        geometry for both sides."""
+        flows: dict[str, float] | None,
+    ) -> tuple[Any, "NetworkMixtureState", str, dict[str, float]]:
+        """(Cd geometry, gas, node id, dD/d(name)) of the side the flow
+        enters from. The element's flow is the from-state's; a plate without
+        pipes has one geometry for both sides. D moves only with the flows of
+        pipes at a shared node (#1530), and only a metering Cd reads it."""
         el = self._el
-        if not reverse:
-            return el._orifice_geom, state_in, el.from_node
-        src = copy.copy(state_out)
-        src.m_dot = state_in.m_dot
-        return el._orifice_geom_reverse or el._orifice_geom, src, el.to_node
+        src, src_id = state_in, el.from_node
+        if reverse:
+            src, src_id = copy.copy(state_out), el.to_node
+            src.m_dot = state_in.m_dot
+        side = el._approach_side(not reverse)
+        if side is None or side.in_line or el.correlation not in _METERING_SELECTORS:
+            geom = (el._orifice_geom_reverse if reverse else None) or el._orifice_geom
+            return geom, src, src_id, {}
+        approach = el._approach_along(not reverse, flows)
+        geom, dD_dbeta = el._cd_geometry_along(not reverse, approach)
+        dD = {n: dD_dbeta * c for n, c in approach.dbeta.items()} if dD_dbeta != 0.0 else {}
+        return geom, src, src_id, dD
 
     def _exit_inputs(
         self,
@@ -1678,6 +1696,13 @@ class _HoleCdChain:
             if not ctx.mu_fallback:
                 for name, d in self._re_viscosity_dnames(ctx, Re_D).items():
                     out[name] = out.get(name, 0.0) + dCd_dRe * d
+        if ctx.dD:
+            # Through the approach pipe's D where it moves (#1530): Re_D ~ 1 / D.
+            dCd_dD = ctx.dCd_dD
+            if ctx.re_d_moves:
+                dCd_dD -= float(r.dCd_dRe_D) * ctx.Re / ctx.D
+            for name, d in ctx.dD.items():
+                out[name] = out.get(name, 0.0) + dCd_dD * d
         if r.exit_active and r.exit.dCd_dk != 0.0:
             self._exit_dcd_by_name(r, ctx, m, out)
         return out
@@ -1830,6 +1855,15 @@ class _HoleCdChain:
         if not (el.use_correlation and selector is not None):
             return 1.0
         return float(cb.discharge_pipe_cd_ratio(selector, self.discharge_hole(reverse), beta))
+
+    def pipe_cd_ratio_and_dbeta(self, beta: float, reverse: bool) -> tuple[float, float]:
+        """(pipe_cd_ratio, its d/dbeta), for a beta that moves (#1530)."""
+        el = self._el
+        selector = self.discharge_selector(reverse)
+        if not (el.use_correlation and selector is not None):
+            return 1.0, 0.0
+        R, dR = cb.discharge_pipe_cd_ratio_and_dbeta(selector, self.discharge_hole(reverse), beta)
+        return float(R), float(dR)
 
     def validate(self) -> None:
         """Lichtarowicz refuses short holes (l/d < 1.5, the source's own
@@ -2150,8 +2184,8 @@ class _HoleCdChain:
             w_other = w if reverse else 1.0 - w
             cd += w_other * (float(other.Cd) - cd)
             cd_base += w_other * (float(other.cd_base) - cd_base)
-        geom, src, _ = self._entry_side(state_in, state_out, reverse)
-        in_pipe = el._approach_along(not reverse)[0] > 0.0
+        geom, src, _, _ = self._entry_side(state_in, state_out, reverse, flows)
+        in_pipe = el._approach_along(not reverse, flows).beta > 0.0
         nan = math.nan
         # On the element's total drive (#1087): the base Cd, referenced to
         # p1 + f q1 (HoleCd.supply_recovery), converted exactly while the

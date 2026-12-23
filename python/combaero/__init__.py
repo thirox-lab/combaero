@@ -284,9 +284,11 @@ try:
         MeteringCdCorrelation,
         OrificeTap,
         metering_cd_and_dRe,
+        metering_cd_and_dD,
         metering_cd_in_range,
         metering_cd_re_min,
         permanent_loss_ratio_and_dC,
+        permanent_loss_ratio_and_dbeta,
         velocity_of_approach_factor,
         jobson_force_defect,
         jobson_ci_from_cd,
@@ -547,6 +549,7 @@ try:
         hole_supply_recovery_cd_ratio,
         discharge_inclination_dzeta,
         discharge_pipe_cd_ratio,
+        discharge_pipe_cd_ratio_and_dbeta,
         discharge_pipe_zeta,
         mcgreehan_schotsch_1988_cd,
         mcgreehan_schotsch_1988_cd_and_derivatives,
@@ -1069,9 +1072,11 @@ except (ModuleNotFoundError, ImportError) as e:
     Cd_sharp_thin_plate = _core.Cd_sharp_thin_plate
     Cd_sharp_thin_plate_and_dRe = _core.Cd_sharp_thin_plate_and_dRe
     metering_cd_and_dRe = _core.metering_cd_and_dRe
+    metering_cd_and_dD = _core.metering_cd_and_dD
     metering_cd_in_range = _core.metering_cd_in_range
     metering_cd_re_min = _core.metering_cd_re_min
     permanent_loss_ratio_and_dC = _core.permanent_loss_ratio_and_dC
+    permanent_loss_ratio_and_dbeta = _core.permanent_loss_ratio_and_dbeta
     velocity_of_approach_factor = _core.velocity_of_approach_factor
     jobson_force_defect = _core.jobson_force_defect
     jobson_ci_from_cd = _core.jobson_ci_from_cd
@@ -1099,6 +1104,7 @@ except (ModuleNotFoundError, ImportError) as e:
     hole_supply_recovery_cd_ratio = _core.hole_supply_recovery_cd_ratio
     discharge_inclination_dzeta = _core.discharge_inclination_dzeta
     discharge_pipe_cd_ratio = _core.discharge_pipe_cd_ratio
+    discharge_pipe_cd_ratio_and_dbeta = _core.discharge_pipe_cd_ratio_and_dbeta
     discharge_pipe_zeta = _core.discharge_pipe_zeta
     mcgreehan_schotsch_1988_cd = _core.mcgreehan_schotsch_1988_cd
     mcgreehan_schotsch_1988_cd_and_derivatives = _core.mcgreehan_schotsch_1988_cd_and_derivatives
@@ -1855,9 +1861,11 @@ __all__ = [
     "Cd_sharp_thin_plate",
     "Cd_sharp_thin_plate_and_dRe",
     "metering_cd_and_dRe",
+    "metering_cd_and_dD",
     "metering_cd_in_range",
     "metering_cd_re_min",
     "permanent_loss_ratio_and_dC",
+    "permanent_loss_ratio_and_dbeta",
     "velocity_of_approach_factor",
     "jobson_force_defect",
     "jobson_ci_from_cd",
@@ -1885,6 +1893,7 @@ __all__ = [
     "hole_supply_recovery_cd_ratio",
     "discharge_inclination_dzeta",
     "discharge_pipe_cd_ratio",
+    "discharge_pipe_cd_ratio_and_dbeta",
     "discharge_pipe_zeta",
     "mcgreehan_schotsch_1988_cd",
     "mcgreehan_schotsch_1988_cd_and_derivatives",

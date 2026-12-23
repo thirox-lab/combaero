@@ -369,6 +369,9 @@ ok = cb.metering_cd_in_range(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geo
 Re_b = cb.metering_cd_re_min(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geom)
 # ISO 5167-2 permanent loss / tapping differential between pipes, and dk/dC
 k, dk_dC = cb.permanent_loss_ratio_and_dC(beta, Cd)
+# For a beta, or a pipe D, that moves with the flows (#1530)
+k, dk_dbeta = cb.permanent_loss_ratio_and_dbeta(beta, Cd)
+Cd, dCd_dD = cb.metering_cd_and_dD(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geom, Re_D)
 E = cb.velocity_of_approach_factor(beta)  # 1/sqrt(1-beta^4); 1 outside 0<beta<1
 
 # Jobson (1955) compressible contraction of a sharp-edged orifice (#854)
@@ -475,6 +478,7 @@ cf.Pf, cf.Tf, cf.dTf_dP1
 # applies between pipes (C_pipe = Cd_wall * R, R -> 1 as beta -> 0)
 zeta1 = cb.discharge_pipe_zeta(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
 R = cb.discharge_pipe_cd_ratio(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
+R, dR_dbeta = cb.discharge_pipe_cd_ratio_and_dbeta(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
 ```
 
 There is deliberately no auto-selection from geometry: it is how a
@@ -2149,13 +2153,14 @@ fluid. Three modes:
   - "In" is the upstream node of the flow as it runs, and the correlation sees `|m_dot|`.
   - Through zero flow the forward and reverse forms blend over `FLOW_REVERSAL_M_SCALE` (1e-4 kg/s).
 - **Orifices and incompressible channels read their upstream side along the flow** (#554), so an element's declared direction is only a sign convention:
-  - **Orifices:** the kernel is evaluated from the node the flow comes from: its stagnation state, its density, and the velocity of approach of the pipe on its side (`beta`, or `beta_reverse` from the to-node's pipe). A Cd correlation reads that pipe and that gas too, so a reversed orifice is the same one drawn the other way; the two sides' Cd blend through equal Pt as the flow does. `Cd`, `Cd_in_range`, the `Cd_extrapolated_*` flags and `dP_tap` follow. Under a crossflow term (`inlet_crossflow`, `exit_crossflow`) the base Cd keeps the supply side's gas in both directions.
+  - **Orifices:** the kernel is evaluated from the node the flow comes from: its stagnation state, its density, and the velocity of approach of the pipes on its side (next point). A Cd correlation reads that pipe and that gas too, so a reversed orifice is the same one drawn the other way; the two sides' Cd blend through equal Pt as the flow does. `Cd`, `Cd_in_range`, the `Cd_extrapolated_*` flags and `dP_tap` follow. Under a crossflow term (`inlet_crossflow`, `exit_crossflow`) the base Cd keeps the supply side's gas in both directions.
+    - **The velocity of approach is what the pipes' own flows bring** (#1530), however they are drawn. A pipe that is all the orifice meets at the node carries its whole flow: `beta = d / D`, ISO 5167's case. At a node other elements share, each pipe wider than the bore brings the share `s = (its flow into the node) / (the orifice's flow)`, held to 1 over all pipes together, and `beta_eff^4 = sum s^3 (d/D)^4`: the kinetic energy the flow arrives with, averaged by mass (Idelchik 1966, Eq. 1-25 and 1-30). A branch that takes flow away brings none, and a pipe that brings a tenth of the flow a thousandth of its head. `beta_eff` takes beta's place in E, the approach's static pressure, the Cd and the recovery. Results: `beta_flow` is the one the flow has; `beta` and `beta_reverse` are the geometry's, `d / D` of the narrowest pipe. An orifice of this kind names its pipes and itself in `network_flow_inputs()`, and `residuals` and `diagnostics` need those `flows=`.
     - The direction comes from the pressures, blended through equal Pt over `ORIFICE_REVERSAL_P_SCALE` (0.1 Pa).
     - An orifice into a dead end (no flow boundary beyond its to-node) is never reversed: every root has zero flow there.
     - **A zero bore is a closed restriction** (#1024). `OrificeElement(diameter=0)` or `area=0`, `EffectiveAreaConnectionElement(effective_area=0)` and `DiameterDischargeCoefficientConnectionElement(diameter=0)` are walls (`element.closed` is True). The row is `m_dot = 0` with the constant Jacobian 1 (row kind "mdot"), and no kernel is evaluated. The diagnostics are `closed = 1`, the pressures either side, and zero flow, area and velocity. The resolve preview reports `closed = 1`, and the start guess seeds the flow at zero. A part of the network that only closed elements join to the rest solves when it holds a `PressureBoundary` of its own. A part they cut off from every `PressureBoundary` is refused at `FlowNetwork.validate()`, naming the closed elements, because nothing sets the pressure of the gas trapped there. The #1004 dead-end test and an orifice's own dead-end test do not search past a closed element. A negative or non-finite bore, area or effective area is refused at construction.
     - **With a pipe upstream (E applied) the orifice drives from that pipe's static state** (#651), the node's (Pt, Tt) at the pipe's mass flux, not from the node's own static pressure: a `PlenumNode` (P = Pt) and a `MomentumChamberNode` then give the same flow. Reported as `P_approach`. The row then solves its own consistency, m* = m_calc(m*, x).
     - **Between pipes the orifice charges its permanent loss** (#645). With a pipe on the side the flow comes from (beta) and a wider one on the side it goes to, a metering or `fixed` orifice's drop is the nodes' stagnation difference, ISO 5167-2's k(beta, C) times the tapping differential, and the kernel expands to the implied tap pressure. Into a node with no pipe beyond it, the jet's head is lost and the drop is the tapping differential. The row's Cd is at D-D/2 taps; `OrificeElement(tap=...)` only picks the `dP_tap` it reports.
-    - **The bore against its pipe** (#788, 0.8.0). The pipes that set beta (the single upstream channel forward, the single to-side channel in reverse) are compared with the bore to `ORIFICE_BORE_PIPE_RTOL` (1e-6 relative). Equal on either side is **no orifice**: zero loss, the row is `Pt_in - Pt_out = 0` with Jacobian +1/-1 (row kind "p"), `beta = 1`, and the resolve preview reports `pass_through = 1`; this is how an orifice is switched off without editing the network. A bore larger than either pipe is refused (`ValueError`). Until 0.8.0 a bore at or above the pipe silently became a wall hole (beta = 0, and only in that direction); that fallback is gone. Write a lumped Cd*A restriction as `OrificeElement(..., in_pipe=False)` (GUI: untick "In a pipe"): no pipe diameter, beta = 0 both ways, no recovery. Its metering Cd (Reader-Harris/Gallagher) is then evaluated as for a plenum-fed orifice, at D = 1 m; the old fallback used D = 10 d.
+    - **The bore against its pipe** (#788, 0.8.0). The pipe the bore sits in (on the from side the one it is in line with, however drawn, else the single channel drawn into that node; the single channel at the to-node) is compared with the bore to `ORIFICE_BORE_PIPE_RTOL` (1e-6 relative). Equal on either side is **no orifice**: zero loss, the row is `Pt_in - Pt_out = 0` with Jacobian +1/-1 (row kind "p"), `beta = 1`, and the resolve preview reports `pass_through = 1`; this is how an orifice is switched off without editing the network. A bore larger than either pipe is refused (`ValueError`). Until 0.8.0 a bore at or above the pipe silently became a wall hole (beta = 0, and only in that direction); that fallback is gone. Write a lumped Cd*A restriction as `OrificeElement(..., in_pipe=False)` (GUI: untick "In a pipe"): no pipe diameter, beta = 0 both ways, no recovery. Its metering Cd (Reader-Harris/Gallagher) is then evaluated as for a plenum-fed orifice, at D = 1 m; the old fallback used D = 10 d.
     - **The bore against an adjacent momentum chamber** (#1016). The same rule with areas: the bore's own geometric area (for `EffusionPlateElement`, `FilmCoolingElement`, `SlotFilmElement` and `ImpingementPlateElement` the total hole area; never Cd A) against the area of a `MomentumChamberNode` the element opens into or draws from, compared on the equivalent diameter to `ORIFICE_BORE_PIPE_RTOL`. Larger is refused at `resolve_topology` (`ValueError` naming the element, the chamber and both areas), whether or not `in_pipe`; equal is no orifice (the pass-through row above; the resolve preview's `pass_through` source names the chamber); smaller is unchanged, even with Cd A close to the chamber area. Only a chamber area that states the geometry is compared: a user's area or Dh, or one inherited from a channel or another area-bearing neighbour. Not compared: the `DEFAULT_CHAMBER_AREA` placeholder of a chamber nothing sizes, a merge chamber's area inherited from an orifice as its `main_inlet`, and, with `in_pipe=False`, an area inherited from a channel (that pipe's end; the bore against the pipe is the rule above, which `in_pipe=False` waives). `EffectiveAreaConnectionElement` (a Cd A, no bore) and `DiameterDischargeCoefficientConnectionElement` are not checked.
   - **Incompressible channels:** the friction and exit-head density is the upstream node's along the flow, blended through zero flow over `FLOW_REVERSAL_M_SCALE`. It is taken at the duct's own inlet static state, the node's (Pt, T) at the duct's flux (#651), not at the node's static pressure.
   - **Cold start:** on networks driven by pressure boundaries alone, the cold-start pressure guess of an interior node is clamped to the boundaries' range.
@@ -2340,12 +2345,14 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
   reports 0): the chamber's through-flow is not an approach to the bore.
   Its tap and model diagnostics and its second-law control volume read the
   kernel's pair, so `dP_tap` of a reversed jet is the chamber static minus
-  the supply `Pt`.
+  the supply `Pt`. A pipe on the jet's inlet side and one leaving the chamber
+  make no difference: the pipe beyond carries the main stream too, so the jet
+  does not recover in it (#1544; until then it kept `Pt - Pt` there).
 - **Every other plain orifice or connection is unchanged** and keeps the
-  `Pt - Pt` direction exactly: one in line with a pipe, one that is the
+  `Pt - Pt` direction exactly: one in line with a pipe that is not such a side jet, one that is the
   chamber's `main_inlet`, one into a `MomentumChamberNode` without
-  `main_inlet`, a recovering in-pipe metering orifice (ISO permanent loss,
-  #645), a pass-through bore (#788, #1016) and a closed restriction
+  `main_inlet`, a recovering metering orifice between two pipes with one
+  stream through both (ISO permanent loss, #645), a pass-through bore (#788, #1016) and a closed restriction
   (#1024). The one gate is `OrificeElement._discharges_to_exit_static`.
 - **Supply side.** A duct-fed `EffusionPlateElement` (each `EffusionLiner`
   panel) drives from the duct's TOTAL pressure at its station, rebuilt from
@@ -2744,10 +2751,11 @@ lumped = OrificeElement("lumped", "node1", "node2", Cd=0.8, diameter=0.05, corre
 # build, never per iterate: "jobson1955" for a Cd referenced to incompressible
 # flow (ReaderHarrisGallagher, IdelchikThick/Beveled/Rounded, Lichtarowicz,
 # McGreehanSchotsch) on a sharp-edged bore (edge_radius = bevel_depth = 0) at
-# beta <= cb.JOBSON_1955_BETA_MAX (0.75) in both directions; "nozzle" for
-# "fixed", a rounded/beveled edge or a wider bore. A reversed flow entering by
-# a sharp far edge (HoleCd.far_edge) takes the sharp bore's. The cooling-plate and
-# connection subclasses keep the nozzle. An explicit choice always wins.
+# beta <= cb.JOBSON_1955_BETA_MAX (0.75); "nozzle" for "fixed", a
+# rounded/beveled edge or a wider bore. Each flow direction by its own side:
+# the edge it enters by (HoleCd.far_edge) and the pipe in line with it. At a
+# node other elements share, pipes above that beta bring the nozzle in by their
+# weight in beta_eff^4 (#1530; "nozzle_weight" in the results). The cooling-plate and connection subclasses keep the nozzle. An explicit choice always wins.
 # "nozzle": isentropic nozzle at Cd E A, flat past choke. "jobson1955" (any
 # correlation): Jobson's sharp-edged jet, which widens
 # as p2/p1 falls, through choke and beyond, with the approach-velocity extension

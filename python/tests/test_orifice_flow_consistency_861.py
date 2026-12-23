@@ -124,7 +124,7 @@ def test_the_row_is_m_minus_a_root(model: str) -> None:
     si, so, flows, cd, res = seen[-1]
     m_star = float(si.m_dot) - res
     si.m_dot = so.m_dot = m_star
-    m_calc = el._flow_and_partials(si, so, cd)[0]
+    m_calc = el._flow_and_partials(si, so, cd, flows)[0]
     assert m_calc == pytest.approx(m_star, rel=1e-9)
 
 

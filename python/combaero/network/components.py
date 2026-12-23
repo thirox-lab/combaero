@@ -25,6 +25,7 @@ from .hole_cd import (
     _resolve_jet_row,
     _with_correlation,
 )
+from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState
 from .pressure_loss import ConstantFractionLoss, LinearThetaFractionLoss, PressureLossContext
 
 # Physics configuration types for network introspectability
@@ -5747,6 +5748,11 @@ class OrificeElement(NetworkElement):
     tap choice is a measurement convention and must not move the solved flow
     (#645), so ``tap`` only selects the differential reported as ``dP_tap``.
 
+    beta is that of the pipes on the side the flow comes from, by what their
+    own flows bring, however they are drawn (#1530, orifice_approach.py):
+    d / D of a pipe in line with the orifice; at a node other elements share,
+    beta_eff^4 = sum s_i^3 beta_i^4 with s_i pipe i's share of the flow.
+
     Between pipes (a pipe on the side the flow comes from sets beta, and a
     pipe on the side it goes to recovers the pressure) a metering or 'fixed'
     orifice charges ISO 5167-2's PERMANENT loss, not the tapping
@@ -5773,9 +5779,9 @@ class OrificeElement(NetworkElement):
     and a keyword that disagree raise. A plain orifice has no inclination,
     exit- or supply-crossflow term: those fields must stay "auto"/"none".
 
-    The bore against the pipe it sits in (#788). The pipe diameter comes from
-    the single channel on the side the flow comes from (``in_pipe=True``, the
-    default); per direction, beta = d / D:
+    The bore against the pipe it sits in (#788, ``in_pipe=True``, the
+    default): on the from side the pipe in line with it, else the single
+    channel drawn into that node; the single channel at the to-node:
       - d < D: an orifice in a pipe, as above.
       - d == D (to ORIFICE_BORE_PIPE_RTOL, on either side): NO orifice. Zero
         loss, the flow passes unchanged: the row is Pt_in - Pt_out = 0, like
@@ -5801,10 +5807,11 @@ class OrificeElement(NetworkElement):
     0.8.0), never switched per iterate: 'jobson1955' for a Cd referenced to
     incompressible flow (ReaderHarrisGallagher, the Idelchik family,
     Lichtarowicz, McGreehanSchotsch) on a sharp-edged bore (edge_radius = 0,
-    bevel_depth = 0) at beta <= JOBSON_1955_BETA_MAX in both flow
-    directions; 'nozzle' otherwise ('fixed', a rounded or beveled
-    edge, a wider bore). A reversed flow into a sharp far edge
-    (HoleCd.far_edge) takes the sharp bore's. A Ci above Jobson's 0.7 is flagged by
+    bevel_depth = 0) at beta <= JOBSON_1955_BETA_MAX; 'nozzle' otherwise
+    ('fixed', a rounded or beveled edge, a wider bore). Each flow direction
+    by its own side: the edge it enters by (HoleCd.far_edge) and the pipe in
+    line with it. At a node other elements share, pipes beyond that beta
+    bring the nozzle in by their weight in beta_eff^4 (_nozzle_weight). A Ci above Jobson's 0.7 is flagged by
     model_in_range, not refused. Before resolve_topology the attribute holds
     the selection for a plenum-fed bore (beta = 0).
       - 'nozzle': the isentropic nozzle at A_eff = Cd E A, choked at P*.
@@ -6038,15 +6045,19 @@ class OrificeElement(NetworkElement):
         self._orifice_geom: object | None = None
         self._orifice_geom_reverse: object | None = None
         self._reverse_pipe_diameter: float | None = None
+        # The approach pipes per side, from and to (orifice_approach.py); None
+        # where no pipe adjoins. Set in resolve_topology.
+        self._approach_sides: tuple[ApproachSide | None, ApproachSide | None] = (None, None)
         # The build-time selection for a plenum-fed bore (beta = 0);
         # resolve_topology re-selects with the pipes' beta.
         if not self._compressible_model_explicit:
-            self._select_compressible_model(0.0)
+            self._select_compressible_model(0.0, 0.0)
 
-    def _select_compressible_model(self, beta: float) -> None:
-        """Set the unset compressible model, per flow direction (#861)."""
+    def _select_compressible_model(self, beta: float, beta_reverse: float) -> None:
+        """Set the unset compressible model, per flow direction (#861): by the
+        edge and the in-line pipe's beta of the side that flow enters from."""
         self.compressible_model = self._default_compressible_model(beta)
-        reverse = self._default_compressible_model(beta, reverse=True)
+        reverse = self._default_compressible_model(beta_reverse, reverse=True)
         self._compressible_model_reverse = reverse if reverse != self.compressible_model else None
 
     def _compressible_model_along(self, forward: bool) -> str:
@@ -6175,6 +6186,7 @@ class OrificeElement(NetworkElement):
         self._pipe_cd_ratio_rev = 1.0
         self._reverse_pipe_diameter = None
         self._reverse_pipe_source = ""
+        self._approach_sides = (None, None)
 
     @property
     def residual_scale_kind(self) -> str:
@@ -6265,6 +6277,7 @@ class OrificeElement(NetworkElement):
         """No orifice (#788, #1016): beta = 1, no recovery, no pipe Cd."""
         self._pass_through = True
         self._pass_through_reason = reason
+        self._approach_sides = (None, None)
         self.beta = 1.0
         self._recovery_fwd = False
         self._recovery_rev = False
@@ -6282,6 +6295,9 @@ class OrificeElement(NetworkElement):
         and discharges against the from-node's Pt. Only where
         _discharges_to_exit_static holds; elsewhere Pt to Pt as before."""
         self._hole_cd.resolve_drive(graph, exit_static=self._discharges_to_exit_static(graph))
+        if self._hole_cd.exit_static:
+            # Its jet's head is lost against the chamber's static (#1544).
+            self._recovery_fwd = self._recovery_rev = False
         if self._hole_cd.exit_static and self._orifice_geom_reverse is not None:
             # Reversed it draws from the chamber's static, with no approach
             # pipe (_approach_along): its Cd reads none either.
@@ -6291,45 +6307,78 @@ class OrificeElement(NetworkElement):
         """THE gate of the orifice family's static exit drive (#1087): a
         SIDE JET into a merge chamber, i.e. the to-node is a
         MomentumChamberNode with ``main_inlet`` declared and this element is
-        not that main inlet, and the restriction is not closed, not a
-        pass-through and recovers no pressure in a pipe beyond (#645).
-        The jet then discharges against the chamber's static, which the
-        main stream sets. Every other configuration -- the orifice as the
-        chamber's main inlet, a chamber without main_inlet, an orifice in
-        line with a pipe, a recovering metering orifice -- keeps the Pt-Pt
-        form exactly. (resolve_drive itself only asks for a
+        not that main inlet, and the restriction is not closed and not a
+        pass-through. The jet then discharges against the chamber's static,
+        which the main stream sets, and its head is lost there: a pipe beyond
+        carries the main stream too, so ISO's loss between two pipes (#645),
+        one flow through both, is not its (#1544). Every other configuration
+        -- the orifice as the chamber's main inlet, a chamber without
+        main_inlet, a metering orifice between pipes included -- keeps the
+        Pt-Pt form exactly. (resolve_drive itself only asks for a
         MomentumChamberNode: the hole elements pass True unconditionally.)
         On a side jet's reversed leg the flow draws from the chamber static
-        with no velocity of approach (_approach_along)."""
+        with no velocity of approach (_approach_side)."""
         node = graph.nodes.get(self.to_node)
         merge_side_jet = (
             isinstance(node, MomentumChamberNode)
             and node.main_inlet is not None
             and node.main_inlet != self.id
         )
-        return merge_side_jet and not (
-            self.closed or self._pass_through or self._recovery_fwd or self._recovery_rev
-        )
+        return merge_side_jet and not (self.closed or self._pass_through)
 
-    def _approach_along(self, forward: bool) -> tuple[float, float, bool]:
-        """(beta, pipe-Cd ratio, recovers) along the flow (#554, #645). On
-        the reversed leg of a static exit drive (#1087) the source is the
-        discharge chamber's STATIC pressure: the approach pipe's static
-        correction (#651) and E would count its head a second time, so the
-        reversed leg has no velocity of approach there."""
-        if forward:
-            return (
-                float(getattr(self, "beta", 0.0)),
-                float(getattr(self, "_pipe_cd_ratio_fwd", 1.0)),
-                bool(getattr(self, "_recovery_fwd", False)),
-            )
-        if self._hole_cd.exit_static:
-            return 0.0, 1.0, False
-        return (
-            float(getattr(self, "beta_reverse", 0.0)),
-            float(getattr(self, "_pipe_cd_ratio_rev", 1.0)),
-            bool(getattr(self, "_recovery_rev", False)),
-        )
+    def network_flow_inputs(self) -> list[tuple[str, str]]:
+        """The approach pipes' flows and this one's, at a shared node."""
+        sides = (side for side in self._approach_sides if side is not None)
+        return list(dict.fromkeys(p for side in sides for p in side.flow_inputs()))
+
+    def _approach_side(self, forward: bool) -> ApproachSide | None:
+        """The side a flow of this direction approaches from; None without a
+        pipe there. On the reversed leg of a static exit drive (#1087) the
+        source is the discharge chamber's STATIC pressure: the approach
+        pipe's static correction (#651) and E would count its head a second
+        time, so the reversed leg has no velocity of approach there."""
+        if not forward and self._hole_cd.exit_static:
+            return None
+        return self._approach_sides[0 if forward else 1]
+
+    def _approach_along(self, forward: bool, flows: dict[str, float] | None) -> ApproachState:
+        """The approach of a flow of this direction (#554, #1530)."""
+        if self._pass_through:
+            return ApproachState(beta=1.0)  # no orifice: diagnostics only
+        side = self._approach_side(forward)
+        return NO_APPROACH if side is None else side.at(flows)
+
+    def _pipe_cd_ratio(self, forward: bool, approach: ApproachState) -> tuple[float, float]:
+        """(R, dR/dbeta) of a discharge-hole Cd in the approach pipe (#645)."""
+        side = self._approach_side(forward)
+        if side is None:
+            return 1.0, 0.0
+        if side.in_line:
+            return (self._pipe_cd_ratio_fwd if forward else self._pipe_cd_ratio_rev), 0.0
+        return self._hole_cd.pipe_cd_ratio_and_dbeta(approach.beta, reverse=not forward)
+
+    def _recovers_along(self, forward: bool, approach: ApproachState) -> bool:
+        """Does the jet recover in a pipe beyond (#645)? Not without an
+        approach velocity: ISO's loss relation is for a plate between pipes."""
+        flag = self._recovery_fwd if forward else self._recovery_rev
+        return flag and self._approach_side(forward) is not None and approach.beta > 0.0
+
+    def _far_total(
+        self, dst: "NetworkMixtureState", dst_id: str, approach: ApproachState
+    ) -> tuple[float, dict[str, float]]:
+        """The downstream total a recovering jet's loss is counted to, and
+        its derivatives: the far node's Pt for the share of the flow that
+        arrives in a pipe, its static for the rest, whose jet's head is lost
+        as from a plenum. So the flow meets the plenum-fed one as the pipe's
+        share vanishes."""
+        s = approach.share
+        if s == 1.0:
+            return float(dst.Pt), {f"{dst_id}.Pt": 1.0}
+        q = float(dst.Pt) - float(dst.P)
+        out = {f"{dst_id}.Pt": s, f"{dst_id}.P": 1.0 - s}
+        for name, c in approach.dshare.items():
+            out[name] = out.get(name, 0.0) + q * c
+        return float(dst.P) + s * q, out
 
     def _cd_geometry(self, D_pipe: float | None) -> Any:
         """The geometry a Cd correlation reads for a flow approaching in a
@@ -6346,6 +6395,25 @@ class OrificeElement(NetworkElement):
         geom.r = self.edge_radius
         geom.tap = _NETWORK_TAP
         return geom
+
+    def _cd_geometry_along(self, forward: bool, approach: ApproachState) -> tuple[Any, float]:
+        """(geometry, dD/dbeta) a Cd correlation reads for a flow of this
+        direction. Where the pipes' flows decide the approach (#1530) D is
+        the pipe of ratio beta_eff, up to the pipe a plenum-fed hole reads
+        (or the widest there is, if wider), so it meets that one."""
+        side = self._approach_side(forward)
+        fixed = (self._orifice_geom if forward else self._orifice_geom_reverse) or (
+            self._orifice_geom
+        )
+        if side is None or side.in_line or fixed is None:
+            return fixed, 0.0
+        geom = self._cd_geometry(None)
+        D_plenum = max(geom.D, side.D_max)
+        if approach.D is None or D_plenum <= approach.D:
+            geom.D = D_plenum
+            return geom, 0.0
+        geom.D = approach.D
+        return geom, -approach.D / approach.beta
 
     def _resolve_orifice_geometry(self, graph: "FlowNetwork") -> None:
         """Pipe discovery, beta, recovery and the Cd geometry (#554, #645,
@@ -6371,6 +6439,7 @@ class OrificeElement(NetworkElement):
         # Found afresh on every resolve: a pipe since removed leaves nothing.
         self.upstream_diameter = self.downstream_diameter = None
         self._upstream_source = ""
+        self._approach_sides = (None, None)
         if len(upstream_channels) == 1:
             self.upstream_diameter = upstream_channels[0].diameter
             # Provenance of the pipe diameter that sets beta (#559).
@@ -6397,8 +6466,8 @@ class OrificeElement(NetworkElement):
         self._pass_through = False
         self._pass_through_reason = ""
 
-        # Reversed flow approaches from the to-node's side (#554): the single
-        # pipe there, declared either way, sets the velocity of approach.
+        # A flow approaches from its own side (#554): the from-node's forward,
+        # the to-node's reversed, in the pipes there, drawn either way.
         self.beta_reverse = 0.0
         to_pipes = [
             e
@@ -6425,10 +6494,25 @@ class OrificeElement(NetworkElement):
             self._upstream_source = ""
             to_pipes, from_pipes = [], []
 
-        # The pipe that sets beta, per direction: the single upstream channel
-        # forward, the single to-side channel in reverse. The bore against it
-        # (#788): equal is no orifice, larger is refused. There is no silent
-        # fallback to a wall hole any more; that is in_pipe=False, said.
+        # The pipes that can carry this flow: one into a dead end does not
+        # (all of them dead ends, there is no flow to ask about).
+        from_live, to_live = (
+            [p for p in pipes if not self._is_dead_end(graph, node_id, p)] or pipes
+            for node_id, pipes in ((self.from_node, from_pipes), (self.to_node, to_pipes))
+        )
+        rest_feed = (
+            self._rest_feed(graph, self.from_node, from_live),
+            self._rest_feed(graph, self.to_node, to_live),
+        )
+        if len(from_live) == 1 and not rest_feed[0]:
+            self.upstream_diameter = from_live[0].diameter
+            self._upstream_source = f"channel '{from_live[0].id}'"
+
+        # The bore against the pipe it sits in (#788): the one it is in line
+        # with, else the single channel drawn into the from-node, and the
+        # single one at the to-node. Equal is no orifice, larger is refused.
+        # A statement about the geometry, read from the drawing: whether a
+        # pipe at a shared node feeds the orifice is known only once solved.
         pipes = []
         if self.upstream_diameter and self.upstream_diameter > 0:
             pipes.append((self.upstream_diameter, self._upstream_source))
@@ -6455,19 +6539,45 @@ class OrificeElement(NetworkElement):
             self._set_pass_through(pass_through)
             return
 
-        if len(to_pipes) == 1 and to_pipes[0].diameter:
-            self.beta_reverse = d_bore / to_pipes[0].diameter
-            self._reverse_pipe_diameter = to_pipes[0].diameter
-            self._reverse_pipe_source = f"channel '{to_pipes[0].id}'"
+        # The approach pipes: every one wider than the bore. A narrower one at
+        # a shared node is no pipe this bore could sit in. beta, beta_reverse
+        # and the diameters below are the geometry's, the narrowest pipe's:
+        # the ratio a flow that arrives in it alone would have.
+        def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
+            wider = [
+                p
+                for p in pipes
+                if p.diameter and d_bore < p.diameter * (1.0 - ORIFICE_BORE_PIPE_RTOL)
+            ]
+            rest = rest or len(wider) < len(pipes)
+            limit = float(cb.JOBSON_1955_BETA_MAX)
+            return ApproachSide(self.id, node_id, d_bore, wider, rest, limit) if wider else None
 
-        if self.upstream_diameter and self.upstream_diameter > 0:
-            self.beta = d_bore / self.upstream_diameter
+        self._approach_sides = (
+            _side(self.from_node, from_live, rest_feed[0]),
+            _side(self.to_node, to_live, rest_feed[1]),
+        )
+        self.upstream_diameter, self._upstream_source = None, ""
+        if self._approach_sides[0] is not None:
+            p = self._approach_sides[0].narrowest
+            self.beta, self.upstream_diameter = p.beta, p.D
+            self._upstream_source = f"channel '{p.id}'"
+        if self._approach_sides[1] is not None:
+            p = self._approach_sides[1].narrowest
+            self.beta_reverse, self._reverse_pipe_diameter = p.beta, p.D
+            self._reverse_pipe_source = f"channel '{p.id}'"
 
         # The compressible model, selected once here from the correlation and
-        # geometry when the user set none (#861): Jobson's range must hold for
-        # the beta of either flow direction. Its sharp edge is the entry's.
+        # geometry when the user set none (#861), for each direction from the
+        # edge and the in-line pipe of the side it enters from. At a shared
+        # node the pipes' flows decide (_nozzle_weight).
         if not self._compressible_model_explicit:
-            self._select_compressible_model(max(self.beta, self.beta_reverse))
+            self._select_compressible_model(
+                *(
+                    side.narrowest.beta if side is not None and side.in_line else 0.0
+                    for side in self._approach_sides
+                )
+            )
 
         # Pressure recovery (#645), per flow direction: the approach pipe sets
         # beta, and a single wider pipe on the far side recovers the jet's
@@ -6492,6 +6602,29 @@ class OrificeElement(NetworkElement):
         # flow at beta 0.5 between pipes.
         self._pipe_cd_ratio_fwd = self._hole_cd.pipe_cd_ratio(self.beta)
         self._pipe_cd_ratio_rev = self._hole_cd.pipe_cd_ratio(self.beta_reverse, reverse=True)
+
+    def _rest_feed(self, graph: "FlowNetwork", node_id: str, pipes: list[Any]) -> bool:
+        """Can flow arrive at this node other than in ``pipes``: a flow
+        boundary's own, or another element's that is not a dead end?"""
+        if getattr(graph.nodes.get(node_id), "is_flow_boundary", False):
+            return True
+        return any(
+            e is not self
+            and not any(e is p for p in pipes)
+            and not self._is_dead_end(graph, node_id, e)
+            for e in graph.get_upstream_elements(node_id) + graph.get_downstream_elements(node_id)
+        )
+
+    def _is_dead_end(self, graph: "FlowNetwork", node_id: str, elem: Any) -> bool:
+        """Does ``elem`` lead from this node to no flow boundary, so that every
+        root carries zero flow through it? A closed restriction is a wall."""
+        if _is_closed_restriction(elem):
+            return True
+        return self._holds_no_boundary(
+            graph,
+            [n for n in (*elem.all_source_nodes(), *elem.all_sink_nodes()) if n != node_id],
+            seen={node_id},
+        )
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]
@@ -6682,8 +6815,13 @@ class OrificeElement(NetworkElement):
         dead-end orifice depend on a stagnant node's temperature, which runs
         like Q/m to the clamp as the flow vanishes, and Newton stalled.
         """
-        seen = {start}
-        todo = [start]
+        return self._holds_no_boundary(graph, [start], seen=set())
+
+    def _holds_no_boundary(self, graph: "FlowNetwork", start: list[str], seen: set[str]) -> bool:
+        """True when no flow boundary is reached from ``start`` without
+        crossing this element or a node in ``seen``."""
+        todo = [n for n in dict.fromkeys(start) if n not in seen]
+        seen = seen | set(todo)
         while todo:
             nid = todo.pop()
             node = graph.nodes.get(nid)
@@ -6706,8 +6844,56 @@ class OrificeElement(NetworkElement):
         src_id: str,
         dst_id: str,
         cd: float,
+        flows: dict[str, float] | None = None,
     ) -> tuple[float, dict[str, float]]:
-        """C++ (m_calc, d m_calc / d name) for flow from ``src`` into ``dst``.
+        """(m_calc, d m_calc / d name) for flow from ``src`` into ``dst``, in
+        its compressible model, or its two weighted (``_nozzle_weight``)."""
+        forward = src_id == self.from_node
+        approach = self._approach_along(forward, flows)
+        model = self._compressible_model_along(forward)
+        w = self._nozzle_weight(forward, approach)
+        if w == 0.0 or w == 1.0:
+            model = "nozzle" if w == 1.0 else model
+            return self._kernel_with(model, approach, src, dst, src_id, dst_id, cd)
+        m_j, d_j = self._kernel_with(model, approach, src, dst, src_id, dst_id, cd)
+        m_n, d_n = self._kernel_with("nozzle", approach, src, dst, src_id, dst_id, cd)
+        d = {
+            k: (1.0 - w) * d_j.get(k, 0.0) + w * d_n.get(k, 0.0)
+            for k in dict.fromkeys([*d_j, *d_n])
+        }
+        for name, c in approach.dbeyond.items():
+            d[name] = d.get(name, 0.0) + (m_n - m_j) * c
+        return (1.0 - w) * m_j + w * m_n, d
+
+    def _nozzle_weight(self, forward: bool, approach: ApproachState) -> float:
+        """The nozzle's weight beside a selected Jobson model (#861) at a node
+        other elements share: that of the pipes past Jobson's beta range in
+        beta_eff^4, 1 where such a pipe brings the whole flow (as in line with
+        it), 0 where none brings any. Selected from the geometry alone, a
+        branch that leaves switched the model (14 % of the flow)."""
+        side = self._approach_side(forward)
+        if (
+            side is None
+            or side.in_line
+            or self.regime != "compressible"
+            or self._compressible_model_explicit
+            or self._compressible_model_along(forward) != "jobson1955"
+        ):
+            return 0.0
+        return approach.beyond
+
+    def _kernel_with(
+        self,
+        model: str,
+        approach: ApproachState,
+        src: "NetworkMixtureState",
+        dst: "NetworkMixtureState",
+        src_id: str,
+        dst_id: str,
+        cd: float,
+    ) -> tuple[float, dict[str, float]]:
+        """C++ (m_calc, d m_calc / d name) for flow from ``src`` into ``dst``
+        in one compressible model.
 
         The kernels take the upstream node's stagnation state and the
         downstream static pressure. The incompressible density reference is
@@ -6727,15 +6913,17 @@ class OrificeElement(NetworkElement):
         forward = src_id == self.from_node
         # A discharge-hole Cd in its approach pipe (#645): a constant factor
         # (ratio), so d(m)/d(Cd_wall) = R d(m)/d(C_pipe).
-        beta, ratio, recovers = self._approach_along(forward)
+        beta = approach.beta
+        ratio, dratio = self._pipe_cd_ratio(forward, approach)
+        recovers = self._recovers_along(forward, approach)
         compressible = self.regime == "compressible"
-        cd = cd * ratio
+        cd_wall, cd = cd, cd * ratio
         # Both kernels are exactly linear in Cd (A_eff = Cd E A). A crossflow
         # Cd underflows to exactly 0 where the hole's pressure drop vanishes
         # (U1/Vi -> inf in McGreehan-Schotsch's exp(-Rv^n)), and the kernels
         # refuse A_eff <= 0: evaluate at Cd = 1 there and scale, which is
         # exact, so a trace Cd gives a trace flow instead of an exception.
-        model = self._compressible_model_along(forward) if compressible else "nozzle"
+        model = model if compressible else "nozzle"
         if model == "jobson1955":
             # Not linear in Cd: a trace Cd is scaled linearly from the floor.
             cd_k = cd if cd >= _JOBSON_CD_MIN else _JOBSON_CD_MIN
@@ -6747,12 +6935,13 @@ class OrificeElement(NetworkElement):
         # head. That static state is the approach PIPE's (#651): from the
         # node's stagnation state at the pipe's mass flux, so a PlenumNode
         # (P = Pt) and a MomentumChamberNode give the same flow.
-        p1, dp1 = self._approach_static(src, src_id, forward, beta)
+        p1, dp1 = self._approach_static(src, src_id, forward, approach)
         p_down = dst.P
         tap = None
         if recovers:
+            pt_far, dpt_far = self._far_total(dst, dst_id, approach)
             tap = _solver_tools.orifice_tap_pressure_and_jacobian(
-                p1, src.Pt, dst.Pt, beta, max(cd, _KERNEL_CD_MIN), compressible
+                p1, src.Pt, pt_far, beta, max(cd, _KERNEL_CD_MIN), compressible
             )
             p_down = float(tap.p_tap)
         if model == "jobson1955":
@@ -6803,7 +6992,7 @@ class OrificeElement(NetworkElement):
             # p_tap(p1, Pt_up, Pt_down, C): its other columns through g.
             for name, dp in (
                 (f"{src_id}.Pt", tap.d_dP_total_up),
-                (f"{dst_id}.Pt", tap.d_dP_total_down),
+                *((n, tap.d_dP_total_down * c) for n, c in dpt_far.items()),
             ):
                 if dp != 0.0:
                     d[name] = d.get(name, 0.0) + g * float(dp)
@@ -6820,8 +7009,17 @@ class OrificeElement(NetworkElement):
             if val != 0.0:
                 key = f"{src_id}.Y[{i}]"
                 d[key] = d.get(key, 0.0) + float(val)
+        # beta itself, where it moves with the pipes' flows (#1530): in the
+        # kernel and the tap relation here, in p1 and Pt_far above, and in a
+        # discharge-hole Cd's in-pipe ratio below.
+        dm_dbeta = float(r.d_mdot_dbeta) + (g * float(tap.d_dbeta) if tap is not None else 0.0)
+        for name, c in approach.dbeta.items():
+            d[name] = d.get(name, 0.0) + dm_dbeta * c
         if scale != 1.0:
             d = {k: v * scale for k, v in d.items()}
+        if dratio != 0.0:
+            for name, c in approach.dbeta.items():
+                d[name] = d.get(name, 0.0) + dm_dcd * cd_wall * dratio * c
         d[_DM_DCD] = dm_dcd * ratio
         return float(r.m_dot_calc) * scale, d
 
@@ -6830,7 +7028,7 @@ class OrificeElement(NetworkElement):
         src: "NetworkMixtureState",
         src_id: str,
         forward: bool,
-        beta: float,
+        approach: ApproachState,
     ) -> tuple[float, dict[str, float]]:
         """The upstream static pressure the kernels drive from, and its
         derivatives by name (#651).
@@ -6841,10 +7039,15 @@ class OrificeElement(NetworkElement):
         reports P = Pt by definition, which gave the orifice p1 and rho1 a
         dynamic head too high (1.5% flow at beta 0.7, pipe Mach 0.18).
         Without E the node's static is returned (the kernels then read Pt).
+        Where the pipes' flows decide E (#1530) and bring none, it is the
+        node's Pt, the limit of their share falling to zero.
         """
-        D = self.upstream_diameter if forward else getattr(self, "_reverse_pipe_diameter", None)
-        if not (0.0 < beta < 1.0) or not D:
-            return float(src.P), {f"{src_id}.P": 1.0}
+        D = approach.D
+        if D is None:
+            side = self._approach_side(forward)
+            if side is None or side.in_line:
+                return float(src.P), {f"{src_id}.P": 1.0}
+            return float(src.Pt), {f"{src_id}.Pt": 1.0}
         A = math.pi * D * D / 4.0
         m = float(src.m_dot)
         a = _solver_tools.approach_static_pressure(
@@ -6859,6 +7062,10 @@ class OrificeElement(NetworkElement):
         for i, val in enumerate(a.dP_dY):
             if val != 0.0:
                 out[f"{src_id}.Y[{i}]"] = float(val)
+        # G = |m| beta^2 / A_bore.
+        dP_dbeta = float(a.dP_dG) * 2.0 * abs(m) / A / approach.beta
+        for name, c in approach.dbeta.items():
+            out[name] = out.get(name, 0.0) + dP_dbeta * c
         return float(a.P), out
 
     def _flow_and_partials(
@@ -6893,22 +7100,22 @@ class OrificeElement(NetworkElement):
         """
         pair = self._hole_cd.drive_pair(state_in, state_out, flows)
         if pair is not None:
-            return self._flow_on_drive_pair(state_in, state_out, cd, pair)
+            return self._flow_on_drive_pair(state_in, state_out, cd, pair, flows)
         # Into a dead end (no flow boundary beyond, a WallNode included) every
         # root has zero flow here: the forward form alone is exact there.
         if getattr(self, "_to_side_closed", False):
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd)
+            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
         # A node without a physical state (no positive P and T) is no source.
         if not (float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0):
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd)
+            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
         w, dw = _pressure_blend(float(state_in.Pt) - float(state_out.Pt))
         if w == 1.0:
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd)
-        m_r, d_r = self._kernel_from(state_out, state_in, self.to_node, self.from_node, cd)
+            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
+        m_r, d_r = self._kernel_from(state_out, state_in, self.to_node, self.from_node, cd, flows)
         m_r, d_r = -m_r, {k: -v for k, v in d_r.items()}
         if w == 0.0:
             return m_r, d_r
-        m_f, d_f = self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd)
+        m_f, d_f = self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
         out: dict[str, float] = {}
         # dict.fromkeys, not a set union: a set of str iterates in hash order,
         # randomised per process, and the key order sets how assemble() sums
@@ -6926,6 +7133,7 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         cd: float,
         pair: Any,
+        flows: dict[str, float] | None = None,
     ) -> tuple[float, dict[str, float]]:
         """_flow_and_partials between a drive pair (#1087, _DrivePair): forward
         from the supply drive p_up, an upstream TOTAL (with the supply's Tt and
@@ -6960,7 +7168,7 @@ class OrificeElement(NetworkElement):
         def forward() -> tuple[float, dict[str, float]]:
             src = copy.copy(state_in)
             src.Pt = pair.p_up
-            m, d = self._kernel_from(src, state_out, self.from_node, self.to_node, cd)
+            m, d = self._kernel_from(src, state_out, self.from_node, self.to_node, cd, flows)
             d = onto(d, f"{self.from_node}.Pt", pair.dp_up)
             if pair.conv is None:
                 return m, d
@@ -6995,7 +7203,7 @@ class OrificeElement(NetworkElement):
         if rev_moved:
             dst = copy.copy(state_in)
             dst.P = pair.p_rev
-        m_r, d_r = self._kernel_from(src, dst, self.to_node, self.from_node, cd)
+        m_r, d_r = self._kernel_from(src, dst, self.to_node, self.from_node, cd, flows)
         d_r = onto(d_r, f"{self.to_node}.Pt", pair.dp_dn)
         if rev_moved:
             d_r = onto(d_r, f"{self.from_node}.P", pair.dp_rev)
@@ -7100,12 +7308,8 @@ class OrificeElement(NetworkElement):
 
     def _approach_reads_flow(self) -> bool:
         """Does m_calc read this element's own flow through the approach
-        pipe's static state (#651)? With E and a pipe, in either direction."""
-        fwd = 0.0 < self.beta < 1.0 and bool(self.upstream_diameter)
-        rev = 0.0 < self._approach_along(False)[0] < 1.0 and bool(
-            getattr(self, "_reverse_pipe_diameter", None)
-        )
-        return fwd or rev
+        pipe's static state (#651)? With a pipe, in either direction."""
+        return any(self._approach_side(forward) is not None for forward in (True, False))
 
     def _flow_consistent_residuals(
         self,
@@ -7200,8 +7404,10 @@ class OrificeElement(NetworkElement):
             cd_cols = self._dCd_dnames(state_in, state_out, flows) if cd_iterate > 0.0 else {}
         row: dict[str, float] = {m_key: 1.0}
         for name, d in part.items():
+            name = _own_flow_key(name, self.id)
             row[name] = row.get(name, 0.0) - d / hp
         for name, dc in cd_cols.items():
+            name = _own_flow_key(name, self.id)
             row[name] = row.get(name, 0.0) - dm_dcd * dc / hp
         return [float(state_in.m_dot) - m_star], {0: row}
 
@@ -7340,10 +7546,12 @@ class OrificeElement(NetworkElement):
             **group,
             "is_correlation": float(self.use_correlation),
             "diameter": float(self.diameter or 0.0),
+            # The geometry's ratio, d over the narrowest pipe's D on the
+            # from side; beta_flow is the one the flow has (#1530).
             "beta": float(self.beta),
             "area_source": self._area_source,
-            **self._tap_diagnostics(*drive_states, cd),
-            **self._model_diagnostics(*drive_states, cd),
+            **self._tap_diagnostics(*drive_states, cd, flows),
+            **self._model_diagnostics(*drive_states, cd, flows),
         }
 
     def _model_diagnostics(
@@ -7351,6 +7559,7 @@ class OrificeElement(NetworkElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         cd: float,
+        flows: dict[str, float] | None = None,
     ) -> dict[str, float | str]:
         """The compressible model's state along the flow (#854).
 
@@ -7366,16 +7575,20 @@ class OrificeElement(NetworkElement):
         model = self._compressible_model_along(forward)
         if model == "nozzle" or self.regime != "compressible" or self._pass_through:
             return {}
+        nozzle_weight = self._nozzle_weight(forward, self._approach_along(forward, flows))
+        if nozzle_weight == 1.0:
+            return {}
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
-        up_id = self.from_node if forward else self.to_node
-        beta, ratio, recovers = self._approach_along(forward)
-        c = max(cd * ratio, _JOBSON_CD_MIN)
-        p1 = self._approach_static(up, up_id, forward, beta)[0]
+        up_id, dn_id = (self.from_node, self.to_node)[:: 1 if forward else -1]
+        approach = self._approach_along(forward, flows)
+        beta = approach.beta
+        c = max(cd * self._pipe_cd_ratio(forward, approach)[0], _JOBSON_CD_MIN)
+        p1 = self._approach_static(up, up_id, forward, approach)[0]
         p_down = float(dn.P)
-        if recovers:
+        if self._recovers_along(forward, approach):
             p_down = float(
                 _solver_tools.orifice_tap_pressure_and_jacobian(
-                    p1, float(up.Pt), float(dn.Pt), beta, c, True
+                    p1, float(up.Pt), self._far_total(dn, dn_id, approach)[0], beta, c, True
                 ).p_tap
             )
         args = (float(up.m_dot), float(up.Pt), p1, float(up.Tt), up.Y, p_down, c, self.area, beta)
@@ -7388,6 +7601,9 @@ class OrificeElement(NetworkElement):
             "Ci": float(r.Ci),
             "expansibility": float(r.expansibility),
             "model_in_range": float(r.in_range),
+            # The nozzle's weight beside this model in the row, from pipes past
+            # its beta range at a shared node (#1530); 0 elsewhere.
+            "nozzle_weight": nozzle_weight,
         }
         if model == "jobson1955":
             out["contraction_C"] = float(r.contraction)
@@ -7399,6 +7615,7 @@ class OrificeElement(NetworkElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         cd: float,
+        flows: dict[str, float] | None = None,
     ) -> dict[str, float | str]:
         """What a meter at ``self.tap`` reads, and the loss the row charged.
 
@@ -7414,7 +7631,11 @@ class OrificeElement(NetworkElement):
         """
         forward = not (state_out.Pt > state_in.Pt)
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
-        beta, ratio, recovers = self._approach_along(forward)
+        up_id, dn_id = (self.from_node, self.to_node)[:: 1 if forward else -1]
+        approach = self._approach_along(forward, flows)
+        beta = approach.beta
+        ratio = self._pipe_cd_ratio(forward, approach)[0]
+        recovers = self._recovers_along(forward, approach)
         out: dict[str, float | str] = {
             "tap": self.tap,
             "pressure_recovery": float(recovers),
@@ -7425,15 +7646,19 @@ class OrificeElement(NetworkElement):
             "Cd_pipe_ratio": float(ratio),
         }
         cd = cd * ratio
-        up_id = self.from_node if forward else self.to_node
-        p1 = self._approach_static(up, up_id, forward, beta)[0]
+        p1 = self._approach_static(up, up_id, forward, approach)[0]
         if 0.0 < beta < 1.0:
             # The approach pipe's static pressure the row drives from (#651).
             out["P_approach"] = p1
         p_up = p1 if 0.0 < beta < 1.0 else float(up.Pt)
         if recovers and cd > 0.0:
             t = _solver_tools.orifice_tap_pressure_and_jacobian(
-                p1, float(up.Pt), float(dn.Pt), beta, cd, self.regime == "compressible"
+                p1,
+                float(up.Pt),
+                self._far_total(dn, dn_id, approach)[0],
+                beta,
+                cd,
+                self.regime == "compressible",
             )
             dp_net = p_up - float(t.p_tap)
             out["dP_permanent"] = float(up.Pt) - float(dn.Pt)
@@ -7447,8 +7672,7 @@ class OrificeElement(NetworkElement):
             and self._orifice_geom is not None
             and _TAPS[self.tap] != _NETWORK_TAP
         ):
-            g = self._orifice_geom if forward else self._orifice_geom_reverse
-            g = g or self._orifice_geom
+            g = self._cd_geometry_along(forward, approach)[0]
             at_tap = cb.OrificeGeometry()
             at_tap.d, at_tap.D, at_tap.t, at_tap.r = g.d, g.D, g.t, g.r
             at_tap.tap = _TAPS[self.tap]

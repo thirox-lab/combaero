@@ -4,17 +4,8 @@ H(x, lam) = F(x) - (1 - lam) F(x0) is solved by the guess x0 at lam = 0 -- a
 state with flow -- and lam walks to 1, each step warm-started from the last.
 Opt-in (``NetworkSolver.homotopy_retry``; the GUI backend and the stress
 harness turn it on): every solve that does not converge pays its budget.
-Stress random draws 17, 25 and 33 failed every other start within 20 s and
-now solve. They are pinned to the propagated cold start
-(``resistance_seed = False``): from the resistance-network seed, 17 solves
-cold and never reaches the homotopy.
-
-Since #1495 an inline injection no longer sets the start's flow scale, and all
-three solve cold from the propagated start too (other draws still go through
-the homotopy: 41, 60, 71 and more from the propagated start; 30, 44, 73 and
-more from the stress harness's). The mechanism stays pinned on draw 17's
-earlier start: the reference flow counted every MassFlowBoundary
-(``_old_start``).
+Stress random draw 41 fails every other start. It is pinned to the propagated
+cold start (``resistance_seed = False``).
 """
 
 from __future__ import annotations
@@ -34,23 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress
 from networks import FAMILIES  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def _old_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The start's reference flow as before #1495: every MassFlowBoundary's
-    flow counted, inline injections included. Draw 17's propagated start
-    then fails, as these tests need."""
-    real = NetworkSolver._infer_reference_state
-
-    def counting_injections(self: NetworkSolver) -> dict:
-        self._inline_injection = lambda nid: False  # type: ignore[method-assign]
-        try:
-            return real(self)
-        finally:
-            del self._inline_injection
-
-    monkeypatch.setattr(NetworkSolver, "_infer_reference_state", counting_injections)
-
-
 def _solve(g: FlowNetwork, **kw) -> dict:
     s = NetworkSolver(g)
     s.resistance_seed = False
@@ -67,7 +41,7 @@ def test_a_draw_every_other_start_failed_is_solved_by_the_homotopy(
     """The mechanism, not the machine: the 5 s budget is wall-clock, and a CI
     runner ran out of it before the rescue (on a desktop it takes ~1.6 s)."""
     monkeypatch.setattr(solver_mod, "NEWTON_HOMOTOPY_BUDGET", 120.0)
-    g, _ = FAMILIES["random"](17)
+    g, _ = FAMILIES["random"](41)
     r = _solve(g, timeout=None)
     assert r["__success__"], r["__message__"]
     assert "Newton homotopy" in r["__message__"]
@@ -77,7 +51,7 @@ def test_a_draw_every_other_start_failed_is_solved_by_the_homotopy(
 
 def test_without_the_retry_that_draw_fails() -> None:
     """Off by default: every non-converging solve would pay its budget."""
-    g, _ = FAMILIES["random"](17)
+    g, _ = FAMILIES["random"](41)
     s = NetworkSolver(g)
     s.resistance_seed = False
     assert s.homotopy_retry is False
@@ -107,7 +81,7 @@ def test_a_cold_solve_that_succeeds_never_enters_it() -> None:
 def test_its_budget_is_the_callers(monkeypatch: pytest.MonkeyPatch) -> None:
     """homotopy_budget caps it within the timeout; None (the GUI) gives it all
     the time the timeout leaves."""
-    g, _ = FAMILIES["random"](17)
+    g, _ = FAMILIES["random"](41)
     s = NetworkSolver(g)
     s.resistance_seed = False
     s.homotopy_retry = True

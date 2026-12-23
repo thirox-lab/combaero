@@ -103,11 +103,20 @@ def test_a_rounded_or_beveled_edge_keeps_the_nozzle(corr: str, edge: dict) -> No
     assert _model(_net(correlation=corr, **edge)) == "nozzle"
 
 
-def test_beta_above_jobsons_range_keeps_the_nozzle_in_either_direction() -> None:
+def test_beta_above_jobsons_range_keeps_the_nozzle_from_that_side() -> None:
+    """Each direction by the pipe it approaches in (#1530): a flow out of a
+    plenum has no beta, whatever pipe it discharges into."""
+
+    def both(net: FlowNetwork) -> tuple[str, str]:
+        net.resolve_all_topology()
+        x = net.elements["x"]
+        return tuple(x._compressible_model_along(f) for f in (True, False))  # noqa: SLF001
+
     assert cb.JOBSON_1955_BETA_MAX == 0.75
     assert _model(_net(0.0749, D_up=0.1, D_down=0.1)) == "jobson1955"
-    assert _model(_net(0.0751, D_up=0.1)) == "nozzle"  # forward
-    assert _model(_net(0.0751, D_down=0.1)) == "nozzle"  # reverse approach
+    assert both(_net(0.0751, D_up=0.1)) == ("nozzle", "jobson1955")
+    assert both(_net(0.0751, D_down=0.1)) == ("jobson1955", "nozzle")
+    assert both(_net(0.0751, D_up=0.1, D_down=0.1)) == ("nozzle", "nozzle")
     # A lumped restriction (in_pipe=False) has beta = 0 whatever adjoins it.
     assert _model(_net(0.0751, D_up=0.1, D_down=0.1, in_pipe=False)) == "jobson1955"
 

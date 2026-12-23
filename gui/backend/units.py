@@ -300,6 +300,7 @@ UNIT_MAP: dict[str, str] = {
     "contraction_C": "-",
     "expansibility": "-",
     "model_in_range": "-",
+    "nozzle_weight": "-",
     "Cv": "-",
     # Discharge holes, film and slot (#386, #714)
     "G_coolant": "kg/m\u00b2/s",
