@@ -5803,7 +5803,8 @@ class OrificeElement(NetworkElement):
     Lichtarowicz, McGreehanSchotsch) on a sharp-edged bore (edge_radius = 0,
     bevel_depth = 0) at beta <= JOBSON_1955_BETA_MAX in both flow
     directions; 'nozzle' otherwise ('fixed', a rounded or beveled
-    edge, a wider bore). A Ci above Jobson's 0.7 is flagged by
+    edge, a wider bore). A reversed flow into a sharp far edge
+    (HoleCd.far_edge) takes the sharp bore's. A Ci above Jobson's 0.7 is flagged by
     model_in_range, not refused. Before resolve_topology the attribute holds
     the selection for a plenum-fed bore (beta = 0).
       - 'nozzle': the isentropic nozzle at A_eff = Cd E A, choked at P*.
@@ -5926,6 +5927,9 @@ class OrificeElement(NetworkElement):
         # resolve_topology once beta is known (#861).
         self._compressible_model_explicit = compressible_model is not None
         self.compressible_model = compressible_model or "nozzle"
+        # The reversed flow's, where the far edge selects another (#861's
+        # rule at the edge the flow enters by); None: the same.
+        self._compressible_model_reverse: str | None = None
         self.Cv = float(Cv)
         # bore == pipe (#788) or bore area == an adjacent momentum chamber's
         # (#1016): no orifice, set in resolve_topology, with the reason.
@@ -6010,6 +6014,7 @@ class OrificeElement(NetworkElement):
         self.use_correlation = correlation != "fixed"
         self.plate_thickness = plate_thickness
         self.edge_radius = edge_radius
+        # Both of the declared inlet; the other side's is hole_cd.far_edge.
         # Bevel DEPTH along the hole axis, Idelchik diagram 4-18b's l/Dh at a
         # bevel angle of 40-60 deg. Not the wall thickness.
         self.bevel_depth = bevel_depth
@@ -6036,15 +6041,29 @@ class OrificeElement(NetworkElement):
         # The build-time selection for a plenum-fed bore (beta = 0);
         # resolve_topology re-selects with the pipes' beta.
         if not self._compressible_model_explicit:
-            self.compressible_model = self._default_compressible_model(0.0)
+            self._select_compressible_model(0.0)
 
-    def _default_compressible_model(self, beta: float) -> str:
+    def _select_compressible_model(self, beta: float) -> None:
+        """Set the unset compressible model, per flow direction (#861)."""
+        self.compressible_model = self._default_compressible_model(beta)
+        reverse = self._default_compressible_model(beta, reverse=True)
+        self._compressible_model_reverse = reverse if reverse != self.compressible_model else None
+
+    def _compressible_model_along(self, forward: bool) -> str:
+        if not forward and self._compressible_model_reverse is not None:
+            return self._compressible_model_reverse
+        return self.compressible_model
+
+    def _default_compressible_model(self, beta: float, reverse: bool = False) -> str:
         """The compressible model an unset ``compressible_model`` resolves to
         (#861): 'jobson1955' for an incompressible-referenced Cd correlation
         (_JOBSON_DEFAULT_CORRELATIONS) on a sharp-edged bore at beta <=
-        JOBSON_1955_BETA_MAX, else 'nozzle'. A function of construction data
-        and beta only, so it is fixed for a built network."""
-        sharp = self.edge_radius == 0.0 and self.bevel_depth == 0.0
+        JOBSON_1955_BETA_MAX, else 'nozzle'. The edge is the one the flow
+        enters by (HoleCd.far_edge where ``reverse``). A function of
+        construction data and beta only, so it is fixed for a built network."""
+        sharp = (self.edge_radius == 0.0 and self.bevel_depth == 0.0) or self._hole_cd.enters_sharp(
+            reverse
+        )
         if (
             type(self)._selects_compressible_model
             and self.correlation in _JOBSON_DEFAULT_CORRELATIONS
@@ -6446,11 +6465,9 @@ class OrificeElement(NetworkElement):
 
         # The compressible model, selected once here from the correlation and
         # geometry when the user set none (#861): Jobson's range must hold for
-        # the beta of either flow direction, since one model serves both.
+        # the beta of either flow direction. Its sharp edge is the entry's.
         if not self._compressible_model_explicit:
-            self.compressible_model = self._default_compressible_model(
-                max(self.beta, self.beta_reverse)
-            )
+            self._select_compressible_model(max(self.beta, self.beta_reverse))
 
         # Pressure recovery (#645), per flow direction: the approach pipe sets
         # beta, and a single wider pipe on the far side recovers the jet's
@@ -6474,7 +6491,7 @@ class OrificeElement(NetworkElement):
         # to take E on the plenum Cd and lose the whole jet head: 16-20% low
         # flow at beta 0.5 between pipes.
         self._pipe_cd_ratio_fwd = self._hole_cd.pipe_cd_ratio(self.beta)
-        self._pipe_cd_ratio_rev = self._hole_cd.pipe_cd_ratio(self.beta_reverse)
+        self._pipe_cd_ratio_rev = self._hole_cd.pipe_cd_ratio(self.beta_reverse, reverse=True)
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]
@@ -6645,9 +6662,9 @@ class OrificeElement(NetworkElement):
     def _flow_nonlinear_in_cd(self) -> bool:
         """True when m_calc is not linear in Cd even without a recovering
         pipe: Jobson's compressible closure (#854)."""
-        return (
-            self.regime == "compressible"
-            and getattr(self, "compressible_model", "nozzle") == "jobson1955"
+        return self.regime == "compressible" and "jobson1955" in (
+            self.compressible_model,
+            self._compressible_model_reverse,
         )
 
     def _cd_follows_own_flow(self) -> bool:
@@ -6718,7 +6735,7 @@ class OrificeElement(NetworkElement):
         # (U1/Vi -> inf in McGreehan-Schotsch's exp(-Rv^n)), and the kernels
         # refuse A_eff <= 0: evaluate at Cd = 1 there and scale, which is
         # exact, so a trace Cd gives a trace flow instead of an exception.
-        model = getattr(self, "compressible_model", "nozzle") if compressible else "nozzle"
+        model = self._compressible_model_along(forward) if compressible else "nozzle"
         if model == "jobson1955":
             # Not linear in Cd: a trace Cd is scaled linearly from the floor.
             cd_k = cd if cd >= _JOBSON_CD_MIN else _JOBSON_CD_MIN
@@ -7345,10 +7362,10 @@ class OrificeElement(NetworkElement):
         is 1 inside the model's stated range (Jobson: 0.5 <= Ci <= 0.7, beta
         <= 0.75; ISO: p2/p1 >= 0.75). A flag, never a refusal.
         """
-        model = getattr(self, "compressible_model", "nozzle")
+        forward = not (state_out.Pt > state_in.Pt)
+        model = self._compressible_model_along(forward)
         if model == "nozzle" or self.regime != "compressible" or self._pass_through:
             return {}
-        forward = not (state_out.Pt > state_in.Pt)
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
         up_id = self.from_node if forward else self.to_node
         beta, ratio, recovers = self._approach_along(forward)

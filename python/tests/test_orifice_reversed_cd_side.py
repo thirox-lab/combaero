@@ -54,10 +54,10 @@ def _net(correlation: str, kw: dict, regime: str, *, mirrored: bool) -> FlowNetw
 
     g.add_element(ChannelElement("c1", *ends("a", "u"), length=0.5, diameter=0.015))
     g.add_element(ChannelElement("c2", *ends("d", "b"), length=0.5, diameter=0.04))
+    # Both edges alike: this file is about the pipes and the gas.
+    spec = HoleCd(correlation=correlation, far_edge="same")
     g.add_element(
-        OrificeElement(
-            "x", *ends("u", "d"), diameter=0.01, correlation=correlation, regime=regime, **kw
-        )
+        OrificeElement("x", *ends("u", "d"), diameter=0.01, regime=regime, hole_cd=spec, **kw)
     )
     return g
 

@@ -1,0 +1,1 @@
+- `HoleCd(far_edge="sharp" | "same")`, the hole's edge on its to-node side, and `HoleCd(Cd_reverse=...)`, a fixed Cd's value in reverse. Both are on the GUI's orifice node. The new diagnostic `Cd_entry_reversed` is 1 where the reported Cd is the to-node side's.

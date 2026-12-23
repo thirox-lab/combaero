@@ -45,7 +45,11 @@ from combaero.network import (
     TurbomachineElement,
 )
 from combaero.network.components import OrificeElement, SmoothModel
-from combaero.network.hole_cd import CD_INCLINATION_MODELS, HOLE_CD_CORRELATIONS
+from combaero.network.hole_cd import (
+    CD_INCLINATION_MODELS,
+    HOLE_CD_CORRELATIONS,
+    HOLE_CD_FAR_EDGES,
+)
 from combaero.network.pressure_loss import (
     ConstantFractionLoss,
     ConstantHeadLoss,
@@ -242,7 +246,10 @@ def _node(nid: str, node: Any, problems: list[str]) -> tuple[str, dict[str, Any]
 #: correlation None is the node type's default (an element holds it resolved).
 _DISCHARGE_CORRELATIONS = (None, "IdelchikThick", "Lichtarowicz", "McGreehanSchotsch", "fixed")
 _HOLE_CD_GUI: dict[str, dict[str, tuple[Any, ...]]] = {
-    "orifice": {"correlation": (None, *HOLE_CD_CORRELATIONS)},
+    "orifice": {
+        "correlation": (None, *HOLE_CD_CORRELATIONS),
+        "far_edge": HOLE_CD_FAR_EDGES,
+    },
     "effusion_plate": {
         "correlation": _DISCHARGE_CORRELATIONS,
         "inclination": CD_INCLINATION_MODELS,
@@ -269,7 +276,9 @@ def _hole_cd(eid: str, kind: str, spec: HoleCd, problems: list[str]) -> dict[str
     node's HoleCdData, refusing by name each choice the node cannot hold."""
     offered = _HOLE_CD_GUI[kind]
     for f in dataclasses.fields(HoleCd):
-        if f.name == "Cd":  # the 'fixed' correlation's value: kept with it
+        # The 'fixed' correlation's values are kept with it; the reversed one
+        # has a field on the orifice node only.
+        if f.name == "Cd" or (f.name == "Cd_reverse" and kind == "orifice"):
             continue
         value = getattr(spec, f.name)
         allowed = offered.get(f.name, _HOLE_CD_HIDDEN.get(f.name, (f.default,)))

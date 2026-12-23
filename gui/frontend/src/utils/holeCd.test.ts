@@ -8,6 +8,7 @@ import {
 	liftLooseHoleCd,
 	preReleaseHoleCdKeys,
 	resolvedCorrelation,
+	showsFarEdge,
 	showsSupplyRecovery,
 	withCorrelation,
 	withInletCrossflow,
@@ -15,6 +16,29 @@ import {
 import { migrateNodeData } from "./legacyKeys";
 
 describe("hole_cd: one object per hole node (#1098)", () => {
+	it("offers the far edge where the correlation reads an edge, and keeps the reversed Cd with fixed", () => {
+		expect(showsFarEdge("orifice", { correlation: "IdelchikRounded" })).toBe(
+			true,
+		);
+		expect(showsFarEdge("orifice", {})).toBe(false);
+		expect(
+			showsFarEdge("effusion_plate", { correlation: "McGreehanSchotsch" }),
+		).toBe(false);
+		const fixed = { correlation: "fixed" as const, Cd: 0.8, Cd_reverse: 0.6 };
+		expect(withCorrelation("orifice", fixed, "fixed").Cd_reverse).toBe(0.6);
+		// HoleCd refuses a reversed value with a correlation.
+		expect(
+			withCorrelation("orifice", fixed, "IdelchikThick"),
+		).not.toHaveProperty("Cd_reverse");
+		expect(
+			withCorrelation(
+				"orifice",
+				{ correlation: "IdelchikRounded", far_edge: "same" },
+				"McGreehanSchotsch",
+			).far_edge,
+		).toBe("same");
+	});
+
 	it("resolves a null correlation to the node type's default", () => {
 		expect(resolvedCorrelation("orifice", {})).toBe("ReaderHarrisGallagher");
 		expect(resolvedCorrelation("film_cooling", undefined)).toBe(

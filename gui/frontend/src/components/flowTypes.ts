@@ -85,6 +85,8 @@ export type HoleCdExitCrossflow =
 // through the file, no editor select (#1124).
 export type HoleCdSupplyDrive = "auto" | "static";
 
+export type HoleCdFarEdge = "sharp" | "same";
+
 export interface HoleCdData {
 	correlation?: HoleCdCorrelation | null;
 	// The 'fixed' correlation's value and nothing else (#872).
@@ -96,6 +98,10 @@ export interface HoleCdData {
 	// The recovered fraction f in [0, 1] of a duct-fed hole's supply head
 	// (null = 0, the held normal-hole data; 1 = the full head).
 	supply_recovery?: number | null;
+	// The to-node side's edge, which a reversed flow enters by.
+	far_edge?: HoleCdFarEdge;
+	// The 'fixed' correlation's value in reverse (null: Cd both ways).
+	Cd_reverse?: number | null;
 }
 
 // The node types built as a hole element, each with a `hole_cd`.

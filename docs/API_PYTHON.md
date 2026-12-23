@@ -2433,6 +2433,8 @@ HoleCd(
     supply_drive="auto",     # the duct total; "static": the v0.11.1 drive (#1087)
     supply_recovery=None,    # duct-fed, inlet_crossflow="none": recovered
                              #   fraction f of the supply head, None = 0 (#1124)
+    far_edge="sharp",        # the to-node side's edge; "same": as the inlet's
+    Cd_reverse=None,         # 'fixed' only: the reversed flow's Cd, None = Cd
 )
 ```
 
@@ -2451,6 +2453,40 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
 | `supply_drive` `"auto"` (reported `"recovery"`) | the supply node's Pt | duct-fed: the duct's total at the station, the base Cd referenced to P1 + f q1 | the supply node's Pt | the supply node's Pt | fed by a crossflow station: the duct's total there, the composed Cd referenced to P1 + f q1; otherwise the supply node's Pt (`"static"` refused) |
 | `supply_recovery` None | refused if given | duct-fed with `inlet_crossflow="none"`: f = 0 at every angle and for every base; refused if given with McGreehan-Schotsch's U1/Vi term on | refused if given | refused if given | fed by a crossflow station: f = 0; refused at validate if given on a row fed by a plenum or a `MomentumChamberNode` |
 
+- **The Cd is that of the edge the flow enters by (`far_edge`).** An
+  element's `edge_radius` and `bevel_depth` describe its declared inlet. The
+  edge on the other side is sharp by default, so a hole rounded or beveled on
+  one side has a sharp hole's Cd in reverse; `far_edge="same"` is a hole made
+  alike on both sides, with one Cd both ways. A sharp-edged hole is the same
+  either way. The network cannot tell which edge a hole has: it is an input.
+  - It acts with the correlations that read an edge. `McGreehanSchotsch` is
+    evaluated at r = 0; `IdelchikRounded` and `IdelchikBeveled`, whose
+    diagrams carry no wall thickness, become `IdelchikThick` at the element's
+    `plate_thickness` (at 0, a thin plate). Give the thickness: at l/d 2 the
+    sharp hole's Cd is a third above the thin plate's.
+  - On a long hole the forward Cd of `IdelchikRounded` and `IdelchikBeveled`
+    is the weak one of the two, since their diagrams are for a thin wall: at
+    l/d 2 a small rounding (r/d 0.05) reads 0.68 forward and 0.83 reversed.
+    Use `McGreehanSchotsch` there, which carries both the edge and the length
+    (#1537).
+  - Within about 1 Pa of equal pressures the two sides' Cd blend. Where they
+    are far apart (a rounded inlet, a deep hole and a reversed Re below 25)
+    the reversed flow can rise a little as the drive falls.
+  - Not under a crossflow term (`inlet_crossflow`, `exit_crossflow`, the
+    impingement row's default jet law, an `EffusionLiner`'s default): the base
+    Cd stays the declared inlet's in both directions (#1535).
+  - The unset `compressible_model` follows the entry edge too: a sharp one
+    takes `"jobson1955"` where the correlation selects it.
+  - A `"fixed"` Cd holds both ways unless `Cd_reverse` gives the reversed
+    one; refused under a crossflow term. The two blend within 3 Pa of equal
+    pressures, and more than about 4 apart they make the flow non-monotone
+    there: it is no check valve.
+  - The edge the flow leaves by is not modelled. A sharp hole's Cd is set
+    primarily by the separation at its inlet, above all where it is too short
+    for the flow to reattach (Hay & Lampard 1996); a flared exit recovers
+    0.2 to 0.3 of the jet's head at low pressure ratio, least on a hole of
+    l/d 1 (Hay & Lampard 1995), so a long hole rounded at its exit reads low.
+  - `Cd_entry_reversed` = 1 says that the reported Cd is the to-node side's.
 - **Every hole drives from the upstream TOTAL to the downstream STATIC
   (#1087, since 0.12.0).** The rule (2026-11-12) makes the element own the
   energy balance. How much of a supply's dynamic head the hole recovers (the
@@ -2622,10 +2658,11 @@ stay where they were.
 | Key | Meaning | When off / not applicable |
 |---|---|---|
 | `Cd` | the element's Cd, every term composed | -- |
-| `Cd_correlation` (text) | the base correlation in use (`"fixed"`, `"IdelchikThick"`, ...) | -- |
+| `Cd_correlation` (text) | the base correlation evaluated (`"fixed"`, `"IdelchikThick"`, ...); a rounded or beveled Idelchik hole reads `"IdelchikThick"` while the flow enters by its sharp far edge | -- |
 | `Cd_base` | the base Cd: the correlation with its inclination and inlet-crossflow terms, or the fixed value; before any exit-crossflow term | equals `Cd` |
 | `Cd_in_range` | 1 inside the base correlation's stated range | 1 for `"fixed"` |
 | `Cd_extrapolated_Re` / `_l_d` / `_edge` | 1 per base input outside its source's range (info) | 0 |
+| `Cd_entry_reversed` | 1 where the Cd reads the to-node's side (its pipe, gas and edge): a reversed flow | 0 forward, for `"fixed"` without `Cd_reverse`, and under a crossflow term |
 | `Cd_inclination_model` (text) | `"idelchik_3_2"` or `"none"`, `"auto"` resolved | `"none"` |
 | `Cd_inclination_applied` | 1 where the inclined-inlet term enters the Cd | 0 |
 | `Cd_inclination_dzeta` | its increment on zeta' | 0 |
@@ -2708,7 +2745,8 @@ lumped = OrificeElement("lumped", "node1", "node2", Cd=0.8, diameter=0.05, corre
 # flow (ReaderHarrisGallagher, IdelchikThick/Beveled/Rounded, Lichtarowicz,
 # McGreehanSchotsch) on a sharp-edged bore (edge_radius = bevel_depth = 0) at
 # beta <= cb.JOBSON_1955_BETA_MAX (0.75) in both directions; "nozzle" for
-# "fixed", a rounded/beveled edge or a wider bore. The cooling-plate and
+# "fixed", a rounded/beveled edge or a wider bore. A reversed flow entering by
+# a sharp far edge (HoleCd.far_edge) takes the sharp bore's. The cooling-plate and
 # connection subclasses keep the nozzle. An explicit choice always wins.
 # "nozzle": isentropic nozzle at Cd E A, flat past choke. "jobson1955" (any
 # correlation): Jobson's sharp-edged jet, which widens

@@ -169,12 +169,14 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
             ),
             # The compressible model the element runs (#861): 1 = jobson1955,
             # 0 = anything else; selected at build unless the user set one.
-            "jobson1955": FieldResolution(
-                1.0 if getattr(item, "compressible_model", "nozzle") == "jobson1955" else 0.0,
-                "user"
-                if getattr(item, "_compressible_model_explicit", True)
-                else "selected at build",
-            ),
+            # Per flow direction: a reversed flow can enter by another edge.
+            **{
+                key: FieldResolution(
+                    1.0 if item._compressible_model_along(forward) == "jobson1955" else 0.0,
+                    "user" if item._compressible_model_explicit else "selected at build",
+                )
+                for key, forward in (("jobson1955", True), ("jobson1955_reverse", False))
+            },
         }
     if isinstance(item, OrificeElement):
         # The plates (effusion, film, slot, impingement) take their geometry

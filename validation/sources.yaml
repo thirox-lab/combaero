@@ -4664,7 +4664,8 @@ documents:
     Outlet crossflow is within the measurement uncertainty for both flared and cylindrical 30 deg holes -- a
     cross-source counterpoint to Rowbury 2001''s crossover at low k. Usable as an accuracy set (digitise Figs.
     7-9) when a shaped-hole Cd is implemented; no closure to implement from it.'
-  read_for: ['shaped-hole Cd', 'exit-crossflow Cd (negligible here)']
+  read_for: ['shaped-hole Cd', 'exit-crossflow Cd (negligible here)', 'what an exit edge that HoleCd.far_edge
+      leaves out is worth: p. 4, pressure recovery 0.2-0.3 in a 25 deg flare at low pressure ratio, least at L/d 1']
   issues: [386]
   records: []
 - file: sources/orifices/hay_lampard_1996_ASME_96-GT-492_cooling_hole_cd_review.pdf
@@ -4691,7 +4692,9 @@ documents:
     thin-hole data, in a different parameter -- digitise it for #807. Fig. 5 partly reprints Hay & Spencer 1992
     (wanted).'
   read_for: ['#807 thin-wall (short-hole) Cd under crossflow', '#813 inlet-crossflow Cd of duct-fed holes vs
-      McGreehan-Schotsch', 'reprints of wanted Adkins & Gueroui 1986 and Hay & Spencer 1992']
+      McGreehan-Schotsch', 'reprints of wanted Adkins & Gueroui 1986 and Hay & Spencer 1992',
+    'entry edge of a reversed hole (HoleCd.far_edge): p. 2, a sharp-edged hole''s Cd is limited primarily by the separation
+      at its inlet edges']
   issues: [807, 813]
   records: []
   notes: Arrived 2026-10-28 as docs/new/v004t09a056-96-gt-492.pdf (suggested by the user for its Fig. 4). Cites the
@@ -5741,7 +5744,8 @@ documents:
     expansion (-0.9% at p2/p1 0.97, -7 to -9% at 0.80); Eq. (1) with Eq. (5) is the opt-in compressible_model
     "iso5167" (RHG only, flagged below p2/p1 0.75), which closes #852''s example gap to 0.01%, and Eq. (5) is
     the cross-source check of the Jobson beta extension (#854).'
-  read_for: ['#645/#649 metering orifice', '#793 ISO worked example', '#854 expansibility']
+  read_for: ['#645/#649 metering orifice', '#793 ISO worked example', '#854 expansibility', '5.1.9 bidirectional plates: not bevelled,
+      both faces and both edges to the upstream specification (HoleCd.far_edge)']
   issues: [645, 649, 793, 854]
   records: [python/tests/test_orifice_metering_taps.py, python/tests/test_orifice_permanent_loss.py,
     tests/test_orifice_jobson.cpp, python/tests/test_orifice_jobson_854.py]
@@ -6554,6 +6558,17 @@ documents:
     as recalled); ref. 21 Ahmed, Ramakrishnan, Ekkad 2021 JTSEA 14(2) (can combustor liner, reacting).
     Arrived 2026-11-08 in sources/new/oa_swirl_1108/ as 1-s2.0-S2214157X25001984-main.pdf.'
 wanted:
+- citation: 'Hay, N., Lampard, D., Khaldi, A. (1994). The coefficient of discharge of 30 deg inclined film cooling
+    holes with rounded entries or exits. ASME Paper 94-GT-180. (citation verified against Hay and Lampard 1996,
+    reference 18)'
+  checked: true
+  issues: []
+  priority: later
+  question: 'What rounding the EXIT edge of a hole is worth in Cd, by r/d and pressure ratio. A reversed hole takes
+    the Cd of the edge the flow enters by and none for the one it leaves by (HoleCd.far_edge), so a long hole
+    rounded at its declared inlet should read low in reverse; the held 95-GT-15 bounds it for a 25 deg flare
+    only. The same authors'' 1987 ASME-JSME paper (Honolulu, Vol. 3, 369-374) has normal holes.'
+  where: ASME Digital Collection (paywalled).
 - citation: 'Chandra, P. R., Cook, M. M. (1994). Effect of the number of channel ribbed walls on heat transfer
     and friction characteristics of turbulent flows. General Papers in Heat and Mass Transfer, ASME HTD-Vol.
     271, 201-209. (citation verified against Han, Dutta and Ekkad 2013, Fig. 4.88 and reference list)'
