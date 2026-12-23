@@ -1243,16 +1243,16 @@ class _HoleCdChain:
         Reader-Harris/Gallagher plate between a 15 mm and a 40 mm pipe took
         its reversed Cd at the 15 mm pipe's beta, 0.6243 for 0.6084.
 
-        1 where the Cd has no entry side of its own: 'fixed', and a hole with
-        a duct supply or a crossflow term, whose reversed jet keeps the
-        documented form of its term."""
+        1 where the Cd has no entry side of its own ('fixed') and under a
+        crossflow term (U1/Vi, Rowbury's exit term, a jet law), whose own
+        direction rule the base Cd then keeps to."""
         from .components import _pressure_blend
 
         el = self._el
         if (
             not el.use_correlation
             or el._orifice_geom is None
-            or self.duct_fed
+            or self.supply_duct
             or self.exit_xf is not None
             or self.jet_crossflow != "none"
             or getattr(el, "_to_side_closed", False)
@@ -2026,8 +2026,17 @@ class _HoleCdChain:
                       & Hersh envelope flags (0 where the law does not act).
         """
         el = self._el
-        reverse = self.entry_weight(state_in, state_out, flows)[0] < 0.5
+        w, _ = self.entry_weight(state_in, state_out, flows)
+        reverse = w < 0.5
         r, ctx = self._evaluate(state_in, state_out, flows, jet=True, reverse=reverse)
+        cd, cd_base = float(r.Cd), float(r.cd_base)
+        if 0.0 < w < 1.0:
+            # In the reversal band the row's Cd is the two sides' blend; the
+            # flags below are those of the side with the larger weight.
+            other, _ = self._evaluate(state_in, state_out, flows, jet=True, reverse=not reverse)
+            w_other = w if reverse else 1.0 - w
+            cd += w_other * (float(other.Cd) - cd)
+            cd_base += w_other * (float(other.cd_base) - cd_base)
         geom, src, _ = self._entry_side(state_in, state_out, reverse)
         in_pipe = el._approach_along(not reverse)[0] > 0.0
         nan = math.nan
@@ -2062,9 +2071,9 @@ class _HoleCdChain:
         else:
             ratio = 1.0
         out: dict[str, float | str] = {
-            "Cd": float(r.Cd) * drive_ratio,
+            "Cd": cd * drive_ratio,
             "Cd_correlation": str(el.correlation),
-            "Cd_base": float(r.cd_base) * drive_ratio,
+            "Cd_base": cd_base * drive_ratio,
             "Cd_in_range": float(self.in_range(geom, src, in_pipe)),
             **self.envelope(src),
             "Cd_inclination_model": self.inclination_model,

@@ -59,7 +59,7 @@ def _entry(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
     correlation's Cd reads where no supply or crossflow term is on: the higher
     of the two pressures the flow runs between."""
     el = ch._el
-    plain = ch.exit_xf is None and ch.jet_crossflow == "none" and not ch.duct_fed
+    plain = ch.exit_xf is None and ch.jet_crossflow == "none" and not ch.supply_duct
     p_from, p_to = ch.drive_pressures(state_in, state_out, flows)
     if not plain or p_from >= p_to:
         return state_in, el.from_node, el._orifice_geom

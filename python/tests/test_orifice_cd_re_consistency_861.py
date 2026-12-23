@@ -8,7 +8,7 @@ iterations then end short of the root, and the stop was returned silently.
 On the stress family `random` with Lichtarowicz forced on its orifices, 73
 such stops were more than 1e-6 off (up to 1.7%). The state below is near one
 of them, from seed 4, inside the orifice's reversal band (0.1 Pa): the loop
-stops at 2.7414e-5 kg/s and the root is 2.5639e-5. (Its Pt difference was
+stops near 2.74e-5 kg/s and the root is 2.5639e-5. (Its Pt difference was
 -0.01085 Pa while the Cd read the declared inlet's gas in both directions;
 since it follows the flow, the slow contraction sits at -0.00966 Pa.)
 """

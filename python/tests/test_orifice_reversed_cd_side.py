@@ -18,7 +18,9 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    EffusionLiner,
     FlowNetwork,
+    HoleCd,
     LosslessConnectionElement,
     MomentumChamberNode,
     NetworkMixtureState,
@@ -186,3 +188,56 @@ def test_the_range_flag_is_the_entry_pipes() -> None:
         r = _solve(g)
         flags[r["x.m_dot"] > 0.0] = r["x.Cd_in_range"]
     assert flags == {True: 0.0, False: 1.0}
+
+
+@pytest.mark.parametrize("dpt", [-0.1, -0.02, 0.02, 0.1])
+@pytest.mark.parametrize(("correlation", "kw"), _HOLES)
+def test_the_reported_cd_is_the_rows_through_the_reversal(
+    correlation: str, kw: dict, dpt: float
+) -> None:
+    """Inside the band the row's Cd is a blend; reported from one side alone
+    it was 2.6 to 19 % off and jumped at zero drive."""
+    x = _resolved(correlation, kw, "compressible")
+    m = 1e-4 if dpt > 0.0 else -1e-4
+    a = NetworkMixtureState(P=1e5 + dpt, Pt=1e5 + dpt, Tt=300.0, m_dot=m, Y=_AIR)
+    b = NetworkMixtureState(P=1e5, Pt=1e5, Tt=900.0, m_dot=m, Y=_CO2)
+    group = x._hole_cd.diagnostics(a, b, None)  # noqa: SLF001
+    assert group["Cd"] == pytest.approx(x._effective_Cd(a, b), rel=1e-12)  # noqa: SLF001
+    assert group["Cd_base"] == pytest.approx(group["Cd"], rel=1e-12)
+
+
+def test_a_duct_fed_hole_without_its_crossflow_term_reads_the_entering_gas() -> None:
+    """A liner whose gas side stands above its duct: the holes run backwards,
+    on 1700 K gas. Cd at that gas's Reynolds number, 0.540; at the 600 K
+    duct's it was 0.684."""
+    g = FlowNetwork()
+    for nid, Pt, Tt in (
+        ("cin", 100300.0, 600.0),
+        ("cout", 99700.0, 600.0),
+        ("gas", 1.004e5, 1.7e3),
+    ):
+        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=_AIR))
+    d, t = 5e-4, 1e-3
+    EffusionLiner(
+        "ln",
+        n_segments=2,
+        length=0.03,
+        width=0.03,
+        duct_height=0.005,
+        hole_diameter=d,
+        wall_thickness=t,
+        pitch_x=0.003,
+        pitch_y=0.003,
+        hole_cd=HoleCd(correlation="IdelchikThick", inlet_crossflow="none"),
+    ).add_to(g, "cin", "cout", "gas")
+    r = _solve(g)
+    panel = g.elements["ln__p1"]
+    m = r["ln__p1.m_dot"]
+    assert m < 0.0
+    mu = cb.transport_state(1700.0, 1.004e5, cb.species.dry_air()).mu
+    Re = 4.0 * abs(m) / panel._hole_count() / (np.pi * d * mu)  # noqa: SLF001
+    hole = cb.DischargeHoleGeometry(d=d, L=t, r=0.0)
+    selector = cb.DischargeCdCorrelation.Idelchik1966Thick
+    cd = cb.discharge_cd(selector, hole, cb.DischargeHoleState(Re=Re))
+    assert r["ln__p1.Cd"] == pytest.approx(cd, rel=1e-6)
+    assert r["ln__p1.Cd"] == pytest.approx(0.540, abs=2e-3)
