@@ -414,10 +414,7 @@ std::tuple<double, double> friction_f_re_and_jacobian_petukhov(double Re) {
 
 std::tuple<double, double> friction_f_re_and_jacobian(const std::string &tag,
                                                       double Re, double e_D) {
-  if (Registry::get().has_friction_model(tag)) {
-    return Registry::get().get_friction_f_re_model(tag)(Re, e_D);
-  }
-  return {0.0, 0.0};
+  return Registry::get().get_friction_f_re_model(tag)(Re, e_D);  // refuses an unknown tag
 }
 
 // -----------------------------------------------------------------------------
@@ -1784,64 +1781,37 @@ ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
   auto [mu, dmu_dT, dmu_dP] = viscosity_and_jacobians(Tt_up, P_static_up, X_up);
 
   double area = 0.25 * M_PI * D * D;
-  double v = m_dot / (rho * area);
-  double abs_v = std::abs(v);
-  double Re = rho * abs_v * D / mu;
+  const double Re = std::abs(m_dot) * D / (mu * area);
 
-  auto [f, df_dRe] = friction_and_jacobian(friction_model, Re, roughness / D).result;
-  f *= f_multiplier;
-  df_dRe *= f_multiplier;
+  // The drop f (L/D) rho v|v| / 2 written with F = f Re, finite at zero flow
+  // (64, laminar), in place of f = 64 / Re: with Re = |m| D / (mu A),
+  //   dP = m F(Re) mu L / (2 rho A D^2),
+  //   d dP/dm = [F + Re F'(Re)] mu L / (2 rho A D^2),
+  // linear in m down to zero, with no floor under Re. f's own floor (Re ~
+  // 1e-6, |m| ~ 1e-13 kg/s in a 1 cm air duct) made the drop quadratic below
+  // it, with a slope that vanished: a solve restarted from a flow of 1e-15
+  // kg/s did not move (#1550).
+  auto [F, dF_dRe] = friction_f_re_and_jacobian(friction_model, Re, roughness / D);
+  F *= f_multiplier;
+  dF_dRe *= f_multiplier;
+  const double scale = mu * L / (2.0 * rho * area * D * D);
 
-  double dP_calc = f * (L / D) * (0.5 * rho * v * abs_v);
+  const double dP_calc = m_dot * F * scale;
 
   ChannelResult res;
   res.dP_calc = dP_calc;
-
-  // dP = f(Re(|m|)) (L/D) m|m| / (2 rho A^2) is odd in m, so its slope is
-  // even: |m| (f + |m| f'(Re) dRe/d|m| / 2) (L/D) / (rho A^2). Signed m here
-  // gave reversed flow a slope of the wrong sign (#481).
-  double dRe_dmdot = D / (mu * area);
+  res.d_dP_d_mdot = (F + Re * dF_dRe) * scale;
   const double abs_m = std::abs(m_dot);
-  if (abs_m > 0.0) {
-    res.d_dP_d_mdot =
-        (L / D) * (1.0 / (rho * area * area)) * abs_m * (f + 0.5 * abs_m * df_dRe * dRe_dmdot);
-  } else {
-    // At exactly zero flow |m| f is 0 * inf (f -> 64 / Re), and the formula
-    // above read 0 where the drop's slope is laminar: dP = m (f Re) (L/D) /
-    // (2 rho A^2 dRe/dm) with f Re finite, so d dP/dm = f_re_0 (L/D) /
-    // (2 rho A^2 dRe/dm) = f_re_0 mu L / (2 rho A D^2), 32 mu L / (rho A D^2)
-    // for Hagen-Poiseuille. The limit is the one-sided slope from both sides
-    // (dP is odd in m). It omits the laminar branch's re_floor, which below
-    // Re ~ 1e-6 (|m| ~ 1e-13 kg/s on a 1 cm air duct) turns the drop
-    // quadratic: a floor for 64 / Re at Re = 0, not physics, and inside any
-    // difference step (#1156; Newton stalled at an exact zero start). dP is
-    // unchanged, so J here is the limit from |m| above the floor band, not
-    // dP's own (zero) slope inside it. Forming the laminar drop floor-free,
-    // m (1 - w) f_re / (dRe/dm), would remove the band but moves F by
-    // round-off (19 of 3180 stress F arrays, 1.8e-15): a follow-up.
-    res.d_dP_d_mdot = friction_f_re_at_zero(friction_model) * f_multiplier * (L / D) /
-                      (2.0 * rho * area * area * dRe_dmdot);
-  }
 
-  // Partials at fixed m, by the chain rule (#1211; central and forward
-  // differences of the whole drop until then, the composition column off by
-  // up to 6e-6). Re = |m| D / (mu A) holds no rho, so the drop
-  // dP = f(Re) (L/D) m|m| / (2 rho A^2) moves through rho directly and
-  // through mu in Re:
-  //   d dP = (L/D) m|m| / (2 rho A^2) f'(Re) dRe - dP drho / rho,
-  //   dRe = -Re dmu / mu.
-  // At m = 0 the drop is 0 whatever the state, and so are its partials
-  // (f'(Re) Re would read inf * 0 there).
-  const double fric_scale = (L / D) * 0.5 * m_dot * abs_m / (rho * area * area);
+  // Partials at fixed m, by the chain rule (#1211): Re holds no rho, so the
+  // drop moves through rho directly, and through mu in the scale and in Re,
+  //   d dP = dP (dmu / mu - drho / rho) + m F'(Re) dRe scale,  dRe = -Re dmu / mu.
   // Plain copies: a lambda cannot capture structured bindings in C++17.
   const double rho_up = rho;
   const double mu_up = mu;
-  const double f_slope = df_dRe;
+  const double through_Re = m_dot * dF_dRe * Re * scale;
   auto d_drop = [&](double drho, double dmu) {
-    if (abs_m == 0.0) {
-      return 0.0;
-    }
-    return fric_scale * f_slope * (-Re * dmu / mu_up) - dP_calc * drho / rho_up;
+    return (dP_calc - through_Re) * dmu / mu_up - dP_calc * drho / rho_up;
   };
   res.d_dP_dP_static_up = d_drop(drho_dP, dmu_dP);
   res.d_dP_dTt_up = d_drop(drho_dT, dmu_dT);

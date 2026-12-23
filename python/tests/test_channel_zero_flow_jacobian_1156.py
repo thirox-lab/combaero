@@ -3,13 +3,10 @@
 A ChannelElement, or a bare CrossflowSegmentElement, alone between two
 PressureBoundaries, incompressible: at m = 0 the analytic d(row)/dm was 0,
 while a difference read the laminar friction slope (-6.5e4 Pa s/kg on the 1 m,
-1 cm duct here). The C++ kernel's slope ``|m| (f + |m| f' dRe/dm / 2)`` is
-0 * inf at m = 0 (f -> 64 / Re); it now takes the limit, f Re at Re = 0
-(``friction_f_re_at_zero``). F is unchanged. Below the laminar branch's
-re_floor (Re 1e-6, |m| ~ 1e-13 kg/s here) the drop turns quadratic; a
-difference step of 1e-9 kg/s is far above it, and a central difference
-converges on the limit as h (1.1e-3, 1.1e-4, 1.1e-5, 1.1e-6 relative at h =
-1e-6 .. 1e-9 kg/s, by the m|m| terms) until the floor, below h ~ 1e-11.
+1 cm duct here): f -> 64 / Re, and |m| f is 0 * inf there. The kernel forms the
+drop with f Re, which is finite, so value and slope are the laminar ones down
+to zero flow (#1550). A central difference converges on the slope as h (1.1e-3,
+1.1e-4, 1.1e-5, 1.1e-6 relative at h = 1e-6 .. 1e-9 kg/s, by the m|m| terms).
 """
 
 from __future__ import annotations
@@ -103,7 +100,8 @@ def test_a_solve_from_the_zero_flow_seed_converges(kind: str, dp: float) -> None
     s = _fresh(kind, dp)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = s.solve(timeout=20, x0=s._zero_flow_seed())
+        # Not ``solve``, which retries a failed start cold (#1550).
+        r = s._solve_impl(timeout=20, x0=s._zero_flow_seed())
         cold = _fresh(kind, dp).solve(timeout=20)
     assert r["__success__"], r.get("__message__")
     assert cold["__success__"], cold.get("__message__")

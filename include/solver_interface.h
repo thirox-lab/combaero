@@ -488,15 +488,15 @@ friction_and_jacobian(const std::string &tag, double Re, double e_D);
 double laminar_blend_f_re_at_zero();
 
 // lim_{Re -> 0} f Re of friction model `tag` (Registry::friction_f_re_at_zero):
-// the slope of a duct's drop at exactly zero flow is f_mult f_re_0 mu L /
+// the slope of a duct's drop at zero flow is f_mult f_re_0 mu L /
 // (2 rho A D^2) (#1156). Throws std::invalid_argument for an unknown tag.
 double friction_f_re_at_zero(const std::string &tag);
 
 // Regularized Darcy friction product F_Re(Re) = f(Re) * Re and its derivative
 // d(F_Re)/dRe without the laminar branch's re_floor, so F_Re(0) equals
 // friction_f_re_at_zero(tag) and both value and slope are finite and smooth
-// for all Re >= 0 (#1216). Dispatches through Registry; returns {0.0, 0.0}
-// for an unknown tag.
+// for all Re >= 0 (#1216). Dispatches through Registry. Throws
+// std::invalid_argument for an unknown tag.
 std::tuple<double, double> friction_f_re_and_jacobian_haaland(double Re, double e_D);
 std::tuple<double, double> friction_f_re_and_jacobian_serghides(double Re, double e_D);
 std::tuple<double, double> friction_f_re_and_jacobian_colebrook(double Re, double e_D);
