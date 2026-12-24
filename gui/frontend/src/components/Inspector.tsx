@@ -1,5 +1,4 @@
 import { Activity, Crosshair, RotateCw } from "lucide-react";
-import React from "react";
 import useStore from "../store/useStore";
 import { isCardKind } from "../utils/cardRows";
 import {
@@ -58,6 +57,14 @@ import { CardRowPin, CardRowsReset } from "./CardRowControls";
 import CompositionEditor from "./CompositionEditor";
 import GeometryFields from "./GeometryFields";
 import HoleCdEditor from "./HoleCdEditor";
+import {
+	CheckboxField,
+	MultiplierPair,
+	NumericField,
+	RowburyFields,
+	SelectField,
+	type SelectOption,
+} from "./InspectorFields";
 import LengthInput from "./LengthInput";
 import NumericInput from "./NumericInput";
 import PlateMaterialSelect from "./PlateMaterialSelect";
@@ -75,6 +82,108 @@ const ORIFICE_FAMILY_TYPES = new Set([
 	"film_cooling",
 	"slot_film",
 ]);
+
+const REGIME_OPTIONS: readonly SelectOption[] = [
+	{ value: "default", label: "Default (Global)" },
+	{ value: "incompressible", label: "Forced Incompressible" },
+	{ value: "compressible", label: "Forced Compressible" },
+];
+
+const GAS_FILM_OPTIONS: readonly SelectOption[] = [
+	{ value: "none", label: "None (validated closure)" },
+	{
+		value: "baldauf_sellers",
+		label: "Baldauf + Sellers (not supported by Andrews data)",
+	},
+];
+
+const FUEL_BRANCH_OPTIONS: readonly SelectOption[] = [
+	{ value: "lean", label: "Lean (phi < 1)" },
+	{ value: "rich", label: "Rich (phi > 1; RQL, reformers)" },
+];
+
+const FRICTION_MODEL_OPTIONS: readonly SelectOption[] = [
+	{ value: "haaland", label: "Haaland (default, ~2–3% vs Colebrook)" },
+	{ value: "serghides", label: "Serghides (<0.3% vs Colebrook)" },
+	{ value: "colebrook", label: "Colebrook-White (reference)" },
+	{
+		value: "petukhov",
+		label: "Petukhov (smooth pipe, pairs with Petukhov Nu)",
+	},
+];
+
+const TAP_OPTIONS: readonly SelectOption[] = [
+	{ value: "Flange", label: "Flange (25.4 mm)" },
+	{ value: "Corner", label: "Corner" },
+	{ value: "D_D2", label: "D and D/2" },
+];
+
+const FILM_DIRECTION_OPTIONS: readonly SelectOption[] = [
+	{ value: "with_coolant", label: "With the coolant (station 1 upstream)" },
+	{ value: "against_coolant", label: "Against the coolant" },
+];
+
+const GAS_BASELINE_OPTIONS: readonly SelectOption[] = [
+	{ value: "chamber", label: "Chamber surface (fully developed)" },
+	{
+		value: "flat_plate",
+		label: "Flat plate, boundary layer restarted upstream",
+	},
+];
+
+const HOLE_TYPE_OPTIONS: readonly SelectOption[] = [
+	{ value: "shaped", label: "Shaped (Colban 2011)" },
+	{ value: "cylindrical", label: "Cylindrical (Baldauf 2002)" },
+];
+
+const FILM_HTC_OPTIONS: readonly SelectOption[] = [
+	{ value: "none", label: "None (the duct's own h)" },
+	{ value: "seban1960", label: "Seban 1960 (slot flow; recommended)" },
+	{
+		value: "ballal_lefebvre1973",
+		label: "Ballal-Lefebvre wall jet (book Eq. 8.44, m > 1.3)",
+	},
+];
+
+const PATTERN_OPTIONS: readonly SelectOption[] = [
+	{ value: "inline", label: "Inline" },
+	{ value: "staggered", label: "Staggered" },
+];
+
+const AREA_CHANGE_MODEL_OPTIONS: readonly SelectOption[] = [
+	{ value: "sharp", label: "Sharp-Edged (Sudden)" },
+	{ value: "conical", label: "Conical (Gradual)" },
+];
+
+const TEE_DIRECTION_OPTIONS: readonly SelectOption[] = [
+	{ value: "branch", label: "Branch (1 inlet, 2 outlets)" },
+	{ value: "merge", label: "Merge (2 inlets, 1 outlet)" },
+];
+
+const TEE_JUNCTION_OPTIONS: readonly SelectOption[] = [
+	{ value: "mynard", label: "Momentum CV (Mynard)" },
+	{ value: "constant_k", label: "Constant K (handbook)" },
+	{ value: "ideal_momentum", label: "Ideal momentum (parameter-free)" },
+];
+
+const ANCHOR_CLOSURE_OPTIONS: readonly SelectOption[] = [
+	{
+		value: "huang1999",
+		label: "Huang 1999 + sudden-expansion dead head (default)",
+	},
+	{ value: "kracik_dvorak", label: "Kracik & Dvorak (lossless mixing)" },
+];
+
+const COMBUSTOR_METHOD_OPTIONS: readonly SelectOption[] = [
+	{ value: "complete", label: "Complete (CO2 + H2O)" },
+	{ value: "equilibrium", label: "Partial equilibrium (CO/H2 shift)" },
+];
+
+const WALL_AREA_OPTIONS: readonly SelectOption[] = [
+	{ value: "log_mean", label: "Log mean (curved wall; exact for a cylinder)" },
+	{ value: "slab_a", label: "Slab on side A" },
+	{ value: "slab_b", label: "Slab on side B" },
+];
 
 const Inspector = () => {
 	const {
@@ -149,29 +258,26 @@ const Inspector = () => {
 			}
 		}
 
+		const slotOptions: SelectOption[] = [
+			{ value: "", label: "— select quantity —" },
+			...availableKeys.map((item) => ({ value: item.key, label: item.label })),
+		];
+
 		const slotSelect = (
+			label: string,
 			slot: "slot1_key" | "slot2_key",
 			current: string | undefined,
 		) => (
-			<select
-				className="p-1.5 border rounded text-xs bg-white w-full"
+			<SelectField
+				compact
+				label={label}
 				value={current ?? ""}
-				onChange={(e) =>
+				options={slotOptions}
+				onChange={(val) =>
 					selectedNode &&
-					updateNodeData(
-						selectedNode.id,
-						{ [slot]: e.target.value || undefined },
-						true,
-					)
+					updateNodeData(selectedNode.id, { [slot]: val || undefined }, true)
 				}
-			>
-				<option value="">— select quantity —</option>
-				{availableKeys.map((item) => (
-					<option key={item.key} value={item.key}>
-						{item.label}
-					</option>
-				))}
-			</select>
+			/>
 		);
 
 		return (
@@ -261,14 +367,8 @@ const Inspector = () => {
 					)}
 					{probeData.target_id && (
 						<>
-							<div className="flex flex-col gap-1">
-								<label className="text-[10px] text-stone-500">Slot 1</label>
-								{slotSelect("slot1_key", probeData.slot1_key)}
-							</div>
-							<div className="flex flex-col gap-1">
-								<label className="text-[10px] text-stone-500">Slot 2</label>
-								{slotSelect("slot2_key", probeData.slot2_key)}
-							</div>
+							{slotSelect("Slot 1", "slot1_key", probeData.slot1_key)}
+							{slotSelect("Slot 2", "slot2_key", probeData.slot2_key)}
 						</>
 					)}
 					{probeData.target_id && targetElement && !result && (
@@ -511,42 +611,18 @@ const Inspector = () => {
 
 				{selectedNode.type === "mass_boundary" && (
 					<>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor={`m_dot_${selectedNode.id}`}
-								className="text-xs font-bold text-gray-500 uppercase"
-							>
-								Mass Flow (kg/s)
-							</label>
-							<NumericInput
-								id={`m_dot_${selectedNode.id}`}
-								value={selectedNode.data.m_dot ?? 1.0}
-								onChange={(val) =>
-									updateNodeData(selectedNode.id, {
-										m_dot: val,
-									})
-								}
-								className="p-2 border rounded"
-							/>
-						</div>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor={`Tt_mb_${selectedNode.id}`}
-								className="text-xs font-bold text-gray-500 uppercase"
-							>
-								Tt (K)
-							</label>
-							<NumericInput
-								id={`Tt_mb_${selectedNode.id}`}
-								value={selectedNode.data.Tt ?? 300}
-								onChange={(val) =>
-									updateNodeData(selectedNode.id, {
-										Tt: val,
-									})
-								}
-								className="p-2 border rounded"
-							/>
-						</div>
+						<NumericField
+							id={`m_dot_${selectedNode.id}`}
+							label="Mass Flow (kg/s)"
+							value={selectedNode.data.m_dot ?? 1.0}
+							onChange={(m_dot) => updateNodeData(selectedNode.id, { m_dot })}
+						/>
+						<NumericField
+							id={`Tt_mb_${selectedNode.id}`}
+							label="Tt (K)"
+							value={selectedNode.data.Tt ?? 300}
+							onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+						/>
 						<CompositionEditor
 							key={selectedNode.id}
 							nodeId={selectedNode.id}
@@ -571,108 +647,60 @@ const Inspector = () => {
 									above the combustor&apos;s Tt without this fuel, or above the
 									stoichiometric peak, is refused with the reason.
 								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`fb_comb_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Combustor
-									</label>
-									<select
-										id={`fb_comb_${selectedNode.id}`}
-										value={d.combustor_id ?? ""}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												combustor_id: e.target.value || undefined,
-											})
-										}
-										className="p-2 border rounded text-sm"
-									>
-										<option value="">(none)</option>
-										{combustors.map((c) => (
-											<option key={c.id} value={c.id}>
-												{c.data?.label || c.id}
-											</option>
-										))}
-									</select>
-								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`fb_Ttt_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Target Tt (K)
-									</label>
-									<NumericInput
-										id={`fb_Ttt_${selectedNode.id}`}
-										value={d.Tt_target ?? 1500}
-										onChange={(val) =>
-											updateNodeData(selectedNode.id, { Tt_target: val })
-										}
-										className="p-2 border rounded"
-									/>
-								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`fb_branch_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Branch
-									</label>
-									<select
-										id={`fb_branch_${selectedNode.id}`}
-										value={d.branch ?? "lean"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												branch: e.target.value,
-											})
-										}
-										className="p-2 border rounded text-sm"
-									>
-										<option value="lean">Lean (phi &lt; 1)</option>
-										<option value="rich">
-											Rich (phi &gt; 1; RQL, reformers)
-										</option>
-									</select>
-								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`fb_Tt_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Fuel Tt (K)
-									</label>
-									<NumericInput
-										id={`fb_Tt_${selectedNode.id}`}
-										value={d.Tt ?? 300}
-										onChange={(val) =>
-											updateNodeData(selectedNode.id, { Tt: val })
-										}
-										className="p-2 border rounded"
-									/>
-								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`fb_guess_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Fuel flow guess (kg/s, optional)
-									</label>
-									<NumericInput
-										id={`fb_guess_${selectedNode.id}`}
-										value={d.m_dot_guess ?? null}
-										placeholder="from the target"
-										onChange={(val) =>
-											updateNodeData(selectedNode.id, { m_dot_guess: val })
-										}
-										onClear={() =>
-											updateNodeData(selectedNode.id, {
-												m_dot_guess: undefined,
-											})
-										}
-										className="p-2 border rounded"
-									/>
-								</div>
+								<SelectField
+									id={`fb_comb_${selectedNode.id}`}
+									label="Combustor"
+									value={d.combustor_id ?? ""}
+									options={[
+										{ value: "", label: "(none)" },
+										...combustors.map((c) => ({
+											value: c.id,
+											label: c.data?.label || c.id,
+										})),
+									]}
+									onChange={(val) =>
+										updateNodeData(selectedNode.id, {
+											combustor_id: val || undefined,
+										})
+									}
+								/>
+								<NumericField
+									id={`fb_Ttt_${selectedNode.id}`}
+									label="Target Tt (K)"
+									value={d.Tt_target ?? 1500}
+									onChange={(Tt_target) =>
+										updateNodeData(selectedNode.id, { Tt_target })
+									}
+								/>
+								<SelectField
+									id={`fb_branch_${selectedNode.id}`}
+									label="Branch"
+									value={d.branch ?? "lean"}
+									options={FUEL_BRANCH_OPTIONS}
+									onChange={(branch) =>
+										updateNodeData(selectedNode.id, { branch })
+									}
+								/>
+								<NumericField
+									id={`fb_Tt_${selectedNode.id}`}
+									label="Fuel Tt (K)"
+									value={d.Tt ?? 300}
+									onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+								/>
+								<NumericField
+									id={`fb_guess_${selectedNode.id}`}
+									label="Fuel flow guess (kg/s, optional)"
+									value={d.m_dot_guess ?? null}
+									placeholder="from the target"
+									onChange={(m_dot_guess) =>
+										updateNodeData(selectedNode.id, { m_dot_guess })
+									}
+									onClear={() =>
+										updateNodeData(selectedNode.id, {
+											m_dot_guess: undefined,
+										})
+									}
+								/>
 								{res && typeof res.m_dot === "number" && (
 									<div className="text-[11px] font-mono text-stone-600 leading-snug">
 										m_dot {res.m_dot.toPrecision(5)} kg/s
@@ -866,14 +894,11 @@ const Inspector = () => {
 										- Last outlet
 									</button>
 								</div>
-								<label className="flex items-center gap-2 text-[11px] text-stone-600">
-									<input
-										type="checkbox"
-										checked={auto}
-										onChange={(e) => set({ auto_reference: e.target.checked })}
-									/>
-									Move the open valve to the path needing the most pressure
-								</label>
+								<CheckboxField
+									label="Move the open valve to the path needing the most pressure"
+									checked={auto}
+									onChange={(auto_reference) => set({ auto_reference })}
+								/>
 								{errors.length > 0 && (
 									<div className="text-[10px] text-red-600 leading-snug">
 										{errors.join("; ")}
@@ -974,22 +999,14 @@ const Inspector = () => {
 										: "Pt_out = PR x Pt_in. The stream leaves at the compression's outlet Tt; the network sets the flow."}{" "}
 									A reversed flow (surge) is refused.
 								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`tm_pr_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Pressure ratio (-)
-									</label>
-									<NumericInput
-										id={`tm_pr_${selectedNode.id}`}
-										value={d.pressure_ratio ?? (isTurbine ? 3.8 : 4)}
-										onChange={(val) =>
-											updateNodeData(selectedNode.id, { pressure_ratio: val })
-										}
-										className="p-2 border rounded"
-									/>
-								</div>
+								<NumericField
+									id={`tm_pr_${selectedNode.id}`}
+									label="Pressure ratio (-)"
+									value={d.pressure_ratio ?? (isTurbine ? 3.8 : 4)}
+									onChange={(pressure_ratio) =>
+										updateNodeData(selectedNode.id, { pressure_ratio })
+									}
+								/>
 								<div className="flex flex-col gap-2">
 									<label
 										htmlFor={`tm_et_${selectedNode.id}`}
@@ -1040,24 +1057,12 @@ const Inspector = () => {
 							value={selectedNode.data.Pt ?? 101325}
 							onChange={(val) => updateNodeData(selectedNode.id, { Pt: val })}
 						/>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor={`Tt_pb_${selectedNode.id}`}
-								className="text-xs font-bold text-gray-500 uppercase"
-							>
-								Tt (K)
-							</label>
-							<NumericInput
-								id={`Tt_pb_${selectedNode.id}`}
-								value={selectedNode.data.Tt ?? 300}
-								onChange={(val) =>
-									updateNodeData(selectedNode.id, {
-										Tt: val,
-									})
-								}
-								className="p-2 border rounded"
-							/>
-						</div>
+						<NumericField
+							id={`Tt_pb_${selectedNode.id}`}
+							label="Tt (K)"
+							value={selectedNode.data.Tt ?? 300}
+							onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+						/>
 						<CompositionEditor
 							key={selectedNode.id}
 							nodeId={selectedNode.id}
@@ -1093,93 +1098,44 @@ const Inspector = () => {
 									{heatedNode ? ` (${nodeTypeLabel(heatedNode.type)})` : ""}. Q
 									&gt; 0 heats the fluid, Q &lt; 0 cools it.
 								</div>
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`hs_mode_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Set
-									</label>
-									<select
-										id={`hs_mode_${selectedNode.id}`}
-										value={mode}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												mode: e.target.value as HeatSourceMode,
-											})
-										}
-										className="p-2 border rounded text-sm"
-									>
-										{HEAT_SOURCE_MODES.map((m) => (
-											<option key={m.value} value={m.value}>
-												{m.label}
-											</option>
-										))}
-									</select>
-								</div>
+								<SelectField
+									id={`hs_mode_${selectedNode.id}`}
+									label="Set"
+									value={mode}
+									options={HEAT_SOURCE_MODES}
+									onChange={(nextMode) =>
+										updateNodeData(selectedNode.id, { mode: nextMode })
+									}
+								/>
 								{mode === "Q" && (
-									<div className="flex flex-col gap-2">
-										<label
-											htmlFor={`hs_Q_${selectedNode.id}`}
-											className="text-xs font-bold text-gray-500 uppercase"
-										>
-											Q (W)
-										</label>
-										<NumericInput
-											id={`hs_Q_${selectedNode.id}`}
-											value={d.Q ?? HEAT_SOURCE_DEFAULTS.Q}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { Q: val })
-											}
-											className="p-2 border rounded"
-										/>
-									</div>
+									<NumericField
+										id={`hs_Q_${selectedNode.id}`}
+										label="Q (W)"
+										value={d.Q ?? HEAT_SOURCE_DEFAULTS.Q}
+										onChange={(Q) => updateNodeData(selectedNode.id, { Q })}
+									/>
 								)}
 								{mode === "fraction" && (
-									<div className="flex flex-col gap-2">
-										<label
-											htmlFor={`hs_f_${selectedNode.id}`}
-											className="text-xs font-bold text-gray-500 uppercase"
-										>
-											Fraction of sensible enthalpy (-)
-										</label>
-										<NumericInput
-											id={`hs_f_${selectedNode.id}`}
-											value={d.fraction ?? HEAT_SOURCE_DEFAULTS.fraction}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { fraction: val })
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											Of h(T) - h(298.15 K) of the inflow (of the products on a
-											combustor). -0.05 removes 5%.
-										</span>
-									</div>
+									<NumericField
+										id={`hs_f_${selectedNode.id}`}
+										label="Fraction of sensible enthalpy (-)"
+										value={d.fraction ?? HEAT_SOURCE_DEFAULTS.fraction}
+										onChange={(fraction) =>
+											updateNodeData(selectedNode.id, { fraction })
+										}
+										hint="Of h(T) - h(298.15 K) of the inflow (of the products on a combustor). -0.05 removes 5%."
+									/>
 								)}
 								{mode === "Tt_target" && (
-									<div className="flex flex-col gap-2">
-										<label
-											htmlFor={`hs_T_${selectedNode.id}`}
-											className="text-xs font-bold text-gray-500 uppercase"
-										>
-											Outlet Tt (total) (K)
-										</label>
-										<NumericInput
-											id={`hs_T_${selectedNode.id}`}
-											value={d.Tt_target ?? HEAT_SOURCE_DEFAULTS.Tt_target}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { Tt_target: val })
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											The node's TOTAL temperature after the heat; the heat flow
-											is solved for. On a combustor: the exit Tt, reached by
-											heat taken out after the reaction (the fuel flow is
-											unchanged).
-										</span>
-									</div>
+									<NumericField
+										id={`hs_T_${selectedNode.id}`}
+										label="Outlet Tt (total) (K)"
+										value={d.Tt_target ?? HEAT_SOURCE_DEFAULTS.Tt_target}
+										onChange={(Tt_target) =>
+											updateNodeData(selectedNode.id, { Tt_target })
+										}
+										hint="The node's TOTAL temperature after the heat; the heat flow is solved for. On a combustor: the exit Tt, reached by heat taken out after the reaction (the fuel flow is unchanged)."
+									/>
 								)}
 								{res && (
 									<div className="grid grid-cols-2 gap-x-2 gap-y-2 p-2 bg-rose-50 border border-rose-200 rounded">
@@ -1246,33 +1202,14 @@ const Inspector = () => {
 									missingHint="Nothing to inherit a diameter from — set D or A for this channel."
 									defaultHint="Nothing to inherit a diameter from — the 0.1 m default is used. Connect a sized neighbour, or untick Inherit to set D or A."
 								/>
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Friction Model
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs"
-										value={selectedNode.data.friction_model || "haaland"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												friction_model: e.target.value,
-											})
-										}
-									>
-										<option value="haaland">
-											Haaland (default, ~2–3% vs Colebrook)
-										</option>
-										<option value="serghides">
-											Serghides (&lt;0.3% vs Colebrook)
-										</option>
-										<option value="colebrook">
-											Colebrook-White (reference)
-										</option>
-										<option value="petukhov">
-											Petukhov (smooth pipe, pairs with Petukhov Nu)
-										</option>
-									</select>
-								</div>
+								<SelectField
+									label="Friction Model"
+									value={selectedNode.data.friction_model || "haaland"}
+									options={FRICTION_MODEL_OPTIONS}
+									onChange={(friction_model) =>
+										updateNodeData(selectedNode.id, { friction_model })
+									}
+								/>
 								<LengthInput
 									id={`roughness_${selectedNode.id}`}
 									label="Surface Roughness"
@@ -1282,58 +1219,19 @@ const Inspector = () => {
 									}
 									disabled={selectedNode.data.friction_model === "petukhov"}
 								/>
-								<div className="grid grid-cols-2 gap-3">
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											Nu Multiplier
-										</label>
-										<NumericInput
-											value={selectedNode.data.Nu_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { Nu_multiplier: val })
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.Nu_multiplier ?? 1}`}
-										</span>
-									</div>
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											F Multiplier
-										</label>
-										<NumericInput
-											value={selectedNode.data.f_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { f_multiplier: val })
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.f_multiplier ?? 1}`}
-										</span>
-									</div>
-								</div>
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Regime
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs"
-										value={selectedNode.data.regime || "default"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												regime: e.target.value,
-											})
-										}
-									>
-										<option value="default">Default (Global)</option>
-										<option value="incompressible">
-											Forced Incompressible
-										</option>
-										<option value="compressible">Forced Compressible</option>
-									</select>
-								</div>
+								<MultiplierPair
+									nu={selectedNode.data.Nu_multiplier}
+									f={selectedNode.data.f_multiplier}
+									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+								/>
+								<SelectField
+									label="Regime"
+									value={selectedNode.data.regime || "default"}
+									options={REGIME_OPTIONS}
+									onChange={(regime) =>
+										updateNodeData(selectedNode.id, { regime })
+									}
+								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
 									onChange={(surface) =>
@@ -1527,30 +1425,26 @@ const Inspector = () => {
 										</>
 									)}
 								</div>
-								<label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
-									<input
-										type="checkbox"
-										checked={inPipe}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												in_pipe: e.target.checked,
-											})
-										}
-										className="rounded"
-									/>
-									In a pipe (the adjoining channel sets β)
-								</label>
-								{pipeNote?.kind === "refused" && (
-									<p className="text-[9px] text-amber-700">
-										The solver refuses this geometry: {pipeNote.reason}
-									</p>
-								)}
-								{pipeNote?.kind === "equal" && (
-									<p className="text-[9px] text-amber-700">
-										Bore = pipe D: no orifice — zero loss, the flow passes
-										unchanged. Untick "In a pipe" for a lumped Cd·A restriction.
-									</p>
-								)}
+								<CheckboxField
+									label="In a pipe (the adjoining channel sets β)"
+									checked={inPipe}
+									onChange={(in_pipe) =>
+										updateNodeData(selectedNode.id, { in_pipe })
+									}
+									hint={
+										pipeNote?.kind === "refused" ? (
+											<p className="text-[9px] text-amber-700">
+												The solver refuses this geometry: {pipeNote.reason}
+											</p>
+										) : pipeNote?.kind === "equal" ? (
+											<p className="text-[9px] text-amber-700">
+												Bore = pipe D: no orifice — zero loss, the flow passes
+												unchanged. Untick &quot;In a pipe&quot; for a lumped
+												Cd·A restriction.
+											</p>
+										) : undefined
+									}
+								/>
 
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
@@ -1603,31 +1497,14 @@ const Inspector = () => {
 								)}
 
 								{metering && (
-									<div className="flex flex-col gap-1">
-										<label
-											htmlFor={`tap_${selectedNode.id}`}
-											className="text-xs font-bold text-gray-500 uppercase"
-										>
-											Pressure Taps (reported)
-										</label>
-										<select
-											id={`tap_${selectedNode.id}`}
-											className="p-2 border rounded bg-white text-xs border-stone-200"
-											value={selectedNode.data.tap || "Flange"}
-											onChange={(e) =>
-												updateNodeData(selectedNode.id, { tap: e.target.value })
-											}
-										>
-											<option value="Flange">Flange (25.4 mm)</option>
-											<option value="Corner">Corner</option>
-											<option value="D_D2">D and D/2</option>
-										</select>
-										<span className="text-[9px] italic text-stone-400">
-											Picks the differential reported as dp at taps. The flow
-											does not depend on it: the network evaluates the plate at
-											D and D/2 taps.
-										</span>
-									</div>
+									<SelectField
+										id={`tap_${selectedNode.id}`}
+										label="Pressure Taps (reported)"
+										value={selectedNode.data.tap || "Flange"}
+										options={TAP_OPTIONS}
+										onChange={(tap) => updateNodeData(selectedNode.id, { tap })}
+										hint="Picks the differential reported as dp at taps. The flow does not depend on it: the network evaluates the plate at D and D/2 taps."
+									/>
 								)}
 
 								{/* Solved approach state, tap differential and permanent loss */}
@@ -1685,112 +1562,86 @@ const Inspector = () => {
 									</div>
 								)}
 
-								<div className="flex flex-col gap-2 mt-2">
-									<label className="text-xs font-bold text-gray-500 uppercase tracking-wide">
-										Flow Regime
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={selectedNode.data.regime || "default"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												regime: e.target.value,
-											})
-										}
-									>
-										<option value="default">Default (Global)</option>
-										<option value="incompressible">
-											Forced Incompressible
-										</option>
-										<option value="compressible">Forced Compressible</option>
-									</select>
-								</div>
+								<SelectField
+									label="Flow Regime"
+									value={selectedNode.data.regime || "default"}
+									options={REGIME_OPTIONS}
+									onChange={(regime) =>
+										updateNodeData(selectedNode.id, { regime })
+									}
+								/>
 
 								{/* Compressible expansion model (#854); the default is
 								    selected at build from correlation + geometry (#861) */}
-								<div className="flex flex-col gap-1 mt-2">
-									<label
-										htmlFor={`compressible_model_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase tracking-wide"
-									>
-										Compressible Model
-									</label>
-									<select
-										id={`compressible_model_${selectedNode.id}`}
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={selectedNode.data.compressible_model || "default"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												compressible_model: e.target.value,
-											})
-										}
-									>
-										<option value="default">Default (selected at build)</option>
-										<option value="nozzle">Isentropic nozzle</option>
-										<option value="jobson1955">
-											Sharp-edged jet (Jobson 1955)
-										</option>
-										<option value="iso5167" disabled={!metering}>
-											ISO 5167-2 expansibility (RHG only)
-										</option>
-									</select>
-									<span className="text-[9px] italic text-stone-400">
-										Compressible regime only. Jobson: the jet widens as the
-										pressure ratio falls, through choke; ISO: valid for p2/p1 ≥
-										0.75. Default: Jobson for an incompressible-referenced Cd
-										(RHG, Idelchik, Lichtarowicz, McGreehan-Schotsch) on a
-										sharp-edged bore at β ≤ 0.75; the nozzle for fixed Cd, a
-										rounded or beveled entry edge or a wider bore.
-									</span>
-									{(selectedNode.data.compressible_model || "default") ===
-										"default" &&
-										field("jobson1955") != null && (
-											<span className="text-[9px] text-stone-500">
-												Selected:{" "}
-												{field("jobson1955")?.value === 1
-													? "Jobson 1955"
-													: "isentropic nozzle"}
-												{field("jobson1955_reverse")?.value === 1 &&
-													field("jobson1955")?.value !== 1 &&
-													"; reversed: Jobson 1955 (sharp outlet edge)"}
+								<SelectField
+									id={`compressible_model_${selectedNode.id}`}
+									label="Compressible Model"
+									value={selectedNode.data.compressible_model || "default"}
+									options={[
+										{ value: "default", label: "Default (selected at build)" },
+										{ value: "nozzle", label: "Isentropic nozzle" },
+										{
+											value: "jobson1955",
+											label: "Sharp-edged jet (Jobson 1955)",
+										},
+										{
+											value: "iso5167",
+											label: "ISO 5167-2 expansibility (RHG only)",
+											disabled: !metering,
+										},
+									]}
+									onChange={(compressible_model) =>
+										updateNodeData(selectedNode.id, { compressible_model })
+									}
+									hint={
+										<>
+											<span className="text-[9px] italic text-stone-400">
+												Compressible regime only. Jobson: the jet widens as the
+												pressure ratio falls, through choke; ISO: valid for
+												p2/p1 ≥ 0.75. Default: Jobson for an
+												incompressible-referenced Cd (RHG, Idelchik,
+												Lichtarowicz, McGreehan-Schotsch) on a sharp-edged bore
+												at β ≤ 0.75; the nozzle for fixed Cd, a rounded or
+												beveled entry edge or a wider bore.
 											</span>
-										)}
-									{selectedNode.data.compressible_model === "iso5167" &&
-										!metering && (
-											<p className="text-[9px] text-amber-700">
-												ISO 5167-2 expansibility needs the
-												Reader-Harris/Gallagher Cd: the solver refuses this
-												pairing.
-											</p>
-										)}
-									{selectedNode.data.result?.model_in_range === 0 && (
-										<p className="text-[9px] text-amber-700">
-											Outside the compressible model's stated range.
-										</p>
-									)}
-								</div>
+											{(selectedNode.data.compressible_model || "default") ===
+												"default" &&
+												field("jobson1955") != null && (
+													<span className="text-[9px] text-stone-500">
+														Selected:{" "}
+														{field("jobson1955")?.value === 1
+															? "Jobson 1955"
+															: "isentropic nozzle"}
+														{field("jobson1955_reverse")?.value === 1 &&
+															field("jobson1955")?.value !== 1 &&
+															"; reversed: Jobson 1955 (sharp outlet edge)"}
+													</span>
+												)}
+											{selectedNode.data.compressible_model === "iso5167" &&
+												!metering && (
+													<p className="text-[9px] text-amber-700">
+														ISO 5167-2 expansibility needs the
+														Reader-Harris/Gallagher Cd: the solver refuses this
+														pairing.
+													</p>
+												)}
+											{selectedNode.data.result?.model_in_range === 0 && (
+												<p className="text-[9px] text-amber-700">
+													Outside the compressible model&apos;s stated range.
+												</p>
+											)}
+										</>
+									}
+								/>
 								{selectedNode.data.compressible_model === "jobson1955" && (
-									<div className="flex flex-col gap-1 mt-1">
-										<label
-											htmlFor={`Cv_${selectedNode.id}`}
-											className="text-xs font-bold text-gray-500 uppercase"
-										>
-											Velocity Coefficient Cv
-										</label>
-										<NumericInput
-											id={`Cv_${selectedNode.id}`}
-											value={selectedNode.data.Cv ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { Cv: val })
-											}
-											className="p-1.5 h-8 text-sm border rounded bg-white"
-											placeholder="1.0"
-										/>
-										<span className="text-[9px] italic text-stone-400">
-											Cd = Cv Ci: the contraction Ci is Cd / Cv (Jobson used
-											0.982).
-										</span>
-									</div>
+									<NumericField
+										id={`Cv_${selectedNode.id}`}
+										label="Velocity Coefficient Cv"
+										value={selectedNode.data.Cv ?? 1.0}
+										onChange={(Cv) => updateNodeData(selectedNode.id, { Cv })}
+										placeholder="1.0"
+										hint="Cd = Cv Ci: the contraction Ci is Cd / Cv (Jobson used 0.982)."
+									/>
 								)}
 								<InitialGuessEditor node={selectedNode} />
 							</>
@@ -1802,31 +1653,6 @@ const Inspector = () => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
 							updateNodeData(selectedNode.id, patch);
-						const num = (key: string, label: string, fallback: number) => (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${key}_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									{label}
-								</label>
-								<NumericInput
-									id={`${key}_${selectedNode.id}`}
-									value={d[key] ?? fallback}
-									onChange={(val) => set({ [key]: val })}
-									className="p-1.5 h-8 text-sm border rounded bg-white"
-									placeholder={String(fallback)}
-								/>
-							</div>
-						);
-						const len = (key: string, label: string, fallback: number) => (
-							<LengthInput
-								id={`${key}_${selectedNode.id}`}
-								label={label}
-								value={d[key] ?? fallback}
-								onChange={(val) => set({ [key]: val })}
-							/>
-						);
 						const r = d.result;
 						const rows: number[] | undefined = r?.rows_m_dot_bleed;
 						return (
@@ -1839,15 +1665,62 @@ const Inspector = () => {
 									Coolant-side heat transfer is still the plenum-fed Andrews
 									model: provisional (#785).
 								</div>
-								{num("n_segments", "Stations", 4)}
-								{len("length", "Liner Length (along duct)", 0.152)}
-								{len("width", "Liner Width", 0.152)}
-								{len("duct_height", "Backside Duct Height", 0.03)}
-								{len("hole_diameter", "Hole Diameter", 3.27e-3)}
-								{len("wall_thickness", "Wall Thickness", 6.3e-3)}
-								{len("pitch_x", "Streamwise Pitch", 15.24e-3)}
-								{len("pitch_y", "Spanwise Pitch", 15.24e-3)}
-								{num("angle_deg", "Hole Angle to Wall [deg]", 90)}
+								<NumericField
+									id={`n_segments_${selectedNode.id}`}
+									label="Stations"
+									value={d.n_segments ?? 4}
+									placeholder="4"
+									onChange={(n_segments) => set({ n_segments })}
+								/>
+								<LengthInput
+									id={`length_${selectedNode.id}`}
+									label="Liner Length (along duct)"
+									value={d.length ?? 0.152}
+									onChange={(length) => set({ length })}
+								/>
+								<LengthInput
+									id={`width_${selectedNode.id}`}
+									label="Liner Width"
+									value={d.width ?? 0.152}
+									onChange={(width) => set({ width })}
+								/>
+								<LengthInput
+									id={`duct_height_${selectedNode.id}`}
+									label="Backside Duct Height"
+									value={d.duct_height ?? 0.03}
+									onChange={(duct_height) => set({ duct_height })}
+								/>
+								<LengthInput
+									id={`hole_diameter_${selectedNode.id}`}
+									label="Hole Diameter"
+									value={d.hole_diameter ?? 3.27e-3}
+									onChange={(hole_diameter) => set({ hole_diameter })}
+								/>
+								<LengthInput
+									id={`wall_thickness_${selectedNode.id}`}
+									label="Wall Thickness"
+									value={d.wall_thickness ?? 6.3e-3}
+									onChange={(wall_thickness) => set({ wall_thickness })}
+								/>
+								<LengthInput
+									id={`pitch_x_${selectedNode.id}`}
+									label="Streamwise Pitch"
+									value={d.pitch_x ?? 15.24e-3}
+									onChange={(pitch_x) => set({ pitch_x })}
+								/>
+								<LengthInput
+									id={`pitch_y_${selectedNode.id}`}
+									label="Spanwise Pitch"
+									value={d.pitch_y ?? 15.24e-3}
+									onChange={(pitch_y) => set({ pitch_y })}
+								/>
+								<NumericField
+									id={`angle_deg_${selectedNode.id}`}
+									label="Hole Angle to Wall [deg]"
+									value={d.angle_deg ?? 90}
+									placeholder="90"
+									onChange={(angle_deg) => set({ angle_deg })}
+								/>
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
 									type="effusion_liner"
@@ -1855,8 +1728,20 @@ const Inspector = () => {
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ angle_deg: d.angle_deg }}
 								/>
-								{num("entry_K", "Duct Entry Loss K", 0.5)}
-								{num("wall_conductivity", "Wall Conductivity [W/m/K]", 20)}
+								<NumericField
+									id={`entry_K_${selectedNode.id}`}
+									label="Duct Entry Loss K"
+									value={d.entry_K ?? 0.5}
+									placeholder="0.5"
+									onChange={(entry_K) => set({ entry_K })}
+								/>
+								<NumericField
+									id={`wall_conductivity_${selectedNode.id}`}
+									label="Wall Conductivity [W/m/K]"
+									value={d.wall_conductivity ?? 20}
+									placeholder="20"
+									onChange={(wall_conductivity) => set({ wall_conductivity })}
+								/>
 								<PlateMaterialSelect
 									value={d.material}
 									onChange={(material) => set({ material })}
@@ -1864,46 +1749,34 @@ const Inspector = () => {
 								<div className="text-[10px] font-bold text-gray-500 uppercase mt-2">
 									Gas Side
 								</div>
-								{num("gas_augmentation", "Gas h Augmentation (user)", 1.0)}
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Film
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.gas_film || "none"}
-										onChange={(e) => set({ gas_film: e.target.value })}
-									>
-										<option value="none">None (validated closure)</option>
-										<option value="baldauf_sellers">
-											Baldauf + Sellers (not supported by Andrews data)
-										</option>
-									</select>
-								</div>
-								{num("gas_heat_flux", "Imposed Heat Flux [W/m²] (plenum)", 0)}
-								<div className="flex flex-col gap-1">
-									<label
-										htmlFor={`film_direction_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Gas Flow Past the Panels
-									</label>
-									<select
-										id={`film_direction_${selectedNode.id}`}
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.film_direction || "with_coolant"}
-										onChange={(e) => set({ film_direction: e.target.value })}
-									>
-										<option value="with_coolant">
-											With the coolant (station 1 upstream)
-										</option>
-										<option value="against_coolant">Against the coolant</option>
-									</select>
-									<p className="text-[10px] text-gray-500 leading-snug">
-										Orders the panels for the film this liner lays on a wall
-										downstream (drag its "f" handle onto that wall).
-									</p>
-								</div>
+								<NumericField
+									id={`gas_augmentation_${selectedNode.id}`}
+									label="Gas h Augmentation (user)"
+									value={d.gas_augmentation ?? 1.0}
+									placeholder="1"
+									onChange={(gas_augmentation) => set({ gas_augmentation })}
+								/>
+								<SelectField
+									label="Film"
+									value={d.gas_film || "none"}
+									options={GAS_FILM_OPTIONS}
+									onChange={(gas_film) => set({ gas_film })}
+								/>
+								<NumericField
+									id={`gas_heat_flux_${selectedNode.id}`}
+									label="Imposed Heat Flux [W/m²] (plenum)"
+									value={d.gas_heat_flux ?? 0}
+									placeholder="0"
+									onChange={(gas_heat_flux) => set({ gas_heat_flux })}
+								/>
+								<SelectField
+									id={`film_direction_${selectedNode.id}`}
+									label="Gas Flow Past the Panels"
+									value={d.film_direction || "with_coolant"}
+									options={FILM_DIRECTION_OPTIONS}
+									onChange={(film_direction) => set({ film_direction })}
+									hint='Orders the panels for the film this liner lays on a wall downstream (drag its "f" handle onto that wall).'
+								/>
 								<RadiationEditor
 									id={`radiation_${selectedNode.id}`}
 									label="Gas Radiation on the Panels (opt-in)"
@@ -1993,31 +1866,6 @@ const Inspector = () => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
 							updateNodeData(selectedNode.id, patch);
-						const num = (key: string, label: string, fallback: number) => (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${key}_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									{label}
-								</label>
-								<NumericInput
-									id={`${key}_${selectedNode.id}`}
-									value={d[key] ?? fallback}
-									onChange={(val) => set({ [key]: val })}
-									className="p-1.5 h-8 text-sm border rounded bg-white"
-									placeholder={String(fallback)}
-								/>
-							</div>
-						);
-						const len = (key: string, label: string, fallback: number) => (
-							<LengthInput
-								id={`${key}_${selectedNode.id}`}
-								label={label}
-								value={d[key] ?? fallback}
-								onChange={(val) => set({ [key]: val })}
-							/>
-						);
 						const r = d.result;
 						return (
 							<>
@@ -2028,13 +1876,49 @@ const Inspector = () => {
 									below. Connect it to a chamber's "s" handle to add its jets'
 									momentum.
 								</div>
-								{len("hole_diameter", "Hole Diameter", 3.27e-3)}
-								{len("wall_thickness", "Wall Thickness", 6.3e-3)}
-								{len("pitch_x", "Streamwise Pitch", 15.24e-3)}
-								{len("pitch_y", "Spanwise Pitch", 15.24e-3)}
-								{len("panel_length", "Panel Length", 0.152)}
-								{len("panel_width", "Panel Width", 0.152)}
-								{num("angle_deg", "Hole Angle to Wall [deg]", 90)}
+								<LengthInput
+									id={`hole_diameter_${selectedNode.id}`}
+									label="Hole Diameter"
+									value={d.hole_diameter ?? 3.27e-3}
+									onChange={(hole_diameter) => set({ hole_diameter })}
+								/>
+								<LengthInput
+									id={`wall_thickness_${selectedNode.id}`}
+									label="Wall Thickness"
+									value={d.wall_thickness ?? 6.3e-3}
+									onChange={(wall_thickness) => set({ wall_thickness })}
+								/>
+								<LengthInput
+									id={`pitch_x_${selectedNode.id}`}
+									label="Streamwise Pitch"
+									value={d.pitch_x ?? 15.24e-3}
+									onChange={(pitch_x) => set({ pitch_x })}
+								/>
+								<LengthInput
+									id={`pitch_y_${selectedNode.id}`}
+									label="Spanwise Pitch"
+									value={d.pitch_y ?? 15.24e-3}
+									onChange={(pitch_y) => set({ pitch_y })}
+								/>
+								<LengthInput
+									id={`panel_length_${selectedNode.id}`}
+									label="Panel Length"
+									value={d.panel_length ?? 0.152}
+									onChange={(panel_length) => set({ panel_length })}
+								/>
+								<LengthInput
+									id={`panel_width_${selectedNode.id}`}
+									label="Panel Width"
+									value={d.panel_width ?? 0.152}
+									onChange={(panel_width) => set({ panel_width })}
+								/>
+								<NumericField
+									id={`angle_deg_${selectedNode.id}`}
+									label="Hole Angle to Wall [deg]"
+									value={d.angle_deg ?? 90}
+									placeholder="90"
+									onChange={(angle_deg) => set({ angle_deg })}
+								/>
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
 									type="effusion_plate"
@@ -2042,40 +1926,21 @@ const Inspector = () => {
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ angle_deg: d.angle_deg }}
 									rowburyFields={
-										<>
-											<div className="flex flex-col gap-1">
-												<label
-													htmlFor={`exit_crossflow_region_${selectedNode.id}`}
-													className="text-xs font-bold text-gray-500 uppercase"
-												>
-													Rowbury Region (Table 2)
-												</label>
-												<select
-													id={`exit_crossflow_region_${selectedNode.id}`}
-													className="p-2 border rounded bg-white text-xs border-stone-200"
-													value={d.exit_crossflow_region || "suction_surface"}
-													onChange={(e) =>
-														set({ exit_crossflow_region: e.target.value })
-													}
-												>
-													<option value="suction_surface">
-														Suction surface (flat wall)
-													</option>
-													<option value="pressure_surface">
-														Pressure surface
-													</option>
-													<option value="leading_edge">Leading edge</option>
-												</select>
-											</div>
-											{num(
-												"exit_crossflow_orientation_deg",
-												"Compound Angle alpha [deg]",
-												0,
-											)}
-										</>
+										<RowburyFields
+											idPrefix={selectedNode.id}
+											region={d.exit_crossflow_region}
+											orientationDeg={d.exit_crossflow_orientation_deg}
+											onChange={set}
+										/>
 									}
 								/>
-								{num("wall_conductivity", "Wall Conductivity [W/m/K]", 20)}
+								<NumericField
+									id={`wall_conductivity_${selectedNode.id}`}
+									label="Wall Conductivity [W/m/K]"
+									value={d.wall_conductivity ?? 20}
+									placeholder="20"
+									onChange={(wall_conductivity) => set({ wall_conductivity })}
+								/>
 								<PlateMaterialSelect
 									value={d.material}
 									onChange={(material) => set({ material })}
@@ -2083,39 +1948,36 @@ const Inspector = () => {
 								<div className="text-[10px] font-bold text-gray-500 uppercase mt-2">
 									Gas Side
 								</div>
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Gas h Baseline (h₀)
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.gas_baseline || "chamber"}
-										onChange={(e) =>
-											set(
-												e.target.value === "flat_plate"
-													? {
-															gas_baseline: "flat_plate",
-															gas_start_length: d.gas_start_length ?? 0.0,
-														}
-													: { gas_baseline: "chamber" },
-											)
-										}
-									>
-										<option value="chamber">
-											Chamber surface (fully developed)
-										</option>
-										<option value="flat_plate">
-											Flat plate, boundary layer restarted upstream
-										</option>
-									</select>
-								</div>
-								{d.gas_baseline === "flat_plate" &&
-									len(
-										"gas_start_length",
-										"BL Start Upstream of Panel (bleed, lip, step)",
-										0.0,
-									)}
-								{num("gas_augmentation", "Gas h Augmentation (user)", 1.0)}
+								<SelectField
+									label="Gas h Baseline (h₀)"
+									value={d.gas_baseline || "chamber"}
+									options={GAS_BASELINE_OPTIONS}
+									onChange={(val) =>
+										set(
+											val === "flat_plate"
+												? {
+														gas_baseline: "flat_plate",
+														gas_start_length: d.gas_start_length ?? 0.0,
+													}
+												: { gas_baseline: "chamber" },
+										)
+									}
+								/>
+								{d.gas_baseline === "flat_plate" && (
+									<LengthInput
+										id={`gas_start_length_${selectedNode.id}`}
+										label="BL Start Upstream of Panel (bleed, lip, step)"
+										value={d.gas_start_length ?? 0.0}
+										onChange={(gas_start_length) => set({ gas_start_length })}
+									/>
+								)}
+								<NumericField
+									id={`gas_augmentation_${selectedNode.id}`}
+									label="Gas h Augmentation (user)"
+									value={d.gas_augmentation ?? 1.0}
+									placeholder="1"
+									onChange={(gas_augmentation) => set({ gas_augmentation })}
+								/>
 								{d.result?.h_gas_unblown_model && (
 									<p className="text-[9px] italic text-gray-400 -mt-1">
 										Multiplies the unblown h₀ ={" "}
@@ -2127,24 +1989,30 @@ const Inspector = () => {
 										the same baseline.
 									</p>
 								)}
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Film
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.gas_film || "none"}
-										onChange={(e) => set({ gas_film: e.target.value })}
-									>
-										<option value="none">None (validated closure)</option>
-										<option value="baldauf_sellers">
-											Baldauf + Sellers (not supported by Andrews data)
-										</option>
-									</select>
-								</div>
-								{d.gas_film === "baldauf_sellers" &&
-									num("turbulence_intensity", "Turbulence Intensity", 0.05)}
-								{num("gas_heat_flux", "Imposed Heat Flux [W/m²] (plenum)", 0)}
+								<SelectField
+									label="Film"
+									value={d.gas_film || "none"}
+									options={GAS_FILM_OPTIONS}
+									onChange={(gas_film) => set({ gas_film })}
+								/>
+								{d.gas_film === "baldauf_sellers" && (
+									<NumericField
+										id={`turbulence_intensity_${selectedNode.id}`}
+										label="Turbulence Intensity"
+										value={d.turbulence_intensity ?? 0.05}
+										placeholder="0.05"
+										onChange={(turbulence_intensity) =>
+											set({ turbulence_intensity })
+										}
+									/>
+								)}
+								<NumericField
+									id={`gas_heat_flux_${selectedNode.id}`}
+									label="Imposed Heat Flux [W/m²] (plenum)"
+									value={d.gas_heat_flux ?? 0}
+									placeholder="0"
+									onChange={(gas_heat_flux) => set({ gas_heat_flux })}
+								/>
 								<RadiationEditor
 									id={`radiation_${selectedNode.id}`}
 									label="Gas Radiation on the Hot Face (opt-in)"
@@ -2214,31 +2082,6 @@ const Inspector = () => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
 							updateNodeData(selectedNode.id, patch);
-						const num = (key: string, label: string, fallback: number) => (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${key}_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									{label}
-								</label>
-								<NumericInput
-									id={`${key}_${selectedNode.id}`}
-									value={d[key] ?? fallback}
-									onChange={(val) => set({ [key]: val })}
-									className="p-1.5 h-8 text-sm border rounded bg-white"
-									placeholder={String(fallback)}
-								/>
-							</div>
-						);
-						const len = (key: string, label: string, fallback: number) => (
-							<LengthInput
-								id={`${key}_${selectedNode.id}`}
-								label={label}
-								value={d[key] ?? fallback}
-								onChange={(val) => set({ [key]: val })}
-							/>
-						);
 						const shaped = (d.hole_type ?? "shaped") === "shaped";
 						return (
 							<>
@@ -2248,39 +2091,85 @@ const Inspector = () => {
 									the gas duct downstream; that side's driving temperature then
 									follows the film.
 								</div>
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Hole Type
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.hole_type || "shaped"}
-										onChange={(e) => set({ hole_type: e.target.value })}
-									>
-										<option value="shaped">Shaped (Colban 2011)</option>
-										<option value="cylindrical">
-											Cylindrical (Baldauf 2002)
-										</option>
-									</select>
-								</div>
-								{len(
-									"hole_diameter",
-									shaped ? "Metering Diameter" : "Hole Diameter",
-									1.0e-3,
+								<SelectField
+									label="Hole Type"
+									value={d.hole_type || "shaped"}
+									options={HOLE_TYPE_OPTIONS}
+									onChange={(hole_type) => set({ hole_type })}
+								/>
+								<LengthInput
+									id={`hole_diameter_${selectedNode.id}`}
+									label={shaped ? "Metering Diameter" : "Hole Diameter"}
+									value={d.hole_diameter ?? 1.0e-3}
+									onChange={(hole_diameter) => set({ hole_diameter })}
+								/>
+								<NumericField
+									id={`holes_per_row_${selectedNode.id}`}
+									label="Holes per Row"
+									value={d.holes_per_row ?? 20}
+									placeholder="20"
+									onChange={(holes_per_row) => set({ holes_per_row })}
+								/>
+								<LengthInput
+									id={`lateral_pitch_${selectedNode.id}`}
+									label="Lateral Pitch"
+									value={d.lateral_pitch ?? 6.0e-3}
+									onChange={(lateral_pitch) => set({ lateral_pitch })}
+								/>
+								<NumericField
+									id={`n_rows_${selectedNode.id}`}
+									label="Rows"
+									value={d.n_rows ?? 1}
+									placeholder="1"
+									onChange={(n_rows) => set({ n_rows })}
+								/>
+								{(d.n_rows ?? 1) > 1 && (
+									<LengthInput
+										id={`row_pitch_${selectedNode.id}`}
+										label="Row Pitch"
+										value={d.row_pitch ?? 0.01}
+										onChange={(row_pitch) => set({ row_pitch })}
+									/>
 								)}
-								{num("holes_per_row", "Holes per Row", 20)}
-								{len("lateral_pitch", "Lateral Pitch", 6.0e-3)}
-								{num("n_rows", "Rows", 1)}
-								{(d.n_rows ?? 1) > 1 && len("row_pitch", "Row Pitch", 0.01)}
-								{len("wall_thickness", "Wall Thickness", 3.0e-3)}
-								{num("angle_deg", "Hole Angle to Surface [deg]", 30)}
+								<LengthInput
+									id={`wall_thickness_${selectedNode.id}`}
+									label="Wall Thickness"
+									value={d.wall_thickness ?? 3.0e-3}
+									onChange={(wall_thickness) => set({ wall_thickness })}
+								/>
+								<NumericField
+									id={`angle_deg_${selectedNode.id}`}
+									label="Hole Angle to Surface [deg]"
+									value={d.angle_deg ?? 30}
+									placeholder="30"
+									onChange={(angle_deg) => set({ angle_deg })}
+								/>
 								{shaped ? (
 									<>
-										{num("area_ratio", "Area Ratio A_exit/A_inlet", 3.5)}
-										{len("breakout_width", "Breakout Width t", 2.94e-3)}
+										<NumericField
+											id={`area_ratio_${selectedNode.id}`}
+											label="Area Ratio A_exit/A_inlet"
+											value={d.area_ratio ?? 3.5}
+											placeholder="3.5"
+											onChange={(area_ratio) => set({ area_ratio })}
+										/>
+										<LengthInput
+											id={`breakout_width_${selectedNode.id}`}
+											label="Breakout Width t"
+											value={d.breakout_width ?? 2.94e-3}
+											onChange={(breakout_width) => set({ breakout_width })}
+										/>
 									</>
 								) : (
-									num("turbulence_intensity", "Turbulence Intensity", 0.04)
+									<NumericField
+										id={`turbulence_intensity_${selectedNode.id}`}
+										label="Turbulence Intensity"
+										value={d.turbulence_intensity ?? 0.04}
+										placeholder="0.04"
+										onChange={(turbulence_intensity) =>
+											set({ turbulence_intensity })
+										}
+									/>
 								)}
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
@@ -2289,37 +2178,12 @@ const Inspector = () => {
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ hole_type: d.hole_type, angle_deg: d.angle_deg }}
 									rowburyFields={
-										<>
-											<div className="flex flex-col gap-1">
-												<label
-													htmlFor={`exit_crossflow_region_${selectedNode.id}`}
-													className="text-xs font-bold text-gray-500 uppercase"
-												>
-													Rowbury Region (Table 2)
-												</label>
-												<select
-													id={`exit_crossflow_region_${selectedNode.id}`}
-													className="p-2 border rounded bg-white text-xs border-stone-200"
-													value={d.exit_crossflow_region || "suction_surface"}
-													onChange={(e) =>
-														set({ exit_crossflow_region: e.target.value })
-													}
-												>
-													<option value="suction_surface">
-														Suction surface (flat wall)
-													</option>
-													<option value="pressure_surface">
-														Pressure surface
-													</option>
-													<option value="leading_edge">Leading edge</option>
-												</select>
-											</div>
-											{num(
-												"exit_crossflow_orientation_deg",
-												"Compound Angle alpha [deg]",
-												0,
-											)}
-										</>
+										<RowburyFields
+											idPrefix={selectedNode.id}
+											region={d.exit_crossflow_region}
+											orientationDeg={d.exit_crossflow_orientation_deg}
+											onChange={set}
+										/>
 									}
 								/>
 							</>
@@ -2331,31 +2195,6 @@ const Inspector = () => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
 							updateNodeData(selectedNode.id, patch);
-						const num = (key: string, label: string, fallback: number) => (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${key}_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									{label}
-								</label>
-								<NumericInput
-									id={`${key}_${selectedNode.id}`}
-									value={d[key] ?? fallback}
-									onChange={(val) => set({ [key]: val })}
-									className="p-1.5 h-8 text-sm border rounded bg-white"
-									placeholder={String(fallback)}
-								/>
-							</div>
-						);
-						const len = (key: string, label: string, fallback: number) => (
-							<LengthInput
-								id={`${key}_${selectedNode.id}`}
-								label={label}
-								value={d[key] ?? fallback}
-								onChange={(val) => set({ [key]: val })}
-							/>
-						);
 						return (
 							<>
 								<div className="text-[10px] text-gray-500 bg-stone-50 p-2 rounded border border-stone-200">
@@ -2364,39 +2203,52 @@ const Inspector = () => {
 									Film of a thermal wall on the gas duct downstream; the span is
 									measured from the slot lip. Defaults: the D-7958 rig.
 								</div>
-								{len("slot_height", "Slot Height S", 6.3e-3)}
-								{len("span", "Slot Span", 0.37)}
-								{len("lip_thickness", "Lip Thickness", 1.0e-3)}
-								{num(
-									"turbulence_intensity",
-									"Free-Stream Turbulence Tu [-] (0.14 = 14%)",
-									0.14,
-								)}
-								{num("C_m_multiplier", "C_m Multiplier (rig tuning)", 1.0)}
+								<LengthInput
+									id={`slot_height_${selectedNode.id}`}
+									label="Slot Height S"
+									value={d.slot_height ?? 6.3e-3}
+									onChange={(slot_height) => set({ slot_height })}
+								/>
+								<LengthInput
+									id={`span_${selectedNode.id}`}
+									label="Slot Span"
+									value={d.span ?? 0.37}
+									onChange={(span) => set({ span })}
+								/>
+								<LengthInput
+									id={`lip_thickness_${selectedNode.id}`}
+									label="Lip Thickness"
+									value={d.lip_thickness ?? 1.0e-3}
+									onChange={(lip_thickness) => set({ lip_thickness })}
+								/>
+								<NumericField
+									id={`turbulence_intensity_${selectedNode.id}`}
+									label="Free-Stream Turbulence Tu [-] (0.14 = 14%)"
+									value={d.turbulence_intensity ?? 0.14}
+									placeholder="0.14"
+									onChange={(turbulence_intensity) =>
+										set({ turbulence_intensity })
+									}
+								/>
+								<NumericField
+									id={`C_m_multiplier_${selectedNode.id}`}
+									label="C_m Multiplier (rig tuning)"
+									value={d.C_m_multiplier ?? 1.0}
+									placeholder="1"
+									onChange={(C_m_multiplier) => set({ C_m_multiplier })}
+								/>
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
 									type="slot_film"
 									value={d.hole_cd}
 									onChange={(hole_cd) => set({ hole_cd })}
 								/>
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Film-Side h on the Filmed Wall
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.film_htc || "none"}
-										onChange={(e) => set({ film_htc: e.target.value })}
-									>
-										<option value="none">None (the duct's own h)</option>
-										<option value="seban1960">
-											Seban 1960 (slot flow; recommended)
-										</option>
-										<option value="ballal_lefebvre1973">
-											Ballal-Lefebvre wall jet (book Eq. 8.44, m &gt; 1.3)
-										</option>
-									</select>
-								</div>
+								<SelectField
+									label="Film-Side h on the Filmed Wall"
+									value={d.film_htc || "none"}
+									options={FILM_HTC_OPTIONS}
+									onChange={(film_htc) => set({ film_htc })}
+								/>
 							</>
 						);
 					})()}
@@ -2410,23 +2262,6 @@ const Inspector = () => {
 						const ynD: number = d.yn_d ?? 4.0;
 						const span: number = d.span ?? 0.122;
 						const holesPerRow = Math.max(1, Math.round(span / (ynD * dJet)));
-						const ratio = (key: string, label: string, fallback: number) => (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${key}_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									{label}
-								</label>
-								<NumericInput
-									id={`${key}_${selectedNode.id}`}
-									value={d[key] ?? fallback}
-									onChange={(val) => set({ [key]: val })}
-									className="p-1.5 h-8 text-sm border rounded bg-white"
-									placeholder={String(fallback)}
-								/>
-							</div>
-						);
 						const rows: number[] | undefined = d.result?.rows_Nu;
 						const hasBypass = edges.some(
 							(e) =>
@@ -2465,16 +2300,40 @@ const Inspector = () => {
 										</>
 									)}
 								</div>
-								{ratio("n_rows", "Rows", 10)}
+								<NumericField
+									id={`n_rows_${selectedNode.id}`}
+									label="Rows"
+									value={d.n_rows ?? 10}
+									placeholder="10"
+									onChange={(n_rows) => set({ n_rows })}
+								/>
 								<LengthInput
 									id={`d_jet_${selectedNode.id}`}
 									label="Hole Diameter (d)"
 									value={dJet}
 									onChange={(val) => set({ d_jet: val })}
 								/>
-								{ratio("xn_d", "Streamwise Pitch xn/d", 5.0)}
-								{ratio("yn_d", "Spanwise Pitch yn/d", 4.0)}
-								{ratio("z_d", "Gap z/d", 2.0)}
+								<NumericField
+									id={`xn_d_${selectedNode.id}`}
+									label="Streamwise Pitch xn/d"
+									value={d.xn_d ?? 5.0}
+									placeholder="5"
+									onChange={(xn_d) => set({ xn_d })}
+								/>
+								<NumericField
+									id={`yn_d_${selectedNode.id}`}
+									label="Spanwise Pitch yn/d"
+									value={d.yn_d ?? 4.0}
+									placeholder="4"
+									onChange={(yn_d) => set({ yn_d })}
+								/>
+								<NumericField
+									id={`z_d_${selectedNode.id}`}
+									label="Gap z/d"
+									value={d.z_d ?? 2.0}
+									placeholder="2"
+									onChange={(z_d) => set({ z_d })}
+								/>
 								<LengthInput
 									id={`span_${selectedNode.id}`}
 									label="Span"
@@ -2490,26 +2349,25 @@ const Inspector = () => {
 									value={d.plate_thickness ?? 0.00254}
 									onChange={(val) => set({ plate_thickness: val })}
 								/>
-								<div className="flex flex-col gap-1">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Hole Pattern
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={d.pattern || "inline"}
-										onChange={(e) => set({ pattern: e.target.value })}
-									>
-										<option value="inline">Inline</option>
-										<option value="staggered">Staggered</option>
-									</select>
-								</div>
+								<SelectField
+									label="Hole Pattern"
+									value={d.pattern || "inline"}
+									options={PATTERN_OPTIONS}
+									onChange={(pattern) => set({ pattern })}
+								/>
 								<HoleCdEditor
 									id={`hole_cd_${selectedNode.id}`}
 									type="impingement_array"
 									value={d.hole_cd}
 									onChange={(hole_cd) => set({ hole_cd })}
 								/>
-								{ratio("Nu_multiplier", "Nu Multiplier (rig matching)", 1.0)}
+								<NumericField
+									id={`Nu_multiplier_${selectedNode.id}`}
+									label="Nu Multiplier (rig matching)"
+									value={d.Nu_multiplier ?? 1.0}
+									placeholder="1"
+									onChange={(Nu_multiplier) => set({ Nu_multiplier })}
+								/>
 								{hasBypass && (
 									<>
 										<LengthInput
@@ -2518,12 +2376,14 @@ const Inspector = () => {
 											value={d.bypass_length ?? 0.5 * (d.xn_d ?? 5.0) * dJet}
 											onChange={(val) => set({ bypass_length: val })}
 										/>
-										{ratio("bypass_entry_K", "Bypass Entry K", 0.0)}
-										<div className="text-[9px] text-gray-400 -mt-1">
-											0 for a bypass arriving along a duct, 0.5 for an abrupt
-											sharp-edged entry from a large plenum. Unused when the gap
-											continues another array's.
-										</div>
+										<NumericField
+											id={`bypass_entry_K_${selectedNode.id}`}
+											label="Bypass Entry K"
+											value={d.bypass_entry_K ?? 0.0}
+											placeholder="0"
+											onChange={(bypass_entry_K) => set({ bypass_entry_K })}
+											hint="0 for a bypass arriving along a duct, 0.5 for an abrupt sharp-edged entry from a large plenum. Unused when the gap continues another array's."
+										/>
 									</>
 								)}
 								{rows && rows.length > 0 && (
@@ -2583,23 +2443,14 @@ const Inspector = () => {
 							selectedNode.data.F1 ?? geomF1?.value ?? undefined;
 						return (
 							<>
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Model Type
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={selectedNode.data.model_type || "sharp"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												model_type: e.target.value,
-											})
-										}
-									>
-										<option value="sharp">Sharp-Edged (Sudden)</option>
-										<option value="conical">Conical (Gradual)</option>
-									</select>
-								</div>
+								<SelectField
+									label="Model Type"
+									value={selectedNode.data.model_type || "sharp"}
+									options={AREA_CHANGE_MODEL_OPTIONS}
+									onChange={(model_type) =>
+										updateNodeData(selectedNode.id, { model_type })
+									}
+								/>
 
 								<GeometryFields
 									idPrefix={`F0_${selectedNode.id}`}
@@ -2855,160 +2706,88 @@ const Inspector = () => {
 								</div>
 
 								{/* Flow direction (constrained — the Mynard residual asserts) */}
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Flow Direction
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={flowDirection}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												flow_direction: e.target.value,
-											})
-										}
-									>
-										<option value="branch">Branch (1 inlet, 2 outlets)</option>
-										<option value="merge">Merge (2 inlets, 1 outlet)</option>
-									</select>
-									<p className="text-[9px] text-gray-400 italic">
-										{(selectedNode.data.junction_model ?? "mynard") ===
+								<SelectField
+									label="Flow Direction"
+									value={flowDirection}
+									options={TEE_DIRECTION_OPTIONS}
+									onChange={(flow_direction) =>
+										updateNodeData(selectedNode.id, { flow_direction })
+									}
+									hint={
+										(selectedNode.data.junction_model ?? "mynard") ===
 										"ideal_momentum"
 											? "Wiring only: the ideal momentum closure takes each port's role from its flow, so any port may run reversed."
-											: "Constrained: the residual asserts at solve time and errors if the observed flow direction disagrees with this declaration."}
-									</p>
-								</div>
+											: "Constrained: the residual asserts at solve time and errors if the observed flow direction disagrees with this declaration."
+									}
+								/>
 
 								{/* Junction closure model */}
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Junction Model
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-xs border-stone-200"
-										value={selectedNode.data.junction_model ?? "mynard"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												junction_model: e.target.value,
-											})
-										}
-									>
-										<option value="mynard">Momentum CV (Mynard)</option>
-										<option value="constant_k">Constant K (handbook)</option>
-										<option value="ideal_momentum">
-											Ideal momentum (parameter-free)
-										</option>
-									</select>
-									{selectedNode.data.junction_model === "constant_k" && (
-										<p className="text-[9px] text-gray-400 italic">
-											Constant K: fixed loss coefficients referenced to the
-											common-leg dynamic head (Idelchik convention); the Mynard
-											closure is disabled and K does not vary with the flow
-											split.
-										</p>
-									)}
-									{selectedNode.data.junction_model === "ideal_momentum" && (
-										<p className="text-[9px] text-gray-400 italic">
-											Ideal momentum: a baseline with nothing tuned. Suppliers
-											share one junction static pressure; each receiving port
-											gets the momentum it can draw from the supplied streams,
-											the misaligned part is lost (merge = Blaisdell &amp;
-											Manson, split = vector Borda-Carnot). Expect higher losses
-											than measured on dividing tees (Bassett: K straight +0.26,
-											K branch +0.23). Valid for subsonic supplying ports only.
-										</p>
-									)}
-								</div>
+								<SelectField
+									label="Junction Model"
+									value={selectedNode.data.junction_model ?? "mynard"}
+									options={TEE_JUNCTION_OPTIONS}
+									onChange={(junction_model) =>
+										updateNodeData(selectedNode.id, { junction_model })
+									}
+									hint={
+										selectedNode.data.junction_model === "constant_k"
+											? "Constant K: fixed loss coefficients referenced to the common-leg dynamic head (Idelchik convention); the Mynard closure is disabled and K does not vary with the flow split."
+											: selectedNode.data.junction_model === "ideal_momentum"
+												? "Ideal momentum: a baseline with nothing tuned. Suppliers share one junction static pressure; each receiving port gets the momentum it can draw from the supplied streams, the misaligned part is lost (merge = Blaisdell & Manson, split = vector Borda-Carnot). Expect higher losses than measured on dividing tees (Bassett: K straight +0.26, K branch +0.23). Valid for subsonic supplying ports only."
+												: undefined
+									}
+								/>
 
 								{selectedNode.data.junction_model === "ideal_momentum" && (
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											Loss Factor [-]
-										</label>
-										<NumericInput
-											value={selectedNode.data.loss_factor ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { loss_factor: val })
-											}
-											className="p-2 border rounded"
-											placeholder="1.0"
-											min={0.25}
-										/>
-										<p className="text-[9px] text-gray-400 italic">
-											Scales each receiving port&apos;s loss against the mixed
-											supplied stream; the mixing of several suppliers is not
-											scaled. 1.0 is the parameter-free model. A knob for
-											matching your rig, not a validated setting: nothing here
-											recommends a value. Minimum 0.25, below which the solve
-											loses robustness and a nearly lossless split creates flow
-											work.
-										</p>
-									</div>
+									<NumericField
+										label="Loss Factor [-]"
+										value={selectedNode.data.loss_factor ?? 1.0}
+										onChange={(loss_factor) =>
+											updateNodeData(selectedNode.id, { loss_factor })
+										}
+										placeholder="1.0"
+										min={0.25}
+										hint="Scales each receiving port's loss against the mixed supplied stream; the mixing of several suppliers is not scaled. 1.0 is the parameter-free model. A knob for matching your rig, not a validated setting: nothing here recommends a value. Minimum 0.25, below which the solve loses robustness and a nearly lossless split creates flow work."
+									/>
 								)}
 
 								{(selectedNode.data.junction_model ?? "mynard") ===
 									"constant_k" && (
 									<>
-										<div className="flex flex-col gap-2">
-											<label className="text-xs font-bold text-gray-500 uppercase">
-												Design Branch Share [-]
-											</label>
-											<NumericInput
-												value={designShare}
-												onChange={(val) =>
-													updateNodeData(selectedNode.id, {
-														design_branch_share: val,
-													})
-												}
-												className="p-2 border rounded"
-												placeholder="0.5"
-												min={0}
-												max={1}
-											/>
-											<p className="text-[9px] text-gray-400 italic">
-												Branch share of the common-leg flow the K values are
-												meant for. A blank K comes from Bassett 2001&apos;s
-												analytical pair at this share, the arm areas and the
-												angle; a constant K is right only near its design split.
-											</p>
-										</div>
-										<div className="flex flex-col gap-2">
-											<label className="text-xs font-bold text-gray-500 uppercase">
-												K Straight [-]
-											</label>
-											<NumericInput
-												value={selectedNode.data.K_straight ?? null}
-												placeholder={autoKStraight.toFixed(3)}
-												onChange={(val) =>
-													updateNodeData(selectedNode.id, { K_straight: val })
-												}
-												onClear={() =>
-													updateNodeData(selectedNode.id, { K_straight: null })
-												}
-												className="p-2 border rounded"
-											/>
-										</div>
-										<div className="flex flex-col gap-2">
-											<label className="text-xs font-bold text-gray-500 uppercase">
-												K Branch [-]
-											</label>
-											<NumericInput
-												value={selectedNode.data.K_branch ?? null}
-												placeholder={autoKBranch.toFixed(3)}
-												onChange={(val) =>
-													updateNodeData(selectedNode.id, { K_branch: val })
-												}
-												onClear={() =>
-													updateNodeData(selectedNode.id, { K_branch: null })
-												}
-												className="p-2 border rounded"
-											/>
-											<p className="text-[9px] text-gray-400 italic">
-												Pt_arm = Pt_jct -/+ K * q_common (separating/joining).
-												Blank = from the design share (greyed value); type to
-												override, clear to return to it.
-											</p>
-										</div>
+										<NumericField
+											label="Design Branch Share [-]"
+											value={designShare}
+											onChange={(design_branch_share) =>
+												updateNodeData(selectedNode.id, { design_branch_share })
+											}
+											placeholder="0.5"
+											min={0}
+											max={1}
+											hint="Branch share of the common-leg flow the K values are meant for. A blank K comes from Bassett 2001's analytical pair at this share, the arm areas and the angle; a constant K is right only near its design split."
+										/>
+										<NumericField
+											label="K Straight [-]"
+											value={selectedNode.data.K_straight ?? null}
+											placeholder={autoKStraight.toFixed(3)}
+											onChange={(K_straight) =>
+												updateNodeData(selectedNode.id, { K_straight })
+											}
+											onClear={() =>
+												updateNodeData(selectedNode.id, { K_straight: null })
+											}
+										/>
+										<NumericField
+											label="K Branch [-]"
+											value={selectedNode.data.K_branch ?? null}
+											placeholder={autoKBranch.toFixed(3)}
+											onChange={(K_branch) =>
+												updateNodeData(selectedNode.id, { K_branch })
+											}
+											onClear={() =>
+												updateNodeData(selectedNode.id, { K_branch: null })
+											}
+											hint="Pt_arm = Pt_jct -/+ K * q_common (separating/joining). Blank = from the design share (greyed value); type to override, clear to return to it."
+										/>
 										{netLoss < 0 && (
 											<p className="text-[10px] leading-snug text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1">
 												This pair loses net total pressure {netLoss.toFixed(3)}{" "}
@@ -3023,25 +2802,17 @@ const Inspector = () => {
 								)}
 
 								{/* Branch angle */}
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Branch Angle (deg)
-									</label>
-									<NumericInput
-										value={selectedNode.data.theta_deg ?? 90}
-										onChange={(val) =>
-											updateNodeData(selectedNode.id, { theta_deg: val })
-										}
-										className="p-2 border rounded"
-										placeholder="90"
-										min={-90}
-										max={90}
-									/>
-									<p className="text-[9px] text-gray-400 italic">
-										Branch arm angle measured from the main axis, 0 &lt; |theta|
-										&lt;= 90 deg; a negative angle is the mirror image.
-									</p>
-								</div>
+								<NumericField
+									label="Branch Angle (deg)"
+									value={selectedNode.data.theta_deg ?? 90}
+									onChange={(theta_deg) =>
+										updateNodeData(selectedNode.id, { theta_deg })
+									}
+									placeholder="90"
+									min={-90}
+									max={90}
+									hint="Branch arm angle measured from the main axis, 0 < |theta| <= 90 deg; a negative angle is the mirror image."
+								/>
 
 								{/* ── Arm areas (3-arm with Mynard labels) ── */}
 
@@ -3422,35 +3193,36 @@ const Inspector = () => {
 								updateNodeData(selectedNode.id, { r_out: val })
 							}
 						/>
-						<div className="flex flex-col gap-1">
-							<label className="text-xs font-bold text-gray-500 uppercase">
-								Inlet Swirl V<sub>θ</sub> at r_in [m/s]
-							</label>
-							<NumericInput
-								id={`v_theta_in_${selectedNode.id}`}
-								className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200"
-								value={selectedNode.data.v_theta_in ?? null}
-								onChange={(val) =>
-									updateNodeData(selectedNode.id, { v_theta_in: val })
-								}
-								onClear={() =>
-									updateNodeData(selectedNode.id, { v_theta_in: null })
-								}
-								placeholder={`solid body ω·r_in: ${(
-									(((selectedNode.data.shaft_speed_rpm ??
-										solverSettings.shaft_speed_rpm ??
-										0) *
-										2 *
-										Math.PI) /
-										60) *
-										(selectedNode.data.r_in ?? 0.05)
-								).toFixed(1)}`}
-							/>
-							<span className="text-[9px] text-stone-400">
-								Free vortex: r·V<sub>θ</sub> conserved, total pressure and
-								temperature unchanged.
-							</span>
-						</div>
+						<NumericField
+							id={`v_theta_in_${selectedNode.id}`}
+							label={
+								<>
+									Inlet Swirl V<sub>θ</sub> at r_in [m/s]
+								</>
+							}
+							value={selectedNode.data.v_theta_in ?? null}
+							onChange={(v_theta_in) =>
+								updateNodeData(selectedNode.id, { v_theta_in })
+							}
+							onClear={() =>
+								updateNodeData(selectedNode.id, { v_theta_in: null })
+							}
+							placeholder={`solid body ω·r_in: ${(
+								(((selectedNode.data.shaft_speed_rpm ??
+									solverSettings.shaft_speed_rpm ??
+									0) *
+									2 *
+									Math.PI) /
+									60) *
+									(selectedNode.data.r_in ?? 0.05)
+							).toFixed(1)}`}
+							hint={
+								<span className="text-[9px] text-stone-400">
+									Free vortex: r·V<sub>θ</sub> conserved, total pressure and
+									temperature unchanged.
+								</span>
+							}
+						/>
 						{selectedNode.data.result && (
 							<div className="rounded border border-stone-200 bg-stone-50 px-3 py-2 text-xs">
 								<div className="font-bold uppercase text-stone-400 mb-1 text-[9px]">
@@ -3544,56 +3316,29 @@ const Inspector = () => {
 								</p>
 							) : null;
 						})()}
-						<div className="flex flex-col gap-1">
-							<label className="text-xs font-bold text-gray-500 uppercase">
-								Recovery Efficiency
-							</label>
-							<NumericInput
-								id={`recovery_efficiency_${selectedNode.id}`}
-								className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200"
-								value={selectedNode.data.recovery_efficiency ?? 1.0}
-								onChange={(val) =>
-									updateNodeData(selectedNode.id, { recovery_efficiency: val })
-								}
-								min={0}
-								max={1}
-								placeholder="1.0"
-							/>
-							<span className="text-[9px] text-stone-400">
-								Multiplies mixed stagnation P to give P_c*; 1.0 = no loss
-							</span>
-						</div>
+						<NumericField
+							id={`recovery_efficiency_${selectedNode.id}`}
+							label="Recovery Efficiency"
+							value={selectedNode.data.recovery_efficiency ?? 1.0}
+							onChange={(recovery_efficiency) =>
+								updateNodeData(selectedNode.id, { recovery_efficiency })
+							}
+							min={0}
+							max={1}
+							placeholder="1.0"
+							hint="Multiplies mixed stagnation P to give P_c*; 1.0 = no loss"
+						/>
 						{solverSettings.global_regime !== "incompressible" && (
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`anchor_closure_${selectedNode.id}`}
-									className="text-xs font-bold text-gray-500 uppercase"
-								>
-									Back-Pressure Anchors
-								</label>
-								<select
-									id={`anchor_closure_${selectedNode.id}`}
-									className="p-1 border rounded bg-white text-xs h-7"
-									value={selectedNode.data.anchor_closure || "huang1999"}
-									onChange={(e) =>
-										updateNodeData(selectedNode.id, {
-											anchor_closure: e.target.value,
-										})
-									}
-								>
-									<option value="huang1999">
-										Huang 1999 + sudden-expansion dead head (default)
-									</option>
-									<option value="kracik_dvorak">
-										Kracik &amp; Dvorak (lossless mixing)
-									</option>
-								</select>
-								<span className="text-[9px] text-stone-400">
-									P_c* and the dead head P_b0 that end the plateau and the
-									droop. Huang's pair scores 2-3x closer on measured air rigs;
-									K&amp;D's lossless pair is kept for comparison.
-								</span>
-							</div>
+							<SelectField
+								id={`anchor_closure_${selectedNode.id}`}
+								label="Back-Pressure Anchors"
+								value={selectedNode.data.anchor_closure || "huang1999"}
+								options={ANCHOR_CLOSURE_OPTIONS}
+								onChange={(anchor_closure) =>
+									updateNodeData(selectedNode.id, { anchor_closure })
+								}
+								hint="P_c* and the dead head P_b0 that end the plateau and the droop. Huang's pair scores 2-3x closer on measured air rigs; K&D's lossless pair is kept for comparison."
+							/>
 						)}
 						{solverSettings.global_regime === "incompressible" && (
 							<div className="flex flex-col gap-1 rounded border border-stone-200 p-2">
@@ -3613,27 +3358,21 @@ const Inspector = () => {
 										["k_diffuser", "K diffuser", "0"],
 									] as const
 								).map(([key, label, ph]) => (
-									<div key={key} className="flex items-center gap-2">
-										<label
-											htmlFor={`${key}_${selectedNode.id}`}
-											className="text-[10px] text-gray-500 w-20 shrink-0"
-										>
-											{label}
-										</label>
-										<NumericInput
-											id={`${key}_${selectedNode.id}`}
-											className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
-											value={selectedNode.data[key] ?? null}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, { [key]: val })
-											}
-											onClear={() =>
-												updateNodeData(selectedNode.id, { [key]: null })
-											}
-											min={0}
-											placeholder={ph}
-										/>
-									</div>
+									<NumericField
+										key={key}
+										compact
+										id={`${key}_${selectedNode.id}`}
+										label={label}
+										value={selectedNode.data[key] ?? null}
+										onChange={(val) =>
+											updateNodeData(selectedNode.id, { [key]: val })
+										}
+										onClear={() =>
+											updateNodeData(selectedNode.id, { [key]: null })
+										}
+										min={0}
+										placeholder={ph}
+									/>
 								))}
 							</div>
 						)}
@@ -3749,59 +3488,60 @@ const Inspector = () => {
 						return (
 							<div className="flex flex-col gap-4">
 								{/* Correlation type */}
-								<div className="flex flex-col gap-2">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Correlation Type
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-sm"
-										value={corrType}
-										onChange={(e) => {
-											const t = e.target.value;
-											const needsTheta =
-												t === "linear_theta_fraction" ||
-												t === "linear_theta_head";
-											if (
-												needsTheta &&
-												!hasThetaSource &&
-												thetaNodes.length > 0
-											) {
-												updateNodeData(selectedNode.id, {
-													correlation_type: t,
-													theta_source: autoDefault ?? thetaNodes[0].id,
-												});
-											} else if (needsTheta && thetaNodes.length === 0) {
-												return;
-											} else {
-												updateNodeData(selectedNode.id, {
-													correlation_type: t,
-												});
-											}
-										}}
-									>
-										<option value="constant_fraction">
-											Constant fraction — dP/P = ξ
-										</option>
-										<option value="constant_head">
-											Constant head — dP = ζ · q
-										</option>
-										{thetaNodes.length > 0 || hasThetaSource ? (
-											<option value="linear_theta_fraction">
-												Linear Θ fraction — dP/P = k·Θ + ξ₀
-											</option>
-										) : null}
-										{thetaNodes.length > 0 || hasThetaSource ? (
-											<option value="linear_theta_head">
-												Linear Θ head — dP = (k·Θ + ζ₀) · q
-											</option>
-										) : null}
-									</select>
-									{isThetaCorr && !hasThetaSource && (
-										<p className="text-[9px] text-amber-500 italic">
-											Select a theta source below to enable this correlation.
-										</p>
-									)}
-								</div>
+								<SelectField
+									label="Correlation Type"
+									value={corrType}
+									options={[
+										{
+											value: "constant_fraction",
+											label: "Constant fraction — dP/P = ξ",
+										},
+										{
+											value: "constant_head",
+											label: "Constant head — dP = ζ · q",
+										},
+										...(thetaNodes.length > 0 || hasThetaSource
+											? [
+													{
+														value: "linear_theta_fraction",
+														label: "Linear Θ fraction — dP/P = k·Θ + ξ₀",
+													},
+													{
+														value: "linear_theta_head",
+														label: "Linear Θ head — dP = (k·Θ + ζ₀) · q",
+													},
+												]
+											: []),
+									]}
+									onChange={(t) => {
+										const needsTheta =
+											t === "linear_theta_fraction" ||
+											t === "linear_theta_head";
+										if (
+											needsTheta &&
+											!hasThetaSource &&
+											thetaNodes.length > 0
+										) {
+											updateNodeData(selectedNode.id, {
+												correlation_type: t,
+												theta_source: autoDefault ?? thetaNodes[0].id,
+											});
+										} else if (needsTheta && thetaNodes.length === 0) {
+											return;
+										} else {
+											updateNodeData(selectedNode.id, {
+												correlation_type: t,
+											});
+										}
+									}}
+									hint={
+										isThetaCorr && !hasThetaSource ? (
+											<p className="text-[9px] text-amber-500 italic">
+												Select a theta source below to enable this correlation.
+											</p>
+										) : undefined
+									}
+								/>
 
 								{/* Flow Area — always shown, inherited from upstream by default */}
 								<GeometryFields
@@ -3823,12 +3563,12 @@ const Inspector = () => {
 								{(corrType === "constant_fraction" ||
 									corrType === "linear_theta_fraction") && (
 									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											{corrType === "constant_fraction"
-												? "ξ — loss fraction [−]"
-												: "ξ₀ — cold-flow base fraction [−]"}
-										</label>
-										<NumericInput
+										<NumericField
+											label={
+												corrType === "constant_fraction"
+													? "ξ — loss fraction [−]"
+													: "ξ₀ — cold-flow base fraction [−]"
+											}
 											value={
 												corrType === "constant_fraction"
 													? (selectedNode.data.xi ?? 0.03)
@@ -3841,30 +3581,20 @@ const Inspector = () => {
 												})
 											}
 											min={0}
-											className="p-2 border rounded"
+											hint={
+												corrType === "constant_fraction"
+													? "P_out = P_in · (1 − ξ). e.g. 0.03 = 3%"
+													: undefined
+											}
 										/>
 										{corrType === "linear_theta_fraction" && (
-											<>
-												<label className="text-xs font-bold text-gray-500 uppercase">
-													k — Theta sensitivity [−/−]
-												</label>
-												<NumericInput
-													value={selectedNode.data.k ?? 0.001}
-													onChange={(val) =>
-														updateNodeData(selectedNode.id, { k: val })
-													}
-													min={0}
-													className="p-2 border rounded"
-												/>
-												<p className="text-[9px] text-gray-400 italic">
-													P_out = P_in · (1 − k·Θ − ξ₀). Θ = T_burned/T_in − 1
-												</p>
-											</>
-										)}
-										{corrType === "constant_fraction" && (
-											<p className="text-[9px] text-gray-400 italic">
-												P_out = P_in · (1 − ξ). e.g. 0.03 = 3%
-											</p>
+											<NumericField
+												label="k — Theta sensitivity [−/−]"
+												value={selectedNode.data.k ?? 0.001}
+												onChange={(k) => updateNodeData(selectedNode.id, { k })}
+												min={0}
+												hint="P_out = P_in · (1 − k·Θ − ξ₀). Θ = T_burned/T_in − 1"
+											/>
 										)}
 										{/* Design flow (#550): a fraction loss quoted at its
 										    design point scales with the dynamic head below it,
@@ -3945,12 +3675,12 @@ const Inspector = () => {
 								{(corrType === "constant_head" ||
 									corrType === "linear_theta_head") && (
 									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											{corrType === "constant_head"
-												? "ζ — Euler loss coeff. [−]"
-												: "ζ₀ — cold-flow Euler coeff. [−]"}
-										</label>
-										<NumericInput
+										<NumericField
+											label={
+												corrType === "constant_head"
+													? "ζ — Euler loss coeff. [−]"
+													: "ζ₀ — cold-flow Euler coeff. [−]"
+											}
 											value={
 												corrType === "constant_head"
 													? (selectedNode.data.zeta ?? 1.0)
@@ -3963,97 +3693,56 @@ const Inspector = () => {
 												})
 											}
 											min={0}
-											className="p-2 border rounded"
 										/>
 										{corrType === "linear_theta_head" && (
-											<>
-												<label className="text-xs font-bold text-gray-500 uppercase">
-													k — Theta sensitivity [−/−]
-												</label>
-												<NumericInput
-													value={selectedNode.data.k ?? 0.001}
-													onChange={(val) =>
-														updateNodeData(selectedNode.id, { k: val })
-													}
-													min={0}
-													className="p-2 border rounded"
-												/>
-												<p className="text-[9px] text-gray-400 italic">
-													dP = (k·Θ + ζ₀) · ½ρv². Θ = T_burned/T_in − 1
-												</p>
-											</>
+											<NumericField
+												label="k — Theta sensitivity [−/−]"
+												value={selectedNode.data.k ?? 0.001}
+												onChange={(k) => updateNodeData(selectedNode.id, { k })}
+												min={0}
+												hint="dP = (k·Θ + ζ₀) · ½ρv². Θ = T_burned/T_in − 1"
+											/>
 										)}
 									</div>
 								)}
 
 								{/* Theta Source */}
-								<div className="flex flex-col gap-2 border-t pt-3">
-									<label className="text-xs font-bold text-gray-500 uppercase">
-										Theta Source
-									</label>
-									<select
-										className="p-2 border rounded bg-white text-sm"
+								<div className="border-t pt-3">
+									<SelectField
+										label="Theta Source"
 										value={thetaSource ?? ""}
-										onChange={(e) => {
-											const val = e.target.value || null;
-											updateNodeData(selectedNode.id, { theta_source: val });
-										}}
-									>
-										<option value="">
-											Auto{autoDefault ? ` (→ ${autoDefault})` : " (cold-flow)"}
-										</option>
-										<option value="none">None (cold-flow)</option>
-										{thetaNodes.map((n) => (
-											<option key={n.id} value={n.id}>
-												{n.data?.label
+										options={[
+											{
+												value: "",
+												label: `Auto${autoDefault ? ` (→ ${autoDefault})` : " (cold-flow)"}`,
+											},
+											{ value: "none", label: "None (cold-flow)" },
+											...thetaNodes.map((n) => ({
+												value: n.id,
+												label: n.data?.label
 													? `${n.data.label} (${n.id})`
-													: `Combustor: ${n.id}`}
-											</option>
-										))}
-									</select>
-									{thetaNodes.length === 0 && (
-										<p className="text-[9px] text-gray-400 italic">
-											No combustor nodes in network. Only ξ/ζ correlations
-											available.
-										</p>
-									)}
+													: `Combustor: ${n.id}`,
+											})),
+										]}
+										onChange={(val) =>
+											updateNodeData(selectedNode.id, {
+												theta_source: val || null,
+											})
+										}
+										hint={
+											thetaNodes.length === 0
+												? "No combustor nodes in network. Only ξ/ζ correlations available."
+												: undefined
+										}
+									/>
 								</div>
 
-								<div className="grid grid-cols-2 gap-3 border-t pt-3">
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											Nu Multiplier
-										</label>
-										<NumericInput
-											value={selectedNode.data.Nu_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													Nu_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.Nu_multiplier ?? 1}`}
-										</span>
-									</div>
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											F Multiplier
-										</label>
-										<NumericInput
-											value={selectedNode.data.f_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													f_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.f_multiplier ?? 1}`}
-										</span>
-									</div>
+								<div className="border-t pt-3">
+									<MultiplierPair
+										nu={selectedNode.data.Nu_multiplier}
+										f={selectedNode.data.f_multiplier}
+										onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+									/>
 								</div>
 
 								<div className="border-t pt-3">
@@ -4088,34 +3777,20 @@ const Inspector = () => {
 						);
 						return (
 							<div className="flex flex-col gap-4">
-								<div className="flex flex-col gap-2">
-									<label
-										htmlFor={`method_${selectedNode.id}`}
-										className="text-xs font-bold text-gray-500 uppercase"
-									>
-										Combustion Method
-									</label>
-									<select
-										id={`method_${selectedNode.id}`}
-										className="p-2 border rounded bg-white text-sm"
-										value={selectedNode.data.method || "complete"}
-										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
-												method: e.target.value,
-											})
-										}
-									>
-										<option value="complete">Complete (CO2 + H2O)</option>
-										<option value="equilibrium">
-											Partial equilibrium (CO/H2 shift)
-										</option>
-									</select>
-									<p className="text-[10px] text-gray-500 leading-snug">
-										{(selectedNode.data.method || "complete") === "complete"
+								<SelectField
+									id={`method_${selectedNode.id}`}
+									label="Combustion Method"
+									value={selectedNode.data.method || "complete"}
+									options={COMBUSTOR_METHOD_OPTIONS}
+									onChange={(method) =>
+										updateNodeData(selectedNode.id, { method })
+									}
+									hint={
+										(selectedNode.data.method || "complete") === "complete"
 											? "All fuel burns to CO2 and H2O. Fast; the default."
-											: "Complete combustion, then reforming and water-gas shift among CO, H2, CO2 and H2O. No dissociation (no O, OH or NO): the same as Complete when lean, cooler when rich. Usually closer to a real combustor than full equilibrium, which it rarely reaches."}
-									</p>
-								</div>
+											: "Complete combustion, then reforming and water-gas shift among CO, H2, CO2 and H2O. No dissociation (no O, OH or NO): the same as Complete when lean, cooler when rich. Usually closer to a real combustor than full equilibrium, which it rarely reaches."
+									}
+								/>
 
 								<GeometryFields
 									idPrefix={`comb_${selectedNode.id}`}
@@ -4131,44 +3806,12 @@ const Inspector = () => {
 									}}
 									defaultHint="Nothing upstream to size the combustor from — the 0.1 m² default is used. Connect a channel, or untick Inherit to set the area or Dh."
 								/>
-								<div className="grid grid-cols-2 gap-3">
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											Nu Multiplier
-										</label>
-										<NumericInput
-											id={`Nu_multiplier_comb_${selectedNode.id}`}
-											value={selectedNode.data.Nu_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													Nu_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.Nu_multiplier ?? 1}`}
-										</span>
-									</div>
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											F Multiplier
-										</label>
-										<NumericInput
-											id={`f_multiplier_comb_${selectedNode.id}`}
-											value={selectedNode.data.f_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													f_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.f_multiplier ?? 1}`}
-										</span>
-									</div>
-								</div>
+								<MultiplierPair
+									idPrefix={`comb_${selectedNode.id}`}
+									nu={selectedNode.data.Nu_multiplier}
+									f={selectedNode.data.f_multiplier}
+									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
 									onChange={(surface) =>
@@ -4221,44 +3864,12 @@ const Inspector = () => {
 										<p className="text-[9px] text-amber-700">{warning}</p>
 									) : null;
 								})()}
-								<div className="grid grid-cols-2 gap-3">
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											Nu Multiplier
-										</label>
-										<NumericInput
-											id={`Nu_multiplier_mom_${selectedNode.id}`}
-											value={selectedNode.data.Nu_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													Nu_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.Nu_multiplier ?? 1}`}
-										</span>
-									</div>
-									<div className="flex flex-col gap-2">
-										<label className="text-xs font-bold text-gray-500 uppercase">
-											F Multiplier
-										</label>
-										<NumericInput
-											id={`f_multiplier_mom_${selectedNode.id}`}
-											value={selectedNode.data.f_multiplier ?? 1.0}
-											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
-													f_multiplier: val,
-												})
-											}
-											className="p-2 border rounded"
-										/>
-										<span className="text-[9px] text-stone-400">
-											{`global: ×${solverSettings.f_multiplier ?? 1}`}
-										</span>
-									</div>
-								</div>
+								<MultiplierPair
+									idPrefix={`mom_${selectedNode.id}`}
+									nu={selectedNode.data.Nu_multiplier}
+									f={selectedNode.data.f_multiplier}
+									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
 									onChange={(surface) =>
@@ -4505,40 +4116,28 @@ const Inspector = () => {
 				</div>
 
 				{/* Show label on graph */}
-				<label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
-					<input
-						type="checkbox"
-						checked={!!selectedEdge.data?.show_label}
-						onChange={(e) =>
-							updateEdgeData(
-								selectedEdge.id,
-								{ show_label: e.target.checked },
-								true,
-							)
-						}
-						className="rounded"
-					/>
-					Show label in graph
-				</label>
+				<CheckboxField
+					label="Show label in graph"
+					checked={!!selectedEdge.data?.show_label}
+					onChange={(show_label) =>
+						updateEdgeData(selectedEdge.id, { show_label }, true)
+					}
+				/>
 				{/* Per-side areas (#887): a wall whose two faces differ (a hole
 				    in a thick wall, a fin, a curved wall). */}
-				<label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
-					<input
-						type="checkbox"
-						checked={selectedEdge.data.area_a != null}
-						onChange={(e) => {
-							const A = selectedEdge.data.area ?? 0.05;
-							updateEdgeData(
-								selectedEdge.id,
-								e.target.checked
-									? { area_a: A, area_b: A }
-									: { area_a: undefined, area_b: undefined },
-							);
-						}}
-						className="rounded"
-					/>
-					Per-side areas (faces differ)
-				</label>
+				<CheckboxField
+					label="Per-side areas (faces differ)"
+					checked={selectedEdge.data.area_a != null}
+					onChange={(checked) => {
+						const A = selectedEdge.data.area ?? 0.05;
+						updateEdgeData(
+							selectedEdge.id,
+							checked
+								? { area_a: A, area_b: A }
+								: { area_a: undefined, area_b: undefined },
+						);
+					}}
+				/>
 				{selectedEdge.data.area_a != null ? (
 					<>
 						<AreaInput
@@ -4557,30 +4156,15 @@ const Inspector = () => {
 								updateEdgeData(selectedEdge.id, { area_b: val })
 							}
 						/>
-						<div className="flex flex-col gap-2">
-							<label
-								htmlFor={`wall_area_${selectedEdge.id}`}
-								className="text-xs font-bold text-gray-500 uppercase"
-							>
-								Conduction area
-							</label>
-							<select
-								id={`wall_area_${selectedEdge.id}`}
-								value={selectedEdge.data.wall_area ?? "log_mean"}
-								onChange={(e) =>
-									updateEdgeData(selectedEdge.id, {
-										wall_area: e.target.value,
-									})
-								}
-								className="p-2 border rounded text-sm"
-							>
-								<option value="log_mean">
-									Log mean (curved wall; exact for a cylinder)
-								</option>
-								<option value="slab_a">Slab on side A</option>
-								<option value="slab_b">Slab on side B</option>
-							</select>
-						</div>
+						<SelectField
+							id={`wall_area_${selectedEdge.id}`}
+							label="Conduction area"
+							value={selectedEdge.data.wall_area ?? "log_mean"}
+							options={WALL_AREA_OPTIONS}
+							onChange={(wall_area) =>
+								updateEdgeData(selectedEdge.id, { wall_area })
+							}
+						/>
 					</>
 				) : (
 					<AreaInput
@@ -4591,18 +4175,13 @@ const Inspector = () => {
 					/>
 				)}
 
-				<div className="flex flex-col gap-2">
-					<label className="text-xs font-bold text-gray-500 uppercase">
-						Fouling Resistance (m²K/W)
-					</label>
-					<NumericInput
-						value={selectedEdge.data.R_fouling ?? 0}
-						onChange={(val) =>
-							updateEdgeData(selectedEdge.id, { R_fouling: val })
-						}
-						className="p-1.5 border rounded text-sm bg-stone-50 focus:bg-white"
-					/>
-				</div>
+				<NumericField
+					label="Fouling Resistance (m²K/W)"
+					value={selectedEdge.data.R_fouling ?? 0}
+					onChange={(R_fouling) =>
+						updateEdgeData(selectedEdge.id, { R_fouling })
+					}
+				/>
 
 				{(() => {
 					const arrayTypes = ["impingement_array", "effusion_liner"];
@@ -4851,63 +4430,54 @@ const Inspector = () => {
 				</div>
 
 				<div className="flex flex-col gap-3 pt-4 border-t border-stone-100">
-					<div className="flex flex-col gap-1">
-						<label className="text-xs font-bold text-gray-500 uppercase">
-							Probe Location
-						</label>
-						<select
-							className="p-1.5 border rounded text-xs bg-white w-full border-stone-200 outline-none focus:ring-1 focus:ring-orange-500"
-							value={
-								selectedEdge.data.probe_mode === "preset" &&
-								selectedEdge.data.probe_preset
-									? `preset:${selectedEdge.data.probe_preset.type}:${selectedEdge.data.probe_preset.index}`
-									: "custom"
-							}
-							onChange={(e) => {
-								const val = e.target.value;
-								if (val === "custom") {
-									updateEdgeData(
-										selectedEdge.id,
-										{ probe_mode: "custom" },
-										true,
-									);
-								} else {
-									const [_, type, idx] = val.split(":");
-									updateEdgeData(
-										selectedEdge.id,
-										{
-											probe_mode: "preset",
-											probe_preset: { type, index: Number.parseInt(idx, 10) },
-										},
-										true,
-									);
-								}
-							}}
-						>
-							<option value="custom">Custom Position (d=x)</option>
-							{/* Predefined locations for Layer 1 */}
-							<option value="preset:hot:0">
-								L1 {flowsForward ? "Hot" : "Cold"} Side
-							</option>
-							<option value="preset:avg:0">L1 Average</option>
-							<option value="preset:cold:0">
-								L1 {flowsForward ? "Cold" : "Hot"} Side
-							</option>
-							{/* Dynamic locations for additional layers */}
-							{(selectedEdge.data.layers || [])
+					<SelectField
+						label="Probe Location"
+						value={
+							selectedEdge.data.probe_mode === "preset" &&
+							selectedEdge.data.probe_preset
+								? `preset:${selectedEdge.data.probe_preset.type}:${selectedEdge.data.probe_preset.index}`
+								: "custom"
+						}
+						options={[
+							{ value: "custom", label: "Custom Position (d=x)" },
+							{
+								value: "preset:hot:0",
+								label: `L1 ${flowsForward ? "Hot" : "Cold"} Side`,
+							},
+							{ value: "preset:avg:0", label: "L1 Average" },
+							{
+								value: "preset:cold:0",
+								label: `L1 ${flowsForward ? "Cold" : "Hot"} Side`,
+							},
+							...(selectedEdge.data.layers || [])
 								.slice(1)
-								.map((_: any, i: number) => (
-									<React.Fragment key={i + 1}>
-										<option value={`preset:avg:${i + 1}`}>
-											L{i + 2} Average
-										</option>
-										<option value={`preset:cold:${i + 1}`}>
-											L{i + 2} {flowsForward ? "Cold" : "Hot"} Side
-										</option>
-									</React.Fragment>
-								))}
-						</select>
-					</div>
+								.flatMap((_: any, i: number) => [
+									{
+										value: `preset:avg:${i + 1}`,
+										label: `L${i + 2} Average`,
+									},
+									{
+										value: `preset:cold:${i + 1}`,
+										label: `L${i + 2} ${flowsForward ? "Cold" : "Hot"} Side`,
+									},
+								]),
+						]}
+						onChange={(val) => {
+							if (val === "custom") {
+								updateEdgeData(selectedEdge.id, { probe_mode: "custom" }, true);
+							} else {
+								const [, type, idx] = val.split(":");
+								updateEdgeData(
+									selectedEdge.id,
+									{
+										probe_mode: "preset",
+										probe_preset: { type, index: Number.parseInt(idx, 10) },
+									},
+									true,
+								);
+							}
+						}}
+					/>
 
 					{selectedEdge.data.probe_mode === "custom" && (
 						<LengthInput
@@ -5069,21 +4639,13 @@ const Inspector = () => {
 				</div>
 
 				{/* Show label on graph */}
-				<label className="flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none">
-					<input
-						type="checkbox"
-						checked={!!selectedEdge.data?.show_label}
-						onChange={(e) =>
-							updateEdgeData(
-								selectedEdge.id,
-								{ show_label: e.target.checked },
-								true,
-							)
-						}
-						className="rounded"
-					/>
-					Show label in graph
-				</label>
+				<CheckboxField
+					label="Show label in graph"
+					checked={!!selectedEdge.data?.show_label}
+					onChange={(show_label) =>
+						updateEdgeData(selectedEdge.id, { show_label }, true)
+					}
+				/>
 
 				{/* Auto ID for reference */}
 				<div className="flex flex-col gap-1 mt-2 border-t pt-3">
