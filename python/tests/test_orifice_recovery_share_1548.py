@@ -5,8 +5,7 @@ recovered was decided by the drawing: a single pipe wider than the bore at the
 far node. An idle 25 mm pipe beside a vent put the whole recovery on, 28 %
 more flow; a second pipe took it off; and where a growing bore reached the
 pipe's diameter the flow fell by a fifth. Now a share r of the jet recovers:
-the pipes' part of all that leaves the node, each by the part of the bore's
-section it is wide enough for.
+the pipes' part of all that leaves the node.
 """
 
 from __future__ import annotations
@@ -92,12 +91,12 @@ def test_a_pipe_that_carries_nothing_recovers_nothing(pipe: tuple[float, float],
 
 
 def test_the_recovery_is_the_pipes_share_of_the_jet() -> None:
-    """One pipe, two (the second 0.9 of the bore wide), and the same drawn
+    """One pipe, two (the second narrower than the bore), and the same drawn
     against the flow."""
     one = _solve(_net(pipes=((0.025, 0.1),)))
     assert one["x.pressure_recovery"] == pytest.approx(one["t0.m_dot"] / one["x.m_dot"], rel=1e-6)
     two = _solve(_net(pipes=((0.025, 0.1), (0.018, 0.1))))
-    share = (two["t0.m_dot"] + 0.81 * two["t1.m_dot"]) / two["x.m_dot"]
+    share = (two["t0.m_dot"] + two["t1.m_dot"]) / two["x.m_dot"]
     assert two["x.pressure_recovery"] == pytest.approx(share, rel=1e-6)
     assert share > one["x.pressure_recovery"] > 0.3
     flipped = _solve(_net(pipes=((0.025, 0.1), (0.018, 0.1)), flip=True))
@@ -113,11 +112,14 @@ def test_alone_the_pipe_beyond_recovers_the_whole_jet() -> None:
 
 
 @pytest.mark.parametrize("corr", ["fixed", "ReaderHarrisGallagher", "IdelchikThick"])
-def test_the_flow_rises_through_the_pipe_beyonds_diameter(corr: str) -> None:
-    """Only a pipe wider than the bore recovered: 19 to 22 % less flow at it."""
-    bores = [0.013, 0.0149, 0.01499, 0.015, 0.01501, 0.0152, 0.017]
+@pytest.mark.parametrize("vent", [0.015, 0.002])
+def test_the_flow_rises_through_the_pipe_beyonds_diameter(vent: float, corr: str) -> None:
+    """Only a pipe wider than the bore recovered: 19 to 22 % less flow at it.
+    Then the part of a jet wider than the pipe lost its head, though the pipe
+    takes all but a small vent's part: up to 43 % less beyond it (#1556)."""
+    bores = [0.013, 0.0149, 0.01499, 0.015, 0.01501, 0.0152, 0.017, 0.02]
     m = np.array(
-        [_solve(_net(d, vent=0.015, pipes=((0.015, 0.1),), corr=corr))["x.m_dot"] for d in bores]
+        [_solve(_net(d, vent=vent, pipes=((0.015, 0.02),), corr=corr))["x.m_dot"] for d in bores]
     )
     assert np.all(np.diff(m) > 0.0)
     assert m[4] / m[2] - 1.0 < 5e-3
@@ -272,13 +274,24 @@ def test_a_jet_into_a_reservoir_recovers_nothing(pipes: int) -> None:
     assert r["x.m_dot"] == pytest.approx(alone["x.m_dot"], rel=1e-9)
 
 
-def test_a_pipe_recovers_the_part_of_the_jet_it_is_as_wide_as() -> None:
-    """10 mm and 15 mm pipes behind a 20 mm bore, 25 mm one: the first two
-    stand in the way of a quarter and nine sixteenths of its section."""
+def test_a_pipe_narrower_than_the_bore_carries_its_share_too() -> None:
+    """10, 15 and 25 mm pipes behind a 20 mm bore: each its part of the flow."""
     r = _solve(_net(bore=0.02, pipes=((0.010, 0.1), (0.015, 0.1), (0.025, 0.1))))
     t = [r[f"t{i}.m_dot"] for i in range(3)]
-    share = (t[0] / 4.0 + t[1] * 9.0 / 16.0 + t[2]) / (sum(t) + r["h.m_dot"])
-    assert r["x.pressure_recovery"] == pytest.approx(share, rel=1e-6)
+    assert r["x.pressure_recovery"] == pytest.approx(sum(t) / (sum(t) + r["h.m_dot"]), rel=1e-6)
+
+
+@pytest.mark.parametrize("bore", [0.0149, 0.015, 0.02])
+def test_beside_a_vent_a_pipe_counts_with_nine_tenths_of_its_size(bore: float) -> None:
+    """BETA_LIMIT, as on the approach side: without it a bore of Cd 1 as wide
+    as the pipe has no loss, and its row no slope."""
+    g = _net(bore, vent=1e-4, pipes=((0.015, 0.1),))
+    r = _solve(g)
+    assert r["x.pressure_recovery"] == pytest.approx(1.0, abs=1e-3)
+    k = cb.orifice_loss_ratio(r["x.beta_flow"], 0.7, 1.0, 0.81, 0.81**2).k
+    assert r["x.loss_ratio"] == pytest.approx(k, abs=2e-3)
+    g.elements["x"].Cd = 1.0
+    assert _solve(g)["x.m_dot"] > r["x.m_dot"]
 
 
 @pytest.mark.parametrize("unlisted", [False, True])

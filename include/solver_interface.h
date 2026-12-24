@@ -293,7 +293,7 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
 // p_tap / P_static_up < ORIFICE_RECOVERY_MIN_PRESSURE_RATIO is outside it
 // (in_range false), ISO 5167-2's own expansibility limit.
 // The static pressure an orifice's approach pipe carries (#651): the flow at
-// mass flux G = |m| / A_pipe from the upstream node's stagnation state (Pt,
+// mass flux G = m / A_pipe from the upstream node's stagnation state (Pt,
 // Tt). With E applied the orifice drives from this, not from its node's own
 // static pressure, so a PlenumNode (P = Pt by definition) and a
 // MomentumChamberNode give the same flow, and beta, E and p1 all refer to the

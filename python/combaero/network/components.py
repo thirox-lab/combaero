@@ -6983,7 +6983,7 @@ class OrificeElement(NetworkElement):
         # minimum at the floor that traps Newton (#582). So the element solves
         # its own consistency, m* = Cd(Re(m*)) K, and the row is m - m*(x):
         # linear in m, same root, same physics.
-        # With a velocity of approach the drive p1 = p(Pt, G = |m| / A_pipe)
+        # With a velocity of approach the drive p1 = p(Pt, G = m / A_pipe)
         # reads the flow too (#651), and at the iterate's m the forward kernel
         # ran BACKWARDS wherever 0 < Pt - p2 < q_pipe: the row's slope in Pt
         # flipped and Newton walked away from the root. Solved out the same
@@ -7274,7 +7274,7 @@ class OrificeElement(NetworkElement):
         derivatives by name (#651).
 
         With E (0 < beta < 1) it is the approach pipe's: C++'s
-        approach_static_pressure from the node's (Pt, Tt) at G = |m| / A_pipe,
+        approach_static_pressure from the node's (Pt, Tt) at G = m / A_pipe,
         so the node's own static pressure no longer matters. A PlenumNode
         reports P = Pt by definition, which gave the orifice p1 and rho1 a
         dynamic head too high (1.5% flow at beta 0.7, pipe Mach 0.18).
@@ -7289,11 +7289,13 @@ class OrificeElement(NetworkElement):
                 return float(src.P), {f"{src_id}.P": 1.0}
             return float(src.Pt), {f"{src_id}.Pt": 1.0}
         A = math.pi * D * D / 4.0
-        m = float(src.m_dot)
+        # What runs the other way does not arrive in the pipe: no head, and no
+        # slope either at m = 0, as q goes with m^2.
+        sgn = 1.0 if forward else -1.0
+        m = max(sgn * float(src.m_dot), 0.0)
         a = _solver_tools.approach_static_pressure(
-            float(src.Pt), float(src.Tt), abs(m) / A, src.Y, self.regime != "compressible"
+            float(src.Pt), float(src.Tt), m / A, src.Y, self.regime != "compressible"
         )
-        sgn = 1.0 if m >= 0.0 else -1.0
         out = {
             f"{src_id}.Pt": float(a.dP_dPt),
             f"{src_id}.Tt": float(a.dP_dTt),
@@ -7302,8 +7304,8 @@ class OrificeElement(NetworkElement):
         for i, val in enumerate(a.dP_dY):
             if val != 0.0:
                 out[f"{src_id}.Y[{i}]"] = float(val)
-        # G = |m| beta^2 / A_bore.
-        dP_dbeta = float(a.dP_dG) * 2.0 * abs(m) / A / approach.beta
+        # G = m beta^2 / A_bore.
+        dP_dbeta = float(a.dP_dG) * 2.0 * m / A / approach.beta
         for name, c in approach.dbeta.items():
             out[name] = out.get(name, 0.0) + dP_dbeta * c
         return float(a.P), out
@@ -7562,10 +7564,11 @@ class OrificeElement(NetworkElement):
         """Row m - m*(x), with m* = m_calc(m*, x) solved here (#651).
 
         m_calc reads the element's own flow through the approach pipe's static
-        state, p1 = p(Pt, |m| / A_pipe), and, for the discharge-hole family,
+        state, p1 = p(Pt, G), G = m / A_pipe of what arrives in it, and, for the discharge-hole family,
         through Cd(Re(m)) as in _self_consistent_residuals (#582). Newton on
         h(a) = a - m_calc(a): the approach makes d(m_calc)/da <= 0, so h' >= 1
-        from it; where a rising Cd pulls h' below 0.1 the contracting
+        from it, and a flow against the drive finds no head, so h has no root
+        there (#875: with |m| it had one, tens of times the true flow); where a rising Cd pulls h' below 0.1 the contracting
         fixed-point step is taken instead. A metering Cd stays at the
         iterate (its documented form), so its m column is carried through.
         Sensitivities by the implicit function:
@@ -7629,8 +7632,6 @@ class OrificeElement(NetworkElement):
                 return [0.0, m0, 2.0 * m0, 4.0 * m0]
 
             a = _root_on_bracket(h_of, a, lo, hi, probes)
-        p_up, p_dn = self._hole_cd.drive_pressures(state_in, state_out, flows)
-        a = self._drive_signed_root(evaluate, a, p_up - p_dn)
         # Sensitivities of the HELD Cd below its Re floor (#760).
         m_star, slope, part, dm_dcd, dcd = evaluate(a, continued=False)
         hp = 1.0 - slope
@@ -7651,46 +7652,6 @@ class OrificeElement(NetworkElement):
             name = _own_flow_key(name, self.id)
             row[name] = row.get(name, 0.0) - dm_dcd * dc / hp
         return [float(state_in.m_dot) - m_star], {0: row}
-
-    @staticmethod
-    def _drive_signed_root(
-        evaluate: Callable[[float], tuple[float, ...]],
-        a: float,
-        dPt: float,
-    ) -> float:
-        """The consistent flow on the half-line of its drive (#875).
-
-        m_calc reads |m| through the approach pipe, so h(a) = a - m_calc(a)
-        has a second, spurious root against the drive: an iterate above the
-        flux where the approach static falls to the downstream pressure
-        gives m_calc < 0, the solve follows it below zero, and the approach
-        pipe's choke (flat m_calc there) holds it at a reversed flow tens of
-        times the true one, where the row reads no pressure at all. The
-        physical root has the sign of m0 = m_calc(0), the flow at zero
-        approach velocity. Tested only where a disagrees with the
-        stagnation difference ``dPt`` (cheap), m0 decides; a root of m0's
-        sign keeps its bits. Otherwise h is solved on [0, ...] probing out
-        from m0, where h(0) = -m0 and the approach only lowers m_calc."""
-        if a != 0.0 and (a > 0.0) == (dPt > 0.0):
-            return a
-        m0 = float(evaluate(0.0)[0])
-        if m0 == 0.0 or a == 0.0 or (a > 0.0) == (m0 > 0.0):
-            return a
-
-        def h(t: float) -> float:
-            return t - float(evaluate(t)[0])
-
-        end = 0.0
-        for k in (1.0, 2.0, 4.0, 8.0, 16.0):
-            t = k * m0
-            ht = h(t)
-            if ht == 0.0:
-                return t
-            if (ht > 0.0) == (m0 > 0.0):
-                lo, hi = (end, t) if m0 > 0.0 else (t, end)
-                return float(_brentq(h, lo, hi, xtol=1e-13 * max(abs(t), 1e-30)))
-            end = t
-        return a
 
     def n_equations(self) -> int:
         return 1

@@ -1,7 +1,7 @@
 """An in-pipe orifice's consistent flow follows its drive (#875).
 
 With a velocity of approach the orifice row solves m* = m_calc(m*, x), and
-m_calc reads |m| through the approach pipe's static pressure. An outer
+m_calc read |m| through the approach pipe's static pressure. An outer
 iterate above the flux at which that static falls to the outlet pressure
 gives m_calc < 0; the inner solve then followed the mirrored branch down to
 the approach pipe's choke and stopped on a spurious reversed root tens of
@@ -16,6 +16,9 @@ fixed-point step's growth factor there, so the spurious root is only reached
 for x > 1. Measured on the hot-exit network below: none at x = 0.999 from
 iterates up to 1000x the root; from 27x at x = 1.001, 9.7x at x = 1.01, 3.2x
 at x = 1.10 and 1.28x at x = 2.05 (Cd 0.98, beta 0.95).
+
+Only what arrives in the pipe brings a head now (#1556): that side has no
+root at all, where a guard used to look for the other one.
 """
 
 import math
@@ -41,11 +44,6 @@ P_HOT = 20.0 * 101325.0 * 0.98
 D_PIPE = 0.30
 DPT = 1000.0
 Y_AIR = cb.mole_to_mass(cb.species.dry_air())
-
-
-def _x(beta: float, cd: float) -> float:
-    """C E beta^2: the jet's effective area over the approach pipe's."""
-    return cd * beta**2 / math.sqrt(1.0 - beta**4)
 
 
 def _hot_exit(cd: float, beta: float, regime: str = "incompressible") -> FlowNetwork:
@@ -124,53 +122,13 @@ def test_inner_root_has_the_sign_of_the_drive(regime: str, ratio: float) -> None
     assert d_an < -1e-3
 
 
-def _cd_at(beta: float, x: float) -> float:
-    """The Cd that puts C E beta^2 at x."""
-    return x * math.sqrt(1.0 - beta**4) / beta**2
-
-
-def _unguarded_wrong_sign(cd: float, beta: float) -> bool:
-    """Does the inner solve WITHOUT the #875 guard land on a reversed root
-    from an iterate between 1x and 100x the root?"""
-    e = _orifice(cd, beta)
+@pytest.mark.parametrize("x", [0.99, 1.01, 2.05])
+@pytest.mark.parametrize("beta", [0.85, 0.95])
+def test_no_iterate_leads_to_a_flow_against_the_drive(beta: float, x: float) -> None:
+    """Either side of C E beta^2 = 1, and at the liner's 2.05."""
+    e = _orifice(x * math.sqrt(1.0 - beta**4) / beta**2, beta)
     root, _ = _row(e, 1e-3)
-    return any(_row(e, q * root)[0] < 0.0 for q in np.geomspace(1.0, 100.0, 240))
-
-
-@pytest.mark.parametrize(
-    ("beta", "x", "spurious"),
-    [
-        (0.85, 0.99, False),
-        (0.85, 0.999, False),
-        (0.85, 1.001, True),  # from 27x the root
-        (0.85, 1.01, True),  # from 9.7x
-        (0.95, 0.99, False),
-        (0.95, 1.01, True),
-        (0.95, 2.05, True),  # Cd 0.98, the #875 exits: from 1.28x
-    ],
-)
-def test_spurious_root_boundary_is_jet_area_equal_pipe_area(
-    monkeypatch: pytest.MonkeyPatch, beta: float, x: float, spurious: bool
-) -> None:
-    """Where the guard matters: the reversed root is reachable exactly for
-    x = C E beta^2 above 1, as the mirrored slope +x^2 says."""
-    monkeypatch.setattr(
-        OrificeElement, "_drive_signed_root", staticmethod(lambda evaluate, a, dpt: a)
-    )
-    assert _unguarded_wrong_sign(_cd_at(beta, x), beta) == spurious
-
-
-@pytest.mark.parametrize(("beta", "cd"), [(0.80, 1.00), (0.85, 0.90), (0.90, 0.60)])
-def test_guard_is_bit_identical_below_the_bound(
-    monkeypatch: pytest.MonkeyPatch, beta: float, cd: float
-) -> None:
-    """For x < 1 the guard never moves a root: the row is bitwise the
-    unguarded one from every iterate."""
-    e = _orifice(cd, beta)
-    root, _ = _row(e, 1e-3)
-    iterates = [q * root for q in (0.5, 1.0, 1.5, 2.5, 3.9)]
-    guarded = [_row(e, m) for m in iterates]
-    monkeypatch.setattr(
-        OrificeElement, "_drive_signed_root", staticmethod(lambda evaluate, a, dpt: a)
-    )
-    assert [_row(e, m) for m in iterates] == guarded
+    assert root > 0.0
+    for q in np.geomspace(0.1, 100.0, 120):
+        for m in (q * root, -q * root):
+            assert _row(e, m)[0] == pytest.approx(root, rel=1e-9)

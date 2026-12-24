@@ -186,6 +186,44 @@ def test_a_jet_with_no_pipe_behind_still_loses_its_head() -> None:
     assert r["x.pressure_recovery"] == 0.0
 
 
+@pytest.mark.parametrize(("ld", "tau"), [(0.0, 1.35), (0.8, 0.42)])
+@pytest.mark.parametrize("beta", [0.5, 0.85])
+def test_a_hole_out_of_a_pipe_into_no_pipe(ld: float, tau: float, beta: float) -> None:
+    """Idelchik Eq. 4-20 with F2 infinite: 0.5 (1 - n) + 1 + tau sqrt(1 - n)
+    + lam l/d on the hole's head. The factor of the Cd supposed a pipe behind
+    as well, up to 13 % less flow."""
+    d = beta * 1.0
+    g = _net(d, before=1.0, behind=None, correlation="IdelchikThick", plate_thickness=ld * d)
+    r = _solve(g)
+    n = beta**2
+    expected = 0.5 * (1.0 - n) + 1.0 + tau * math.sqrt(1.0 - n) + 0.02 * ld
+    rho = cb.density(300.0, r["x.P_approach"], cb.species.dry_air())
+    w = r["x.m_dot"] / (rho * math.pi * d * d / 4.0)
+    assert (r["q.Pt"] - 1e5) / (0.5 * rho * w * w) == pytest.approx(expected, abs=0.07)
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize(
+    ("Cd", "bore", "dP"),
+    [(0.6, 0.0499, 1.0), (0.7, 0.0499, 3.0), (0.8, 0.0495, 10.0), (0.85, 0.048, 3.0)],
+)
+def test_a_bore_near_the_pipes_size_solves_at_a_small_drop(
+    Cd: float, bore: float, dP: float, regime: str
+) -> None:
+    """The orifice's own drop is a few tenths of a Pa, where the reversed form
+    is blended in. It took |m| for a velocity of approach and ran away, 1.0
+    kg/s for 0.002 at a drop of 0.1 Pa, so the row had no root."""
+    g = _net(bore, regime=regime, dP=dP)
+    g.elements["x"].Cd = Cd
+    r = _solve(g)
+    # A pipe alone passes no less.
+    alone = FlowNetwork()
+    alone.add_node(PressureBoundary("a", Pt=1e5 + dP, Tt=300.0, Y=Y_AIR))
+    alone.add_node(PressureBoundary("o", Pt=1e5, Tt=300.0, Y=Y_AIR))
+    alone.add_element(ChannelElement("t", "a", "o", length=0.05, diameter=D, regime=regime))
+    assert 0.5 < r["x.m_dot"] / _solve(alone)["t.m_dot"] < 1.0
+
+
 def test_a_growing_bore_meets_the_pipe_without_a_fall_in_flow() -> None:
     """At the pipe's own size the orifice is none (#788). What is left of its
     loss there is (1/C - 1)^2, 0.44 pipe heads at Cd 0.6: 0.5 is a sharp

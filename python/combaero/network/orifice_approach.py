@@ -36,19 +36,18 @@ counts the same gas for every orifice there, and other feeds' gas as the
 pipe's: three orifices drawing from one node had two solutions.
 
 The jet's recovery beyond (#645) is weighed alike (#1548): of each jet into a
-node a pipe beyond carries the part it has of everything that leaves, s_i. A
-pipe narrower than the bore, which only a shared node can have, stands in the
-way of (D / d)^2 of the jet's section, and the rest meets the wall around it.
-That is a geometric argument of ours, not a sourced one: the handbooks' pipes
-are no narrower than the bore. So pipe i takes up
+node a pipe beyond carries the part r_i it has of everything that leaves. That
+part expands from its vena contracta to the velocity it has there,
 
-    r_i = min(1, D_i^2 / d^2) s_i
+    b_i = r_i (d / D_i)^2
 
-of the jet, which expands from its vena contracta to the velocity it has
-there, b_i = r_i d^2 / D_i^2 = s_i min(1, d^2 / D_i^2) of the hole's (#1556):
-its own share's, as on the approach side, though the stream may be faster. The
-rest comes to rest. C++'s orifice_loss_ratio needs the sums of r_i, r_i b_i
-and r_i b_i^2 (``JetBehind``), whatever feeds the hole.
+of the hole's (#1556): its own share's, as on the approach side, though the
+stream may be faster. The rest comes to rest. C++'s orifice_loss_ratio needs
+the sums of r_i, r_i b_i and r_i b_i^2 (``JetBehind``), whatever feeds the hole.
+At a shared node d / D_i counts up to BETA_LIMIT on this side too. Behind a
+bore wider than the pipe the gas still goes into the pipe: its loss there, on
+the pipe's head, falls on as the bore grows, and with no limit a bore of Cd 1
+would have none at all.
 
 At a solution what enters a node leaves it. At an iterate where it does not,
 the larger of the two divides, joined so that no solution lies on a corner
@@ -68,18 +67,18 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The largest beta a pipe counts with at a node other elements share. A pipe
-#: there may be as narrow as the bore, or narrower (#1540): its stream reaches
-#: the hole at least as fast as it passes it, and the plate would take nothing
-#: from it. That limit is singular (E at beta = 1, a loss that vanishes), and a
-#: stream that crosses a node with others in it does not arrive whole. Scan on
-#: the 300 stress networks `random`, 268 of them with such a pipe, of which
-#: 258 solve with these pipes left out: 258, 257, 257, 257 solve at 0.75,
-#: 0.80, 0.85, 0.90, then 253 and 243 at 0.95 and 0.98, in up to 40 % more
-#: time. The largest value before that knee is the nearest to an orifice in
-#: line, which has its own beta up to the pass-through. A network's flows move
-#: by at most 3 % of its largest between 0.85 and 0.90, 7 % between 0.75 and
-#: 0.90 (medians below 1e-3).
+#: The largest beta a pipe counts with at a node other elements share, on
+#: either side of the hole. A pipe there may be as narrow as the bore, or
+#: narrower (#1540): its stream reaches the hole at least as fast as it passes
+#: it, and the plate would take nothing from it. That limit is singular (E at
+#: beta = 1, a loss that vanishes), and a stream that crosses a node with
+#: others in it does not arrive whole. Scan on the 300 stress networks
+#: `random`: 255, 256, 255, 252, 255 solve at 0.75, 0.80, 0.85, 0.90, 0.95,
+#: then 249 and 247 at 0.98 and 0.999, in up to 20 % more time. With the
+#: approach side alone (#1540) the knee came at 0.95, so the largest value
+#: before either is the nearest to an orifice in line, which has its own beta
+#: up to the pass-through. A network's flows move by at most 13 % of its
+#: largest between 0.85 and 0.90, 20 % between 0.90 and 0.95 (medians 1e-6).
 BETA_LIMIT = 0.90
 
 
@@ -111,16 +110,12 @@ class Stream:
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
     node, ``beta`` is the ratio it counts with: the bore over its diameter
-    ``D``, at a shared node up to BETA_LIMIT. ``mouth``: the part of the
-    bore's section it takes up, at most 1. ``speed``: the velocity a jet all
-    of whose section it takes up has in it, over the hole's, at most 1."""
+    ``D``, at a shared node up to BETA_LIMIT."""
 
     id: str
     D: float
     beta: float
     sign: float
-    mouth: float = 1.0
-    speed: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -211,16 +206,13 @@ class ApproachSide:
                 float(e.diameter),
                 bore / e.diameter if in_line else min(bore / e.diameter, BETA_LIMIT),
                 1.0 if e.to_node == node_id else -1.0,
-                min(1.0, (e.diameter / bore) ** 2),
-                min(1.0, (bore / e.diameter) ** 2),
             )
             for e in pipes
         ]
         #: Its beta is the largest beta_eff the side can reach.
         self.narrowest = min(self.pipes, key=lambda p: p.D)
         self._whole = ApproachState(self.narrowest.beta, self.narrowest.D)
-        speed = self.narrowest.speed
-        self._whole_jet = JetBehind(1.0, speed, speed**2)
+        self._whole_jet = JetBehind(1.0, self.narrowest.beta**2, self.narrowest.beta**4)
 
     @property
     def D_max(self) -> float:
@@ -308,8 +300,7 @@ class ApproachSide:
 
     def jet(self, flows: Mapping[str, float] | None) -> JetBehind:
         """What these pipes make of a jet into the node (#1548, #1556): each
-        carries its part of all that leaves, by the part of the jet it is wide
-        enough for."""
+        carries its part of all that leaves."""
         if self.reservoir:
             return JET_LOST
         if self.in_line:
@@ -317,17 +308,16 @@ class ApproachSide:
         part = self._part(flows, -1.0)
         if part is None:
             return JET_LOST
-        s = [x * part.w for x in part.f]
-        r = [p.mouth for p in self.pipes]  # r_i / s_i
-        m = [p.mouth * p.speed for p in self.pipes]  # r_i b_i / s_i^2
-        e = [p.mouth * p.speed**2 for p in self.pipes]  # r_i b_i^2 / s_i^3
+        r = [x * part.w for x in part.f]
+        b = [p.beta**2 for p in self.pipes]  # b_i / r_i
+        # All that leaves at once may sum to a last bit above 1.
         return JetBehind(
-            min(sum(c * x for c, x in zip(r, s, strict=True)), 1.0),
-            sum(c * x**2 for c, x in zip(m, s, strict=True)),
-            sum(c * x**3 for c, x in zip(e, s, strict=True)),
-            part.by_name(r),
-            part.by_name([2.0 * c * x for c, x in zip(m, s, strict=True)]),
-            part.by_name([3.0 * c * x**2 for c, x in zip(e, s, strict=True)]),
+            min(sum(r), 1.0),
+            sum(c * x**2 for c, x in zip(b, r, strict=True)),
+            sum(c**2 * x**3 for c, x in zip(b, r, strict=True)),
+            part.by_name([1.0] * len(r)),
+            part.by_name([2.0 * c * x for c, x in zip(b, r, strict=True)]),
+            part.by_name([3.0 * c**2 * x**2 for c, x in zip(b, r, strict=True)]),
         )
 
     def at(self, flows: Mapping[str, float] | None) -> ApproachState:
