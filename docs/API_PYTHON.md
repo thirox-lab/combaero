@@ -2257,6 +2257,11 @@ panel = EffusionPlateElement("eff", "coolant", "liner", hole_diameter=0.8e-3,
   from momentum; transverse momentum is reacted by the walls and its kinetic
   energy dissipated. Normal injection costs the main stream its mixing loss;
   inclined jets push it, ejector-like.
+- **A main inlet that runs backwards** (#493, #1559): the side streams then
+  feed both ends. The chamber's head and the impulse balance both read the
+  outlet flow, what the side streams bring less what leaves through the main.
+  A side stream that runs backwards takes gas from the chamber's static and
+  leaves the rest its total pressure: a split without loss along the main.
 - **Directions live only inside the junction.** Edges carry scalars and a
   channel is 1D along its own axis, so no angle is ever passed on.
 - **One area.** The main inlet's port area is the chamber area, inherited

@@ -84,7 +84,7 @@ def _loss_chain(regime: str, rev: bool) -> FlowNetwork:
     """A MomentumChamberNode between two pressure-loss elements: the chamber's
     area comes from the loss element's, which is inherited from the channel
     upstream -- settled on the second resolve pass, not the first."""
-    from combaero.network.components import ConstantFractionLoss, PressureLossElement
+    from combaero.network import ConstantFractionLoss, PressureLossElement
 
     p_in, p_out = (1.0e5, 1.05e5) if rev else (1.05e5, 1.0e5)
     g = FlowNetwork()
@@ -199,6 +199,13 @@ def _segment_row_fd_error(build, x: np.ndarray) -> float:
     s._build_x0()
     J = s._residuals_and_jacobian(x)[1]
     fd = fd_jacobian(s, x)
+    own = s.unknown_names.index("s1x.m_dot")
+    if x[own] == 0.0:
+        # The segment's gas switches between its ends here (#1214): J is the
+        # slope on the from node's side.
+        ahead = x.copy()
+        ahead[own] = 1e-9
+        fd[:, own] = (np.asarray(s._residuals(ahead)) - np.asarray(s._residuals(x))) / 1e-9
     rows = [i for i, (label, _k) in enumerate(s._row_kinds(x)) if label.endswith("'s1x'")]
     return float(scaled_error(J, fd, x)[rows[0]])
 
@@ -330,7 +337,7 @@ def test_a_second_resolve_changes_nothing(name: str) -> None:
 def _inferring_node_network(kind: str) -> FlowNetwork:
     """A chamber or combustor that infers its area from the channel after it
     (no channel feeds it): its Dh is derived from that area."""
-    from combaero.network.components import ConstantFractionLoss, PressureLossElement
+    from combaero.network import ConstantFractionLoss, PressureLossElement
 
     g = FlowNetwork()
     g.add_node(PressureBoundary("in", Pt=2.0e5, Tt=300.0))
