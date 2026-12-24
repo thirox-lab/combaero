@@ -4,12 +4,15 @@ No element's own volume holds a merge chamber: side streams are booked out at
 the chamber static, the main at the main face (#471, #1477), the outlet from
 the mixed state. With weak side jets the impulse balance puts the face above
 the jets' supply, and the chamber raised the total pressure of the flow
-through it unrefused. Reproducer (#1478 review): side jets from 120,100 Pa
-through 4 x 43 mm holes at 90 deg into a chamber between a gas duct from
-120,130 Pa and a tail to 120,050 Pa, all at 600 K: the root has the duct
-reversed and the face at 120,135.5 Pa, above the only inflow's 120,100 Pa;
-side + chamber sigma_norm -1.8e-4. The chamber is now its own volume, its
-side streams entering at their supply (the holes' own losses included).
+through it unrefused. Reproducer: side jets from 120,100 Pa through 4 x 43 mm
+holes at 60 deg into a chamber between a gas duct from 120,130 Pa and a tail
+to 120,050 Pa, all at 600 K: the jets' impulse, reckoned at their full
+velocity, lifts the chamber above both supplies; sigma_norm -1.3e-4. The
+chamber is now its own volume, its side streams entering at their supply (the
+holes' own losses included).
+
+The first reproducer (#1478 review) had the holes at 90 deg and the duct
+reversed; its gain, -1.8e-4, was #1559's error, and it is a solution now.
 """
 
 from __future__ import annotations
@@ -70,14 +73,23 @@ def _solve(g: FlowNetwork) -> dict:
 
 
 def test_a_chamber_raising_total_pressure_is_refused() -> None:
-    """Reproducer A: refused at the chamber, every element passing its own
-    volume (as on main only the reversed duct, wrongly booked, caught it)."""
-    r = _solve(_weak_jets(0.043, 90.0, 120_130.0, 120_050.0))
+    """Refused at the chamber, every element passing its own volume."""
+    r = _solve(_weak_jets(0.043, 60.0, 120_130.0, 120_050.0))
     assert not r["__success__"]
     assert "ch" in r["__second_law_failures__"]
     v = r["__second_law__"]["ch"]
     assert v["group"] == "chamber:ch"
     assert v["sigma_norm_high"] < -1e-5
+
+
+def test_weak_jets_that_turn_the_main_round_pass() -> None:
+    """The first reproducer: with the chamber's head taken from the outlet
+    flow (#1559) the root creates no flow work."""
+    r = _solve(_weak_jets(0.043, 90.0, 120_130.0, 120_050.0))
+    assert r["__success__"], r["__message__"]
+    assert r["duct.m_dot"] < 0.0
+    assert r["__second_law__"]["ch"]["sigma_norm_low"] > 0.0
+    assert r["ch.P"] > 120_050.0
 
 
 def test_strong_jets_into_a_chamber_pass() -> None:

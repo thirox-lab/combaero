@@ -5413,6 +5413,8 @@ class NetworkSolver:
                 nd.total_m_dot = 0.0
                 nd.inflows = []
                 nd.upstream_m_dot_jac = {}
+            if isinstance(node, MomentumChamberNode) and node.main_inlet is not None:
+                nd.total_m_dot, nd.upstream_m_dot_jac = self._merge_throughflow(node, x)
             # No clamp: the node carries its T(h) as is. The gas is ideal down
             # to 0 K (the thermo's low tail); at or below it T is the mixer's
             # continuation on h's line, derivatives consistent with it: the
@@ -5515,6 +5517,36 @@ class NetworkSolver:
                     node_relay["Pt"] = 1.0
 
         return relay
+
+    def _merge_throughflow(
+        self, node: MomentumChamberNode, x: np.ndarray
+    ) -> tuple[float, dict[str, float]]:
+        """(|flow| on its way to a merge chamber's outlet, its partials by
+        unknown): the side streams that flow in, and the main with its sign.
+
+        The chamber's (P, Pt) is its outlet's state, so its dynamic head is
+        this flow's, as in the impulse balance of the main face (#493). A
+        reversed main takes part of what the side streams bring; the sum of the
+        inflows, any other chamber's throughflow, held that part too, and the
+        chamber's static fell below the pressure its outlet discharges to
+        (#1559). What a reversed outlet brings is no part of it: with the main
+        reversed too, the magnitude is that flow. A side stream that leaves
+        splits off without a loss to the rest. With everything running forward
+        it is the sum of the inflows."""
+        flows, jac = [], {}
+        for elem in self.network.get_upstream_elements(node.id):
+            indices = self._unknown_indices.get(elem.id, [])
+            if not indices:
+                continue
+            flow = elem.flow_at_node(node.id, x, indices)
+            if flow < 0.0 and elem.id != node.main_inlet:
+                continue
+            flows.append(flow)
+            for col, coeff in elem.flow_jac_at_node(node.id, indices).items():
+                name = self.unknown_names[col]
+                jac[name] = jac.get(name, 0.0) + coeff
+        m = float(sum(flows))  # sum(): rounds as the inflows' own sum does
+        return (m, jac) if m >= 0.0 else (-m, {k: -v for k, v in jac.items()})
 
     @staticmethod
     def _main_face(element: Any, node_out: Any, state_out: NetworkMixtureState) -> Any:

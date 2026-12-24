@@ -4307,7 +4307,8 @@ class MomentumChamberNode(NetworkNode):
     ) -> _DerivedStateReturn:
         """Derived T and Y for a momentum chamber (simple mixing + energy boundaries)."""
 
-        # Total mass flow for use in residuals (carried on NodeDerived, #1460)
+        # Total mass flow for use in residuals (carried on NodeDerived, #1460).
+        # A merge chamber's is the solver's _merge_throughflow (#1559).
         total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
 
         # Named m_dot Jacobian: {var_name: d(m_total)/d(var)}.
@@ -4511,14 +4512,12 @@ class MomentumChamberNode(NetworkNode):
             X_main = main_state.X
         else:
             # Reversed (or idle) main: chamber fluid leaves through the face.
+            # The throughflow is already less that flow (the solver's
+            # _merge_throughflow).
             m_main = float(m_main) if m_main is not None else 0.0
             T_main = float(state.Tt)
             X_main = state.X
             main_names = {f"{self.main_inlet}.m_dot": 1.0}
-            m_out += m_main
-            out_names[f"{self.main_inlet}.m_dot"] = (
-                out_names.get(f"{self.main_inlet}.m_dot", 0.0) + 1.0
-            )
             main_T_key = f"{self.id}.Tt"
         r = cb.chamber_merge_face_state(
             m_main,
