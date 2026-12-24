@@ -1756,11 +1756,11 @@ const Inspector = () => {
 									placeholder="1"
 									onChange={(gas_augmentation) => set({ gas_augmentation })}
 								/>
-								<SelectField
-									label="Film"
-									value={d.gas_film || "none"}
-									options={GAS_FILM_OPTIONS}
-									onChange={(gas_film) => set({ gas_film })}
+								<GasFilmFields
+									nodeId={selectedNode.id}
+									gasFilm={d.gas_film}
+									turbulenceIntensity={d.turbulence_intensity}
+									onChange={set}
 								/>
 								<NumericField
 									id={`gas_heat_flux_${selectedNode.id}`}
@@ -1989,23 +1989,12 @@ const Inspector = () => {
 										the same baseline.
 									</p>
 								)}
-								<SelectField
-									label="Film"
-									value={d.gas_film || "none"}
-									options={GAS_FILM_OPTIONS}
-									onChange={(gas_film) => set({ gas_film })}
+								<GasFilmFields
+									nodeId={selectedNode.id}
+									gasFilm={d.gas_film}
+									turbulenceIntensity={d.turbulence_intensity}
+									onChange={set}
 								/>
-								{d.gas_film === "baldauf_sellers" && (
-									<NumericField
-										id={`turbulence_intensity_${selectedNode.id}`}
-										label="Turbulence Intensity"
-										value={d.turbulence_intensity ?? 0.05}
-										placeholder="0.05"
-										onChange={(turbulence_intensity) =>
-											set({ turbulence_intensity })
-										}
-									/>
-								)}
 								<NumericField
 									id={`gas_heat_flux_${selectedNode.id}`}
 									label="Imposed Heat Flux [W/m²] (plenum)"
@@ -2261,7 +2250,12 @@ const Inspector = () => {
 						const dJet: number = d.d_jet ?? 0.00254;
 						const ynD: number = d.yn_d ?? 4.0;
 						const span: number = d.span ?? 0.122;
-						const holesPerRow = Math.max(1, Math.round(span / (ynD * dJet)));
+						const rawHoles =
+							ynD > 0 && dJet > 0 && span > 0 ? span / (ynD * dJet) : null;
+						const holesPerRow =
+							rawHoles !== null && Number.isFinite(rawHoles)
+								? Math.max(1, Math.round(rawHoles))
+								: null;
 						const rows: number[] | undefined = d.result?.rows_Nu;
 						const hasBypass = edges.some(
 							(e) =>
@@ -2341,7 +2335,7 @@ const Inspector = () => {
 									onChange={(val) => set({ span: val })}
 								/>
 								<div className="text-[9px] text-gray-400 -mt-1">
-									{holesPerRow} holes per row
+									{holesPerRow ?? "—"} holes per row
 								</div>
 								<LengthInput
 									id={`plate_thickness_${selectedNode.id}`}
@@ -3223,6 +3217,7 @@ const Inspector = () => {
 								</span>
 							}
 						/>
+						<InitialGuessEditor node={selectedNode} />
 						{selectedNode.data.result && (
 							<div className="rounded border border-stone-200 bg-stone-50 px-3 py-2 text-xs">
 								<div className="font-bold uppercase text-stone-400 mb-1 text-[9px]">
@@ -3376,6 +3371,7 @@ const Inspector = () => {
 								))}
 							</div>
 						)}
+						<InitialGuessEditor node={selectedNode} />
 						{selectedNode.data.result && (
 							<div className="rounded border border-stone-200 bg-stone-50 px-3 py-2 text-xs">
 								<div className="font-bold uppercase text-stone-400 mb-1 text-[9px]">
@@ -3485,6 +3481,17 @@ const Inspector = () => {
 							(userSetArea ? selectedNode.data.area : inheritedArea) != null &&
 							(userSetArea ? selectedNode.data.area : inheritedArea) <= 0;
 
+						const thetaOptions: SelectOption[] = [
+							{
+								value: "linear_theta_fraction",
+								label: "Linear Θ fraction — dP/P = k·Θ + ξ₀",
+							},
+							{
+								value: "linear_theta_head",
+								label: "Linear Θ head — dP = (k·Θ + ζ₀) · q",
+							},
+						];
+
 						return (
 							<div className="flex flex-col gap-4">
 								{/* Correlation type */}
@@ -3501,17 +3508,8 @@ const Inspector = () => {
 											label: "Constant head — dP = ζ · q",
 										},
 										...(thetaNodes.length > 0 || hasThetaSource
-											? [
-													{
-														value: "linear_theta_fraction",
-														label: "Linear Θ fraction — dP/P = k·Θ + ξ₀",
-													},
-													{
-														value: "linear_theta_head",
-														label: "Linear Θ head — dP = (k·Θ + ζ₀) · q",
-													},
-												]
-											: []),
+											? thetaOptions
+											: thetaOptions.filter((o) => o.value === corrType)),
 									]}
 									onChange={(t) => {
 										const needsTheta =
@@ -4663,6 +4661,36 @@ const Inspector = () => {
 	return null;
 };
 
+const GasFilmFields = ({
+	nodeId,
+	gasFilm,
+	turbulenceIntensity,
+	onChange,
+}: {
+	nodeId: string;
+	gasFilm?: string;
+	turbulenceIntensity?: number;
+	onChange: (patch: Record<string, unknown>) => void;
+}) => (
+	<>
+		<SelectField
+			label="Film"
+			value={gasFilm || "none"}
+			options={GAS_FILM_OPTIONS}
+			onChange={(gas_film) => onChange({ gas_film })}
+		/>
+		{gasFilm === "baldauf_sellers" && (
+			<NumericField
+				id={`turbulence_intensity_${nodeId}`}
+				label="Turbulence Intensity"
+				value={turbulenceIntensity ?? 0.05}
+				placeholder="0.05"
+				onChange={(turbulence_intensity) => onChange({ turbulence_intensity })}
+			/>
+		)}
+	</>
+);
+
 const InitialGuessEditor = ({ node }: { node: any }) => {
 	const { updateNodeData } = useStore();
 	const initialGuess = node.data.initial_guess || {};
@@ -4734,7 +4762,11 @@ const InitialGuessEditor = ({ node }: { node: any }) => {
 						<NumericInput
 							placeholder="Auto"
 							value={initialGuess[key]}
-							onChange={(val) => updateGuess(key, val || undefined)}
+							onChange={(val) =>
+								// No pressure of 0 can start a solve: automatic.
+								updateGuess(key, unit === "Pa" && val <= 0 ? undefined : val)
+							}
+							onClear={() => updateGuess(key, undefined)}
 							className="p-1 border rounded text-xs w-24"
 						/>
 					</div>
