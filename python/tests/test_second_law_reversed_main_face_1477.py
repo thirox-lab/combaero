@@ -88,14 +88,27 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
     assert r["__second_law__"]["duct"]["sigma_norm"] == pytest.approx(expected, rel=1e-6)
 
 
-def test_the_1131_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
-    """#1131: the cold attempt stalls; the outlet-referenced proxy's root
-    (duct reversed) now passes the second law, seeds the compressible solve,
-    and its root passes too. On main the solve failed (LM stalled at |F|
-    3.6e3, both proxies refused at the duct)."""
+def test_a_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
+    """#1131's path, on a neighbour of its liner (pitch 14 mm): the cold
+    attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
+    the second law and seeds the compressible solve, whose root passes too."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = NetworkSolver(_liner_into_chamber(3.27e-3, 14.0e-3)).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert r["duct.m_dot"] < 0.0 and not r.get("__second_law_failures__")
+    assert "warm-start auto-retry" in str(r["__message__"])
+
+
+def test_the_1131_liner_with_a_reversed_main_solves() -> None:
+    """#1131: with the duct reversed no proxy root is refused at the duct,
+    and the solve ends at a root that passes. Before #1477 it failed (LM
+    stalled at |F| 3.6e3, both proxies refused at the duct); then the cold
+    attempt still stalled and the outlet-referenced proxy seeded it. With the
+    holes on the main face's static (#1545) the cold attempt converges."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = NetworkSolver(_liner_into_chamber(3.27e-3, 15.24e-3)).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert not r.get("__second_law_failures__")
-    assert "warm-start auto-retry" in str(r["__message__"])
+    assert "refused by the second law" not in str(r["__message__"])

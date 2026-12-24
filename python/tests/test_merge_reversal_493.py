@@ -35,7 +35,8 @@ def _duct_row_and_face(s, x: np.ndarray, m: float) -> tuple[float, tuple | None]
     st_in = s._get_node_state(s.network.nodes["gas_in"], xp, ctx)
     st_out = s._get_node_state(chamber, xp, ctx)
     st_in.m_dot = st_out.m_dot = m
-    face = s._main_face(el, chamber, st_out)
+    applied = s._chamber_face(el, chamber, st_out)
+    face = None if applied is None else (st_out.P, st_out.Pt)
     res, _ = el.residuals(st_in, st_out)
     return res[0], face
 

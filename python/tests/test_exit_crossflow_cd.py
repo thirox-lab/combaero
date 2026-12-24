@@ -303,14 +303,16 @@ def test_the_elements_cd_is_eqs_7_8_on_its_own_cd0(make) -> None:
     expect = cb.rowbury_2001_exit_crossflow_cd(d["Cd_base"], k, SUCTION, 30.0, 0.0)
     assert d["Cd"] == pytest.approx(expect.Cd, rel=1e-12)
     # k from the solved state, by hand: the hole's actual flux, the coolant's
-    # isentropic exit density, the approaching gas's G^2 / rho_chamber.
+    # isentropic exit density at the static it meets (the main face's, #1545),
+    # the approaching gas's G^2 / rho_chamber.
+    P_side = r["__element_diag__"]["feed"]["P_out"]
     e_area = np.pi * (1e-3 if make is _film else 0.8e-3) ** 2 / 4.0
     n = 10 if make is _film else d["n_holes"]
     G_h = abs(r["eff.m_dot"]) / (n * e_area)
     X = list(cb.species.dry_air())
-    rho_h = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, r["ch.P"], X).rho
-    T_c = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, r["ch.P"], X).T
-    assert cb.s_mass(T_c, X, r["ch.P"]) == pytest.approx(cb.s_mass(600.0, X, 5e5 * 1.03))
+    rho_h = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, P_side, X).rho
+    T_c = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, P_side, X).T
+    assert cb.s_mass(T_c, X, P_side) == pytest.approx(cb.s_mass(600.0, X, 5e5 * 1.03))
     k_hand = G_h**2 * 0.5 / (rho_h * d["Cd_exit_crossflow_rho_u2"])
     assert k == pytest.approx(k_hand, rel=1e-9)
 
@@ -367,7 +369,8 @@ def test_shaped_holes_take_the_exit_plane_flux() -> None:
     _, r = _solve(_net(_film(hole_cd=ROWBURY, **shaped)))
     d = r["__element_diag__"]["eff"]
     G_m = abs(r["eff.m_dot"]) / (10 * np.pi * 1e-3**2 / 4.0)
-    rho_h = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, r["ch.P"], list(cb.species.dry_air()))
+    P_side = r["__element_diag__"]["feed"]["P_out"]
+    rho_h = cb.rowbury_2001_exit_density(5e5 * 1.03, 600.0, P_side, list(cb.species.dry_air()))
     k_exit = (G_m / 3.0) ** 2 * 0.5 / (rho_h.rho * d["Cd_exit_crossflow_rho_u2"])
     assert d["Cd_exit_crossflow_k_perp"] == pytest.approx(k_exit, rel=1e-9)
 

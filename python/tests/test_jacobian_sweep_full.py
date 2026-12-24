@@ -31,7 +31,15 @@ from _jacobian_sweep import (
 pytestmark = pytest.mark.slow
 
 GROUPS = {
-    "junctions": ["legacy_tee", "legacy_tee_ports", "tee3", "ideal_nport", "ejector", "splitter"],
+    "junctions": [
+        "legacy_tee",
+        "legacy_tee_ports",
+        "tee3",
+        "ideal_nport",
+        "ejector",
+        "splitter",
+        "merge_chamber",
+    ],
     "ducts": ["random", "pin_fin", "series", "port_discharge", "machine"],
     "walls": ["hotcold", "hotcold_mild"],
     "cooling": ["impingement", "impingement_bypass", "effusion", "bleed_station", "jet_chain"],

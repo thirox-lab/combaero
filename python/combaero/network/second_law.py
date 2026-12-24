@@ -44,7 +44,8 @@ Control volumes
 ---------------
 * A two-port element. The stream enters at its upstream node's state and
   leaves at the downstream node's total pressure (a merge chamber's main
-  inlet: at the chamber's main face, either direction, #1477), with the upstream
+  inlet: at the chamber's main face, either direction, #1477; a side stream:
+  at the static it meets, #1545), with the upstream
   composition and the enthalpy its walls added (the solver deposits wall
   heat on the downstream node, so the node's own temperature is a mix).
 * A merge chamber (``main_inlet`` declared, side streams present) with its
@@ -294,15 +295,18 @@ class SecondLawReport:
                 f"({inflow.m:.4g} kg/s at {inflow.Tt:.1f} K)"
             ) from err
 
-    def _main_face_Pt(self, eid: str, nid: str, m_into: float) -> float | None:
-        """The total pressure at merge chamber ``nid``'s main face, where
-        ``eid`` is its declared main inlet with side streams (else None);
-        ``m_into`` is the element's signed flow into the chamber.
+    def _chamber_face_Pt(self, eid: str, nid: str, m_into: float) -> float | None:
+        """The total pressure at which ``eid`` meets merge chamber ``nid``:
+        the main face where it is the declared main inlet with side streams,
+        the side static where it is a side stream without a drive of its own
+        (#1545: its head is lost there, and reversed it draws gas at rest),
+        else None. ``m_into`` is the element's signed flow
+        into the chamber.
 
         A merge chamber's declared main inlet meets the chamber at its main
         FACE, not at its mixed outlet state (#471), in either direction (the
         face is kept for a reversed main, #493): the face is the one the
-        solver hands the element (NetworkSolver._main_face). Forward, the side
+        solver hands the element (NetworkSolver._chamber_face). Forward, the side
         jets can lift the chamber's Pt above the main duct's own inlet Pt
         without the duct manufacturing anything. Reversed, the duct draws from
         the face: with the jets entering at 90 deg and leaving both ends, the
@@ -313,6 +317,8 @@ class SecondLawReport:
         """
         node = self.net.nodes[nid]
         st = self._state(nid)
+        if self.net.elements[eid].meets_chamber_side(node):
+            return float(node.side_static(st)[0])
         if not (
             getattr(node, "main_inlet", None) == eid
             and getattr(node, "has_side_streams", lambda _st=None: False)(st)
@@ -324,9 +330,9 @@ class SecondLawReport:
 
     def _outlet_Pt(self, eid: str, dn: str, m: float, forward: bool) -> float:
         """Total pressure the element delivers at its outlet node: a merge
-        chamber's main face where it arrives forward as the declared main
-        inlet (_main_face_Pt), else the node's Pt."""
-        face = self._main_face_Pt(eid, dn, m) if forward else None
+        chamber's main face or side where it arrives forward at one
+        (_chamber_face_Pt), else the node's Pt."""
+        face = self._chamber_face_Pt(eid, dn, m) if forward else None
         return float(self._state(dn).Pt) if face is None else face
 
     # -- control volumes ---------------------------------------------------
@@ -338,7 +344,10 @@ class SecondLawReport:
         if chain is None:
             return None
         flows = self.solver._network_flows(element, self.x)
-        return chain.drive_pair(self._state(element.from_node), self._state(element.to_node), flows)
+        # The state the solver hands the hole (a merge chamber's side static).
+        out = copy.copy(self._state(element.to_node))
+        self.solver._chamber_face(element, self.net.nodes[element.to_node], out)
+        return chain.drive_pair(self._state(element.from_node), out, flows)
 
     def _two_port(self, eid: str, element: Any) -> _Volume | str:
         m = self._flow(eid)
@@ -358,8 +367,9 @@ class SecondLawReport:
         forward = up == element.from_node
         inflow = self._stream_at(up, m)
         if not forward:
-            # A reversed main inlet draws from its chamber's main face (#1477).
-            face = self._main_face_Pt(eid, up, -m)
+            # A reversed main inlet draws from its chamber's main face (#1477),
+            # a reversed side stream from the side static (#1545).
+            face = self._chamber_face_Pt(eid, up, -m)
             if face is not None:
                 inflow.Pt = face
         Q = self._wall_heat_into(eid)
@@ -380,8 +390,8 @@ class SecondLawReport:
         if pair is not None:
             # A hole between its drive pair (#1087): the stream leaves its
             # supply at the drive (a duct-fed hole's duct total) and its jet
-            # discharges at the pressure it drives against (a flowing
-            # chamber's static); reversed, it draws from that pressure and
+            # discharges at the pressure it drives against (a merge
+            # chamber's side static); reversed, it draws from that pressure and
             # discharges against the drive.
             inflow.Pt, outflow.Pt = (pair.p_up, pair.p_dn) if forward else (pair.p_dn, pair.p_rev)
         cv = _Volume([inflow], [outflow])
@@ -605,12 +615,11 @@ class SecondLawReport:
         """A merge chamber with its side streams as one control volume (#1480).
 
         No element's own volume holds the chamber: its side streams are booked
-        out at the chamber static, its main at the main face (#471, #1477),
-        its outlet from the mixed state. With weak side jets (large holes, or
-        holes aimed at the face) the impulse balance puts the face above the
-        jets' supply, so the chamber raised the total pressure of the flow
-        through it unrefused (side 120,100 Pa, gas 120,130 Pa, exit 120,050
-        Pa, 4 x 43 mm holes at 90 deg: sigma_norm -1.8e-4). Here each side
+        out at the side static, its main at the main face (#471, #1477),
+        its outlet from the mixed state. With weak inclined jets through large
+        holes the impulse balance raised the total pressure of the flow
+        through it unrefused (side 120,100 Pa, gas 120,090 Pa, exit 119,500
+        Pa, 4 x 43 mm holes at 30 deg: sigma_norm -4.8e-4). Here each side
         stream enters at its own volume's inflow (its supply, a hole's drive
         pair; the most lenient choice, the holes' own losses included) with
         its heat, the main enters or leaves at the face, any other element
@@ -635,16 +644,21 @@ class SecondLawReport:
                 return f"element {eid} at the chamber has no solved flow"
             into = (element.to_node == nid) == (m > 0.0)
             m = abs(m)
-            if m < cb.MIXER_HEAT_MDOT_FLOOR:
+            if m == 0.0:
                 continue
             if eid == node.main_inlet:
                 # At the main face, in either direction: arriving with the
                 # main's own gas, leaving with the chamber's.
-                face = self._main_face_Pt(eid, nid, m if into else -m)
+                face = self._chamber_face_Pt(eid, nid, m if into else -m)
                 src = element.from_node if (into and element.to_node == nid) else nid
                 (cv.inflows if into else cv.outflows).append(
                     self._stream_at(src, m, Pt=face, pt_node=nid)
                 )
+            elif into and m < cb.MIXER_HEAT_MDOT_FLOOR:
+                # Too little for a volume of its own, but booked: left out, the
+                # mass does not close, and the entropy the others carry with
+                # it read as a loss of 0.03 for 5e-7 of 3e-4 kg/s (#1545).
+                cv.inflows.append(self._stream_at(ends[0] if ends[1] == nid else ends[1], m))
             elif into:
                 part = self._two_port(eid, element)
                 if isinstance(part, str):

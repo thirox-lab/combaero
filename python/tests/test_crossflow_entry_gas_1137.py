@@ -249,9 +249,11 @@ def test_hot_merge_compressible_flow_takes_the_carried_gas(node: str) -> None:
     """Compressible, the entry loss K/(1+K) of the entry drop is charged at the
     carried gas: the cold supply's flow rises 4.4 % (chamber) and 2.6 %
     (plenum) at 2 kPa over the mixed-gas charge. Pinned to the measured
-    values, and above the old ones."""
+    values, and above the mixed-gas ones. The chamber's pair was 9.5445e-3 and
+    9.9678e-3 until the hot orifice met the main face's static (#1545), which
+    lets it pass less."""
     m = float(_solve(_merge("compressible", 2000.0, node))["s1x.m_dot"])
-    old, new = {"chamber": (9.5445e-3, 9.9678e-3), "plenum": (9.1450e-3, 9.3848e-3)}[node]
+    old, new = {"chamber": (1.0355e-2, 1.07635e-2), "plenum": (9.1450e-3, 9.3848e-3)}[node]
     assert m == pytest.approx(new, rel=1e-4)
     assert m > old * 1.02
 

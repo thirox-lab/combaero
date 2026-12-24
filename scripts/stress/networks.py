@@ -30,6 +30,11 @@ back pressure); a failure is a finding to triage, not automatically a bug.
                 or a closed end
   splitter      a flow splitter (#903), 2-6 outlets at drawn fractions, fed
                 from a reservoir through an orifice or at a fixed flow
+  merge_chamber  a momentum chamber with a declared main inlet (#471) and 1-3
+                side streams of every kind (#1133), up to 1.3 times as wide:
+                open pipes and what ends them, links out of a plenum, orifices,
+                connections, film and effusion holes; supplies below, inside
+                and above the chamber's dynamic-head band
   fuel_controller  a FuelBoundary on a combustor (#892): lean, rich, near-peak and
                 unreachable targets, fuel routes, a wall or turbine downstream;
                 each draw tags its expected outcome (expect:...)
@@ -54,6 +59,7 @@ from combaero.network import (
     EffusionLiner,
     EffusionPlateElement,
     EnergyBoundary,
+    FilmCoolingElement,
     FlowNetwork,
     FlowSplitter,
     FuelBoundary,
@@ -1394,6 +1400,152 @@ def fuel_controller(seed: int) -> tuple[FlowNetwork, list[str]]:
     return g, tags
 
 
+# ---------------------------------------------------------------------------
+# merge_chamber: a main stream and side streams into one momentum chamber
+# ---------------------------------------------------------------------------
+
+#: How a side stream meets the chamber. "pipe:*" ends a pipe of its own,
+#: "rest:*" leaves a plenum behind one.
+MERGE_SIDES = (
+    "pipe",
+    "segment",
+    "pipe:lossless",
+    "pipe:area_change",
+    "pipe:loss",
+    "pipe:fraction",
+    "pipe:open_bore",
+    "pipe:orifice",
+    "rest:lossless",
+    "rest:vortex",
+    "orifice",
+    "effective_area",
+    "diameter_cd",
+    "film",
+    "effusion",
+)
+
+
+def _merge_side(
+    r: random.Random, g: FlowNetwork, i: int, kind: str, Pt: float, D: float, regime: str
+) -> None:
+    """Side stream ``i`` of ``kind`` from its own boundary at Pt into "ch"."""
+    eid, d = f"side{i}", D * r.uniform(0.2, 1.3)
+    if kind.endswith(("orifice", "bore")):
+        d *= 0.75  # a bore no wider than the chamber (#1016)
+    A = math.pi * d * d / 4
+    src = _pb(g, f"sup{i}", Pt, r.choice([300.0, 600.0, 1100.0]), r.choice([Y_AIR, Y_MIX]))
+    L, share, angle = d * r.uniform(2.0, 60.0), r.uniform(0.3, 0.98), r.choice([90.0, 60.0, 30.0])
+    if kind == "pipe":
+        g.add_element(ChannelElement(eid, src, "ch", length=L, diameter=d, regime=regime))
+        return
+    if kind == "segment":
+        g.add_element(CrossflowSegmentElement(eid, src, "ch", length=L, area=A, regime=regime))
+        return
+    if kind.startswith(("pipe:", "rest:")):
+        mid = f"end{i}"
+        g.add_node(
+            PlenumNode(mid) if kind.startswith("rest:") else MomentumChamberNode(mid, regime=regime)
+        )
+        g.add_element(ChannelElement(f"pipe{i}", src, mid, length=L, diameter=d, regime=regime))
+        src = mid
+    bore = {"diameter": d * (share if kind == "pipe:orifice" else 1.0), "correlation": "fixed"}
+    end = kind.removeprefix("pipe:").removeprefix("rest:")
+    if end == "lossless":
+        el = LosslessConnectionElement(eid, src, "ch")
+    elif end == "vortex":
+        el = VortexElement(eid, src, "ch", v_theta_in=r.uniform(0.0, 60.0))
+    elif end == "area_change":
+        F1 = A * r.choice([1.0, share, 1.0 / share])
+        el = AreaChangeElement(eid, src, "ch", F0=A, F1=F1, regime=regime)
+    elif end == "loss":
+        el = PressureLossElement(eid, src, "ch", ConstantHeadLoss(zeta=2.0 * share, area=A), area=A)
+    elif end == "fraction":
+        el = PressureLossElement(eid, src, "ch", ConstantFractionLoss(xi=0.02 * share), area=A)
+    elif end in ("open_bore", "orifice"):
+        el = OrificeElement(
+            eid, src, "ch", Cd=0.7, injection_angle_deg=angle, regime=regime, **bore
+        )
+    elif end == "effective_area":
+        el = EffectiveAreaConnectionElement(eid, src, "ch", effective_area=A * share)
+    elif end == "diameter_cd":
+        el = DiameterDischargeCoefficientConnectionElement(eid, src, "ch", diameter=d, Cd=share)
+    elif end == "film":
+        h = 0.05 * D
+        el = FilmCoolingElement(
+            eid,
+            src,
+            "ch",
+            hole_diameter=h,
+            holes_per_row=r.randint(4, 40),
+            lateral_pitch=3.0 * h,
+            wall_thickness=3.0 * h,
+        )
+    else:
+        el = EffusionPlateElement(
+            eid,
+            src,
+            "ch",
+            hole_diameter=0.02 * D,
+            wall_thickness=0.04 * D,
+            pitch=0.12 * D,
+            panel_area=D * D * r.uniform(0.5, 3.0),
+            angle_deg=angle,
+        )
+    g.add_element(el)
+
+
+def merge_chamber(seed: int) -> tuple[FlowNetwork, list[str]]:
+    """A main stream and 1-3 side streams into one chamber (#1133).
+
+    Each supply's Pt is drawn against the main stream's: below what the tail
+    leaves in the chamber, inside its dynamic head, or above it, so that side
+    streams blow, idle and reverse.
+    """
+    r = random.Random(seed)
+    g = FlowNetwork()
+    regime = r.choice(["compressible", "incompressible"])
+    D = r.choice([0.01, 0.04, 0.15])
+    P_out = r.choice([1e5, 5e5, 2e6])
+    drop = r.choice([0.003, 0.02, 0.08, 0.25])
+    Pt_main = P_out * (1.0 + drop)
+    tags = [regime, f"drop:{drop}"]
+    _pb(g, "main_in", Pt_main, r.choice([300.0, 700.0, 1500.0]))
+    _pb(g, "out", P_out)
+    g.add_node(MomentumChamberNode("ch", main_inlet="main", regime=regime))
+    main_from = "main_in"
+    if r.random() < 0.4:
+        g.add_node(MomentumChamberNode("throttled", regime=regime))
+        d = D * r.uniform(0.4, 0.9)
+        g.add_element(
+            OrificeElement(
+                "throttle",
+                "main_in",
+                "throttled",
+                Cd=0.7,
+                diameter=d,
+                correlation="fixed",
+                regime=regime,
+            )
+        )
+        main_from = "throttled"
+        tags.append("throttled")
+    L_main, L_tail = D * r.uniform(1.0, 20.0), D * r.uniform(1.0, 40.0)
+    g.add_element(ChannelElement("main", main_from, "ch", length=L_main, diameter=D, regime=regime))
+    g.add_element(ChannelElement("tail", "ch", "out", length=L_tail, diameter=D, regime=regime))
+    for i in range(r.randint(1, 3)):
+        kind = r.choice(MERGE_SIDES)
+        level = r.choice(["below", "inside", "above", "far_above"])
+        lo, hi = {
+            "below": (-1.0, 0.2),
+            "inside": (0.2, 1.0),
+            "above": (1.0, 2.0),
+            "far_above": (2.0, 6.0),
+        }[level]
+        _merge_side(r, g, i, kind, P_out * (1.0 + drop * r.uniform(lo, hi)), D, regime)
+        tags += [f"side:{kind}", f"supply:{level}"]
+    return g, tags
+
+
 FAMILIES: dict[str, Builder] = {
     "random": layered_random,
     "hotcold": hot_cold,
@@ -1411,4 +1563,5 @@ FAMILIES: dict[str, Builder] = {
     "jet_chain": jet_chain,
     "splitter": splitter,
     "fuel_controller": fuel_controller,
+    "merge_chamber": merge_chamber,
 }

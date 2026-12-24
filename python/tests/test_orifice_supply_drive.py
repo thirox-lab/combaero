@@ -4,8 +4,9 @@ The owner's rule (2026-11-12): a hole or orifice drives from the upstream
 total to the downstream static. #1122 gave it to the film, effusion and slot
 holes; here OrificeElement, EffectiveAreaConnectionElement and
 DiameterDischargeCoefficientConnectionElement follow. Into a
-MomentumChamberNode their direction comes from Pt_from - P_to: a forward
-flow discharges against the chamber's static, a reversed flow draws from
+MomentumChamberNode their direction comes from Pt_from - P_to, P_to the main
+face's static since #1545 (the chamber's own until then): a forward flow
+discharges against that static, a reversed flow draws from
 that static and discharges against Pt_from. Inside the band
 P_to < Pt_from < Pt_to the orifice blows, where the Pt - Pt direction
 reversed it.
@@ -17,7 +18,7 @@ keeps Pt - Pt exactly as before: the orifice as the chamber's main inlet, a
 chamber without main_inlet, an orifice in line with a pipe, an in-pipe
 orifice that recovers pressure in a pipe beyond (ISO permanent loss, #645),
 a pass-through bore (#788, #1016) and a closed restriction (#1024). A side
-jet's reversed leg draws from the chamber static with no velocity of
+jet's reversed leg draws from that static with no velocity of
 approach (_approach_along).
 
 Jacobian checks are central differences with pressure steps sized on the
@@ -533,9 +534,10 @@ def test_the_two_chamber_side_jet(p_a: float, sign: float) -> None:
 )
 def test_the_second_law_pair_is_the_kernels_pair(build) -> None:
     # On every gated leg the control volume runs between the pressures the
-    # kernel expands between: forward from Pt_from to the chamber static
-    # P_to; reversed from P_to to Pt_from. Read independently from the node
-    # states, not from the drive pair.
+    # kernel expands between: forward from Pt_from to the static the jet
+    # meets; reversed from that static to Pt_from. Read independently, not
+    # from the drive pair: that static is the main face's (#1545), which the
+    # forward main inlet reports as its own exit.
     from combaero.network.second_law import SecondLawReport
 
     s, r = _solve(build())
@@ -547,7 +549,9 @@ def test_the_second_law_pair_is_the_kernels_pair(build) -> None:
     pt_from = float(r[f"{el.from_node}.Pt"]) if f"{el.from_node}.Pt" in r else None
     if pt_from is None:  # a PressureBoundary supply: P = Pt
         pt_from = float(s.network.nodes[el.from_node].Pt)
-    p_to = float(r[f"{el.to_node}.P"])
+    main = s.network.nodes[el.to_node].main_inlet
+    assert r[f"{main}.m_dot"] > 0.0
+    p_to = pytest.approx(float(r["__element_diag__"][main]["P_out"]), rel=1e-12)
     if r["orf.m_dot"] >= 0.0:
         assert (inflow.Pt, outflow.Pt) == (pt_from, p_to)
     else:

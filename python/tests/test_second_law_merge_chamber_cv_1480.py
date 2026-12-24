@@ -5,10 +5,9 @@ the chamber static, the main at the main face (#471, #1477), the outlet from
 the mixed state. With weak side jets the impulse balance puts the face above
 the jets' supply, and the chamber raised the total pressure of the flow
 through it unrefused. Reproducer: side jets from 120,100 Pa through 4 x 43 mm
-holes at 60 deg into a chamber between a gas duct from 120,130 Pa and a tail
-to 120,050 Pa, all at 600 K: the jets' impulse, reckoned at their full
-velocity, lifts the chamber above both supplies; sigma_norm -1.3e-4. The
-chamber is now its own volume, its side streams entering at their supply (the
+holes at 30 deg into a chamber between a gas duct from 120,090 Pa and a tail
+to 119,500 Pa, all at 600 K: the jets' impulse, reckoned down to the outlet's
+static, lifts the chamber's total pressure; sigma_norm -4.8e-4. The chamber is now its own volume, its side streams entering at their supply (the
 holes' own losses included).
 
 The first reproducer (#1478 review) had the holes at 90 deg and the duct
@@ -74,7 +73,7 @@ def _solve(g: FlowNetwork) -> dict:
 
 def test_a_chamber_raising_total_pressure_is_refused() -> None:
     """Refused at the chamber, every element passing its own volume."""
-    r = _solve(_weak_jets(0.043, 60.0, 120_130.0, 120_050.0))
+    r = _solve(_weak_jets(0.043, 30.0, 120_090.0, 119_500.0))
     assert not r["__success__"]
     assert "ch" in r["__second_law_failures__"]
     v = r["__second_law__"]["ch"]
@@ -82,14 +81,17 @@ def test_a_chamber_raising_total_pressure_is_refused() -> None:
     assert v["sigma_norm_high"] < -1e-5
 
 
-def test_weak_jets_that_turn_the_main_round_pass() -> None:
-    """The first reproducer: with the chamber's head taken from the outlet
-    flow (#1559) the root creates no flow work."""
-    r = _solve(_weak_jets(0.043, 90.0, 120_130.0, 120_050.0))
+@pytest.mark.parametrize("p_gas", [120_130.0, 120_000.0])
+@pytest.mark.parametrize("p_exit", [120_050.0, 119_000.0])
+def test_wide_jets_across_the_main_stream_create_no_flow_work(p_exit: float, p_gas: float) -> None:
+    """The first reproducer and its neighbours: with the chamber's head taken
+    from the outlet flow (#1559) and the jets on the main face's static
+    (#1545) none is refused. Of 480 such networks (20 to 60 mm holes at 90 and
+    150 deg) 283 failed before, most of them here."""
+    r = _solve(_weak_jets(0.043, 90.0, p_gas, p_exit))
     assert r["__success__"], r["__message__"]
-    assert r["duct.m_dot"] < 0.0
     assert r["__second_law__"]["ch"]["sigma_norm_low"] > 0.0
-    assert r["ch.P"] > 120_050.0
+    assert r["ch.P"] > p_exit
 
 
 def test_strong_jets_into_a_chamber_pass() -> None:

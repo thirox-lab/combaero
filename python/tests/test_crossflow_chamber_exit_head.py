@@ -25,6 +25,7 @@ from combaero.network import (
     CrossflowSegmentElement,
     FlowNetwork,
     ImpingementArray,
+    MassFlowBoundary,
     MomentumChamberNode,
     NetworkMixtureState,
     NetworkSolver,
@@ -231,12 +232,18 @@ def test_only_a_chamber_exit_carries_the_head(kind: str, m: float) -> None:
         assert ("exit_head" in kinds) == expected, kinds
 
 
-def _hot_merge(regime: str, p_sup: float, p_exit: float, T_hot: float = 900.0) -> FlowNetwork:
+def _hot_merge(
+    regime: str, p_sup: float, p_exit: float, T_hot: float = 900.0, m_hot: float | None = None
+) -> FlowNetwork:
     """One entry segment (no station) into a merge chamber that also takes a
-    hot side stream: the chamber's gas (388 K mixed) is not the segment's."""
+    hot side stream: the chamber's gas (388 K mixed) is not the segment's.
+    ``m_hot`` fixes that stream's flow."""
     g = FlowNetwork()
     g.add_node(_pb("sup", p_sup))
-    g.add_node(PressureBoundary("hot", Pt=p_sup, Tt=T_hot, Y=Y))
+    if m_hot is None:
+        g.add_node(PressureBoundary("hot", Pt=p_sup, Tt=T_hot, Y=Y))
+    else:
+        g.add_node(MassFlowBoundary("hot", m_dot=m_hot, Tt=T_hot, Y=Y))
     g.add_node(_pb("exit", p_exit))
     g.add_node(MomentumChamberNode("mc", area=A_DUCT, regime=regime, main_inlet="s1x"))
     D_duct = math.sqrt(4.0 * A_DUCT / math.pi)
@@ -259,18 +266,21 @@ def test_hot_merge_chamber_behind_an_entry_gap_is_order_mach_squared(T_hot: floa
     density, so (1 + K) q - q cancels to the entry loss K q the compressible
     duct ends carry; both take the carried gas, the supply's (#1137). The
     gap that remains is O(Ma^2), from the merge face, and depends on the
-    mixed gas: gap / Ma^2 (the compressible duct exit Mach) is 0.045 / 0.040 /
-    0.026 at 0.5 / 2 / 8 kPa with a 900 K side stream and 0.037 / 0.031 /
-    0.013 with 1500 K.
+    mixed gas: gap / Ma^2 (the compressible duct exit Mach) is within 0.01 and
+    0.06 at every drop and side temperature. The hot stream has the same flow
+    in both regimes, the compressible network's own: at a fixed supply
+    pressure it follows the face's static (#1545), regime and all, and its
+    change hid the segment's.
 
     With only the exit head on the carried gas it was -7.9 %. With both on
     the chamber's mixed gas (#1139) the gap drifted with the side stream's T
     and crossed zero: +0.18, +0.09, +0.02, -0.11 % at 300, 600, 900, 1500 K
     and 8 kPa, gap / Ma^2 down to 0.0035 at 900 K and negative at 1500 K."""
     for dp in (500.0, 2000.0, 8000.0):
-        inc = _flow(_hot_merge("incompressible", 1.0e5 + dp, 1.0e5, T_hot), "s1x")
         r = NetworkSolver(_hot_merge("compressible", 1.0e5 + dp, 1.0e5, T_hot)).solve()
         assert r["__success__"], r.get("__message__")
+        m_hot = float(r["h.m_dot"])
+        inc = _flow(_hot_merge("incompressible", 1.0e5 + dp, 1.0e5, T_hot, m_hot), "s1x")
         com, mach = float(r["s1x.m_dot"]), float(r["s1x.M_exit_duct"])
         k = (inc - com) / com / mach**2
         assert 0.01 < k < 0.06, (dp, k)
