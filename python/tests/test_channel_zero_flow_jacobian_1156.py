@@ -9,8 +9,7 @@ while a difference read the laminar friction slope (-6.5e4 Pa s/kg on the 1 m,
 re_floor (Re 1e-6, |m| ~ 1e-13 kg/s here) the drop turns quadratic; a
 difference step of 1e-9 kg/s is far above it, and a central difference
 converges on the limit as h (1.1e-3, 1.1e-4, 1.1e-5, 1.1e-6 relative at h =
-1e-6 .. 1e-9 kg/s, the m|m| terms of the flow blend) until the floor, below
-h ~ 1e-11.
+1e-6 .. 1e-9 kg/s, by the m|m| terms) until the floor, below h ~ 1e-11.
 """
 
 from __future__ import annotations
@@ -69,7 +68,13 @@ def test_the_flow_column_meets_fd_at_and_near_zero_flow(kind: str, dp: float, m:
     s = _fresh(kind, dp)
     x = np.array([m])
     J = _jacobian(s, x)
-    fd = fd_jacobian(s, x)
+    if m == 0.0:
+        # The corner between the two ends' gas (#1542): the from node's slope,
+        # by a one-sided difference, 0.5 % off the central one at 1000 Pa.
+        h = 1e-10
+        fd = (np.asarray(s._residuals(x + h)) - np.asarray(s._residuals(x)))[:, None] / h
+    else:
+        fd = fd_jacobian(s, x)
     assert J[0, 0] < 0.0
     assert float(np.max(scaled_error(J, fd, x))) < TOL, (J, np.asarray(fd))
 

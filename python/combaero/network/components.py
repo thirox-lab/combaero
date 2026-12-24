@@ -12235,10 +12235,8 @@ class ChannelElement(NetworkElement):
         declared inlet's gas in both directions, the outlet's in a reversed
         channel (+68 % flow with 700 K at one end and 300 K at the other).
 
-        No blend between the directions: every shipped set's f grows slower
-        than 1 / Re, so the drop and its slope both vanish at zero flow and
-        the switch is C1. The
-        smooth duct's blend is 0.1 g/s wide, the flow of a small pin bank."""
+        Every shipped set's f grows slower than 1 / Re, so the drop and its
+        slope both vanish at zero flow and the switch there is C1."""
         if not (self.area or 0.0) > 0.0:
             return [state_in.Pt - state_out.Pt], {
                 0: {
@@ -12253,7 +12251,6 @@ class ChannelElement(NetworkElement):
             state_in,
             state_out,
             lambda src, dst, src_id, dst_id: self._surface_drop(friction, src, src_id, m_dot),
-            1.0 if m_dot >= 0.0 else 0.0,
         )
 
     @property
@@ -12598,14 +12595,19 @@ class ChannelElement(NetworkElement):
         The density (and composition, temperature) is the upstream node's
         along the flow, which for a reversed channel is the declared outlet;
         reading the declared inlet regardless made a reversed duct pass the
-        wrong flow. Forward and reverse forms blend through zero flow over
-        FLOW_REVERSAL_M_SCALE, as the area change and the pressure loss do.
+        wrong flow.
 
-        A channel connects stagnation pressures: Pt_up - Pt_down = dP_friction
-        (+ q_exit at a static sink). The static-vs-stagnation distinction lives
-        in the node closures (PlenumNode: Pt = P; MomentumChamberNode: Pt = P +
-        0.5 rho v^2); referencing the downstream static instead would let an
-        inline chamber leak its dynamic head as a free pressure gain.
+        The two directions switch at zero flow, without a blend (#1542). The
+        drop is zero there from both sides; laminar, its slope mu / rho is
+        that of the end it reads, a corner. A weighted sum of the two to
+        round it has no good width: over a fixed 1e-4 kg/s, a small duct's own
+        flow, it read the outlet's gas in ducts nowhere near reversing (16 %
+        of the drop at 3 mm, 0.1 g/s, 700 K to 300 K). In laminar flow it
+        folds, at any width, where the slopes differ more than elevenfold
+        (300 K towards 1500 K): the drop falls with rising flow, and the row
+        has three roots. Of 1059 random ducts bridging a hot and a cold plenum
+        near zero flow 1055 solve with the switch, 1051 with the fixed blend,
+        1049 with one a Reynolds number of 10 wide.
         """
         m_dot = state_in.m_dot
         return self._row_following_the_flow(
@@ -12614,7 +12616,6 @@ class ChannelElement(NetworkElement):
             lambda src, dst, src_id, dst_id: self._incompressible_drop(
                 src, dst, src_id, dst_id, m_dot, f_mult
             ),
-            *_flow_blend(m_dot),
         )
 
     def _row_following_the_flow(
@@ -12622,32 +12623,14 @@ class ChannelElement(NetworkElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         drop: Callable[..., tuple[float, float, dict[str, float]]],
-        w: float,
-        dw: float = 0.0,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """The row Pt_from - Pt_to - dP(m) and its partials, ``drop(src, dst,
         src_id, dst_id)`` -> (dP, d(dP)/dm, d(dP)/d(name)) evaluated with the
-        node the gas comes from as ``src``: the from node with weight ``w``
-        (``dw`` = dw/dm), the to node with the rest."""
-
-        def forward() -> tuple[float, float, dict[str, float]]:
-            return drop(state_in, state_out, self.from_node, self.to_node)
-
-        def reverse() -> tuple[float, float, dict[str, float]]:
-            return drop(state_out, state_in, self.to_node, self.from_node)
-
-        if w == 1.0:
-            dP, dP_dm, dd = forward()
-        elif w == 0.0:
-            dP, dP_dm, dd = reverse()
-        else:
-            (f_dP, f_dm, f_d), (r_dP, r_dm, r_d) = forward(), reverse()
-            dP = w * f_dP + (1.0 - w) * r_dP
-            dP_dm = w * f_dm + (1.0 - w) * r_dm + dw * (f_dP - r_dP)
-            dd = {
-                k: w * f_d.get(k, 0.0) + (1.0 - w) * r_d.get(k, 0.0)
-                for k in dict.fromkeys([*f_d, *r_d])
-            }
+        node the gas comes from as ``src``."""
+        ends = (state_in, state_out, self.from_node, self.to_node)
+        if state_in.m_dot < 0.0:
+            ends = (state_out, state_in, self.to_node, self.from_node)
+        dP, dP_dm, dd = drop(*ends)
         res = [state_in.Pt - state_out.Pt - dP]
         row: dict[str, float] = {
             f"{self.id}.m_dot": -dP_dm,
