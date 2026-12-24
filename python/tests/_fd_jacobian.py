@@ -325,7 +325,11 @@ def _pick(R: np.ndarray, h: np.ndarray, allowed: np.ndarray) -> tuple[float, int
     agree by luck at 3e-3 Pa, scaled 1.1e-7, against 2e-9 at 0.05 Pa; two
     levels outside the asymptotic range agree too (#695's liner segment
     ln__s3: 0.47 and 0.235 Pa, 8e-2 off J, which the FD meets below 0.015
-    Pa). With two allowed levels the smaller step's value is taken (estimate
+    Pa). Three agree by luck too, but the smaller steps show it: round-off
+    grows as 1 / h, so a window's estimate is at least its smaller
+    neighbour's times the ratio of their steps (#1577: a spread of 6.8e-8,
+    1.2e-7 off, beside 3.4e-7 at half the step). Truncation falls ~16x per
+    level and is not touched. With two allowed levels the smaller step's value is taken (estimate
     their difference), with one that level's (nan)."""
     idx = np.flatnonzero(allowed)
     if idx.size == 1:
@@ -334,6 +338,8 @@ def _pick(R: np.ndarray, h: np.ndarray, allowed: np.ndarray) -> tuple[float, int
         return float(R[idx[1]]), int(idx[1]), float(abs(R[idx[1]] - R[idx[0]])), True
     win = np.array([R[idx[n : n + 3]] for n in range(idx.size - 2)])
     spread = win.max(axis=1) - win.min(axis=1)
+    for k in range(spread.size - 2, -1, -1):
+        spread[k] = max(spread[k], spread[k + 1] * h[idx[k + 2]] / h[idx[k + 1]])
     best = int(np.argmin(spread))
     n = int(np.flatnonzero(spread <= PREFER_LARGER * spread[best])[0])
     # Smaller steps may help while the tightest window is the smallest one.

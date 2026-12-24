@@ -6266,10 +6266,10 @@ class OrificeElement(NetworkElement):
         return None
 
     def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
-        """Start guess: m = Cd A sqrt(2 rho dP); a correlation's Cd is
-        approximated by ``_seed_Cd_default`` (#872). No orifice (bore ==
-        pipe or chamber): no loss, plus exit dynamic head into a static
-        boundary (#1128)."""
+        """Start guess: m = Cd A sqrt(2 rho dP / k), k from ``_seed_loss``; a
+        correlation's Cd is approximated by ``_seed_Cd_default`` (#872). No
+        orifice (bore == pipe or chamber): no loss, plus exit dynamic head
+        into a static boundary (#1128)."""
         if self._pass_through:
             spec = self._pass_through_exit_head_spec(True)
             if spec is not None:
@@ -6278,7 +6278,23 @@ class OrificeElement(NetworkElement):
             return 0.0
         if not self.area:
             return None
-        return 1.0 / (2.0 * rho * (self._seed_Cd * self.area) ** 2)
+        return self._seed_loss() / (2.0 * rho * (self._seed_Cd * self.area) ** 2)
+
+    def _seed_loss(self) -> float:
+        """The stagnation drop over that of the same flow from plenum to
+        plenum: what the pipes before and behind save it (#1573), as if they
+        carried all of its flow. A bore near its pipe's size loses next to
+        nothing, and a start that gives it the whole drop does not solve."""
+        beta, b = self._seed_ratios()
+        k = cb.orifice_loss_ratio(beta, self._seed_Cd, 1.0, b, b * b).k
+        return float(k) * (1.0 - beta**4)
+
+    def _seed_ratios(self) -> tuple[float, float]:
+        """(beta of the pipes before, bore over pipe area of those behind) for
+        a forward flow that is all theirs; 0 without one."""
+        side, far = self._approach_side(True), self._jet_side(True)
+        beta = side.narrowest.beta if side is not None and not side.reservoir else 0.0
+        return beta, far.narrowest.beta**2 if far is not None and not far.reservoir else 0.0
 
     def _seed_flow_applies(self) -> bool:
         """A compressible orifice (#971): its kernel chokes, which the
@@ -6289,11 +6305,16 @@ class OrificeElement(NetworkElement):
         self, Pt_up: float, Pt_dn: float, Tt: float, X: list[float], Y: list[float]
     ) -> float | None:
         """The flow the residual's own compressible kernel (``_kernel_from``)
-        passes plenum to plenum at the seed's Cd: no approach velocity, no
-        recovering pipe."""
+        passes at the seed's Cd and with the pipes' help (``_seed_loss``), the
+        approach's own head left out."""
         model = getattr(self, "compressible_model", "nozzle")
         cd = self._seed_Cd
+        beta, b = self._seed_ratios()
         try:
+            tap = _solver_tools.orifice_tap_pressure_and_jacobian(
+                Pt_up, Pt_up, Pt_dn, beta, cd, True, 1.0, b, b * b
+            )
+            Pt_dn = float(tap.p_tap)
             if model == "jobson1955":
                 r = _solver_tools.orifice_jobson_residuals_and_jacobian(
                     0.0,
@@ -6304,16 +6325,16 @@ class OrificeElement(NetworkElement):
                     Pt_dn,
                     max(cd, _JOBSON_CD_MIN),
                     self.area,
-                    0.0,
+                    beta,
                     self.Cv,
                 )
             elif model == "iso5167":
                 r = _solver_tools.orifice_iso5167_residuals_and_jacobian(
-                    0.0, Pt_up, Pt_up, Tt, Y, Pt_dn, cd, self.area, 0.0
+                    0.0, Pt_up, Pt_up, Tt, Y, Pt_dn, cd, self.area, beta
                 )
             else:
                 r = _solver_tools.orifice_compressible_residuals_and_jacobian(
-                    0.0, Pt_up, Pt_up, Tt, Y, Pt_dn, cd, self.area, 0.0
+                    0.0, Pt_up, Pt_up, Tt, Y, Pt_dn, cd, self.area, beta
                 )
         except (ValueError, RuntimeError):
             return None
