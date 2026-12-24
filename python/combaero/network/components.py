@@ -6719,6 +6719,8 @@ class OrificeElement(NetworkElement):
         # The approach pipes. beta, beta_reverse and the diameters below are
         # the geometry's, the narrowest pipe's: the ratio a flow that arrives
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
+        section = self._part_of_plate(graph)
+
         def _side(node_id: str, end: _PipesAtNode) -> ApproachSide | None:
             sized = [p for p in end.live if p.diameter]
             if not sized:
@@ -6737,21 +6739,23 @@ class OrificeElement(NetworkElement):
                 supply=node
                 if isinstance(node, MassFlowBoundary) and not isinstance(node, FuelBoundary)
                 else None,
+                section=section,
             )
 
         self._approach_sides = (
             _side(self.from_node, ends[0]),
             _side(self.to_node, ends[1]),
         )
+        part = f", {section:.3g} of its section (orifices in parallel)" if section < 1.0 else ""
         self.upstream_diameter, self._upstream_source = None, ""
         if self._approach_sides[0] is not None:
             p = self._approach_sides[0].narrowest
             self.beta, self.upstream_diameter = d_bore / p.D, p.D
-            self._upstream_source = f"channel '{p.id}'"
+            self._upstream_source = f"channel '{p.id}'{part}"
         if self._approach_sides[1] is not None:
             p = self._approach_sides[1].narrowest
             self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D
-            self._reverse_pipe_source = f"channel '{p.id}'"
+            self._reverse_pipe_source = f"channel '{p.id}'{part}"
 
         # The compressible model, selected once here from the correlation and
         # geometry when the user set none (#861), for each direction from the
@@ -6768,6 +6772,20 @@ class OrificeElement(NetworkElement):
         if self.use_correlation:
             self._orifice_geom = self._cd_geometry(self.upstream_diameter)
             self._orifice_geom_reverse = self._cd_geometry(self._reverse_pipe_diameter)
+
+    def _part_of_plate(self, graph: "FlowNetwork") -> float:
+        """This bore's part of the open area of all the orifices in parallel
+        with it, drawn either way: together they are one plate (#1568)."""
+        ends = {self.from_node, self.to_node}
+        total = 0.0
+        for e in graph.get_upstream_elements(self.to_node) + graph.get_downstream_elements(
+            self.to_node
+        ):
+            # Not the hole elements and connections, which meet no pipe.
+            if type(e) is OrificeElement and e.in_pipe and {e.from_node, e.to_node} == ends:
+                # One that is resolved later has not taken its default yet.
+                total += math.pi * DEFAULT_ORIFICE_BORE**2 / 4.0 if e.area is None else e.area
+        return self.area / total if total > 0.0 else 1.0
 
     def _pipes_at(self, graph: "FlowNetwork", node_id: str) -> "_PipesAtNode":
         """The channels this orifice meets at ``node_id``, none where it is
