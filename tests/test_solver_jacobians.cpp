@@ -983,8 +983,6 @@ TEST(SolverJacobianTest, SharpAreaChangeReverseFlowDerivatives) {
 
 TEST(SolverJacobianTest, SharpAreaChangeZeroFlowSmooth) {
   // At m_dot=0: verify smoothness and finite values.
-  // Exact FD agreement is not expected here because smooth_abs(0) = sqrt(eps)
-  // creates inherent O(sqrt(eps)) bias at the regularization scale.
   double rho = 1.2;
   double mu = 1.8e-5;
   double F0 = 0.01;
@@ -1011,6 +1009,38 @@ TEST(SolverJacobianTest, SharpAreaChangeZeroFlowSmooth) {
   auto res_m = combaero::sharp_area_change(-m_tiny, rho, mu, F0, F1, m_scale);
   EXPECT_NEAR(res_p.dP, 0.0, 1e-3);
   EXPECT_NEAR(res_m.dP, 0.0, 1e-3);
+}
+
+TEST(SolverInterfaceTest, AreaChangeSwitchesAtZeroFlowWithoutABlend) {
+  // #1542: blended over 1e-4 kg/s an expansion read the contraction's zeta.
+  const double rho = 1.17, mu = 1.85e-5;
+  for (double d : {5e-4, 1e-3, 1e-2}) {
+    const double A = 0.25 * M_PI * d * d;
+    for (double v : {1e-9, 1e-3, 3.0, 30.0}) {
+      const double m = rho * v * A;
+      const double Re = rho * v * d / mu;
+      const double q = 0.5 * rho * v * v;
+      const auto out = combaero::sharp_area_change(m, rho, mu, A, 4.0 * A);
+      const auto in = combaero::sharp_area_change(m, rho, mu, 4.0 * A, A);
+      const auto back = combaero::sharp_area_change(-m, rho, mu, 4.0 * A, A);
+      EXPECT_NEAR(out.dP, combaero::sudden_expansion_zeta(Re, 0.25).zeta * q, 1e-9 * out.dP);
+      EXPECT_NEAR(in.dP, combaero::sudden_contraction_zeta(Re, 0.25).zeta * q, 1e-9 * in.dP);
+      EXPECT_DOUBLE_EQ(back.dP, -out.dP);
+      EXPECT_DOUBLE_EQ(back.dS_dm, out.dS_dm);
+      const double h = 1e-5 * m;
+      const auto up = combaero::sharp_area_change(m + h, rho, mu, A, 4.0 * A);
+      const auto dn = combaero::sharp_area_change(m - h, rho, mu, A, 4.0 * A);
+      EXPECT_NEAR(out.dS_dm, (up.dP - dn.dP) / (2.0 * h), 1e-5 * out.dS_dm);
+      const auto mu_up = combaero::sharp_area_change(m, rho, mu * (1.0 + 1e-5), A, 4.0 * A);
+      const auto mu_dn = combaero::sharp_area_change(m, rho, mu * (1.0 - 1e-5), A, 4.0 * A);
+      EXPECT_NEAR(out.dS_dmu * mu, (mu_up.dP - mu_dn.dP) / 2e-5, 1e-5 * out.dP);
+    }
+    // Creeping flow: a line through zero, whose slope the zero has.
+    const auto zero = combaero::sharp_area_change(0.0, rho, mu, A, 4.0 * A);
+    const auto creep = combaero::sharp_area_change(1e-3 * mu * d, rho, mu, A, 4.0 * A);
+    EXPECT_EQ(zero.dP, 0.0);
+    EXPECT_NEAR(zero.dS_dm, creep.dS_dm, 1e-6 * creep.dS_dm);
+  }
 }
 
 // ---------------------------------------------------------------------------

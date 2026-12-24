@@ -1167,8 +1167,6 @@ AreaChangeElementFlow area_change_element_flow(double Pt_a, double Tt_a,
 
 namespace {
 
-inline double smooth_abs(double m, double eps = 1e-12) { return std::sqrt(m * m + eps); }
-
 // Logistic sigmoid (w, dw/dx), clamped against overflow.
 inline std::pair<double, double> sigmoid(double x) {
     if (x > 30.0) return {1.0, 0.0};
@@ -1177,30 +1175,46 @@ inline std::pair<double, double> sigmoid(double x) {
     return {w, w * (1.0 - w)};
 }
 
-// zeta_fwd/zeta_rev (and their Re-slopes) blended by direction, then
-// dP = zeta m |m| / (2 rho F_small^2).
+// Re below which zeta Re is held (creeping flow, zeta ~ 1 / Re): keeps the
+// drop linear in the flow to zero without a 0 / 0 there.
+constexpr double kReHeld = 1e-9;
+
+// dP = zeta m |m| / (2 rho F_small^2), zeta of the direction the flow runs.
+// m |m| vanishes with its slope, or for zeta ~ 1 / Re leaves a line, so the
+// two directions switch at zero. m_scale > 0 blends their zeta over it.
 AreaChangeResult blend_kernel(double m_dot, double rho, double mu, double F0, double F1,
                               double m_scale, double D_small, double zeta_exp, double dzeta_exp_dRe,
                               double zeta_con, double dzeta_con_dRe, double Re) {
     const double F_small = std::min(F0, F1);
-    const double m_abs = smooth_abs(m_dot);
+    const double sign = m_dot < 0.0 ? -1.0 : 1.0;
+    const double dRe_dabs = D_small / (mu * F_small);
+    // |m| at the held Re: below it dP = K zeta m |m|_held, a line.
+    const bool held = dzeta_exp_dRe != 0.0 && Re <= kReHeld;
+    const double m_abs = held ? kReHeld / dRe_dabs : std::abs(m_dot);
     const bool fwd_exp = F0 <= F1;
     const double zeta_fwd = fwd_exp ? zeta_exp : zeta_con;
     const double zeta_rev = fwd_exp ? zeta_con : zeta_exp;
-    const auto [w, dw_dx] = sigmoid(m_dot / m_scale);
+    double w = m_dot >= 0.0 ? 1.0 : 0.0;
+    double dw_dm = 0.0;
+    if (m_scale > 0.0) {
+        const auto [w_s, dw_dx] = sigmoid(m_dot / m_scale);
+        w = w_s;
+        dw_dm = dw_dx / m_scale;
+    }
     const double zeta_eff = w * zeta_fwd + (1.0 - w) * zeta_rev;
-    const double K = 1.0 / (2.0 * rho * F_small * F_small + kEps);
+    const double K = 1.0 / (2.0 * rho * F_small * F_small);
     const double dP = K * zeta_eff * m_dot * m_abs;
-    const double dm_abs_dm = m_dot / m_abs;
-    const double dRe_dm = D_small / (mu * F_small + kEps) * dm_abs_dm;
     const double w_exp = fwd_exp ? w : 1.0 - w;
     // d zeta_eff / dRe at fixed direction weight.
     const double dzeta_dRe = w_exp * dzeta_exp_dRe + (1.0 - w_exp) * dzeta_con_dRe;
-    const double dzeta_dm = (zeta_fwd - zeta_rev) * dw_dx / m_scale + dzeta_dRe * dRe_dm;
-    const double dS_dm = K * (zeta_eff * (m_abs + m_dot * dm_abs_dm) + dzeta_dm * m_dot * m_abs);
-    const double dS_drho = (std::abs(rho) > kEps) ? -dP / rho : 0.0;
-    const double dRe_dmu = (std::abs(mu) > kEps) ? -Re / mu : 0.0;
-    const double dS_dmu = K * dzeta_dRe * dRe_dmu * m_dot * m_abs;
+    const double dS_dm =
+        held ? K * (zeta_eff * m_abs + (zeta_fwd - zeta_rev) * dw_dm * m_dot * m_abs)
+             : K * (2.0 * zeta_eff * m_abs +
+                    ((zeta_fwd - zeta_rev) * dw_dm + dzeta_dRe * dRe_dabs * sign) * m_dot * m_abs);
+    const double dS_drho = -dP / rho;
+    const double dRe_dmu = -Re / mu;
+    // Held, zeta is constant and |m|_held goes as mu.
+    const double dS_dmu = held ? dP / mu : K * dzeta_dRe * dRe_dmu * m_dot * m_abs;
     return {dP, dS_dm, dS_drho, dS_dmu};
 }
 
@@ -1211,10 +1225,13 @@ AreaChangeResult sharp_area_change(double m_dot, double rho, double mu, double F
     if (!(F0 > 0.0) || !(F1 > 0.0)) {
         throw std::invalid_argument("sharp_area_change: areas must be positive");
     }
+    if (!(rho > 0.0) || !(mu > 0.0)) {
+        throw std::invalid_argument("sharp_area_change: rho and mu must be positive");
+    }
     const double F_small = std::min(F0, F1);
-    const double n = F_small / std::max(std::max(F0, F1), kEps);
+    const double n = F_small / std::max(F0, F1);
     const double D_small = (D_h > 0.0) ? D_h : std::sqrt(std::max(4.0 * F_small / M_PI, 0.0));
-    const double Re = smooth_abs(m_dot) * D_small / (mu * F_small + kEps);
+    const double Re = std::max(std::abs(m_dot) * D_small / (mu * F_small), kReHeld);
     const ZetaAndSlope e = sudden_expansion_zeta(Re, n);
     const ZetaAndSlope c = sudden_contraction_zeta(Re, n);
     return blend_kernel(m_dot, rho, mu, F0, F1, m_scale, D_small, e.zeta, e.dzeta_dRe, c.zeta,
@@ -1226,9 +1243,12 @@ AreaChangeResult conical_area_change(double m_dot, double rho, double mu, double
     if (!(F0 > 0.0) || !(F1 > 0.0)) {
         throw std::invalid_argument("conical_area_change: areas must be positive");
     }
+    if (!(rho > 0.0) || !(mu > 0.0)) {
+        throw std::invalid_argument("conical_area_change: rho and mu must be positive");
+    }
     const double F_small = std::min(F0, F1);
     const double F_large = std::max(F0, F1);
-    const double n = F_small / std::max(F_large, kEps);
+    const double n = F_small / F_large;
     const double dr = std::sqrt(F_large / M_PI) - std::sqrt(F_small / M_PI);
     const double theta = std::atan2(dr, std::max(length, kEps));
     const double zeta_exp = conical_diffuser_zeta(2.0 * theta * 180.0 / M_PI, n);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FLOW_REVERSAL_M_SCALE, solvedFlowAsMref } from "./fractionLoss";
+import { NO_FLOW, solvedFlowAsMref } from "./fractionLoss";
 
 describe("solvedFlowAsMref (#1004)", () => {
 	it("is the solved |m_dot| after a converged solve", () => {
@@ -19,15 +19,25 @@ describe("solvedFlowAsMref (#1004)", () => {
 		).toBeNull();
 	});
 
-	it("is off where the element carries no flow (its zero-flow blend)", () => {
+	it("is off where the element carries no flow", () => {
 		expect(
 			solvedFlowAsMref({
-				result: { success: true, m_dot: 0.5 * FLOW_REVERSAL_M_SCALE },
+				result: { success: true, m_dot: 0.5 * NO_FLOW },
 			}),
 		).toBeNull();
 		expect(
 			solvedFlowAsMref({ result: { success: true, m_dot: null } }),
 		).toBeNull();
+	});
+
+	it("is off where part of the loss is missing, and on for a small flow", () => {
+		const result = { success: true, m_dot: 3.8e-5 };
+		expect(
+			solvedFlowAsMref({ result: { ...result, fraction_unanchored: 1 } }),
+		).toBeNull();
+		expect(
+			solvedFlowAsMref({ result: { ...result, fraction_unanchored: 0 } }),
+		).toBe(3.8e-5);
 	});
 
 	it("is off below a set m_ref, where the loss was faded", () => {

@@ -26,7 +26,7 @@ from .hole_cd import (
     _with_correlation,
 )
 from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState, Stream
-from .pressure_loss import ConstantFractionLoss, LinearThetaFractionLoss, PressureLossContext
+from .pressure_loss import PressureLossContext
 
 # Physics configuration types for network introspectability
 CompressibilityLiteral = Literal["incompressible", "compressible"]
@@ -3310,10 +3310,37 @@ def _hole_spacing_error(
     return ""
 
 
-#: Mass flow [kg/s] over which a directional loss blends its forward and
-#: reverse forms, logistic in m_dot / scale (C++ ``sigmoid`` in
-#: area_change.cpp). Outside a few scales either form holds alone.
+#: Mass flux [kg/(s m^2)] over which a pressure loss that may jump at zero flow
+#: blends its forward and reverse forms, logistic in m_dot / (flux area): a
+#: fraction loss without a design flow, a user's correlation. It rests on the
+#: blend where its drive is below its loss. Where both forms count they
+#: cancel: 1 % of the loss is missing at 5 cm/s in air, half at 1 cm/s. A
+#: fixed 1e-4 kg/s let a 1 mm passage pass three times its flow (#1542). Of
+#: 1050 solves of random networks of 0.2 to 100 mm passages 940 converge at
+#: 1e-3, 942 at 3e-3, 946 at 1e-2, 941 at 3e-2, 928 at 0.1, 831 at 1, 914 at
+#: 1e-4.
+LOSS_REVERSAL_FLUX = 1e-2
+
+#: The same in kg/s where such a loss has no flow area of its own, and the most
+#: any takes. Nothing says how large its passage is then: below some 1e-3 kg/s
+#: it loses part of its value, unless its ``area`` is given (#1542). Narrower
+#: costs solves: of 212 random stress networks with one, 166 converge at 1e-4,
+#: 158 at 1e-5, 141 at 1e-6.
 FLOW_REVERSAL_M_SCALE = 1e-4
+
+#: The part of a loss missing on that blend, 1 - tanh(m / 2 width), above which
+#: a fraction loss is flagged (``fraction_unanchored``): 5.3 widths.
+LOSS_MISSING_FLAG = 0.01
+
+#: Mass flux [kg/(s m^2)] over which a port discharge blends its two
+#: directions, of its chamber's area. Between them lies a real state: with the
+#: boundary's pressure above the chamber's static and below its total, the
+#: port passes nothing, and the row meets that on the blend, at some 1e-4 m/s.
+#: A fixed 1e-4 kg/s was a small port's own flow, 9 % too much at 1 mm (#1542).
+#: Of 600 random chambers with one port and one or two inlets 571 solve at
+#: 1e-4 and 5e-5, 569 at 3e-5, 568 at 2e-4, 566 at 1e-3, 560 at 1e-2, 563 at
+#: 1e-5, and 545 with a switch, which has no such state.
+PORT_REVERSAL_FLUX = 1e-4
 
 
 #: Pressure [Pa] over which an orifice blends its forward and reverse forms,
@@ -3402,7 +3429,10 @@ def _pressure_blend(dpt: float) -> tuple[float, float]:
 
 
 def _flow_blend(m_dot: float, scale: float = FLOW_REVERSAL_M_SCALE) -> tuple[float, float]:
-    """(w, dw/dm): the forward weight of a directional loss, 1 for m >> scale."""
+    """(w, dw/dm): the forward weight of a directional loss, 1 for m >> scale;
+    a switch at zero flow for scale 0."""
+    if scale == 0.0:
+        return (1.0 if m_dot >= 0.0 else 0.0), 0.0
     x = m_dot / scale
     if x > 30.0:
         return 1.0, 0.0
@@ -3756,8 +3786,8 @@ def _discharge_total_row(
 
     ``fwd_spec`` / ``rev_spec`` are ``(area, incompressible)`` when discharging
     into a static-coupled boundary in that direction, or ``None`` for plain
-    ``Pt_in - Pt_out = 0``. Forward and reverse legs blend smoothly through zero
-    flow via ``_flow_blend``.
+    ``Pt_in - Pt_out = 0``. The two legs differ by the exit's dynamic head,
+    which vanishes with the flow squared, so they switch at zero (#1542).
     """
     if fwd_spec is None and rev_spec is None:
         return [state_in.Pt - state_out.Pt], {0: {f"{from_node}.Pt": 1.0, f"{to_node}.Pt": -1.0}}
@@ -3765,7 +3795,6 @@ def _discharge_total_row(
     m = float(state_in.m_dot)
     m_sign = 1.0 if m >= 0.0 else -1.0
     m_abs = abs(m)
-    w, dw_dm = _flow_blend(m)
 
     def _leg(
         spec: tuple[float, bool] | None,
@@ -3800,21 +3829,8 @@ def _discharge_total_row(
                 row[f"{up_id}.Y[{k}]"] = -sgn * float(dy)
         return res, row
 
-    if w == 1.0:
-        r_f, j_f = _leg(fwd_spec, True)
-        return [r_f], {0: j_f}
-    if w == 0.0:
-        r_r, j_r = _leg(rev_spec, False)
-        return [r_r], {0: j_r}
-    r_f, j_f = _leg(fwd_spec, True)
-    r_r, j_r = _leg(rev_spec, False)
-    out_j: dict[str, float] = {}
-    for k in dict.fromkeys([*j_f, *j_r]):
-        out_j[k] = w * j_f.get(k, 0.0) + (1.0 - w) * j_r.get(k, 0.0)
-    if dw_dm:
-        key = f"{elem_id}.m_dot"
-        out_j[key] = out_j.get(key, 0.0) + dw_dm * (r_f - r_r)
-    return [w * r_f + (1.0 - w) * r_r], {0: out_j}
+    r, j = _leg(fwd_spec, True) if m >= 0.0 else _leg(rev_spec, False)
+    return [r], {0: j}
 
 
 def _exit_head_recovered(
@@ -11125,8 +11141,9 @@ class PortDischargeElement(NetworkElement):
     - **into the chamber:** the boundary is a stagnation source, Pt equal.
 
     A boundary with coupling="total" keeps the Pt equality both ways. The two
-    directions blend in the link's flow over FLOW_REVERSAL_M_SCALE, where they
-    differ only by the chamber's dynamic head, which vanishes with the flow.
+    directions blend in the link's flow over PORT_REVERSAL_FLUX, where a port
+    passes nothing: the boundary's pressure between the chamber's static and
+    its total, as beside a stream that crosses it.
     An incompressible chamber has no sonic limit, so no floor.
     """
 
@@ -11191,7 +11208,10 @@ class PortDischargeElement(NetworkElement):
         # spurious root here: inflow from the boundary with the chamber's
         # static pinned to it and its Pt above it.
         m_name = f"{self.id}.m_dot"
-        w, dw = _flow_blend(float(state_in.m_dot))
+        area = float(getattr(getattr(self, "_chamber", None), "area", 0.0) or 0.0)
+        w, dw = _flow_blend(
+            float(state_in.m_dot), PORT_REVERSAL_FLUX * area or FLOW_REVERSAL_M_SCALE
+        )
         if w == 0.0:
             return [r_in], {0: j_in}
         r_out, j_out, _ = self._outflow_row(state_in, state_out)
@@ -11279,9 +11299,9 @@ class PressureLossElement(NetworkElement):
     runs, and the correlation sees ``|m_dot|`` and that node's state. A
     reversed element used to apply its loss in the declared direction, which
     for a constant fraction raised total pressure by ``1 / (1 - xi)`` (#550),
-    and a head loss returned no loss at all. Through zero flow the forward
-    and reverse forms are blended (``FLOW_REVERSAL_M_SCALE``), as the area
-    change does.
+    and a head loss returned no loss at all. At zero flow a built-in loss
+    that vanishes with the flow switches between the two; any other may jump
+    there and is blended over ``reversal_width``.
 
     Four standard correlations are provided in :mod:`combaero.network.pressure_loss`:
 
@@ -11365,6 +11385,28 @@ class PressureLossElement(NetworkElement):
         area = None if self._area_source == "default" else self.area
         area = area or getattr(self.correlation, "area", None)
         return float(area) if (area is not None and area > 0.0) else None
+
+    def reversal_width(self) -> float:
+        """The mass flow [kg/s] over which the forward and reverse forms blend.
+        0, a switch, for a built-in model that vanishes with the flow, a head
+        loss or a fraction loss with ``m_ref``: its two forms meet at zero
+        without a corner. Else LOSS_REVERSAL_FLUX times the flow area, the
+        user's or the correlation's, up to FLOW_REVERSAL_M_SCALE. An area
+        taken from a neighbour is no measure of a fraction loss's flow."""
+        if self._built_in_model() is not None and not self.unanchored_fraction:
+            return 0.0
+        user = self.area if self._area_source == "user" else None
+        areas = [a for a in (user, getattr(self.correlation, "area", None)) if a]
+        return min([FLOW_REVERSAL_M_SCALE, *(LOSS_REVERSAL_FLUX * float(a) for a in areas)])
+
+    def loss_missing(self, m_dot: float) -> float:
+        """The part of the loss the blend takes at this flow, 0 to 1."""
+        width = self.reversal_width()
+        return 1.0 - math.tanh(abs(m_dot) / (2.0 * width)) if width > 0.0 else 0.0
+
+    def _built_in_model(self) -> "cb.PressureLossModel | None":
+        model_of = getattr(self.correlation, "pressure_loss_model", None)
+        return None if model_of is None else model_of()
 
     def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
         """Start guess from the shipped correlations: a fraction loss xi P at
@@ -11641,7 +11683,7 @@ class PressureLossElement(NetworkElement):
         eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         m = float(state_in.m_dot)
-        w, dw_dm = _flow_blend(m)
+        w, dw_dm = _flow_blend(m, self.reversal_width())
         parts: list[tuple[float, float, Callable[[], dict[str, float]]]] = []
         if w > 0.0:
             r_f, j_f = self._directed(
@@ -11676,6 +11718,17 @@ class PressureLossElement(NetworkElement):
             return {0: out}
 
         return res, LazyJacobian(jacobian)
+
+    def _slope_at_rest(self, ctx: SimpleNamespace) -> float:
+        """d(xi)/d|m| of a user's correlation at zero flow, one-sided."""
+        eps = 1e-4 * self.reversal_width()
+        xi_0, _ = self.correlation(ctx)
+        ctx.mdot_total = eps
+        try:
+            xi_p, _ = self.correlation(ctx)
+        finally:
+            ctx.mdot_total = 0.0
+        return (xi_p - xi_0) / eps
 
     def _jacobian(
         self,
@@ -11735,8 +11788,16 @@ class PressureLossElement(NetworkElement):
                     "Tt_in": partials.dxi_dTt_in,
                 }[attr]
             assert ctx is not None
-            eps = step_scale if val == 0.0 else max(abs(val) * 1e-6, step_scale)
             saved = getattr(ctx, attr)
+            if attr == "mdot_total":
+                # Relative: 1e-6 kg/s is more than a small passage's flow, and
+                # the correlation was read at a negative one (#1542). The same
+                # solves converge at any ratio from 1e-7 to 1e-2.
+                if val == 0.0:
+                    return self._slope_at_rest(ctx)
+                eps = 1e-4 * abs(val)
+            else:
+                eps = step_scale if val == 0.0 else max(abs(val) * 1e-6, step_scale)
             try:
                 setattr(ctx, attr, saved + eps)
                 xi_p, _ = self.correlation(ctx)
@@ -11749,7 +11810,7 @@ class PressureLossElement(NetworkElement):
         # Only bother if xi actually varies with the velocity/density variables
         # (skip for constant fraction to avoid unneeded correlation calls).
         m_abs = ctx.mdot_total if ctx is not None else 0.0
-        dxi_dmdot = _dxi_dvar("mdot_total", m_abs, 1e-6)
+        dxi_dmdot = _dxi_dvar("mdot_total", m_abs, 0.0)
         if dxi_dmdot != 0.0:
             key = f"{self.id}.m_dot"
             jac[0][key] = jac[0].get(key, 0.0) + state_in.Pt * dxi_dmdot * m_sign
@@ -11856,18 +11917,18 @@ class PressureLossElement(NetworkElement):
 
     @property
     def unanchored_fraction(self) -> bool:
-        """A fraction loss with no design flow (#1004): ``ConstantFractionLoss``
-        or ``LinearThetaFractionLoss``, ``m_ref`` None and a nonzero loss. It
-        holds dPt = xi Pt at every flow but zero, so where the network gives
-        it a smaller drop its only root is the forward/reverse blend at
-        |m_dot| < FLOW_REVERSAL_M_SCALE, where the loss law is not met. The
-        solver's ``fraction_unanchored`` key flags it there."""
-        c = self.correlation
-        if isinstance(c, ConstantFractionLoss):
-            return c.m_ref is None and c.xi != 0.0
-        if isinstance(c, LinearThetaFractionLoss):
-            return c.m_ref is None and (c.k != 0.0 or c.xi0 != 0.0)
-        return False
+        """A built-in fraction loss with no design flow (#1004): ``m_ref`` None
+        and a nonzero loss. It holds dPt = xi Pt at every flow but zero, so
+        where the network gives it a smaller drop its only root is the
+        forward/reverse blend, where part of the loss is missing
+        (``loss_missing``). The solver's ``fraction_unanchored`` flags it."""
+        model = self._built_in_model()
+        return (
+            model is not None
+            and model.kind == cb.PressureLossKind.Fraction
+            and not model.m_ref > 0.0
+            and (model.k != 0.0 or model.base != 0.0)
+        )
 
     def _exit_head_recovered(
         self, graph: Any, state_in: NetworkMixtureState, state_out: NetworkMixtureState

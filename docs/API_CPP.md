@@ -1131,9 +1131,9 @@ AreaChangeElementFlow area_change_element_flow(
 // Incompressible kernels at a given density (standalone): dP and its partials.
 struct AreaChangeResult { double dP, dS_dm, dS_drho, dS_dmu; };
 AreaChangeResult sharp_area_change(double m_dot, double rho, double mu, double F0, double F1,
-                                   double m_scale = 1e-4, double D_h = 0.0);
+                                   double m_scale = 0.0, double D_h = 0.0);
 AreaChangeResult conical_area_change(double m_dot, double rho, double mu, double F0, double F1,
-                                     double length, double m_scale = 1e-4);
+                                     double length, double m_scale = 0.0);
 ```
 
 ---

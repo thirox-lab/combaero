@@ -3908,7 +3908,7 @@ const Inspector = () => {
 													}}
 													title={
 														solved === null
-															? "Needs a converged solve in which this loss carries flow (and is not below a set ṁ_ref)."
+															? "Needs a converged solve in which this loss carries flow and is held in full (and is not below a set ṁ_ref)."
 															: "At ṁ = ṁ_ref the loss is exactly the fraction: the solved point is unchanged, and below it the loss now fades with the flow."
 													}
 													className="self-start px-2 py-0.5 border rounded bg-white text-[10px] hover:bg-stone-50 disabled:opacity-50 disabled:hover:bg-white"
@@ -3922,13 +3922,13 @@ const Inspector = () => {
 										})()}
 										{selectedNode.data.result?.fraction_unanchored === 1 && (
 											<div className="text-[10px] text-amber-600 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-												This loss sits at ~zero flow (|ṁ| below 1e-4 kg/s, the
-												blend of its forward and reverse forms) in a network
-												that is driven: with no ṁ_ref it holds ΔPt = ξ·Pt at
-												every flow but zero, and the network gives it less. The
-												loss law is not met at this point. Set ṁ_ref, its design
-												flow: type it, or solve at a point where it flows and
-												use the button above.
+												Part of this loss is missing: it sits on the blend of
+												its forward and reverse forms, near zero flow, in a
+												network that is driven. With no ṁ_ref it holds ΔPt =
+												ξ·Pt at every flow but zero, and the network may give it
+												less. Set ṁ_ref, its design flow: type it, or solve at a
+												point where it flows and use the button above. If it
+												stands for a small passage, set its area instead.
 											</div>
 										)}
 										<p className="text-[9px] text-gray-400 italic">

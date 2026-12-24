@@ -2391,7 +2391,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
 
   m.def("sharp_area_change", &combaero::sharp_area_change,
         py::arg("m_dot"), py::arg("rho"), py::arg("mu"),
-        py::arg("F0"), py::arg("F1"), py::arg("m_scale") = 1e-4,
+        py::arg("F0"), py::arg("F1"), py::arg("m_scale") = 0.0,
         py::arg("D_h") = 0.0,
         "Sharp-edge area change at a given density (incompressible): pressure\n"
         "drop and Jacobian partials, the Idelchik closures above.\n\n"
@@ -2400,7 +2400,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
 
   m.def("conical_area_change", &combaero::conical_area_change,
         py::arg("m_dot"), py::arg("rho"), py::arg("mu"),
-        py::arg("F0"), py::arg("F1"), py::arg("length"), py::arg("m_scale") = 1e-4,
+        py::arg("F0"), py::arg("F1"), py::arg("length"), py::arg("m_scale") = 0.0,
         "Conical area change at a given density (incompressible): pressure drop\n"
         "and Jacobian partials.\n\n"
         "Returns AreaChangeResult with dP, dS_dm, dS_drho, dS_dmu.");
