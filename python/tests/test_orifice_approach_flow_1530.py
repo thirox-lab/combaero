@@ -399,7 +399,7 @@ def test_the_flows_are_asked_for() -> None:
     g = _fed(False)
     g.resolve_all_topology()
     x = g.elements["x"]
-    assert x.network_flow_inputs() == [("e", "q"), ("x", "q")]
+    assert x.network_flow_inputs() == [("e", "q"), ("x", "q"), ("s", "q")]
     with pytest.raises(ValueError, match="follows the flows of"):
         x._approach_along(True, None)  # noqa: SLF001
 

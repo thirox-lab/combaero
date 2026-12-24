@@ -904,7 +904,7 @@ inline constexpr Entry function_units[] = {
      "DischargeTotal"},
     {"orifice_tap_pressure_and_jacobian",
      "P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, "
-     "compressible: bool",
+     "compressible: bool, carried: -",
      "OrificeTapPressure"},
 
     // -------------------------------------------------------------------------
@@ -2167,6 +2167,7 @@ inline constexpr Entry function_units[] = {
     {"OrificeTapPressure::d_dP_total_down", "-", "-"},
     {"OrificeTapPressure::d_dC", "-", "Pa"},
     {"OrificeTapPressure::d_dbeta", "-", "Pa"},
+    {"OrificeTapPressure::d_dcarried", "-", "Pa"},
     {"OrificeTapPressure::floored", "-", "- (bool)"},
     {"OrificeTapPressure::in_range", "-", "- (bool)"},
     {"orifice_flow_state",

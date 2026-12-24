@@ -1644,6 +1644,7 @@ const Inspector = () => {
 												["loss_ratio", "Permanent / tap dP"],
 												["E", "E (along the flow)"],
 												["Cd_pipe_ratio", "Hole Cd factor in pipe"],
+												["pressure_recovery", "Share of the jet that recovers"],
 											] as const
 										).map(([key, label]) => {
 											const v = q(key);

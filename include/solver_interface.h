@@ -282,6 +282,11 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
 // maps the recovered drop to the downstream TAP pressure the kernels expand
 // to:
 //   p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C).
+// `carried` = r, the share of the jet that recovers in the pipes beyond
+// (#1548): that share loses k dp, the rest its whole head, dp plus the
+// approach head q = Pt_up - P_static_up. Averaged by mass,
+//   Pt_up - Pt_down = [r k + (1 - r)] dp + (1 - r) q,  p_tap = P_static_up - dp.
+// r = 1 is ISO's plate between two pipes, r = 0 a jet that expands to Pt_down.
 // Compressible, p_tap is held at ORIFICE_TAP_PRESSURE_FLOOR P_static_up,
 // below any critical ratio, so the choked nozzle reads it as choked; the
 // incompressible map has no floor. ISO's relation is incompressible:
@@ -361,6 +366,7 @@ struct OrificeTapPressure {
   double d_dP_total_down;  // d/dPt_down
   double d_dC;              // through k(C)
   double d_dbeta;           // through k(beta), at fixed pressures (#1530)
+  double d_dcarried;        // d/dr (#1548)
   bool floored;
   bool in_range;
 };
@@ -369,7 +375,8 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double Pt_up,
                                                      double Pt_down,
                                                      double beta, double C,
-                                                     bool compressible);
+                                                     bool compressible,
+                                                     double carried = 1.0);
 
 // -----------------------------------------------------------------------------
 // 2. Heat Transfer Components

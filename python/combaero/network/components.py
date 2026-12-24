@@ -25,7 +25,7 @@ from .hole_cd import (
     _resolve_jet_row,
     _with_correlation,
 )
-from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState
+from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState, Stream
 from .pressure_loss import ConstantFractionLoss, LinearThetaFractionLoss, PressureLossContext
 
 # Physics configuration types for network introspectability
@@ -6382,27 +6382,41 @@ class OrificeElement(NetworkElement):
             return (self._pipe_cd_ratio_fwd if forward else self._pipe_cd_ratio_rev), 0.0
         return self._hole_cd.pipe_cd_ratio_and_dbeta(approach.beta, reverse=not forward)
 
-    def _recovers_along(self, forward: bool, approach: ApproachState) -> bool:
-        """Does the jet recover in a pipe beyond (#645)? Not without an
-        approach velocity: ISO's loss relation is for a plate between pipes."""
+    def _recovery_along(
+        self, forward: bool, approach: ApproachState, flows: dict[str, float] | None
+    ) -> tuple[float, dict[str, float]]:
+        """(r, dr/d(name)): the share of the jet that recovers in the pipes
+        beyond (#645, #1548). None without an approach velocity: ISO's loss
+        relation is for a plate between pipes."""
         flag = self._recovery_fwd if forward else self._recovery_rev
-        return flag and self._approach_side(forward) is not None and approach.beta > 0.0
+        if not flag or self._approach_side(forward) is None or not approach.beta > 0.0:
+            return 0.0, {}
+        far = self._approach_sides[1 if forward else 0]
+        return far.carried(flows) if far is not None else (0.0, {})
 
     def _far_total(
-        self, dst: "NetworkMixtureState", dst_id: str, approach: ApproachState
+        self,
+        dst: "NetworkMixtureState",
+        dst_id: str,
+        approach: ApproachState,
+        r: float,
+        dr: Mapping[str, float],
     ) -> tuple[float, dict[str, float]]:
         """The downstream total a recovering jet's loss is counted to, and
         its derivatives: the far node's Pt for the share of the flow that
-        arrives in a pipe, its static for the rest, whose jet's head is lost
-        as from a plenum. So the flow meets the plenum-fed one as the pipe's
+        runs from pipe to pipe (what the approach pipes bring times what the
+        pipes beyond recover), its static for the rest, whose jet's head is
+        lost as from a plenum or into one. So the flow meets those as either
         share vanishes."""
-        s = approach.share
+        s = approach.share * r
         if s == 1.0:
             return float(dst.Pt), {f"{dst_id}.Pt": 1.0}
         q = float(dst.Pt) - float(dst.P)
         out = {f"{dst_id}.Pt": s, f"{dst_id}.P": 1.0 - s}
         for name, c in approach.dshare.items():
-            out[name] = out.get(name, 0.0) + q * c
+            out[name] = out.get(name, 0.0) + q * r * c
+        for name, c in dr.items():
+            out[name] = out.get(name, 0.0) + q * approach.share * c
         return float(dst.P) + s * q, out
 
     def _cd_geometry(self, D_pipe: float | None) -> Any:
@@ -6542,8 +6556,21 @@ class OrificeElement(NetworkElement):
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
         def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
             sized = [p for p in pipes if p.diameter]
-            limit = float(cb.JOBSON_1955_BETA_MAX)
-            return ApproachSide(self.id, node_id, d_bore, sized, rest, limit) if sized else None
+            if not sized:
+                return None
+            node = graph.nodes.get(node_id)
+            return ApproachSide(
+                self.id,
+                node_id,
+                d_bore,
+                sized,
+                rest,
+                float(cb.JOBSON_1955_BETA_MAX),
+                others=self._other_streams(graph, node_id, sized),
+                unlisted=isinstance(node, FuelBoundary),
+                reservoir=isinstance(node, PressureBoundary),
+                supply=node if type(node) is MassFlowBoundary else None,
+            )
 
         self._approach_sides = (
             _side(self.from_node, ends[0].live, ends[0].rest_feed),
@@ -6571,16 +6598,14 @@ class OrificeElement(NetworkElement):
                 )
             )
 
-        # Pressure recovery (#645), per flow direction: the approach pipe sets
-        # beta, and a single wider pipe on the far side recovers the jet's
-        # pressure, so the row charges ISO's permanent loss. A plain node
-        # beyond (no pipe) takes the jet's head as lost. Every correlation:
-        # a discharge-hole Cd enters through its in-pipe C below.
-        def _recovers(pipes: list[ChannelElement]) -> bool:
-            return len(pipes) == 1 and bool(pipes[0].diameter) and d_bore < pipes[0].diameter
-
-        self._recovery_fwd = self.beta > 0.0 and _recovers(ends[1].open)
-        self._recovery_rev = self.beta_reverse > 0.0 and _recovers(ends[0].open)
+        # Pressure recovery (#645), per flow direction: with a velocity of
+        # approach, the pipes on the far side recover the pressure of a
+        # share of the jet (#1548, ``ApproachSide.carried``), and the row
+        # charges ISO's permanent loss on it. A plain node beyond takes the jet's head as
+        # lost. Every correlation: a discharge-hole Cd enters through its
+        # in-pipe C below.
+        both = all(side is not None for side in self._approach_sides)
+        self._recovery_fwd = self._recovery_rev = both
 
         if self.use_correlation:
             self._orifice_geom = self._cd_geometry(self.upstream_diameter)
@@ -6628,6 +6653,21 @@ class OrificeElement(NetworkElement):
             and not self._is_dead_end(graph, node_id, e)
             for e in graph.get_upstream_elements(node_id) + graph.get_downstream_elements(node_id)
         )
+
+    def _other_streams(self, graph: "FlowNetwork", node_id: str, pipes: list[Any]) -> list[Stream]:
+        """What meets at this node beside this orifice and ``pipes``, dead
+        ends aside. (A junction's port has one element outside, so no orifice
+        and pipe share one.)"""
+        listed: list[Stream] = []
+        ends = ((graph.get_upstream_elements, 1.0), (graph.get_downstream_elements, -1.0))
+        for at_node, sign in ends:
+            for e in at_node(node_id):
+                if e is self or any(e is p for p in pipes) or self._is_dead_end(graph, node_id, e):
+                    continue
+                names = e.unknowns()
+                by_index = e.flow_jac_at_node(node_id, list(range(len(names))))
+                listed.append(Stream(e.id, sign, {names[k]: c for k, c in by_index.items()}))
+        return listed
 
     def _is_dead_end(self, graph: "FlowNetwork", node_id: str, elem: Any) -> bool:
         """Does ``elem`` lead from this node to no flow boundary, so that every
@@ -6868,9 +6908,9 @@ class OrificeElement(NetworkElement):
         w = self._nozzle_weight(forward, approach)
         if w == 0.0 or w == 1.0:
             model = "nozzle" if w == 1.0 else model
-            return self._kernel_with(model, approach, src, dst, src_id, dst_id, cd)
-        m_j, d_j = self._kernel_with(model, approach, src, dst, src_id, dst_id, cd)
-        m_n, d_n = self._kernel_with("nozzle", approach, src, dst, src_id, dst_id, cd)
+            return self._kernel_with(model, approach, src, dst, src_id, dst_id, cd, flows)
+        m_j, d_j = self._kernel_with(model, approach, src, dst, src_id, dst_id, cd, flows)
+        m_n, d_n = self._kernel_with("nozzle", approach, src, dst, src_id, dst_id, cd, flows)
         d = {
             k: (1.0 - w) * d_j.get(k, 0.0) + w * d_n.get(k, 0.0)
             for k in dict.fromkeys([*d_j, *d_n])
@@ -6906,6 +6946,7 @@ class OrificeElement(NetworkElement):
         src_id: str,
         dst_id: str,
         cd: float,
+        flows: dict[str, float] | None,
     ) -> tuple[float, dict[str, float]]:
         """C++ (m_calc, d m_calc / d name) for flow from ``src`` into ``dst``
         in one compressible model.
@@ -6930,7 +6971,7 @@ class OrificeElement(NetworkElement):
         # (ratio), so d(m)/d(Cd_wall) = R d(m)/d(C_pipe).
         beta = approach.beta
         ratio, dratio = self._pipe_cd_ratio(forward, approach)
-        recovers = self._recovers_along(forward, approach)
+        carried, dcarried = self._recovery_along(forward, approach, flows)
         compressible = self.regime == "compressible"
         cd_wall, cd = cd, cd * ratio
         # Both kernels are exactly linear in Cd (A_eff = Cd E A). A crossflow
@@ -6953,10 +6994,10 @@ class OrificeElement(NetworkElement):
         p1, dp1 = self._approach_static(src, src_id, forward, approach)
         p_down = dst.P
         tap = None
-        if recovers:
-            pt_far, dpt_far = self._far_total(dst, dst_id, approach)
+        if carried > 0.0:
+            pt_far, dpt_far = self._far_total(dst, dst_id, approach, carried, dcarried)
             tap = _solver_tools.orifice_tap_pressure_and_jacobian(
-                p1, src.Pt, pt_far, beta, max(cd, _KERNEL_CD_MIN), compressible
+                p1, src.Pt, pt_far, beta, max(cd, _KERNEL_CD_MIN), compressible, carried
             )
             p_down = float(tap.p_tap)
         if model == "jobson1955":
@@ -7011,6 +7052,8 @@ class OrificeElement(NetworkElement):
             ):
                 if dp != 0.0:
                     d[name] = d.get(name, 0.0) + g * float(dp)
+            for name, c in dcarried.items():
+                d[name] = d.get(name, 0.0) + g * float(tap.d_dcarried) * c
             dm_dcd += scale * g * float(tap.d_dC)
         # Outlet-referenced and plenum-fed, the flow does not read the source
         # static at all: leave the column out rather than carry a zero.
@@ -7600,10 +7643,12 @@ class OrificeElement(NetworkElement):
         c = max(cd * self._pipe_cd_ratio(forward, approach)[0], _JOBSON_CD_MIN)
         p1 = self._approach_static(up, up_id, forward, approach)[0]
         p_down = float(dn.P)
-        if self._recovers_along(forward, approach):
+        carried, dcarried = self._recovery_along(forward, approach, flows)
+        if carried > 0.0:
+            pt_far = self._far_total(dn, dn_id, approach, carried, dcarried)[0]
             p_down = float(
                 _solver_tools.orifice_tap_pressure_and_jacobian(
-                    p1, float(up.Pt), self._far_total(dn, dn_id, approach)[0], beta, c, True
+                    p1, float(up.Pt), pt_far, beta, c, True, carried
                 ).p_tap
             )
         args = (float(up.m_dot), float(up.Pt), p1, float(up.Tt), up.Y, p_down, c, self.area, beta)
@@ -7650,10 +7695,11 @@ class OrificeElement(NetworkElement):
         approach = self._approach_along(forward, flows)
         beta = approach.beta
         ratio = self._pipe_cd_ratio(forward, approach)[0]
-        recovers = self._recovers_along(forward, approach)
+        carried, dcarried = self._recovery_along(forward, approach, flows)
         out: dict[str, float | str] = {
             "tap": self.tap,
-            "pressure_recovery": float(recovers),
+            # The share of the jet that recovers in a pipe beyond (#1548).
+            "pressure_recovery": carried,
             # The approach along the flow: beta (above) is the declared one.
             "beta_flow": float(beta),
             "E": float(cb.velocity_of_approach_factor(beta)),
@@ -7666,18 +7712,23 @@ class OrificeElement(NetworkElement):
             # The approach pipe's static pressure the row drives from (#651).
             out["P_approach"] = p1
         p_up = p1 if 0.0 < beta < 1.0 else float(up.Pt)
-        if recovers and cd > 0.0:
+        if carried > 0.0 and cd > 0.0:
             t = _solver_tools.orifice_tap_pressure_and_jacobian(
                 p1,
                 float(up.Pt),
-                self._far_total(dn, dn_id, approach)[0],
+                self._far_total(dn, dn_id, approach, carried, dcarried)[0],
                 beta,
                 cd,
                 self.regime == "compressible",
+                carried,
             )
             dp_net = p_up - float(t.p_tap)
             out["dP_permanent"] = float(up.Pt) - float(dn.Pt)
-            out["loss_ratio"] = float(t.loss_ratio)
+            out["loss_ratio"] = (
+                float(t.loss_ratio)
+                if carried == 1.0 or dp_net == 0.0
+                else out["dP_permanent"] / dp_net
+            )
             out["recovery_in_range"] = float(t.in_range)
         else:
             dp_net = p_up - float(dn.P)
