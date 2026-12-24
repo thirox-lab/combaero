@@ -224,6 +224,49 @@ def test_a_bore_near_the_pipes_size_solves_at_a_small_drop(
     assert 0.5 < r["x.m_dot"] / _solve(alone)["t.m_dot"] < 1.0
 
 
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize(
+    ("before", "Cd", "bore", "dP"),
+    [
+        (None, 1.0, 0.0499, 1e3),
+        (None, 1.0, 0.049, 3.0),
+        (None, 0.98, 0.0499, 10.0),
+        (0.06, 1.0, 0.0499, 100.0),
+        (0.06, 0.98, 0.0499, 100.0),
+    ],
+)
+def test_an_orifice_of_almost_no_loss_solves_from_the_cold_start(
+    before: float | None, Cd: float, bore: float, dP: float, regime: str
+) -> None:
+    """Its start guess gave it a plenum-to-plenum share of the drop, of which
+    it takes a thousandth (#1573)."""
+    g = _net(bore, before=before, regime=regime, dP=dP)
+    g.elements["x"].Cd = Cd
+    assert _solve(g)["x.m_dot"] > 0.0
+
+
+@pytest.mark.parametrize(("before", "behind"), [(None, D), (0.06, D), (D, None), (None, None)])
+def test_the_start_guess_has_the_rows_loss(before: float | None, behind: float | None) -> None:
+    """Of the flow the row passes in line: k (1 - beta^4) of the plenum's drop."""
+    g = _net(0.03, before=before, behind=behind)
+    r = _solve(g)
+    x = g.elements["x"]
+    up, dn = ("q" if before else "a"), ("v" if behind else "o")
+    p1 = r["x.P_approach"] if before else r["a.Pt"]
+    rho = cb.density(300.0, p1, cb.species.dry_air())
+    drop = x._seed_resistance(rho, 1e5, 1.0) * r["x.m_dot"] ** 2
+    assert drop == pytest.approx(r[f"{up}.Pt"] - r[f"{dn}.Pt"], rel=1e-3)
+    # The compressible guess is its kernel's, near this at a small drop.
+    args = (300.0, list(cb.species.dry_air()), Y_AIR)
+    Pt = r[f"{up}.Pt"]
+    assert x._seed_flow(Pt, Pt - 100.0, *args) == pytest.approx(
+        math.sqrt(
+            100.0 / x._seed_resistance(cb.density(300.0, Pt, cb.species.dry_air()), 1e5, 1.0)
+        ),
+        rel=5e-3,
+    )
+
+
 def test_a_growing_bore_meets_the_pipe_without_a_fall_in_flow() -> None:
     """At the pipe's own size the orifice is none (#788). What is left of its
     loss there is (1/C - 1)^2, 0.44 pipe heads at Cd 0.6: 0.5 is a sharp
