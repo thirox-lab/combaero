@@ -1847,24 +1847,19 @@ class _HoleCdChain:
             d[key] = d.get(key, 0.0) + r.d_dT * dT_dY
         return float(r.U1_over_Vi), d
 
-    def pipe_cd_ratio(self, beta: float, reverse: bool = False) -> float:
-        """C_pipe / Cd_wall of a discharge-hole Cd carried into an approach
-        pipe of this beta (#645), at the entry edge of that direction; 1 for
+    def pipe_cd_ratio(
+        self, beta: float, momentum: float, reverse: bool
+    ) -> tuple[float, float, float]:
+        """(R, dR/dbeta, dR/dmomentum), R = C_pipe / Cd_wall of a
+        discharge-hole Cd with pipes before and behind the hole (#645, #1556;
+        ``momentum``: JetBehind's), at the entry edge of that direction; 1 for
         any other correlation."""
-        el = self._el
         selector = self.discharge_selector(reverse)
-        if not (el.use_correlation and selector is not None):
-            return 1.0
-        return float(cb.discharge_pipe_cd_ratio(selector, self.discharge_hole(reverse), beta))
-
-    def pipe_cd_ratio_and_dbeta(self, beta: float, reverse: bool) -> tuple[float, float]:
-        """(pipe_cd_ratio, its d/dbeta), for a beta that moves (#1530)."""
-        el = self._el
-        selector = self.discharge_selector(reverse)
-        if not (el.use_correlation and selector is not None):
-            return 1.0, 0.0
-        R, dR = cb.discharge_pipe_cd_ratio_and_dbeta(selector, self.discharge_hole(reverse), beta)
-        return float(R), float(dR)
+        if not (self._el.use_correlation and selector is not None):
+            return 1.0, 0.0, 0.0
+        return cb.discharge_pipe_cd_ratio_and_derivatives(
+            selector, self.discharge_hole(reverse), beta, momentum
+        )
 
     def validate(self) -> None:
         """Lichtarowicz refuses short holes (l/d < 1.5, the source's own

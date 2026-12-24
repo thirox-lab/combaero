@@ -2075,9 +2075,18 @@ bool metering_cd_in_range(MeteringCdCorrelation id, const OrificeGeometry& geom,
 // and dk/dC. Derived for vena-contracta (D-D/2) taps. Throws outside
 // 0 < beta < 1 or C <= 0.
 std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C);
-// (k, dk/dbeta) at fixed C, and (Cd, dCd/dD) of metering_cd_and_dRe's Cd at
-// fixed bore and Re_D: for a beta that moves with the flows (#1530).
-std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C);
+// Loss of an orifice's jet over its tapping differential, any pipes before and
+// behind (#1556): the parts r_i of the jet they carry away expand from the
+// vena contracta to b_i = F0/F2 of the hole's velocity,
+//   k = sum r_i (s - C b_i)^2 / (1 - beta^4),  s = sqrt(1 - beta^4 (1 - C^2)).
+// JetBehind holds the sums of r_i (carried), r_i b_i (momentum) and r_i b_i^2
+// (energy). One pipe of the approach's size: ISO 5167-2's k above; beta = 0:
+// Idelchik (1966) Eq. 3-8. OrificeLossRatio: k and its derivatives in C, beta
+// and the three. Throws outside 0 <= beta < 1, C > 0 and
+// 0 <= energy <= momentum <= carried <= 1.
+OrificeLossRatio orifice_loss_ratio(double beta, double C, const JetBehind& jet);
+// (Cd, dCd/dD) of metering_cd_and_dRe's Cd at fixed bore and Re_D: for a pipe
+// that moves with the flows (#1530).
 std::tuple<double, double> metering_cd_and_dD(MeteringCdCorrelation id,
                                               const OrificeGeometry& geom, double Re_D);
 // ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4); 1 outside
@@ -2183,12 +2192,15 @@ double discharge_cd_re_floor(DischargeCdCorrelation id);
 // The hole as an orifice in a straight pipe (Idelchik 4-13..4-16): permanent
 // loss on the PIPE velocity head, and the factor R with C_pipe = Cd_wall R
 // that gives it through ISO 5167-2's recovery relation (R -> 1 as beta -> 0).
-// Geometry only; R = 1 outside 0 < beta < 1 and for Constant.
+// Geometry only; R = 1 outside 0 < beta < 1 and for Constant. The second form
+// takes a pipe before the hole (beta, 0 for none) and behind it (momentum =
+// F0/F2, or JetBehind's for several pipes; 0 for none) apart: the loss of
+// Idelchik Eq. 4-18 and 4-20 through orifice_loss_ratio (#1556).
 double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta);
 double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry&,
                                double beta);
-std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(
-    DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta);  // (R, dR/dbeta)
+PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(  // R, d_dbeta, d_dmomentum
+    DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta, double momentum);
 ```
 
 For the Idelchik members `zeta` is referenced to the hole velocity and carries
@@ -2665,9 +2677,8 @@ struct MixerResult {
 // With a velocity of approach (0 < beta < 1, approach_from_static) the drive
 // is P_static_up - P_static_down: E = 1/sqrt(1 - beta^4) already carries the
 // approach head. Without one it is P_total_up - P_static_down. Both kernels
-// follow the rule. Every orifice result carries d_mdot_dbeta, and
-// OrificeTapPressure d_dbeta, at fixed pressures (#1530), and d_dcarried, in
-// the share of the jet that recovers (`carried`, default 1; #1548).
+// follow the rule. Every orifice result carries d_mdot_dbeta, at fixed
+// pressures (#1530).
 inline bool approach_from_static(double beta);
 
 // Orifice flow with discharge coefficient. Density at P_static_up, or at
@@ -2789,18 +2800,25 @@ DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
                                         const std::vector<double>& Y,
                                         bool incompressible = false);
 
-// An orifice between pipes (#645): the tap pressure the kernels expand to,
-// from the recovered (stagnation) drop between the two pipes' nodes,
-//   p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C),
-// with its derivatives (d_dP_total_up/down are d/dPt_up and d/dPt_down; d_dC
-// through k). Compressible, floored at
+// An orifice whose jet a pipe carries away (#645, #1556): the tap pressure the
+// kernels expand to, from the recovered (stagnation) drop between the nodes,
+//   Pt_up - Pt_down = [k + (1 - r)] dp + (1 - r) (Pt_up - P_static_up),
+//   p_tap = P_static_up - dp,
+// k of orifice_loss_ratio for (carried = r, momentum, energy), with its
+// derivatives (d_dP_total_up/down are d/dPt_up and d/dPt_down; d_dC, d_dbeta,
+// d_dcarried, d_dmomentum, d_denergy). (1, beta^2, beta^4) is ISO's plate
+// between two pipes of one size; without an approach pipe beta is 0 and
+// P_static_up the source's Pt. Compressible, floored at
 // ORIFICE_TAP_PRESSURE_FLOOR * P_static_up (0.1, below any critical ratio);
 // in_range is p_tap / P_static_up >= ORIFICE_RECOVERY_MIN_PRESSURE_RATIO (0.75).
 OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double Pt_up,
                                                      double Pt_down,
                                                      double beta, double C,
-                                                     bool compressible);
+                                                     bool compressible,
+                                                     double carried,
+                                                     double momentum,
+                                                     double energy);
 
 // The compressible channel's network residual is m - m_calc with m_calc from
 // fanno_channel_flow (fanno_mach.h): mass flow a duct passes from its feeding

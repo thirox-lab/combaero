@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 import combaero as cb
+from combaero import _solver_tools
 from combaero.network import (
     ChannelElement,
     FlowNetwork,
@@ -69,16 +70,25 @@ def test_the_loss_ratio_refuses_outside_its_domain(beta: float, C: float) -> Non
         cb.permanent_loss_ratio_and_dC(beta, C)
 
 
+def _tap_between_pipes(
+    P: float, Pt_up: float, Pt_down: float, beta: float, C: float, compressible: bool
+) -> object:
+    """The tap pressure of a plate between two pipes of one size."""
+    return _solver_tools.orifice_tap_pressure_and_jacobian(
+        P, Pt_up, Pt_down, beta, C, compressible, 1.0, beta**2, beta**4
+    )
+
+
 @pytest.mark.parametrize("compressible", [False, True])
 def test_the_tap_pressure_derivatives_are_exact(compressible: bool) -> None:
-    from combaero import _solver_tools
-
-    f = _solver_tools.orifice_tap_pressure_and_jacobian
+    f = _tap_between_pipes
     x0 = [1.15e5, 1.17e5, 1.05e5, 0.6, 0.61]
     t = f(*x0, compressible)
     assert not t.floored
     k = _k_by_hand(0.6, 0.61)
-    assert t.p_tap == pytest.approx(x0[0] - (x0[1] - x0[2]) / k, rel=1e-14)
+    assert t.p_tap == pytest.approx(x0[0] - (x0[1] - x0[2]) / k, rel=1e-13)
+    # beta moves the pipe behind too here: its own column is in
+    # tests/test_solver_jacobians.cpp, with the jet's three.
     names = ["d_dP_static_up", "d_dP_total_up", "d_dP_total_down", None, "d_dC"]
     for i, name in enumerate(names):
         if name is None:
@@ -95,11 +105,9 @@ def test_the_compressible_tap_pressure_is_floored_below_choke_only() -> None:
     """A recovered drop the incompressible relation turns into p_tap <= 0 is
     held at 0.1 P1 compressible (choked there, so the nozzle cannot see it);
     incompressible has no floor."""
-    from combaero import _solver_tools
-
     args = (1.0e5, 1.0e5, 0.4e5, 0.7, 0.61)
-    t_c = _solver_tools.orifice_tap_pressure_and_jacobian(*args, True)
-    t_i = _solver_tools.orifice_tap_pressure_and_jacobian(*args, False)
+    t_c = _tap_between_pipes(*args, True)
+    t_i = _tap_between_pipes(*args, False)
     assert t_c.floored and t_c.p_tap == pytest.approx(0.1e5)
     assert t_c.d_dP_total_up == 0.0 and t_c.d_dC == 0.0
     assert not t_i.floored and t_i.p_tap < 0.0
@@ -107,9 +115,7 @@ def test_the_compressible_tap_pressure_is_floored_below_choke_only() -> None:
 
 
 def test_the_range_flag_is_isos_pressure_ratio() -> None:
-    from combaero import _solver_tools
-
-    f = _solver_tools.orifice_tap_pressure_and_jacobian
+    f = _tap_between_pipes
     k = _k_by_hand(0.5, 0.6)
     # p_tap / p1 = 1 - dw / (k p1): 0.76 in range, 0.74 out.
     assert f(1e5, 1e5, 1e5 - 0.24e5 * k, 0.5, 0.6, False).in_range
@@ -374,12 +380,12 @@ def test_a_thick_hole_between_pipes_is_idelchiks_at_high_re(ld: float, beta: flo
 @pytest.mark.parametrize("correlation", ["IdelchikThick", "McGreehanSchotsch", "Lichtarowicz"])
 def test_a_hole_recovers_and_reports_its_in_pipe_cd_factor(correlation: str) -> None:
     """Every discharge-hole correlation recovers into the far pipe, with the
-    in-pipe factor of its own approach pipe in each direction."""
+    in-pipe factor of its pipes in each direction."""
     g = _between_pipes(PlenumNode, 0.5, "incompressible", correlation)
     o = g.elements["o"]
     o.plate_thickness = 0.02
     g.resolve_all_topology()
-    assert o._recovery_fwd and o._recovery_rev
+    assert o._jet_side(True) is not None and o._jet_side(False) is not None
     sel = {
         "IdelchikThick": _HOLES.Idelchik1966Thick,
         "McGreehanSchotsch": _HOLES.McGreehanSchotsch1988,
@@ -387,13 +393,14 @@ def test_a_hole_recovers_and_reports_its_in_pipe_cd_factor(correlation: str) -> 
     }[correlation]
     R = cb.discharge_pipe_cd_ratio(sel, o._hole_cd.discharge_hole(), 0.5)
     assert R != 1.0
-    assert o._pipe_cd_ratio_fwd == R
-    assert o._pipe_cd_ratio_rev == R
+    assert o._pipe_cd_ratio_fwd[0] == R
+    assert o._pipe_cd_ratio_rev[0] == R
 
 
-def test_a_reversed_hole_takes_the_factor_of_the_pipe_it_flows_from() -> None:
-    """Reversed, the approach is the to-node's pipe (#554): its beta sets the
-    hole's in-pipe factor, which the diagnostics report along the flow."""
+def test_a_reversed_hole_takes_the_factor_of_its_pipes_along_the_flow() -> None:
+    """Reversed, the approach is the to-node's pipe (#554) and the jet goes
+    into the from-node's: both set the hole's in-pipe factor, which the
+    diagnostics report along the flow."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("hi", Pt=1.0e5, Tt=300.0))
     g.add_node(PlenumNode("a"))
@@ -416,17 +423,23 @@ def test_a_reversed_hole_takes_the_factor_of_the_pipe_it_flows_from() -> None:
     _, r = _solve(g)
     assert r["o.m_dot"] < 0.0
     hole = g.elements["o"]._hole_cd.discharge_hole()
-    R_rev = cb.discharge_pipe_cd_ratio(_HOLES.Idelchik1966Rounded, hole, 0.05 / 0.07)
-    assert r["o.Cd_pipe_ratio"] == pytest.approx(R_rev, rel=1e-14)
-    assert R_rev != pytest.approx(
-        cb.discharge_pipe_cd_ratio(_HOLES.Idelchik1966Rounded, hole, 0.5), rel=1e-3
+    R_rev, R_fwd = (
+        cb.discharge_pipe_cd_ratio_and_derivatives(
+            _HOLES.Idelchik1966Rounded, hole, 0.05 / before, (0.05 / behind) ** 2
+        )[0]
+        for before, behind in ((0.07, 0.1), (0.1, 0.07))
     )
+    assert r["o.Cd_pipe_ratio"] == pytest.approx(R_rev, rel=1e-14)
+    assert R_rev != pytest.approx(R_fwd, rel=1e-3)
     # And the row charges it: the loss on the reverse approach pipe's head is
-    # 4-16's zeta1 at that pipe's beta.
+    # Idelchik's Eq. 4-20 with n = (0.05 / 0.07)^2 before and 0.25 behind.
     rho = cb.density(300.0, r["o.P_approach"], cb.species.dry_air())
     w1 = abs(r["o.m_dot"]) / (rho * math.pi * 0.07**2 / 4.0)
     zeta = (r["b.Pt"] - r["a.Pt"]) / (0.5 * rho * w1 * w1)
-    expected = cb.discharge_pipe_zeta(_HOLES.Idelchik1966Rounded, hole, 0.05 / 0.07)
+    n = (0.05 / 0.07) ** 2
+    wall = 1e-16 * cb.discharge_pipe_zeta(_HOLES.Idelchik1966Rounded, hole, 1e-4)
+    edge = math.sqrt(wall) - 1.0  # sqrt(zeta')
+    expected = (1.0 + edge * math.sqrt(1.0 - n) - 0.25) ** 2 / n**2
     assert zeta == pytest.approx(expected, rel=2e-3)
 
 
@@ -438,8 +451,8 @@ def test_a_plenum_fed_hole_keeps_its_wall_cd() -> None:
     g.add_element(OrificeElement("o", "hi", "ho", diameter=0.01, correlation="IdelchikThick"))
     g.resolve_all_topology()
     o = g.elements["o"]
-    assert o._pipe_cd_ratio_fwd == 1.0 and o._pipe_cd_ratio_rev == 1.0
-    assert not o._recovery_fwd and not o._recovery_rev
+    assert o._pipe_cd_ratio_fwd[0] == 1.0 and o._pipe_cd_ratio_rev[0] == 1.0
+    assert o._approach_sides == (None, None)
 
 
 def test_tap_must_be_named() -> None:

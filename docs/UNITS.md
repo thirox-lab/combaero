@@ -275,7 +275,7 @@ All functions use consistent units to avoid conversion errors.
 | `metering_cd_in_range`                       | correlation: -, geom: OrificeGeometry, Re_D: -         | - (bool)                |
 | `metering_cd_re_min`                         | correlation: - (RHG only), geom: OrificeGeometry       | - (Re_D)                |
 | `permanent_loss_ratio_and_dC`                | beta: -, C: -                                          | tuple(-, -)             |
-| `permanent_loss_ratio_and_dbeta`             | beta: -, C: -                                          | tuple(-, -)             |
+| `orifice_loss_ratio`                         | beta: -, C: -, carried: -, momentum: -, energy: -      | OrificeLossRatio        |
 | `velocity_of_approach_factor`                | beta: -                                                | -                       |
 | `jobson_force_defect`                        | Ci: -, beta: -, Cv: -                                  | - (f)                   |
 | `jobson_ci_from_cd`                          | Cd: -, beta: -, Cv: -                                  | - (Ci)                  |
@@ -1062,7 +1062,7 @@ All functions use consistent units to avoid conversion errors.
 | `sonic_static_pressure`                       | Tt: K, G: kg/(m^2*s), Y: kg/kg                                                                                           | SonicStatic                                 |
 | `approach_static_pressure`                    | Pt: Pa, Tt: K, G: kg/(m^2*s), Y: kg/kg, incompressible: bool                                                             | ApproachStatic                              |
 | `discharge_total_pressure`                    | P_static: Pa, Tt: K, G: kg/(m^2*s), Y: kg/kg, incompressible: bool                                                       | DischargeTotal                              |
-| `orifice_tap_pressure_and_jacobian`           | P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, compressible: bool, carried: -                         | OrificeTapPressure                          |
+| `orifice_tap_pressure_and_jacobian`           | P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, compressible: bool, carried: -, momentum: -, energy: - | OrificeTapPressure                          |
 
 ### geometry.h - Geometric Utilities
 
@@ -1887,7 +1887,7 @@ All functions use consistent units to avoid conversion errors.
 | `discharge_inclination_dzeta`                   | inclination_deg: deg                                                                                                               | - (dzeta)                             |
 | `discharge_pipe_zeta`                           | correlation: -, hole: m, beta: -                                                                                                   | -                                     |
 | `discharge_pipe_cd_ratio`                       | correlation: -, hole: m, beta: -                                                                                                   | -                                     |
-| `discharge_pipe_cd_ratio_and_dbeta`             | correlation: -, hole: m, beta: -                                                                                                   | tuple(-, -)                           |
+| `discharge_pipe_cd_ratio_and_derivatives`       | correlation: -, hole: m, beta: -, momentum: -                                                                                      | tuple(-, -, -)                        |
 | `discharge_cd_and_derivatives`                  | correlation: -, hole: m, flow: -, Cd_constant: -                                                                                   | - (Cd), - (dCd/dRe), - (dCd/d(U1/Vi)) |
 | `orifice_mdot_Cd`                               | -                                                                                                                                  | kg/s                                  |
 | `orifice_dP_Cd`                                 | -                                                                                                                                  | Pa                                    |
@@ -1926,6 +1926,8 @@ All functions use consistent units to avoid conversion errors.
 | `OrificeTapPressure::d_dC`                      | -                                                                                                                                  | Pa                                    |
 | `OrificeTapPressure::d_dbeta`                   | -                                                                                                                                  | Pa                                    |
 | `OrificeTapPressure::d_dcarried`                | -                                                                                                                                  | Pa                                    |
+| `OrificeTapPressure::d_dmomentum`               | -                                                                                                                                  | Pa                                    |
+| `OrificeTapPressure::d_denergy`                 | -                                                                                                                                  | Pa                                    |
 | `OrificeTapPressure::floored`                   | -                                                                                                                                  | - (bool)                              |
 | `OrificeTapPressure::in_range`                  | -                                                                                                                                  | - (bool)                              |
 | `orifice_flow_state`                            | geom: OrificeGeometry, dP: Pa, T: K, P: Pa, X: mol/mol, Z: -, kappa: -, correlation: -                                             | OrificeFlowResult struct              |

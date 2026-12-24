@@ -26,7 +26,14 @@ from .hole_cd import (
     _resolve_jet_row,
     _with_correlation,
 )
-from .orifice_approach import NO_APPROACH, ApproachSide, ApproachState, Stream
+from .orifice_approach import (
+    JET_LOST,
+    NO_APPROACH,
+    ApproachSide,
+    ApproachState,
+    JetBehind,
+    Stream,
+)
 from .pressure_loss import PressureLossContext
 
 # Physics configuration types for network introspectability
@@ -5848,8 +5855,8 @@ _TAPS = {
 }
 
 # Partials key carrying d(m_calc)/d(Cd) through _kernel_from and
-# _flow_and_partials. Between pipes m_calc is no longer linear in Cd: the
-# permanent-loss ratio k(beta, C) moves the tap pressure too (#645).
+# _flow_and_partials. Into a pipe m_calc is no longer linear in Cd: the loss
+# ratio k(beta, C) moves the tap pressure too (#645).
 _DM_DCD = "__dm_dCd__"
 
 
@@ -5908,17 +5915,16 @@ class OrificeElement(NetworkElement):
     beta_eff^4 = sum s_i^3 beta_i^4 with s_i pipe i's part of all that
     enters the node.
 
-    Between pipes (a pipe on the side the flow comes from sets beta, and a
-    pipe on the side it goes to recovers the pressure) a metering or 'fixed'
-    orifice charges ISO 5167-2's PERMANENT loss, not the tapping
-    differential: the row's drop is the stagnation difference between the
-    two nodes, mapped to the tap pressure through k(beta, C)
-    (orifice_tap_pressure_and_jacobian). Discharging into a node with no
-    pipe beyond it, the jet's head is lost there and the drop is the tapping
-    differential. The discharge-hole family keeps that form in a pipe too,
-    until its in-pipe diagrams land. The last five are
+    The row charges the jet's PERMANENT loss, not the tapping differential:
+    its expansion from the vena contracta into the pipes that carry it away,
+    whatever feeds the hole (#645, #1556; C++ orifice_loss_ratio and
+    orifice_tap_pressure_and_jacobian). Between two pipes of one size that is
+    ISO 5167-2's loss, from a plenum into a pipe Idelchik's entrance through
+    an orifice (Eq. 3-7, 3-8). What no pipe carries away loses its whole
+    head, and the drop is the tapping differential. The last five are
     DISCHARGE correlations for a hole in a wall, where zeta is referenced to
-    the hole velocity and there is no beta. They are not interchangeable, and
+    the hole velocity; beside a pipe their Cd takes the factor that gives
+    Idelchik's loss there (Eq. 4-18, 4-20). They are not interchangeable, and
     there is deliberately no 'Auto' arm choosing between them from geometry.
 
     ``Cd`` is the 'fixed' correlation's value and nothing else (#872, 0.8.0):
@@ -6187,14 +6193,10 @@ class OrificeElement(NetworkElement):
         # Velocity-of-approach ratio; recomputed in resolve_topology. Initialized
         # here so diagnostics() is safe before resolve runs.
         self.beta = 0.0
-        # Pressure recovery into a downstream pipe, per direction (#645); set
-        # in resolve_topology. Subclasses that skip it never recover.
-        self._recovery_fwd = False
-        self._recovery_rev = False
-        # A discharge-hole Cd carried into the approach pipe, per direction
-        # (#645): C_pipe = Cd_wall R. 1 without a pipe; set in resolve_topology.
-        self._pipe_cd_ratio_fwd = 1.0
-        self._pipe_cd_ratio_rev = 1.0
+        # C_pipe / Cd_wall of a discharge-hole Cd beside its pipes, with its
+        # derivatives, per direction (#645); None where the flows move it. Set
+        # in resolve_topology.
+        self._pipe_cd_ratio_fwd = self._pipe_cd_ratio_rev = (1.0, 0.0, 0.0)
         # The Cd's OrificeGeometry with the approach pipe of each flow
         # direction, built in resolve_topology; the reverse one None where a
         # single geometry serves both (a plate, no pipes).
@@ -6336,10 +6338,7 @@ class OrificeElement(NetworkElement):
         self._orifice_geom = None
         self._orifice_geom_reverse = None
         self._pass_through = False
-        self._recovery_fwd = False
-        self._recovery_rev = False
-        self._pipe_cd_ratio_fwd = 1.0
-        self._pipe_cd_ratio_rev = 1.0
+        self._pipe_cd_ratio_fwd = self._pipe_cd_ratio_rev = (1.0, 0.0, 0.0)
         self._reverse_pipe_diameter = None
         self._reverse_pipe_source = ""
         self._approach_sides = (None, None)
@@ -6436,10 +6435,7 @@ class OrificeElement(NetworkElement):
         self._end_nodes = _end_nodes_of(self, graph)
         self._approach_sides = (None, None)
         self.beta = 1.0
-        self._recovery_fwd = False
-        self._recovery_rev = False
-        self._pipe_cd_ratio_fwd = 1.0
-        self._pipe_cd_ratio_rev = 1.0
+        self._pipe_cd_ratio_fwd = self._pipe_cd_ratio_rev = (1.0, 0.0, 0.0)
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         self._resolve_orifice_geometry(graph)
@@ -6452,13 +6448,31 @@ class OrificeElement(NetworkElement):
         and discharges against the from-node's Pt. Only where
         _discharges_to_exit_static holds; elsewhere Pt to Pt as before."""
         self._hole_cd.resolve_drive(graph, exit_static=self._discharges_to_exit_static(graph))
-        if self._hole_cd.exit_static:
-            # Its jet's head is lost against the side static (#1544, #1545).
-            self._recovery_fwd = self._recovery_rev = False
         if self._hole_cd.exit_static and self._orifice_geom_reverse is not None:
             # Reversed it draws from that static, with no approach
             # pipe (_approach_along): its Cd reads none either.
             self._orifice_geom_reverse = self._cd_geometry(None)
+        self._pipe_cd_ratio_fwd = self._fixed_pipe_cd_ratio(True)
+        self._pipe_cd_ratio_rev = self._fixed_pipe_cd_ratio(False)
+
+    def _fixed_pipe_cd_ratio(self, forward: bool) -> tuple[float, float, float] | None:
+        """``_pipe_cd_ratio`` where the flows do not move it, else None.
+
+        A discharge-hole Cd is plenum-measured (Idelchik's wall, M-S,
+        Lichtarowicz). With a pipe before or behind the hole it becomes the
+        vena-contracta C that gives Idelchik's loss there (Eq. 4-18, 4-20)
+        through the recovery row, C_pipe = Cd_wall R, R -> 1 as the pipes grow
+        (#645, #1556)."""
+        sides = (self._approach_side(forward), self._jet_side(forward))
+        if self._pass_through or not any(side is not None for side in sides):
+            return 1.0, 0.0, 0.0
+        if any(side is not None and not side.fixed for side in sides):
+            return None
+        return self._hole_cd.pipe_cd_ratio(
+            self._approach_along(forward, None).beta,
+            self._jet_along(forward, None).momentum,
+            reverse=not forward,
+        )
 
     def _discharges_to_exit_static(self, graph: "FlowNetwork") -> bool:
         """THE gate of the orifice family's static exit drive (#1087): a
@@ -6507,51 +6521,70 @@ class OrificeElement(NetworkElement):
         side = self._approach_side(forward)
         return NO_APPROACH if side is None else side.at(flows)
 
-    def _pipe_cd_ratio(self, forward: bool, approach: ApproachState) -> tuple[float, float]:
-        """(R, dR/dbeta) of a discharge-hole Cd in the approach pipe (#645)."""
-        side = self._approach_side(forward)
-        if side is None:
-            return 1.0, 0.0
-        if side.in_line:
-            return (self._pipe_cd_ratio_fwd if forward else self._pipe_cd_ratio_rev), 0.0
-        return self._hole_cd.pipe_cd_ratio_and_dbeta(approach.beta, reverse=not forward)
+    def _pipe_cd_ratio(
+        self, forward: bool, approach: ApproachState, jet: JetBehind
+    ) -> tuple[float, float, float]:
+        """(R, dR/dbeta, dR/dmomentum) of a discharge-hole Cd with these pipes
+        before and behind it (#645, #1556)."""
+        fixed = self._pipe_cd_ratio_fwd if forward else self._pipe_cd_ratio_rev
+        if fixed is not None:
+            return fixed
+        return self._hole_cd.pipe_cd_ratio(approach.beta, jet.momentum, reverse=not forward)
 
-    def _recovery_along(
-        self, forward: bool, approach: ApproachState, flows: dict[str, float] | None
-    ) -> tuple[float, dict[str, float]]:
-        """(r, dr/d(name)): the share of the jet that recovers in the pipes
-        beyond (#645, #1548). None without an approach velocity: ISO's loss
-        relation is for a plate between pipes."""
-        flag = self._recovery_fwd if forward else self._recovery_rev
-        if not flag or self._approach_side(forward) is None or not approach.beta > 0.0:
-            return 0.0, {}
-        far = self._approach_sides[1 if forward else 0]
-        return far.carried(flows) if far is not None else (0.0, {})
+    def _jet_side(self, forward: bool) -> ApproachSide | None:
+        """The pipes behind the hole for a flow of this direction; None where
+        there is none, or its jet meets a crossing stream (a static exit
+        drive, #1544)."""
+        if self._pass_through or (forward and self._hole_cd.exit_static):
+            return None
+        return self._approach_sides[1 if forward else 0]
+
+    def _jet_along(self, forward: bool, flows: dict[str, float] | None) -> JetBehind:
+        """What the pipes behind make of a jet of this direction, whatever
+        feeds it (#645, #1548, #1556)."""
+        side = self._jet_side(forward)
+        return JET_LOST if side is None else side.jet(flows)
 
     def _far_total(
         self,
         dst: "NetworkMixtureState",
         dst_id: str,
-        approach: ApproachState,
-        r: float,
-        dr: Mapping[str, float],
+        jet: JetBehind,
     ) -> tuple[float, dict[str, float]]:
-        """The downstream total a recovering jet's loss is counted to, and
-        its derivatives: the far node's Pt for the share of the flow that
-        runs from pipe to pipe (what the approach pipes bring times what the
-        pipes beyond recover), its static for the rest, whose jet's head is
-        lost as from a plenum or into one. So the flow meets those as either
-        share vanishes."""
-        s = approach.share * r
-        if s == 1.0:
+        """The downstream total the jet's loss is counted to, and its
+        derivatives: the far node's Pt for the share its pipes carry away, its
+        static for the rest, which comes to rest there."""
+        r = jet.carried
+        if r == 1.0:
             return float(dst.Pt), {f"{dst_id}.Pt": 1.0}
         q = float(dst.Pt) - float(dst.P)
-        out = {f"{dst_id}.Pt": s, f"{dst_id}.P": 1.0 - s}
-        for name, c in approach.dshare.items():
-            out[name] = out.get(name, 0.0) + q * r * c
-        for name, c in dr.items():
-            out[name] = out.get(name, 0.0) + q * approach.share * c
-        return float(dst.P) + s * q, out
+        out = {f"{dst_id}.Pt": r, f"{dst_id}.P": 1.0 - r}
+        for name, c in jet.dcarried.items():
+            out[name] = out.get(name, 0.0) + q * c
+        return float(dst.P) + r * q, out
+
+    def _tap(
+        self,
+        src: "NetworkMixtureState",
+        pt_far: float,
+        p1: float,
+        approach: ApproachState,
+        jet: JetBehind,
+        cd: float,
+    ) -> Any:
+        """C++ OrificeTapPressure: the pressure a jet that recovers expands
+        to. Without a velocity of approach it is driven by the source's Pt."""
+        return _solver_tools.orifice_tap_pressure_and_jacobian(
+            p1 if approach.beta > 0.0 else float(src.Pt),
+            src.Pt,
+            pt_far,
+            approach.beta,
+            max(cd, _KERNEL_CD_MIN),
+            self.regime == "compressible",
+            jet.carried,
+            jet.momentum,
+            jet.energy,
+        )
 
     def _cd_geometry(self, D_pipe: float | None) -> Any:
         """The geometry a Cd correlation reads for a flow approaching in a
@@ -6732,27 +6765,9 @@ class OrificeElement(NetworkElement):
                 )
             )
 
-        # Pressure recovery (#645), per flow direction: with a velocity of
-        # approach, the pipes on the far side recover the pressure of a
-        # share of the jet (#1548, ``ApproachSide.carried``), and the row
-        # charges ISO's permanent loss on it. A plain node beyond takes the jet's head as
-        # lost. Every correlation: a discharge-hole Cd enters through its
-        # in-pipe C below.
-        both = all(side is not None for side in self._approach_sides)
-        self._recovery_fwd = self._recovery_rev = both
-
         if self.use_correlation:
             self._orifice_geom = self._cd_geometry(self.upstream_diameter)
             self._orifice_geom_reverse = self._cd_geometry(self._reverse_pipe_diameter)
-
-        # A discharge-hole Cd is plenum-measured (Idelchik's wall, M-S,
-        # Lichtarowicz): in a pipe it becomes the vena-contracta C that gives
-        # Idelchik's in-pipe loss (4-13..4-16) through the recovery row,
-        # C_pipe = Cd_wall R(beta), R -> 1 as the pipe grows (#645). It used
-        # to take E on the plenum Cd and lose the whole jet head: 16-20% low
-        # flow at beta 0.5 between pipes.
-        self._pipe_cd_ratio_fwd = self._hole_cd.pipe_cd_ratio(self.beta)
-        self._pipe_cd_ratio_rev = self._hole_cd.pipe_cd_ratio(self.beta_reverse, reverse=True)
 
     def _pipes_at(self, graph: "FlowNetwork", node_id: str) -> "_PipesAtNode":
         """The channels this orifice meets at ``node_id``, none where it is
@@ -6994,7 +7009,7 @@ class OrificeElement(NetworkElement):
 
         # The Cd moves with the flow (Re) and, duct-fed, with the crossflow
         # (U1/Vi): d(m_calc)/d(x) += d(m_calc)/d(Cd) dCd/dx. That is m_calc/Cd
-        # where m_calc is linear in Cd; between pipes k(beta, C) adds to it.
+        # where m_calc is linear in Cd; into a pipe k(beta, C) adds to it.
         if effective_cd > 0.0:
             for name, dcd in self._dCd_dnames(state_in, state_out, flows).items():
                 name = _own_flow_key(name, self.id)
@@ -7115,19 +7130,19 @@ class OrificeElement(NetworkElement):
         blow-down networks (6-7x closer junction pressures,
         tmp/outlet_ref_seed_experiment.py).
 
-        Into a recovering pipe (#645) the kernels expand to the TAP pressure
-        that the nodes' stagnation difference implies through ISO's
-        permanent-loss ratio, not to the downstream node's static. m_calc is
+        Into a pipe that carries the jet away (#645) the kernels expand to the
+        TAP pressure that the nodes' stagnation difference implies through the
+        jet's loss, not to the downstream node's static. m_calc is
         then no longer linear in Cd; d(m_calc)/d(Cd) rides along under
         _DM_DCD.
         """
         # The velocity of approach is the upstream pipe's along the flow.
         forward = src_id == self.from_node
-        # A discharge-hole Cd in its approach pipe (#645): a constant factor
-        # (ratio), so d(m)/d(Cd_wall) = R d(m)/d(C_pipe).
+        # A discharge-hole Cd beside its pipes (#645): a factor R, so
+        # d(m)/d(Cd_wall) = R d(m)/d(C_pipe).
         beta = approach.beta
-        ratio, dratio = self._pipe_cd_ratio(forward, approach)
-        carried, dcarried = self._recovery_along(forward, approach, flows)
+        jet = self._jet_along(forward, flows)
+        ratio, dratio_dbeta, dratio_dmomentum = self._pipe_cd_ratio(forward, approach, jet)
         compressible = self.regime == "compressible"
         cd_wall, cd = cd, cd * ratio
         # Both kernels are exactly linear in Cd (A_eff = Cd E A). A crossflow
@@ -7150,11 +7165,9 @@ class OrificeElement(NetworkElement):
         p1, dp1 = self._approach_static(src, src_id, forward, approach)
         p_down = dst.P
         tap = None
-        if carried > 0.0:
-            pt_far, dpt_far = self._far_total(dst, dst_id, approach, carried, dcarried)
-            tap = _solver_tools.orifice_tap_pressure_and_jacobian(
-                p1, src.Pt, pt_far, beta, max(cd, _KERNEL_CD_MIN), compressible, carried
-            )
+        if jet.carried > 0.0:
+            pt_far, dpt_far = self._far_total(dst, dst_id, jet)
+            tap = self._tap(src, pt_far, p1, approach, jet, cd)
             p_down = float(tap.p_tap)
         if model == "jobson1955":
             r = _solver_tools.orifice_jobson_residuals_and_jacobian(
@@ -7189,7 +7202,7 @@ class OrificeElement(NetworkElement):
             f"{src_id}.Tt": float(r.d_mdot_dTt_up),
             f"{dst_id}.P": float(r.d_mdot_dP_rho_ref) + (0.0 if tap else g),
         }
-        # d(m_calc)/d(p1): the kernel's own column and, between pipes, the tap
+        # d(m_calc)/d(p1): the kernel's own column and, into a pipe, the tap
         # pressure's through g. Spread over p1's dependencies below.
         dm_dp1 = float(r.d_mdot_dP_static_up)
         # The nozzle and ISO kernels are linear in Cd; Jobson's is not, and
@@ -7200,16 +7213,25 @@ class OrificeElement(NetworkElement):
         else:
             dm_dcd = float(r.m_dot_calc) / cd_k
         if tap is not None:
-            dm_dp1 += g * float(tap.d_dP_static_up)
-            # p_tap(p1, Pt_up, Pt_down, C): its other columns through g.
+            # p_tap(p1, Pt_up, Pt_down, C, beta, jet): its columns through g.
+            dtap_dPt = float(tap.d_dP_total_up)
+            if beta > 0.0:
+                dm_dp1 += g * float(tap.d_dP_static_up)
+            else:
+                dtap_dPt += float(tap.d_dP_static_up)
             for name, dp in (
-                (f"{src_id}.Pt", tap.d_dP_total_up),
+                (f"{src_id}.Pt", dtap_dPt),
                 *((n, tap.d_dP_total_down * c) for n, c in dpt_far.items()),
             ):
                 if dp != 0.0:
                     d[name] = d.get(name, 0.0) + g * float(dp)
-            for name, c in dcarried.items():
-                d[name] = d.get(name, 0.0) + g * float(tap.d_dcarried) * c
+            for by_name, dp in (
+                (jet.dcarried, tap.d_dcarried),
+                (jet.dmomentum, tap.d_dmomentum),
+                (jet.denergy, tap.d_denergy),
+            ):
+                for name, c in by_name.items():
+                    d[name] = d.get(name, 0.0) + g * float(dp) * c
             dm_dcd += scale * g * float(tap.d_dC)
         # Outlet-referenced and plenum-fed, the flow does not read the source
         # static at all: leave the column out rather than carry a zero.
@@ -7231,9 +7253,13 @@ class OrificeElement(NetworkElement):
             d[name] = d.get(name, 0.0) + dm_dbeta * c
         if scale != 1.0:
             d = {k: v * scale for k, v in d.items()}
-        if dratio != 0.0:
-            for name, c in approach.dbeta.items():
-                d[name] = d.get(name, 0.0) + dm_dcd * cd_wall * dratio * c
+        for by_name, dratio in (
+            (approach.dbeta, dratio_dbeta),
+            (jet.dmomentum, dratio_dmomentum),
+        ):
+            if dratio != 0.0:
+                for name, c in by_name.items():
+                    d[name] = d.get(name, 0.0) + dm_dcd * cd_wall * dratio * c
         d[_DM_DCD] = dm_dcd * ratio
         return float(r.m_dot_calc) * scale, d
 
@@ -7503,8 +7529,9 @@ class OrificeElement(NetworkElement):
         cd_star, cd_m = cd_and_slope(a, continued=False)
         probe.m_dot = sgn * a
         m_star, partial = self._flow_and_partials(probe, state_out, cd_star, flows)
-        # Linear in Cd here: the discharge-hole family never recovers (#645),
-        # so K above is exact and d(m)/d(Cd) = K.
+        # Linear in Cd here: with a pipe on either side the row solves its
+        # flow on the kernel (_flow_consistent_residuals), so K above is exact
+        # and d(m)/d(Cd) = K.
         partial.pop(_DM_DCD, None)
         denom = 1.0 - aK * cd_m
         # Cd's other dependencies (a duct-fed hole's U1/Vi), at m*.
@@ -7796,17 +7823,13 @@ class OrificeElement(NetworkElement):
         up_id, dn_id = (self.from_node, self.to_node)[:: 1 if forward else -1]
         approach = self._approach_along(forward, flows)
         beta = approach.beta
-        c = max(cd * self._pipe_cd_ratio(forward, approach)[0], _JOBSON_CD_MIN)
+        jet = self._jet_along(forward, flows)
+        c = max(cd * self._pipe_cd_ratio(forward, approach, jet)[0], _JOBSON_CD_MIN)
         p1 = self._approach_static(up, up_id, forward, approach)[0]
         p_down = float(dn.P)
-        carried, dcarried = self._recovery_along(forward, approach, flows)
-        if carried > 0.0:
-            pt_far = self._far_total(dn, dn_id, approach, carried, dcarried)[0]
-            p_down = float(
-                _solver_tools.orifice_tap_pressure_and_jacobian(
-                    p1, float(up.Pt), pt_far, beta, c, True, carried
-                ).p_tap
-            )
+        if jet.carried > 0.0:
+            pt_far = self._far_total(dn, dn_id, jet)[0]
+            p_down = float(self._tap(up, pt_far, p1, approach, jet, c).p_tap)
         args = (float(up.m_dot), float(up.Pt), p1, float(up.Tt), up.Y, p_down, c, self.area, beta)
         if model == "jobson1955":
             r = _solver_tools.orifice_jobson_residuals_and_jacobian(*args, self.Cv)
@@ -7839,7 +7862,7 @@ class OrificeElement(NetworkElement):
         reverses with it (#554). dP_tap is the tapping differential at the
         element's ``tap``. The row
         works at _NETWORK_TAP, so for a metering correlation the reported one
-        is scaled by (C_network / C_tap)^2 at the same flow. Between pipes
+        is scaled by (C_network / C_tap)^2 at the same flow. Into a pipe
         (#645) dP_permanent is the stagnation drop the row charged and
         loss_ratio = dP_permanent / dP_tap at the network taps;
         recovery_in_range is False where p_tap/p1 < 0.75, outside ISO's
@@ -7850,16 +7873,16 @@ class OrificeElement(NetworkElement):
         up_id, dn_id = (self.from_node, self.to_node)[:: 1 if forward else -1]
         approach = self._approach_along(forward, flows)
         beta = approach.beta
-        ratio = self._pipe_cd_ratio(forward, approach)[0]
-        carried, dcarried = self._recovery_along(forward, approach, flows)
+        jet = self._jet_along(forward, flows)
+        ratio = self._pipe_cd_ratio(forward, approach, jet)[0]
         out: dict[str, float | str] = {
             "tap": self.tap,
             # The share of the jet that recovers in a pipe beyond (#1548).
-            "pressure_recovery": carried,
+            "pressure_recovery": jet.carried,
             # The approach along the flow: beta (above) is the declared one.
             "beta_flow": float(beta),
             "E": float(cb.velocity_of_approach_factor(beta)),
-            # C_pipe / Cd: a discharge-hole Cd carried into its pipe (#645).
+            # C_pipe / Cd: a discharge-hole Cd beside its pipes (#645, #1556).
             "Cd_pipe_ratio": float(ratio),
         }
         cd = cd * ratio
@@ -7868,21 +7891,13 @@ class OrificeElement(NetworkElement):
             # The approach pipe's static pressure the row drives from (#651).
             out["P_approach"] = p1
         p_up = p1 if 0.0 < beta < 1.0 else float(up.Pt)
-        if carried > 0.0 and cd > 0.0:
-            t = _solver_tools.orifice_tap_pressure_and_jacobian(
-                p1,
-                float(up.Pt),
-                self._far_total(dn, dn_id, approach, carried, dcarried)[0],
-                beta,
-                cd,
-                self.regime == "compressible",
-                carried,
-            )
+        if jet.carried > 0.0 and cd > 0.0:
+            t = self._tap(up, self._far_total(dn, dn_id, jet)[0], p1, approach, jet, cd)
             dp_net = p_up - float(t.p_tap)
             out["dP_permanent"] = float(up.Pt) - float(dn.Pt)
             out["loss_ratio"] = (
                 float(t.loss_ratio)
-                if carried == 1.0 or dp_net == 0.0
+                if jet.carried == 1.0 or dp_net == 0.0
                 else out["dP_permanent"] / dp_net
             )
             out["recovery_in_range"] = float(t.in_range)

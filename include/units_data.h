@@ -904,7 +904,7 @@ inline constexpr Entry function_units[] = {
      "DischargeTotal"},
     {"orifice_tap_pressure_and_jacobian",
      "P_static_up: Pa, P_total_up: Pa, P_total_down: Pa, beta: -, C: -, "
-     "compressible: bool, carried: -",
+     "compressible: bool, carried: -, momentum: -, energy: -",
      "OrificeTapPressure"},
 
     // -------------------------------------------------------------------------
@@ -1438,7 +1438,8 @@ inline constexpr Entry function_units[] = {
     {"metering_cd_in_range", "correlation: -, geom: OrificeGeometry, Re_D: -", "- (bool)"},
     {"metering_cd_re_min", "correlation: - (RHG only), geom: OrificeGeometry", "- (Re_D)"},
     {"permanent_loss_ratio_and_dC", "beta: -, C: -", "tuple(-, -)"},
-    {"permanent_loss_ratio_and_dbeta", "beta: -, C: -", "tuple(-, -)"},
+    {"orifice_loss_ratio", "beta: -, C: -, carried: -, momentum: -, energy: -",
+     "OrificeLossRatio"},
     {"velocity_of_approach_factor", "beta: -", "-"},
     {"jobson_force_defect", "Ci: -, beta: -, Cv: -", "- (f)"},
     {"jobson_ci_from_cd", "Cd: -, beta: -, Cv: -", "- (Ci)"},
@@ -2127,7 +2128,8 @@ inline constexpr Entry function_units[] = {
     {"discharge_inclination_dzeta", "inclination_deg: deg", "- (dzeta)"},
     {"discharge_pipe_zeta", "correlation: -, hole: m, beta: -", "-"},
     {"discharge_pipe_cd_ratio", "correlation: -, hole: m, beta: -", "-"},
-    {"discharge_pipe_cd_ratio_and_dbeta", "correlation: -, hole: m, beta: -", "tuple(-, -)"},
+    {"discharge_pipe_cd_ratio_and_derivatives",
+     "correlation: -, hole: m, beta: -, momentum: -", "tuple(-, -, -)"},
     {"discharge_cd_and_derivatives",
      "correlation: -, hole: m, flow: -, Cd_constant: -",
      "- (Cd), - (dCd/dRe), - (dCd/d(U1/Vi))"},
@@ -2168,6 +2170,8 @@ inline constexpr Entry function_units[] = {
     {"OrificeTapPressure::d_dC", "-", "Pa"},
     {"OrificeTapPressure::d_dbeta", "-", "Pa"},
     {"OrificeTapPressure::d_dcarried", "-", "Pa"},
+    {"OrificeTapPressure::d_dmomentum", "-", "Pa"},
+    {"OrificeTapPressure::d_denergy", "-", "Pa"},
     {"OrificeTapPressure::floored", "-", "- (bool)"},
     {"OrificeTapPressure::in_range", "-", "- (bool)"},
     {"orifice_flow_state",

@@ -26,7 +26,6 @@ constexpr int kDuctStaticStateMaxIter = 100;      // duct_static_state, Newton i
 constexpr int kMergeFaceMaxIter = 100;            // side-stream merge face fixed point
 constexpr int kCrossflowCdMaxIter = 100;          // crossflow Cd, falling branch
 constexpr int kAreaChangeMaxIter = 200;           // area_change Mach / flux solves
-constexpr int kPipeEquivalentCMaxIter = 100;      // orifice pipe-equivalent C
 constexpr int kJobsonExpansibilityMaxIter = 200;  // Jobson expansibility, rtsafe (#957)
 // Its relative step tolerance (#868 R11; kept for the bracketed Newton that
 // replaced the fixed point in #957).

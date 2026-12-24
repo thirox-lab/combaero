@@ -191,7 +191,6 @@ def test_the_share_and_its_partials() -> None:
             phi = S / (abs(m) + max(fb, 0.0))  # over all that leaves
             tot = 1.0 if phi >= 1.0 else phi if unlisted else phi * (2.0 - phi)
             s = [tot * fa / S, tot * max(-fb, 0.0) / S]
-            assert st.share == pytest.approx(tot, rel=1e-14)
             want = (s[0] ** 3 * (d / 0.03) ** 4 + s[1] ** 3 * (d / 0.04) ** 4) ** 0.25
             assert st.beta == pytest.approx(want, rel=1e-14)
             assert pytest.approx(d / want, rel=1e-14) == st.D
@@ -203,9 +202,6 @@ def test_the_share_and_its_partials() -> None:
                 key = OWN_FLOW_AT_ITERATE if name == "x" else f"{name}.m_dot"
                 assert st.dbeta.get(key, 0.0) == pytest.approx(
                     (up.beta - dn.beta) / 2e-7, rel=1e-6, abs=1e-6
-                ), (unlisted, name)
-                assert st.dshare.get(key, 0.0) == pytest.approx(
-                    (up.share - dn.share) / 2e-7, rel=1e-6, abs=1e-6
                 ), (unlisted, name)
     assert side.at({"a": -0.1, "b": 0.1, "x": 0.05}).beta == 0.0
 
@@ -432,16 +428,14 @@ def test_the_beta_derivatives_of_the_relations() -> None:
     rhg = cb.MeteringCdCorrelation.ReaderHarrisGallagher
     h = 1e-5
     for b in (0.1, 0.45, 0.7):
-        R, dR = cb.discharge_pipe_cd_ratio_and_dbeta(sel, hole, b)
-        assert cb.discharge_pipe_cd_ratio(sel, hole, b) == R
-        fd = cb.discharge_pipe_cd_ratio(sel, hole, b + h)
-        fd = (fd - cb.discharge_pipe_cd_ratio(sel, hole, b - h)) / (2 * h)
-        assert dR == pytest.approx(fd, rel=1e-6)
-        k, dk = cb.permanent_loss_ratio_and_dbeta(b, 0.6)
-        assert k == cb.permanent_loss_ratio_and_dC(b, 0.6)[0]
-        fd = cb.permanent_loss_ratio_and_dC(b + h, 0.6)[0]
-        fd = (fd - cb.permanent_loss_ratio_and_dC(b - h, 0.6)[0]) / (2 * h)
-        assert dk == pytest.approx(fd, rel=1e-6)
+        R = cb.discharge_pipe_cd_ratio_and_derivatives
+        fd = (R(sel, hole, b + h, 0.3)[0] - R(sel, hole, b - h, 0.3)[0]) / (2 * h)
+        assert R(sel, hole, b, 0.3)[1] == pytest.approx(fd, rel=1e-6)
+        assert R(sel, hole, b, b**2)[0] == cb.discharge_pipe_cd_ratio(sel, hole, b)
+        k = cb.orifice_loss_ratio
+        jet = (0.9, 0.3, 0.1)
+        fd = (k(b + h, 0.6, *jet).k - k(b - h, 0.6, *jet).k) / (2 * h)
+        assert k(b, 0.6, *jet).d_dbeta == pytest.approx(fd, rel=1e-6)
         for tap in (cb.OrificeTap.D_D2, cb.OrificeTap.Flange):
             for Re_D in (2e3, 4.9e3, 3e5):
                 g = cb.OrificeGeometry()

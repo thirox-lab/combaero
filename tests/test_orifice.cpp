@@ -1564,6 +1564,58 @@ TEST(PermanentLoss, RefusesOutsideItsDomain) {
     EXPECT_THROW(permanent_loss_ratio_and_dC(0.5, 0.0), std::invalid_argument);
 }
 
+// The jet's loss with any pipes before and behind (#1556): both sources it
+// joins, the jet that no pipe takes up, and several pipes as the average.
+TEST(OrificeLossRatio, IsIsosBetweenEqualPipesAndIdelchiksFromAReservoir) {
+    for (double C : {0.6, 0.8, 1.0}) {
+        for (double b : {0.1, 0.5, 0.75, 0.95, 0.9999}) {
+            const double n = b * b;
+            const double iso = std::get<0>(permanent_loss_ratio_and_dC(b, C));
+            // s - C b falls to 1e-4 at 0.9999: round-off over its square.
+            EXPECT_NEAR(orifice_loss_ratio(b, C, {1.0, n, n * n}).k / iso, 1.0,
+                        b < 0.99 ? 1e-12 : 1e-8)
+                << b << " " << C;
+        }
+        for (double f : {0.0, 0.3, 1.0}) {
+            EXPECT_NEAR(orifice_loss_ratio(0.0, C, {1.0, f, f * f}).k, std::pow(1.0 - C * f, 2),
+                        1e-15);
+        }
+        // b = 0: the whole head of the vena contracta, 1 + q1 / dp.
+        const double n = 0.36;
+        EXPECT_NEAR(orifice_loss_ratio(0.6, C, {1.0, 0.0, 0.0}).k,
+                    1.0 + C * C * n * n / (1.0 - n * n), 1e-14);
+        const double k1 = orifice_loss_ratio(0.6, C, {1.0, 0.3, 0.09}).k;
+        const double k2 = orifice_loss_ratio(0.6, C, {1.0, 0.8, 0.64}).k;
+        const JetBehind both{0.9, 0.2 * 0.3 + 0.7 * 0.8, 0.2 * 0.09 + 0.7 * 0.64};
+        EXPECT_NEAR(orifice_loss_ratio(0.6, C, both).k, 0.2 * k1 + 0.7 * k2, 1e-14);
+    }
+    EXPECT_EQ(orifice_loss_ratio(0.5, 0.6, {}).k, 0.0);
+}
+
+TEST(OrificeLossRatio, DerivativesMatchCentralDifferencesAndTheDomainIsRefused) {
+    const double x0[5] = {0.6, 0.65, 0.8, 0.45, 0.27};
+    const auto k = [](const double* x) {
+        return orifice_loss_ratio(x[0], x[1], {x[2], x[3], x[4]}).k;
+    };
+    const auto r = orifice_loss_ratio(x0[0], x0[1], {x0[2], x0[3], x0[4]});
+    const double d[5] = {r.d_dbeta, r.d_dC, r.d_dcarried, r.d_dmomentum, r.d_denergy};
+    for (int i = 0; i < 5; ++i) {
+        double up[5], dn[5];
+        std::copy(x0, x0 + 5, up);
+        std::copy(x0, x0 + 5, dn);
+        up[i] += 1e-6;
+        dn[i] -= 1e-6;
+        EXPECT_NEAR(d[i], (k(up) - k(dn)) / 2e-6, 1e-8) << i;
+    }
+    EXPECT_THROW(orifice_loss_ratio(1.0, 0.6, {}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(-0.1, 0.6, {}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(0.5, 0.0, {}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(0.5, 0.6, {1.1, 0.0, 0.0}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(0.5, 0.6, {0.5, 0.6, 0.0}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(0.5, 0.6, {0.5, 0.4, 0.5}), std::invalid_argument);
+    EXPECT_THROW(orifice_loss_ratio(0.5, 0.6, {0.5, 0.4, -0.1}), std::invalid_argument);
+}
+
 TEST(VelocityOfApproach, IsIsoFactorInsideAndOneOutside) {
     const double b = 0.6;
     EXPECT_NEAR(velocity_of_approach_factor(b), 1.0 / std::sqrt(1.0 - b * b * b * b), 1e-15);
@@ -1655,6 +1707,62 @@ TEST(DischargePipe, RatioCarriesTheLossThroughIsosRecoveryRelation) {
             EXPECT_NEAR(k * (1.0 - b4) / (c * c * b4) / discharge_pipe_zeta(id, h, beta), 1.0,
                         1e-6);
         }
+    }
+}
+
+// Idelchik's general Eq. 4-18 and 4-20 through the network's loss relation:
+// pipes of any two sizes, none before (his entrances, Eq. 3-7 and 3-8), none
+// behind (his discharge into a space).
+TEST(DischargePipe, AnyTwoPipesLoseIdelchiksGeneralFormulas) {
+    using C = DischargeCdCorrelation;
+    const double ld = 0.8;
+    const DischargeHoleGeometry h = pipe_hole(ld, 0.0, 0.0);
+    // The wall hole's own zeta at high Re: 2.85 sharp; 0.5 + 1 + tau thick.
+    const double tau_thick = 0.42;  // diagram 3-18 / 4-11 at l/d 0.8, as printed
+    for (double n1 : {0.0, 0.2, 0.6, 0.95}) {
+        for (double n2 : {0.0, 0.2, 0.6, 1.0}) {
+            const double m = std::sqrt(1.0 - n1);
+            const double sharp = std::pow(1.0 + 0.707 * m - n2, 2);
+            const double thick = 0.5 * (1.0 - n1) + std::pow(1.0 - n2, 2) +
+                                 tau_thick * m * (1.0 - n2) + 0.02 * ld;
+            const double wall = 0.5 + 1.0 + tau_thick + 0.02 * ld;
+            for (const auto& [id, zeta, zeta_wall] :
+                 {std::make_tuple(C::Idelchik1966Sharp, sharp, 1.707 * 1.707),
+                  std::make_tuple(C::Idelchik1966Thick, thick, wall)}) {
+                const double beta = std::sqrt(n1);
+                const auto R = discharge_pipe_cd_ratio_and_derivatives(id, h, beta, n2);
+                const double c = R.R / std::sqrt(zeta_wall);
+                const double k = orifice_loss_ratio(beta, c, {1.0, n2, n2 * n2}).k;
+                // dp over the hole's head: (1 - n1^2) / C^2. The wall table's
+                // tau against the printed column: 0.04 of the hole's head.
+                EXPECT_NEAR(k * (1.0 - n1 * n1) / (c * c), zeta,
+                            id == C::Idelchik1966Sharp ? 0.004 : 0.05)
+                    << n1 << " " << n2;
+            }
+        }
+    }
+}
+
+// Several pipes behind: the ratio at their mean velocity gives the mean of
+// their losses.
+TEST(DischargePipe, OneRatioServesSeveralPipesBehind) {
+    using C = DischargeCdCorrelation;
+    const DischargeHoleGeometry h = pipe_hole(0.8, 0.04, 0.0);
+    const double beta = 0.5;
+    for (C id : {C::Idelchik1966Sharp, C::Idelchik1966Thick, C::Idelchik1966Rounded}) {
+        const auto zeta_of = [&](const JetBehind& jet, double wall) {
+            const double c =
+                wall * discharge_pipe_cd_ratio_and_derivatives(id, h, beta, jet.momentum).R;
+            const double n = beta * beta;
+            return orifice_loss_ratio(beta, c, jet).k * (1.0 - n * n) / (c * c);
+        };
+        const double tiny = 1e-4;
+        const double wall =
+            1.0 / std::sqrt(std::pow(tiny, 4) * discharge_pipe_zeta(id, h, tiny));
+        const double z1 = zeta_of({1.0, 0.3, 0.09}, wall);
+        const double z2 = zeta_of({1.0, 0.7, 0.49}, wall);
+        const JetBehind both{1.0, 0.4 * 0.3 + 0.6 * 0.7, 0.4 * 0.09 + 0.6 * 0.49};
+        EXPECT_NEAR(zeta_of(both, wall), 0.4 * z1 + 0.6 * z2, 1e-7);
     }
 }
 
@@ -1793,15 +1901,18 @@ TEST(OrificeMovingBeta, DerivativesMatchCentralDifferences) {
         for (auto id : {DischargeCdCorrelation::Idelchik1966Sharp,
                         DischargeCdCorrelation::Idelchik1966Thick,
                         DischargeCdCorrelation::Idelchik1966Rounded}) {
-            const auto [R, dR] = discharge_pipe_cd_ratio_and_dbeta(id, hole, b);
-            EXPECT_EQ(R, discharge_pipe_cd_ratio(id, hole, b));
-            EXPECT_NEAR(dR, (discharge_pipe_cd_ratio(id, hole, b + h) -
-                             discharge_pipe_cd_ratio(id, hole, b - h)) / (2.0 * h), 1e-6);
+            for (double f : {0.0, 0.3, 0.9}) {
+                const auto R_of = [&](double beta, double behind) {
+                    return discharge_pipe_cd_ratio_and_derivatives(id, hole, beta, behind).R;
+                };
+                const auto r = discharge_pipe_cd_ratio_and_derivatives(id, hole, b, f);
+                EXPECT_NEAR(r.d_dbeta, (R_of(b + h, f) - R_of(b - h, f)) / (2.0 * h), 1e-6);
+                const double lo = std::max(f - h, 0.0);
+                EXPECT_NEAR(r.d_dmomentum, (R_of(b, f + h) - R_of(b, lo)) / (f + h - lo), 1e-4);
+            }
+            EXPECT_EQ(discharge_pipe_cd_ratio(id, hole, b),
+                      discharge_pipe_cd_ratio_and_derivatives(id, hole, b, b * b).R);
         }
-        const auto [k, dk] = permanent_loss_ratio_and_dbeta(b, 0.6);
-        EXPECT_EQ(k, std::get<0>(permanent_loss_ratio_and_dC(b, 0.6)));
-        EXPECT_NEAR(dk, (std::get<0>(permanent_loss_ratio_and_dC(b + h, 0.6)) -
-                         std::get<0>(permanent_loss_ratio_and_dC(b - h, 0.6))) / (2.0 * h), 1e-7);
         const auto id = MeteringCdCorrelation::ReaderHarrisGallagher;
         for (auto tap : {OrificeTap::Corner, OrificeTap::D_D2, OrificeTap::Flange}) {
             for (double Re_D : {2.0e3, 4.9e3, 3.0e5}) {
@@ -1821,7 +1932,12 @@ TEST(OrificeMovingBeta, DerivativesMatchCentralDifferences) {
             }
         }
     }
-    const auto none = discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation::Idelchik1966Sharp,
-                                                        hole, 0.0);
-    EXPECT_EQ(none, std::make_tuple(1.0, 0.0));
+    const auto sharp = DischargeCdCorrelation::Idelchik1966Sharp;
+    const auto none = discharge_pipe_cd_ratio_and_derivatives(sharp, hole, 0.0, 0.0);
+    EXPECT_EQ(std::make_tuple(none.R, none.d_dbeta, none.d_dmomentum),
+              std::make_tuple(1.0, 0.0, 0.0));
+    EXPECT_THROW(discharge_pipe_cd_ratio_and_derivatives(sharp, hole, 1.0, 0.0),
+                 std::invalid_argument);
+    EXPECT_THROW(discharge_pipe_cd_ratio_and_derivatives(sharp, hole, 0.5, 1.1),
+                 std::invalid_argument);
 }

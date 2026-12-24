@@ -369,8 +369,12 @@ ok = cb.metering_cd_in_range(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geo
 Re_b = cb.metering_cd_re_min(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geom)
 # ISO 5167-2 permanent loss / tapping differential between pipes, and dk/dC
 k, dk_dC = cb.permanent_loss_ratio_and_dC(beta, Cd)
-# For a beta, or a pipe D, that moves with the flows (#1530)
-k, dk_dbeta = cb.permanent_loss_ratio_and_dbeta(beta, Cd)
+# The same for any pipes before and behind (#1556): beta = 0 without one before,
+# and what the pipes behind carry away of the jet, at b_i = F0/F2 of its velocity:
+# the sums of r_i, r_i b_i and r_i b_i^2. One pipe behind a plenum, F0/F2 = b:
+loss = cb.orifice_loss_ratio(0.0, Cd, carried=1.0, momentum=b, energy=b**2)
+loss.k, loss.d_dC, loss.d_dmomentum  # also d_dbeta, d_dcarried, d_denergy
+# For a pipe D that moves with the flows (#1530)
 Cd, dCd_dD = cb.metering_cd_and_dD(cb.MeteringCdCorrelation.ReaderHarrisGallagher, geom, Re_D)
 E = cb.velocity_of_approach_factor(beta)  # 1/sqrt(1-beta^4); 1 outside 0<beta<1
 
@@ -478,7 +482,10 @@ cf.Pf, cf.Tf, cf.dTf_dP1
 # applies between pipes (C_pipe = Cd_wall * R, R -> 1 as beta -> 0)
 zeta1 = cb.discharge_pipe_zeta(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
 R = cb.discharge_pipe_cd_ratio(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
-R, dR_dbeta = cb.discharge_pipe_cd_ratio_and_dbeta(cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.5)
+# A pipe before (beta, 0 for none) and behind (F0/F2, 0 for none) apart: Eq. 4-18, 4-20
+R, dR_dbeta, dR_dmomentum = cb.discharge_pipe_cd_ratio_and_derivatives(
+    cb.DischargeCdCorrelation.Idelchik1966Thick, hole, 0.0, 0.25
+)
 ```
 
 There is deliberately no auto-selection from geometry: it is how a

@@ -288,7 +288,6 @@ try:
         metering_cd_in_range,
         metering_cd_re_min,
         permanent_loss_ratio_and_dC,
-        permanent_loss_ratio_and_dbeta,
         velocity_of_approach_factor,
         jobson_force_defect,
         jobson_ci_from_cd,
@@ -549,7 +548,7 @@ try:
         hole_supply_recovery_cd_ratio,
         discharge_inclination_dzeta,
         discharge_pipe_cd_ratio,
-        discharge_pipe_cd_ratio_and_dbeta,
+        discharge_pipe_cd_ratio_and_derivatives,
         discharge_pipe_zeta,
         mcgreehan_schotsch_1988_cd,
         mcgreehan_schotsch_1988_cd_and_derivatives,
@@ -591,6 +590,7 @@ try:
         orifice_flow_thermo,
         orifice_impedance_with_flow,
         orifice_K_from_Cd,
+        orifice_loss_ratio,
         orifice_mdot,
         orifice_mdot_Cd,
         orifice_Q,
@@ -1038,6 +1038,7 @@ except (ModuleNotFoundError, ImportError) as e:
     # Incompressible flow
     bernoulli_P2 = _core.bernoulli_P2
     bernoulli_v2 = _core.bernoulli_v2
+    orifice_loss_ratio = _core.orifice_loss_ratio
     orifice_mdot = _core.orifice_mdot
     orifice_Q = _core.orifice_Q
     orifice_velocity = _core.orifice_velocity
@@ -1076,7 +1077,6 @@ except (ModuleNotFoundError, ImportError) as e:
     metering_cd_in_range = _core.metering_cd_in_range
     metering_cd_re_min = _core.metering_cd_re_min
     permanent_loss_ratio_and_dC = _core.permanent_loss_ratio_and_dC
-    permanent_loss_ratio_and_dbeta = _core.permanent_loss_ratio_and_dbeta
     velocity_of_approach_factor = _core.velocity_of_approach_factor
     jobson_force_defect = _core.jobson_force_defect
     jobson_ci_from_cd = _core.jobson_ci_from_cd
@@ -1104,7 +1104,7 @@ except (ModuleNotFoundError, ImportError) as e:
     hole_supply_recovery_cd_ratio = _core.hole_supply_recovery_cd_ratio
     discharge_inclination_dzeta = _core.discharge_inclination_dzeta
     discharge_pipe_cd_ratio = _core.discharge_pipe_cd_ratio
-    discharge_pipe_cd_ratio_and_dbeta = _core.discharge_pipe_cd_ratio_and_dbeta
+    discharge_pipe_cd_ratio_and_derivatives = _core.discharge_pipe_cd_ratio_and_derivatives
     discharge_pipe_zeta = _core.discharge_pipe_zeta
     mcgreehan_schotsch_1988_cd = _core.mcgreehan_schotsch_1988_cd
     mcgreehan_schotsch_1988_cd_and_derivatives = _core.mcgreehan_schotsch_1988_cd_and_derivatives
@@ -1830,6 +1830,7 @@ __all__ = [
     # Incompressible flow
     "bernoulli_P2",
     "bernoulli_v2",
+    "orifice_loss_ratio",
     "orifice_mdot",
     "orifice_Q",
     "orifice_velocity",
@@ -1865,7 +1866,6 @@ __all__ = [
     "metering_cd_in_range",
     "metering_cd_re_min",
     "permanent_loss_ratio_and_dC",
-    "permanent_loss_ratio_and_dbeta",
     "velocity_of_approach_factor",
     "jobson_force_defect",
     "jobson_ci_from_cd",
@@ -1893,7 +1893,7 @@ __all__ = [
     "hole_supply_recovery_cd_ratio",
     "discharge_inclination_dzeta",
     "discharge_pipe_cd_ratio",
-    "discharge_pipe_cd_ratio_and_dbeta",
+    "discharge_pipe_cd_ratio_and_derivatives",
     "discharge_pipe_zeta",
     "mcgreehan_schotsch_1988_cd",
     "mcgreehan_schotsch_1988_cd_and_derivatives",

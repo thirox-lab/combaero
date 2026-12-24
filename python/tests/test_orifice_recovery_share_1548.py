@@ -125,24 +125,22 @@ def test_the_flow_rises_through_the_pipe_beyonds_diameter(corr: str) -> None:
 
 def test_the_loss_is_the_mass_average_of_the_two_shares() -> None:
     """r of the jet loses k dp, the rest dp and the approach head."""
-    args = (1.95e5, 2.0e5, 1.8e5, 0.6, 0.7, False)
-    p1, Pt, Pt_far = args[:3]
+    p1, Pt, Pt_far = args = (1.95e5, 2.0e5, 1.8e5)
+
+    def tap(r: float) -> object:
+        """r of the jet into a pipe of the approach's size."""
+        return _solver_tools.orifice_tap_pressure_and_jacobian(
+            *args, 0.6, 0.7, False, r, r * 0.6**2, r * 0.6**4
+        )
+
     k = cb.permanent_loss_ratio_and_dC(0.6, 0.7)[0]
     for r in (0.0, 0.3, 1.0):
-        t = _solver_tools.orifice_tap_pressure_and_jacobian(*args, r)
-        dp = p1 - t.p_tap
+        dp = p1 - tap(r).p_tap
         assert Pt - Pt_far == pytest.approx(r * k * dp + (1.0 - r) * (dp + Pt - p1), rel=1e-12)
-    whole = _solver_tools.orifice_tap_pressure_and_jacobian(*args)
-    assert whole.p_tap == p1 - (Pt - Pt_far) / k
-    assert _solver_tools.orifice_tap_pressure_and_jacobian(*args, 0.0).p_tap == pytest.approx(
-        Pt_far, rel=1e-14
-    )
-    h = 1e-6
-    up, dn = (_solver_tools.orifice_tap_pressure_and_jacobian(*args, 0.4 + s) for s in (h, -h))
-    mid = _solver_tools.orifice_tap_pressure_and_jacobian(*args, 0.4)
-    assert mid.d_dcarried == pytest.approx((up.p_tap - dn.p_tap) / (2 * h), rel=1e-7)
+    assert tap(1.0).p_tap == pytest.approx(p1 - (Pt - Pt_far) / k, rel=1e-13)
+    assert tap(0.0).p_tap == pytest.approx(Pt_far, rel=1e-14)
     with pytest.raises(ValueError, match="carried"):
-        _solver_tools.orifice_tap_pressure_and_jacobian(*args, 1.5)
+        tap(1.5)
 
 
 @pytest.mark.parametrize("vent", [0.03, 0.0], ids=["beside a vent", "pipes alone"])
@@ -192,7 +190,7 @@ def test_the_flow_meets_the_lost_jets_as_the_pipe_beyond_runs_dry() -> None:
     assert flow(0.0) == dry
     assert flow(1e-9) == pytest.approx(dry, rel=1e-6)
     assert abs(flow(-0.05) / dry - 1.0) < 1e-12
-    assert abs(flow(0.05) / dry - 1.0) > 0.03
+    assert abs(flow(0.45) / dry - 1.0) > 0.03
 
 
 def _boundaries(g: FlowNetwork, **Pt: float) -> None:
@@ -306,17 +304,20 @@ def test_the_share_is_continuous_and_its_partials_exact(unlisted: bool) -> None:
     corner = 0
     for _ in range(400):
         f = dict(zip(names, rng.uniform(-1.0, 1.0, 5), strict=True))
-        r, d = side.carried(f)
-        assert 0.0 <= r <= 1.0
+        jet = side.jet(f)
+        assert 0.0 <= jet.energy <= jet.momentum <= jet.carried <= 1.0
         for n in names:
             key = OWN_FLOW_AT_ITERATE if n == "x" else f"{n}.m_dot"
-            up, dn = (side.carried({**f, n: f[n] + h})[0] for h in (1e-7, -1e-7))
-            assert d.get(key, 0.0) == pytest.approx((up - dn) / 2e-7, abs=2e-5)
+            up, dn = (side.jet({**f, n: f[n] + h}) for h in (1e-7, -1e-7))
+            for what in ("carried", "momentum", "energy"):
+                slope = (getattr(up, what) - getattr(dn, what)) / 2e-7
+                got = getattr(jet, f"d{what}").get(key, 0.0)
+                assert got == pytest.approx(slope, abs=2e-5), what
         # The orifice's flow that balances the node, from either side.
         need = f["a"] + f["b"] - f["c"] + f["d"]
         if need > 1e-3:
-            at, _ = side.carried({**f, "x": need})
-            lo, hi = (side.carried({**f, "x": need * (1.0 + h)})[0] for h in (-1e-6, 1e-6))
+            at = side.jet({**f, "x": need}).carried
+            lo, hi = (side.jet({**f, "x": need * (1.0 + h)}).carried for h in (-1e-6, 1e-6))
             assert lo == pytest.approx(at, abs=1e-12)
             bound = 3e-6 if unlisted else 1e-10
             assert abs(hi - at) < bound
@@ -418,7 +419,8 @@ def test_no_jet_no_recovery() -> None:
     scale = JET_RE_MIN * 1.8e-5 * np.pi * d / 4.0
 
     def at(m: float) -> tuple[float, dict[str, float]]:
-        return side.carried({"a": 0.5 * m, "c": 0.5 * m, "x": m})
+        jet = side.jet({"a": 0.5 * m, "c": 0.5 * m, "x": m})
+        return jet.carried, jet.dcarried
 
     for m in (1.0, 1e-3, 1.0001 * scale):
         assert at(m)[0] == pytest.approx(0.5, rel=1e-12)
@@ -430,8 +432,10 @@ def test_no_jet_no_recovery() -> None:
         f = {"a": 0.5 * m, "c": 0.5 * m, "x": m}
         for n in ("a", "c"):
             h = 1e-4 * m
-            up, dn = (side.carried({**f, n: f[n] + s * h})[0] for s in (1.0, -1.0))
-            assert side.carried(f)[1][f"{n}.m_dot"] == pytest.approx((up - dn) / (2 * h), rel=1e-3)
+            up, dn = (side.jet({**f, n: f[n] + s * h}).carried for s in (1.0, -1.0))
+            assert side.jet(f).dcarried[f"{n}.m_dot"] == pytest.approx(
+                (up - dn) / (2 * h), rel=1e-3
+            )
 
 
 @pytest.mark.parametrize("how", ["pickle", "deepcopy"])

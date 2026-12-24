@@ -87,7 +87,9 @@ inline D1 xexp(const D1& a) { return combaero::solver::dexp(a); }
 inline double xlog(double a) { return std::log(a); }
 inline D1 xlog(const D1& a) { return combaero::solver::dlog(a); }
 inline double xsqrt(double a) { return std::sqrt(a); }
-inline D1 xsqrt(const D1& a) { return combaero::solver::dsqrt(a); }
+template <int N> combaero::solver::DualN<N> xsqrt(const combaero::solver::DualN<N>& a) {
+    return combaero::solver::dsqrt(a);
+}
 inline double primal(double a) { return a; }
 inline double primal(const D1& a) { return a.v; }
 inline void set(double& to, double v) { to = v; }
@@ -578,17 +580,38 @@ std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C) {
     return {k, dk};
 }
 
-std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C) {
-    const double k = std::get<0>(permanent_loss_ratio_and_dC(beta, C));  // refuses as it does
-    const double b2 = beta * beta;
-    const double b3 = b2 * beta;
-    const double s = std::sqrt(1.0 - b2 * b2 * (1.0 - C * C));
-    const double a = C * b2;
-    // dk/dbeta = 2 (a s' - s a') / (s + a)^2, s' = -2 beta^3 (1 - C^2) / s,
-    // a' = 2 C beta.
-    const double ds = -2.0 * b3 * (1.0 - C * C) / s;
-    const double da = 2.0 * C * beta;
-    return {k, 2.0 * (a * ds - s * da) / ((s + a) * (s + a))};
+OrificeLossRatio orifice_loss_ratio(double beta, double C, const JetBehind& jet) {
+    const double r = jet.carried;
+    const double M = jet.momentum;
+    const double E = jet.energy;
+    // Sums of the pipes' shares: a last bit may stand above its bound.
+    constexpr double ulp = 1e-12;
+    if (!(beta >= 0.0 && beta < 1.0) || !(C > 0.0) || !(E >= 0.0 && E <= M + ulp) ||
+        !(M <= r + ulp && r <= 1.0 + ulp)) {
+        throw std::invalid_argument(
+            "orifice_loss_ratio: needs 0 <= beta < 1, C > 0 and "
+            "0 <= energy <= momentum <= carried <= 1");
+    }
+    const double b3 = beta * beta * beta;
+    const double b4 = b3 * beta;
+    const double s = std::sqrt(1.0 - b4 * (1.0 - C * C));
+    const double open = 1.0 - b4;
+    // sum r_i (s - C b_i)^2 about the mean b: one pipe's loss is then a plain
+    // square, which keeps its digits where s - C b is small.
+    const double mean = r > 0.0 ? M / r : 0.0;
+    const double jump = s - C * mean;
+    const double num = r * jump * jump + C * C * (E - M * mean);
+    const double ds_dC = b4 * C / s;
+    const double ds_db = -2.0 * b3 * (1.0 - C * C) / s;
+    const double num_s = 2.0 * r * jump;
+    OrificeLossRatio out{};
+    out.k = num / open;
+    out.d_dC = (num_s * ds_dC - 2.0 * (s * M - C * E)) / open;
+    out.d_dbeta = (num_s * ds_db + 4.0 * b3 * out.k) / open;
+    out.d_dcarried = s * s / open;
+    out.d_dmomentum = -2.0 * s * C / open;
+    out.d_denergy = C * C / open;
+    return out;
 }
 
 double velocity_of_approach_factor(double beta) {
@@ -1384,20 +1407,24 @@ double discharge_cd_re_floor(DischargeCdCorrelation id) {
 
 namespace {
 
-// zeta1 n^2: the in-pipe loss on the HOLE velocity head (w0 = w1 / n).
-// zeta' and tau come from the wall tables (see orifice::idelchik), so n = 0
-// returns the wall hole's high-Re zeta exactly.
+// The loss on the HOLE's velocity head with F0/F1 = n before it and F0/F2 = b
+// behind: Eq. 4-18 (sharp) and 4-20, tau = 2 sqrt(zeta') for a beveled or
+// rounded edge (his item 18). At b = n it is zeta1 n^2 of diagrams 4-13..4-16,
+// at n = 0 the entrance through an orifice, Eq. 3-7 and 3-8. zeta' and tau
+// come from the wall tables (see orifice::idelchik), so n = b = 0 returns the
+// wall hole's high-Re zeta exactly.
 template <class T>
-T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const T& n) {
+T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const T& n, const T& b) {
     using orifice::xsqrt;
     namespace I = orifice::idelchik;
     if (hole.is_inclined() && id != DischargeCdCorrelation::Idelchik1966Thick) {
         refuse_inclination(hole, "discharge_pipe_zeta");
     }
     const T m = 1.0 - n;
-    const auto edge = [m](double zeta_wall) {
+    const T e = 1.0 - b;
+    const auto edge = [m, e](double zeta_wall) {
         const double s = std::sqrt(zeta_wall) - 1.0;
-        const T a = m + s * xsqrt(m);
+        const T a = e + s * xsqrt(m);
         return a * a;
     };
     switch (id) {
@@ -1425,57 +1452,12 @@ T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const
                 hole.is_inclined()
                     ? I::pipe_thick_inlet + discharge_inclination_dzeta(hole.inclination_deg)
                     : I::pipe_thick_inlet;
-            return (inlet + tau * xsqrt(m)) * m + m * m + I::pipe_thick_lambda * ld;
+            return inlet * m + tau * xsqrt(m) * e + e * e + I::pipe_thick_lambda * ld;
         }
         case DischargeCdCorrelation::Constant:
             break;
     }
     throw std::invalid_argument("discharge_pipe_zeta: a Constant Cd has no hole geometry");
-}
-
-// C solving k(C) (1 - beta^4) / C^2 = z0. The left side falls strictly in C
-// (k and 1/C^2 both do), so a bracketed Newton converges from any start.
-double pipe_equivalent_c(double beta, double z0) {
-    const double b4 = std::pow(beta, 4.0);
-    const auto g = [beta, b4, z0](double c, double& dg) {
-        const auto [k, dk] = permanent_loss_ratio_and_dC(beta, c);
-        dg = (1.0 - b4) * (dk / (c * c) - 2.0 * k / (c * c * c));
-        return k * (1.0 - b4) / (c * c) - z0;
-    };
-    double lo = 1e-6;
-    double hi = 1e3;
-    double c = 1.0 / std::sqrt(z0);
-    c = std::min(std::max(c, lo), hi);
-    for (int i = 0; i < combaero::inner_solve::kPipeEquivalentCMaxIter; ++i) {
-        double dg = 0.0;
-        const double f = g(c, dg);
-        if (f > 0.0) {
-            lo = c;
-        } else {
-            hi = c;
-        }
-        double next = (dg < 0.0) ? c - f / dg : std::numeric_limits<double>::quiet_NaN();
-        // A converged step is taken before the bracket test: at the root itself
-        // lo or hi has just moved onto c, so a step to c (or a rounding past
-        // it) fails next > lo && next < hi and would bisect to tolerance.
-        if (std::abs(next - c) <= 1e-14 * c && next > 0.0) {
-            return next;
-        }
-        if (!(next > lo && next < hi)) {
-            next = 0.5 * (lo + hi);
-        }
-        if (std::abs(next - c) <= 1e-14 * c) {
-            return next;
-        }
-        c = next;
-    }
-    // A cap exit is a root only if the bracket has closed onto it (#868).
-    if (combaero::inner_solve::cap_exit_is_root(hi - lo, c)) {
-        return c;
-    }
-    combaero::inner_solve::throw_no_convergence(
-        "pipe_equivalent_c", combaero::inner_solve::kPipeEquivalentCMaxIter, "bracket width",
-        hi - lo);
 }
 
 } // namespace
@@ -1486,40 +1468,39 @@ double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometr
         throw std::invalid_argument("discharge_pipe_zeta: needs 0 < beta < 1");
     }
     const double n = beta * beta;
-    return pipe_zeta0(id, hole, n) / (n * n);
+    return pipe_zeta0(id, hole, n, n) / (n * n);
+}
+
+PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(DischargeCdCorrelation id,
+                                                    const DischargeHoleGeometry& hole,
+                                                    double beta, double momentum) {
+    if (!(beta >= 0.0 && beta < 1.0) || !(momentum >= 0.0 && momentum <= 1.0)) {
+        throw std::invalid_argument(
+            "discharge_pipe_cd_ratio_and_derivatives: needs 0 <= beta < 1 and "
+            "0 <= momentum <= 1");
+    }
+    if (id == DischargeCdCorrelation::Constant || (beta == 0.0 && momentum == 0.0)) {
+        return {1.0, 0.0, 0.0};
+    }
+    using D2 = combaero::solver::DualN<2>;
+    const D2 n = D2::seed(beta * beta, 0);
+    const D2 b = D2::seed(momentum, 1);
+    // The loss (s - C b)^2 / C^2 on the hole's head is zeta0: s / C = x, and
+    // s^2 = 1 - n^2 (1 - C^2) gives C. x >= 1 > n: Eq. 4-18 and 4-20 are never
+    // below the expansion's own (1 - b)^2.
+    const D2 x = b + orifice::xsqrt(pipe_zeta0(id, hole, n, b));
+    const D2 C = orifice::xsqrt((1.0 - n * n) / (x * x - n * n));
+    // C_eq(0, 0)^2 = 1 / zeta0(0, 0).
+    const double to_wall = std::sqrt(pipe_zeta0(id, hole, 0.0, 0.0));
+    return {C.v * to_wall, C.d[0] * 2.0 * beta * to_wall, C.d[1] * to_wall};
 }
 
 double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
                                double beta) {
-    if (!(beta > 0.0 && beta < 1.0) || id == DischargeCdCorrelation::Constant) {
+    if (!(beta > 0.0 && beta < 1.0)) {
         return 1.0;
     }
-    const double z0 = pipe_zeta0(id, hole, beta * beta);
-    // beta -> 0: k -> 1 and the relation is C^2 = 1 / z0.
-    const double c0 = 1.0 / std::sqrt(pipe_zeta0(id, hole, 0.0));
-    return pipe_equivalent_c(beta, z0) / c0;
-}
-
-std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation id,
-                                                             const DischargeHoleGeometry& hole,
-                                                             double beta) {
-    if (!(beta > 0.0 && beta < 1.0) || id == DischargeCdCorrelation::Constant) {
-        return {1.0, 0.0};
-    }
-    // C_eq(beta) solves g = k(beta, C) (1 - beta^4) / C^2 - z0(beta^2) = 0:
-    // dC/dbeta = -(dg/dbeta) / (dg/dC).
-    using orifice::D1;
-    const D1 z0 = pipe_zeta0(id, hole, D1::seed(beta * beta, 0));
-    const double c0 = 1.0 / std::sqrt(pipe_zeta0(id, hole, 0.0));
-    const double R = discharge_pipe_cd_ratio(id, hole, beta);
-    const double c = R * c0;
-    const auto [k, dk_dC] = permanent_loss_ratio_and_dC(beta, c);
-    const double dk_db = std::get<1>(permanent_loss_ratio_and_dbeta(beta, c));
-    const double b3 = beta * beta * beta;
-    const double open = 1.0 - b3 * beta;
-    const double g_b = (dk_db * open - 4.0 * b3 * k) / (c * c) - z0.d[0] * 2.0 * beta;
-    const double g_c = open * (dk_dC / (c * c) - 2.0 * k / (c * c * c));
-    return {R, -g_b / g_c / c0};
+    return discharge_pipe_cd_ratio_and_derivatives(id, hole, beta, beta * beta).R;
 }
 
 // -------------------------------------------------------------

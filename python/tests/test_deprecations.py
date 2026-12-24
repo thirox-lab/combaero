@@ -328,6 +328,9 @@ def _calls() -> dict[str, dict[str, object]]:
             "beta": 0.5,
             "C": 0.61,
             "compressible": True,
+            "carried": 1.0,
+            "momentum": 0.25,
+            "energy": 0.0625,
         },
         "ejector_choked_mass_flow_and_jacobian": {
             **_EJ_TP,

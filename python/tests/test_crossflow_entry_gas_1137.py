@@ -156,7 +156,11 @@ def _merge(
         g.add_element(LosslessConnectionElement("inj", "fuel", "mc"))
     elif node != "chamber1":
         g.add_node(PressureBoundary("hot", Pt=p_sup, Tt=T_hot, Y=Y))
-        g.add_element(OrificeElement("h", "hot", "mc", diameter=0.008, Cd=0.6, correlation="fixed"))
+        g.add_element(
+            OrificeElement(
+                "h", "hot", "mc", diameter=0.008, Cd=0.6, correlation="fixed", in_pipe=False
+            )
+        )
     D = math.sqrt(4.0 * A_DUCT / math.pi)
     g.add_element(
         ChannelElement("tail", "mc", "exit", length=0.05, diameter=1.3 * D, regime=regime)

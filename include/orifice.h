@@ -253,9 +253,40 @@ bool metering_cd_in_range(MeteringCdCorrelation id, const OrificeGeometry& geom,
 // Incompressible, like the derivation. Refuses beta outside (0, 1) and C <= 0
 // (std::invalid_argument).
 std::tuple<double, double> permanent_loss_ratio_and_dC(double beta, double C);
-// (k, dk/dbeta) of the same relation at fixed C, for a beta that moves with
-// the flows (#1530).
-std::tuple<double, double> permanent_loss_ratio_and_dbeta(double beta, double C);
+
+// What the pipes behind a plate make of its jet (#1548, #1556). They carry the
+// parts r_i of it away, each at b_i times the hole's mean velocity (b = F0/F2,
+// F0 the hole's section and F2 the one that part fills); what none of them
+// carries comes to rest.
+struct JetBehind {
+    double carried = 0.0;   // r = sum r_i
+    double momentum = 0.0;  // sum r_i b_i
+    double energy = 0.0;    // sum r_i b_i^2
+};
+
+// The loss of the jet's carried part, as a fraction of the tapping
+// differential dp: Bernoulli from the approach (beta = d / D1, 0 without one)
+// to the vena contracta, a sudden expansion from there to each b_i:
+//   k = sum r_i (s - C b_i)^2 / (1 - beta^4),  s = sqrt(1 - beta^4 (1 - C^2)).
+// s / C is the vena contracta's velocity over the hole's. For the special
+// cases:
+//   one pipe, b = beta^2   ISO 5167-2's relation (permanent_loss_ratio_and_dC)
+//   beta = 0               a reservoir before: (1 - C b)^2, Idelchik (1966)
+//                          Eq. 3-8 for the sharp edge (C = 1 / 1.707)
+//   b = 0                  1 + q1 / dp, the jet's whole head, q1 the
+//                          approach's: what a jet into a reservoir loses.
+// Idelchik's Eq. 4-18 (sharp, any F1 and F2) is this with his contraction.
+// Incompressible. Refuses beta outside [0, 1), C <= 0, and parts that are not
+// 0 <= energy <= momentum <= carried <= 1 (std::invalid_argument).
+struct OrificeLossRatio {
+    double k;
+    double d_dC;
+    double d_dbeta;
+    double d_dcarried;
+    double d_dmomentum;
+    double d_denergy;
+};
+OrificeLossRatio orifice_loss_ratio(double beta, double C, const JetBehind& jet);
 
 // ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4). Returns 1
 // outside 0 < beta < 1, the network's convention for "no correction": no
@@ -1109,22 +1140,32 @@ double discharge_cd_re_floor(DischargeCdCorrelation id);
 double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
                            double beta);
 
-// The factor R that carries a plenum-measured discharge Cd into a pipe of
-// diameter ratio beta (#645): C_pipe = Cd_wall(Re, hole) R(beta). C_eq(beta)
-// solves ISO 5167-2's permanent-loss relation k(C)(1 - beta^4)/(C^2 beta^4)
-// = discharge_pipe_zeta, i.e. it is the vena-contracta C that gives the
-// source's in-pipe loss through the network's recovery row; R = C_eq(beta) /
-// C_eq(0), so R -> 1 as the pipe grows and the Cd stays the plenum one. The
-// wall Cd keeps its Re and crossflow dependence; Idelchik gives the in-pipe
-// beta shape at high Re only. Geometry only: no state, no Jacobian. Returns
-// 1 outside 0 < beta < 1 and for Constant.
+// The factor R that carries a plenum-measured discharge Cd to a hole with a
+// pipe before it (beta = d / D1), behind it, or both (#645, #1556): C_pipe =
+// Cd_wall(Re, hole) R. C_eq is the vena-contracta C with which
+// orifice_loss_ratio gives the source's loss zeta0(n, b) on the hole's head,
+// Idelchik Eq. 4-18 (sharp) or 4-20 (n = F0/F1 = beta^2, b = F0/F2). In
+// closed form
+//   C_eq^2 = (1 - n^2) / (x^2 - n^2),  x = b + sqrt(zeta0(n, b)),
+// and R = C_eq(n, b) / C_eq(0, 0), 1 without a pipe. b is `momentum` of a
+// JetBehind: for a jet several pipes share, x with their mean b gives the mean
+// of their losses exactly. A sharp edge's x does not depend on b: there C is
+// the contraction, which the pipe behind does not touch. In a thick hole the
+// stream has reattached, and does. The wall Cd keeps its Re and crossflow
+// dependence; Idelchik gives these at high Re only. Refuses beta outside
+// [0, 1) and momentum outside [0, 1]; 1 for Constant.
+struct PipeCdRatio {
+    double R;
+    double d_dbeta;
+    double d_dmomentum;
+};
+PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(DischargeCdCorrelation id,
+                                                    const DischargeHoleGeometry& hole,
+                                                    double beta, double momentum);
+// R between two pipes of one diameter (momentum = beta^2); 1 outside
+// 0 < beta < 1.
 double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
                                double beta);
-// (R, dR/dbeta), by the implicit function on C_eq(beta), for a beta that moves
-// with the flows (#1530). (1, 0) where R is 1 by convention.
-std::tuple<double, double> discharge_pipe_cd_ratio_and_dbeta(DischargeCdCorrelation id,
-                                                             const DischargeHoleGeometry& hole,
-                                                             double beta);
 
 // Fixed-Cd discharge correlation from an explicit value. This is the way to
 // pin a measured or literature Cd; make_discharge_correlation(Constant) can

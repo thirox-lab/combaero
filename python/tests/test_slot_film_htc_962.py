@@ -71,7 +71,11 @@ def _net(
     g.add_element(
         OrificeElement("c2", "cool2", "supply", Cd=0.8, diameter=0.03, correlation="fixed")
     )
-    g.add_element(OrificeElement("hin", "hot_in", "g", Cd=0.8, diameter=0.06, correlation="fixed"))
+    g.add_element(
+        OrificeElement(
+            "hin", "hot_in", "g", Cd=0.8, diameter=0.06, correlation="fixed", in_pipe=False
+        )
+    )
     g.add_element(
         SlotFilmElement(
             "film", "supply", "g", slot_height=S, span=W, lip_thickness=1e-3, film_htc=model
