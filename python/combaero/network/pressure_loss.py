@@ -71,7 +71,9 @@ class PressureLossCallable(Protocol):
 
 class PressureLossContext(SimpleNamespace):
     """What a loss correlation is evaluated at: ``theta``, ``mdot_total``,
-    the inlet stagnation state ``Tt_in``/``Pt_in``, ``X_in``, ``T_ad``, ...
+    the inlet stagnation state ``Tt_in``/``Pt_in``, ``X_in``, ``T_ad``,
+    ``area`` (the element's flow area [m^2], for a correlation that has none
+    of its own), ...
 
     ``T_in``/``P_in`` were the 0.7 names (``P_in`` was the inlet's static
     pressure), removed in 0.9.0.
@@ -125,8 +127,17 @@ def _evaluate_head(
     model: PressureLossModel, ctx: object, Y_in: list[float] | None
 ) -> PressureLossResult:
     """A head model at a context. Without ``Y_in`` the composition is the
-    context's ``X_in``, converted (the density the value reads either way)."""
+    context's ``X_in``, converted (the density the value reads either way).
+    A model without an area takes the context's."""
     Tt_in, Pt_in = _ctx_inlet(ctx)
+    if not model.area > 0.0:
+        area = float(getattr(ctx, "area", None) or 0.0)
+        if not area > 0.0:
+            raise ValueError(
+                "a head loss needs its velocity's area: give the correlation area=, "
+                "or the PressureLossElement it belongs to"
+            )
+        model = PressureLossModel(model.kind, model.k, model.base, model.m_ref, area)
     Y = list(Y_in) if Y_in is not None else list(mole_to_mass(list(ctx.X_in)))  # type: ignore[attr-defined]
     inp = PressureLossInputs(
         mdot=float(ctx.mdot_total),  # type: ignore[attr-defined]
@@ -239,8 +250,9 @@ class ConstantHeadLoss:
     ----------
     zeta : float
         Euler loss coefficient [-].
-    area : float
-        Combustor inlet cross-sectional area [m^2].
+    area : float | None
+        Cross-section [m^2] whose velocity the coefficient refers to. None:
+        the ``PressureLossElement``'s own flow area.
 
     Notes
     -----
@@ -249,11 +261,12 @@ class ConstantHeadLoss:
     """
 
     zeta: float = 5.0
-    area: float = 0.1
+    area: float | None = None
 
     def pressure_loss_model(self) -> PressureLossModel:
-        """The C++ model (``cb.pressure_loss_compose``)."""
-        return PressureLossModel(_HEAD, 0.0, self.zeta, 0.0, self.area)
+        """The C++ model (``cb.pressure_loss_compose``); area 0 where none is
+        given, for the element to fill."""
+        return PressureLossModel(_HEAD, 0.0, self.zeta, 0.0, self.area or 0.0)
 
     def evaluate(self, ctx: object, Y_in: list[float] | None = None) -> PressureLossResult:
         """xi and its partials, from C++."""
@@ -278,8 +291,9 @@ class LinearThetaHeadLoss:
         Sensitivity of loss coefficient to temperature rise [-/-].
     zeta0 : float
         Cold-flow Euler loss coefficient [-] (value at Theta = 0).
-    area : float
-        Combustor inlet cross-sectional area [m^2].
+    area : float | None
+        Cross-section [m^2] whose velocity the coefficient refers to. None:
+        the ``PressureLossElement``'s own flow area.
 
     Notes
     -----
@@ -289,11 +303,12 @@ class LinearThetaHeadLoss:
 
     k: float = 1.0
     zeta0: float = 3.0
-    area: float = 0.1
+    area: float | None = None
 
     def pressure_loss_model(self) -> PressureLossModel:
-        """The C++ model (``cb.pressure_loss_compose``)."""
-        return PressureLossModel(_HEAD, self.k, self.zeta0, 0.0, self.area)
+        """The C++ model (``cb.pressure_loss_compose``); area 0 where none is
+        given, for the element to fill."""
+        return PressureLossModel(_HEAD, self.k, self.zeta0, 0.0, self.area or 0.0)
 
     def evaluate(self, ctx: object, Y_in: list[float] | None = None) -> PressureLossResult:
         """xi and its partials, from C++."""

@@ -16,6 +16,7 @@ import combaero as cb
 from combaero import _solver_tools
 
 from ._eval_context import EvalContext, NodeDerived, _DerivedStateReturn
+from ._found_geometry import Size, given_now, given_size
 from .hole_cd import (
     _METERING_SELECTORS,
     HoleCd,
@@ -3498,7 +3499,9 @@ def _element_area_facing(elem: "NetworkElement", node_id: str) -> float | None:
             return float(elem.F_C) / elem.psi
         return float(elem.F_C)
     if isinstance(elem, PressureLossElement):
-        return float(elem.area) if elem.area is not None else None
+        # The passage's own, given or found: neither the nominal area, a guess,
+        # nor a correlation's, the section its coefficient is quoted at.
+        return elem.area if elem._area_source == "user" else elem._passage_area
     # Elements defined outside this module (e.g. the ejector's outlet duct)
     # declare their own faces.
     facing = getattr(elem, "area_facing", None)
@@ -4239,9 +4242,12 @@ class MomentumChamberNode(NetworkNode):
 
     # to_dict serialises the given geometry, not what resolve_topology
     # inherited into the same attributes (#1099).
+    area = Size("_area_source", auto="_auto_area")
+    Dh = Size("_Dh_source")
+
     _init_kwarg_attrs = {
-        "area": lambda n: None if n._auto_area else n.area,
-        "Dh": lambda n: n.Dh if n._Dh_source == "user" else None,
+        "area": lambda n: given_size(n, "area"),
+        "Dh": lambda n: given_size(n, "Dh"),
     }
 
     def __init__(
@@ -5286,9 +5292,12 @@ class CombustorNode(NetworkNode):
 
     # to_dict serialises the given geometry, not what resolve_topology
     # inherited into the same attributes (#1099).
+    area = Size("_area_source", auto="_auto_area")
+    Dh = Size("_Dh_source")
+
     _init_kwarg_attrs = {
-        "area": lambda n: None if n._auto_area else n.area,
-        "Dh": lambda n: n.Dh if n._Dh_source == "user" else None,
+        "area": lambda n: given_size(n, "area"),
+        "Dh": lambda n: given_size(n, "Dh"),
     }
 
     def __init__(
@@ -5889,6 +5898,9 @@ class OrificeElement(NetworkElement):
     # depend on it.
     _seed_Cd_default: float = _ORIFICE_SEED_CD
 
+    diameter = Size("_area_source")
+    area = Size("_area_source")
+
     # to_dict serialises the given bore and compressible model, not the ones
     # resolve_topology defaulted or selected into the same attributes (#1099).
     _init_kwarg_attrs = {
@@ -6005,16 +6017,13 @@ class OrificeElement(NetworkElement):
                     "non-negative (0 closes the restriction: no flow)."
                 )
         if diameter is not None:
-            self.diameter: float | None = diameter
-            self.area: float | None = math.pi * (diameter / 2.0) ** 2
+            self.diameter = diameter
         elif area is not None:
             self.area = area
-            self.diameter = math.sqrt(4.0 * area / math.pi)
         else:
             # Both None: fall back to DEFAULT_ORIFICE_BORE in resolve_topology
             # (a bore cannot be inferred from a neighbour).
             self.diameter = None
-            self.area = None
         # Provenance of the bore: "user" when a diameter or area was given, else
         # set to "default" in resolve_topology (issue #559).
         self._area_source = "user" if (diameter is not None or area is not None) else ""
@@ -6509,7 +6518,6 @@ class OrificeElement(NetworkElement):
         # for the velocity-of-approach Beta correction.
         if self.diameter is None:
             self.diameter = DEFAULT_ORIFICE_BORE
-            self.area = math.pi * (self.diameter / 2.0) ** 2
             self._area_source = "default"
 
         # Pre-compute beta for velocity-of-approach factor
@@ -6700,6 +6708,28 @@ class OrificeElement(NetworkElement):
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]
+
+    #: Is ``diameter`` the bore's? A plate's or a row's is that of the circle
+    #: of all its holes' area, and not a size to set.
+    _diameter_is_bore = True
+
+    def _size_check(self, name: str) -> None:
+        built = "_area_source" in vars(self)
+        if name == "diameter" and built and not self._diameter_is_bore:
+            raise ValueError(
+                f"{type(self).__name__} {self.id!r}: its diameter is that of a circle of the "
+                "area of all its holes, not a hole's. Set its area, or build a new one"
+            )
+
+    def _size_set(self, name: str) -> None:
+        """The bore's diameter and area set each other (#1555)."""
+        now = vars(self)
+        if name == "diameter":
+            now["area"] = None if self.diameter is None else math.pi * (self.diameter / 2.0) ** 2
+        else:
+            now["diameter"] = None if self.area is None else math.sqrt(4.0 * self.area / math.pi)
+        now["_area_source"] = "" if self.area is None else "user"
+        given_now(self, "diameter", "area", "_area_source")
 
     def _hole_reynolds(self, state_in: "NetworkMixtureState") -> float:
         """Reynolds number of the flow through ONE hole, based on its diameter.
@@ -8024,6 +8054,8 @@ class EffusionPlateElement(OrificeElement):
     # The deprecated hole-Cd keywords (HoleCd replaces them): not serialized.
     _deprecated_init_kwargs = ("correlation", "Cd")
 
+    _diameter_is_bore = False
+
     def __init__(
         self,
         id: str,
@@ -8999,6 +9031,8 @@ class FilmCoolingElement(OrificeElement):
     # The deprecated hole-Cd keywords (HoleCd replaces them): not serialized.
     _deprecated_init_kwargs = ("correlation", "Cd")
 
+    _diameter_is_bore = False
+
     def __init__(
         self,
         id: str,
@@ -9273,6 +9307,8 @@ class SlotFilmElement(OrificeElement):
     _selects_compressible_model = False  # keeps the nozzle (#861)
     # The deprecated hole-Cd keywords (HoleCd replaces them): not serialized.
     _deprecated_init_kwargs = ("correlation", "Cd")
+
+    _diameter_is_bore = False
 
     def __init__(
         self,
@@ -9942,6 +9978,8 @@ class ImpingementPlateElement(OrificeElement):
     # was before 0.8.0.
     _fixed_Cd_default = cb.FLORSCHUETZ_1981_DEFAULT_CD
     _seed_Cd_default = cb.FLORSCHUETZ_1981_DEFAULT_CD
+
+    _diameter_is_bore = False
 
     def __init__(
         self,
@@ -11330,6 +11368,10 @@ class PressureLossElement(NetworkElement):
     residual_scale_kind = "p"
 
     # to_dict serialises the given area, not the inherited one (#1099).
+    #: The flow area [m^2]: the user's, else what the last resolve found
+    #: (``_area_source``). None takes it back.
+    area = Size("_area_source")
+
     _init_kwarg_attrs = {"area": lambda e: e.area if e._area_source == "user" else None}
 
     def __init__(
@@ -11345,14 +11387,22 @@ class PressureLossElement(NetworkElement):
         super().__init__(id, from_node, to_node)
         self.correlation = correlation
         self.theta_source = theta_source
-        self.area = area
         #: Where self.area came from once resolved (issue #262).
-        self._area_source = "user" if area is not None else ""
+        self._area_source = ""
+        self.area = area
+        #: The passage's area where the user gave none: a neighbour's, which
+        #: it hands on also where its own is its correlation's.
+        self._passage_area: float | None = None
+        self._nominal_area_warned = False
         self.surface = surface or ConvectiveSurface()
         # Resolved during resolve_topology.  Empty string sentinel disallowed
         # so callers can cleanly test ``if self._theta_source_resolved is not None``.
         self._theta_source_resolved: str | None = None
         self._both_endpoints_theta: bool = False
+
+    def _size_set(self, name: str) -> None:
+        self._area_source = "" if self.area is None else "user"
+        given_now(self, "area", "_area_source")
 
     @property
     def has_convective_surface(self) -> bool:
@@ -11380,11 +11430,15 @@ class PressureLossElement(NetworkElement):
 
     def _exit_head_area(self) -> float | None:
         """Velocity reference area for exit_head_lost / exit_head_recovered:
-        user or inherited area, else the correlation's own; None when on the
-        DEFAULT_CHAMBER_AREA placeholder (fraction loss with no area)."""
+        the element's (the user's, the correlation's or inherited); None when
+        on the DEFAULT_CHAMBER_AREA placeholder (fraction loss with no area)."""
         area = None if self._area_source == "default" else self.area
-        area = area or getattr(self.correlation, "area", None)
         return float(area) if (area is not None and area > 0.0) else None
+
+    def _correlation_area(self) -> float | None:
+        """The area the correlation was given for its velocity, if any."""
+        area = getattr(self.correlation, "area", None)
+        return None if area is None else float(area)
 
     def reversal_width(self) -> float:
         """The mass flow [kg/s] over which the forward and reverse forms blend.
@@ -11396,7 +11450,7 @@ class PressureLossElement(NetworkElement):
         if self._built_in_model() is not None and not self.unanchored_fraction:
             return 0.0
         user = self.area if self._area_source == "user" else None
-        areas = [a for a in (user, getattr(self.correlation, "area", None)) if a]
+        areas = [a for a in (user, self._correlation_area()) if a]
         return min([FLOW_REVERSAL_M_SCALE, *(LOSS_REVERSAL_FLUX * float(a) for a in areas)])
 
     def loss_missing(self, m_dot: float) -> float:
@@ -11405,8 +11459,21 @@ class PressureLossElement(NetworkElement):
         return 1.0 - math.tanh(abs(m_dot) / (2.0 * width)) if width > 0.0 else 0.0
 
     def _built_in_model(self) -> "cb.PressureLossModel | None":
+        """The correlation's C++ model, a head loss without an area of its own
+        with the element's; None for a user's callable."""
         model_of = getattr(self.correlation, "pressure_loss_model", None)
-        return None if model_of is None else model_of()
+        if model_of is None:
+            return None
+        model = model_of()
+        if model.kind != cb.PressureLossKind.Head or model.area > 0.0:
+            return model
+        if self.area is None or not self.area > 0.0:
+            raise ValueError(
+                f"PressureLossElement '{self.id}': its head loss needs a positive area; it "
+                "has none of its own, and the element finds one when its network resolves"
+            )
+        # A new one: a user's object may hand out the same model every time.
+        return cb.PressureLossModel(model.kind, model.k, model.base, model.m_ref, self.area)
 
     def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
         """Start guess from the shipped correlations: a fraction loss xi P at
@@ -11420,7 +11487,7 @@ class PressureLossElement(NetworkElement):
             base = float(xi) * P_ref / (m * m)
         else:
             zeta = getattr(c, "zeta", getattr(c, "zeta0", None))
-            area = getattr(c, "area", None)
+            area = self._correlation_area() or self.area
             if zeta is not None and area:
                 base = float(zeta) / (2.0 * rho * area * area)
         graph = getattr(self, "_graph_ref", None)
@@ -11452,52 +11519,78 @@ class PressureLossElement(NetworkElement):
     def n_equations(self) -> int:
         return 1
 
+    def _find_area(self, graph: "FlowNetwork") -> None:
+        source = self._area_source
+        if self._passage_area is None:
+            for elem in graph.get_upstream_elements(self.from_node):
+                if isinstance(elem, ChannelElement) and elem.diameter is not None:
+                    self._passage_area = math.pi / 4.0 * elem.diameter**2
+                    source = f"channel '{elem.id}'"
+                    break
+        if self._passage_area is None:
+            # Widen to any area-bearing neighbour (a combustor or momentum
+            # chamber upstream is the common case) before defaulting.
+            self._passage_area, source = _infer_flow_area(
+                graph, [self.from_node, self.to_node], exclude=self
+            )
+        area = self._passage_area
+        if self._correlation_area() is not None:
+            area, source = self._correlation_area(), "correlation"
+        elif area is None:
+            area, source = DEFAULT_CHAMBER_AREA, "default"
+        self.area = area
+        self._area_source = source
+
+    def report_unresolved_geometry(self) -> None:
+        """Warn, once, where the nominal area is a head loss's velocity
+        reference: a wrong value rescales the loss rather than failing. For a
+        fraction-based correlation nothing reads it and it is harmless
+        (issue #262)."""
+        if (
+            self._area_source != "default"
+            or not hasattr(self.correlation, "area")
+            or self._nominal_area_warned
+        ):
+            return
+        self._nominal_area_warned = True
+        warnings.warn(
+            f"PressureLossElement '{self.id}': no flow area could be inferred from the "
+            f"topology, so the nominal {DEFAULT_CHAMBER_AREA} m^2 default is used as the "
+            f"velocity reference for {type(self.correlation).__name__}. The head loss "
+            f"scales as 1/area^2 -- set 'area' explicitly to make it meaningful.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    def _geometry_error(self) -> str:
+        """Why this loss cannot be computed (#1024), or "": an area that is not
+        positive, for which the kernel returns no loss."""
+        for what, area in (
+            ("area", self.area),
+            ("correlation's area", getattr(self.correlation, "area", None)),
+        ):
+            if area is not None and not float(area) > 0.0:
+                return f"PressureLossElement '{self.id}': its {what} must be positive, got {area}"
+        return ""
+
+    def validate(self) -> None:
+        super().validate()
+        if error := self._geometry_error():
+            raise ValueError(error)
+
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         # Stash a graph reference so residuals/diagnostics can read the theta
         # source node's burned/unburned temperatures without a re-pass.
         self._graph_ref = graph
 
-        # 0. Area inheritance: when no user-specified area, inherit from the
-        #    nearest upstream ChannelElement diameter.  This makes discrete loss
-        #    work after any element, not just combustor/plenum nodes.
-        if self.area is None:
-            for elem in graph.get_upstream_elements(self.from_node):
-                if isinstance(elem, ChannelElement) and elem.diameter is not None:
-                    self.area = math.pi / 4.0 * elem.diameter**2
-                    self._area_source = f"channel '{elem.id}'"
-                    break
-            if self.area is None:
-                # Widen to any area-bearing neighbour (a combustor or momentum
-                # chamber upstream is the common case) before defaulting.
-                area, source = _infer_flow_area(graph, [self.from_node, self.to_node], exclude=self)
-                if area is not None:
-                    self.area = area
-                    self._area_source = source
-            if self.area is None:
-                # A head-loss correlation reads this area as its velocity
-                # reference, so a wrong value rescales the loss rather than
-                # failing. Warn only when a correlation will actually consume
-                # it -- for a fraction-based correlation nothing reads it and
-                # a nominal value is harmless (issue #262).
-                self.area = DEFAULT_CHAMBER_AREA
-                self._area_source = "default"
-                if hasattr(self.correlation, "area"):
-                    warnings.warn(
-                        f"PressureLossElement '{self.id}': no flow area could be "
-                        f"inferred from the topology, so the nominal "
-                        f"{DEFAULT_CHAMBER_AREA} m^2 default is used as the "
-                        f"velocity reference for "
-                        f"{type(self.correlation).__name__}. The head loss scales "
-                        f"as 1/area^2 -- set 'area' explicitly to make it "
-                        f"meaningful.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-            # Propagate updated area into head-loss correlations. The convective
-            # surface is left as given: a wetted area is not a flow area, and
-            # an unset surface (0) means no convective surface (#1022).
-            if hasattr(self.correlation, "area"):
-                self.correlation.area = self.area
+        # 0. The flow area, where the user gave the element none: the
+        #    correlation's own; else inherited from the nearest upstream
+        #    ChannelElement's diameter, which makes a discrete loss work after
+        #    any element. It sets the exit head, and the velocity of a head
+        #    loss without an area. The correlation is the caller's, and may
+        #    serve several elements: nothing is written to it (#1553).
+        if self._area_source != "user":
+            self._find_area(graph)
 
         # 1. Explicit override wins.
         if self.theta_source is not None:
@@ -11592,6 +11685,7 @@ class PressureLossElement(NetworkElement):
             mdot_air=0.0,
             X_products=[],
             Y_products=[],
+            area=self.area,
         )
 
     def _composed(
@@ -11623,13 +11717,13 @@ class PressureLossElement(NetworkElement):
     ) -> tuple[float, Callable[[], dict[str, float]]]:
         """Residual and lazy Jacobian row of the loss with the flow up -> dn."""
         graph = getattr(self, "_graph_ref", None)
-        model_of = getattr(self.correlation, "pressure_loss_model", None)
         theta, T_in, T_ad = self._theta_temperatures(up, graph, eval_ctx=eval_ctx)
         ctx: SimpleNamespace | None = None
         partials: Any = None
         try:
-            if model_of is not None:
-                partials = self._composed(model_of(), up, theta, T_in, abs(float(m_dot)))
+            model = self._built_in_model()
+            if model is not None:
+                partials = self._composed(model, up, theta, T_in, abs(float(m_dot)))
                 xi, dxi_dtheta = partials.xi, partials.dxi_dtheta
             else:
                 ctx = self._build_ctx(up, dn, graph, eval_ctx=eval_ctx)
@@ -11963,10 +12057,10 @@ class PressureLossElement(NetworkElement):
         forward = state_in.m_dot >= 0.0
         up, dn = (state_in, state_out) if forward else (state_out, state_in)
         theta, T_in, _ = self._theta_temperatures(up, graph, eval_ctx=eval_ctx)
-        model_of = getattr(self.correlation, "pressure_loss_model", None)
         try:
-            if model_of is not None:
-                xi = self._composed(model_of(), up, theta, T_in, abs(float(state_in.m_dot))).xi
+            model = self._built_in_model()
+            if model is not None:
+                xi = self._composed(model, up, theta, T_in, abs(float(state_in.m_dot))).xi
             else:
                 ctx = self._build_ctx(up, dn, graph, eval_ctx=eval_ctx)
                 ctx.mdot_total = abs(float(state_in.m_dot))
@@ -11974,7 +12068,7 @@ class PressureLossElement(NetworkElement):
         except Exception:
             xi = 0.0
 
-        area = getattr(self, "area", None) or getattr(self.correlation, "area", None)
+        area = self.area
         Dh = math.sqrt(4.0 * area / math.pi) if area and area > 0 else None
 
         cs_in = cb.complete_state(state_in.T, state_in.P, state_in.X)
@@ -12100,6 +12194,10 @@ class ChannelElement(NetworkElement):
     #: crossflow segment meets its nodes at static continuity instead.
     _receives_total: bool = True
 
+    diameter = Size("_area_source")
+    area = Size("_area_source")
+    Dh = Size("_Dh_source")
+
     # to_dict serialises the given diameter and Dh, not the inherited ones
     # (#1099).
     _init_kwarg_attrs = {
@@ -12125,7 +12223,17 @@ class ChannelElement(NetworkElement):
     ):
         super().__init__(id, from_node, to_node)
         self.length = length
-        self.diameter: float | None = diameter
+        #: Dh provenance (#559): "user" for a non-circular override, else it is
+        #: the circular Dh = D (whatever D's own source).
+        vars(self).update(diameter=None, area=None)
+        # Dh: user-specified hydraulic diameter (for non-circular ducts).
+        # None until resolved: defaults to diameter (circular assumption).
+        self.Dh: float | None = Dh
+        # Provenance of the diameter/area: "user" when given, else the
+        # _infer_flow_area source string once resolved (issue #559).
+        self.diameter = diameter
+        # Also where a subclass hides the size with an attribute of its own.
+        self._size_set("diameter")
         #: Opt-in fallback [m] for a diameter that is neither set nor
         #: inferable (#570). None (the default) keeps the refusal of #262: the
         #: diameter sets friction and Mach, so a guessed value changes the
@@ -12133,18 +12241,7 @@ class ChannelElement(NetworkElement):
         #: freshly dropped chain of inheriting channels solves; the result is
         #: reported as ``area_source = "default"``, never as a user value.
         self.default_diameter = default_diameter
-        # Dh: user-specified hydraulic diameter (for non-circular ducts).
-        # None until resolved: defaults to diameter (circular assumption).
-        self.Dh: float | None = Dh if Dh is not None else diameter
         self.roughness = roughness
-        self.area: float | None = math.pi * (diameter / 2) ** 2 if diameter is not None else None
-        # Provenance of the diameter/area: "user" when given, else the
-        # _infer_flow_area source string once resolved (issue #559).
-        self._area_source = "user" if diameter is not None else ""
-        #: Dh provenance (#559): "user" for a non-circular override, else it is
-        #: the circular Dh = D (whatever D's own source).
-        self._Dh_source = "user" if Dh is not None else "derived from D (circular)"
-
         self.regime = regime
         # Checked here so a typo refuses at construction, naming the element
         # (#1213); the C++ dispatcher refuses it again at any evaluation.
@@ -12158,6 +12255,28 @@ class ChannelElement(NetworkElement):
         self.htc_model = htc_model
         self.t_hot = t_hot
         self.surface = surface or ConvectiveSurface()
+
+    def _size_set(self, name: str) -> None:
+        """The diameter and the area set each other, and the hydraulic
+        diameter where none was given: the flow is computed with those, and a
+        neighbour reads the diameter (#1555)."""
+        now = vars(self)
+        if name == "Dh":
+            given = self.Dh is not None
+            now["_Dh_source"] = "user" if given else "derived from D (circular)"
+            if not given:
+                now["Dh"] = now.get("diameter")
+            given_now(self, "Dh", "_Dh_source")
+            return
+        if name == "diameter":
+            D = self.diameter
+            now["area"] = None if D is None else math.pi * (D / 2) ** 2
+        else:
+            now["diameter"] = None if self.area is None else math.sqrt(4.0 * self.area / math.pi)
+        if self._Dh_source != "user":
+            now["Dh"] = self.diameter
+        now["_area_source"] = "" if self.diameter is None else "user"
+        given_now(self, "diameter", "area", "Dh", "_area_source")
 
     @property
     def has_convective_surface(self) -> bool:
@@ -13308,9 +13427,10 @@ class ChannelElement(NetworkElement):
                 # Defer: an upstream tee may not have resolved F_C yet this pass.
                 self._topo_pass = 1
                 return
-        self.area = math.pi * (self.diameter / 2) ** 2
-        if self.Dh is None:
-            self.Dh = self.diameter
+        if self.area is None:  # hidden by a subclass's own attribute
+            source = self._area_source
+            self._size_set("diameter")
+            self._area_source = source
         # Update convective surface area (was 0 if diameter was deferred)
         self._fill_convective_area()
 
@@ -13567,10 +13687,24 @@ class CrossflowSegmentElement(ChannelElement):
         self.prev_seg = prev_seg
         self.next_seg = next_seg
         self.entry_K = entry_K
-        self._given_area = area
+        self._given_area: float = area
         self._given_area_to = area_to
         self._prev: NetworkElement | None = None
         self._next: NetworkElement | None = None
+
+    def _size_check(self, name: str) -> None:
+        if name != "Dh" and vars(self).get("_given_area_to") is not None:
+            raise ValueError(
+                f"{type(self).__name__} {self.id!r} is tapered: its {name} is no size of its "
+                "own. Build a new one with area= and area_to="
+            )
+
+    def _size_set(self, name: str) -> None:
+        """A constant segment's ends are its area."""
+        super()._size_set(name)
+        if name == "Dh" or "_given_area" not in vars(self):
+            return  # under construction
+        self.area_from = self.area_to = self._given_area = self.area
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         super().resolve_topology(graph)
@@ -14423,6 +14557,13 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
         self.bypass_entry_K = float(entry_K)
         self._inlet_error: str | None = None
 
+    def _size_check(self, name: str) -> None:
+        if "height" in vars(self):
+            raise ValueError(
+                f"{type(self).__name__} {self.id!r}: its {name} follows from height and span. "
+                "Build a new one with those"
+            )
+
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         prev = [
             e
@@ -14485,6 +14626,9 @@ class AreaChangeElement(NetworkElement):
     #: section's for an expansion, the vena contracta's for a contraction.
     validity_mach_keys = ("mach_loss_ref",)
 
+    F0 = Size("_F0_source")
+    F1 = Size("_F1_source")
+
     def __init__(
         self,
         id: str,
@@ -14498,8 +14642,8 @@ class AreaChangeElement(NetworkElement):
         regime: Literal["compressible", "incompressible"] = "compressible",
     ):
         super().__init__(id, from_node, to_node)
-        self.F0: float | None = F0
-        self.F1: float | None = F1
+        self.F0 = F0
+        self.F1 = F1
         self.model_type = model_type
         self.length = length if length is not None else 0.0
         self.D_h = D_h
@@ -14812,6 +14956,8 @@ class TeeJunctionElement(NetworkElement):
     residual_scale_kind = "p"
 
     # to_dict serialises the given areas, not the inherited ones (#1099).
+    F_C = Size("_area_source")
+
     _init_kwarg_attrs = {
         "F_C": lambda e: e.F_C if e._area_source == "user" else None,
         "F_branch": lambda e: e._F_branch if e._F_branch_user else None,
@@ -14837,7 +14983,7 @@ class TeeJunctionElement(NetworkElement):
         self.straight_node = straight_node
         self.branch_node = branch_node
         self.theta = theta
-        self.F_C: float | None = F_C
+        self.F_C = F_C
         # Provenance of F_C: "user" when given, else set during resolve_topology
         # (channel / branch channel / _infer_flow_area source) (issue #559).
         self._area_source = "user" if F_C is not None else ""

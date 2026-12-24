@@ -245,15 +245,40 @@ def test_a_wall_without_a_side_b_stream_is_refused() -> None:
 
 
 def test_a_head_loss_area_must_be_the_element_area() -> None:
-    """The GUI's loss element has one area for both (#902): refuse, don't approximate."""
-    net = FlowNetwork()
-    net.add_node(PressureBoundary("a", Pt=2.0e5, Tt=300.0, Y=AIR))
-    net.add_node(PressureBoundary("b", Pt=1.9e5, Tt=300.0, Y=AIR))
-    net.add_element(
-        PressureLossElement("x", "a", "b", correlation=ConstantHeadLoss(zeta=2.0, area=0.002))
-    )
+    """The GUI's loss element has one area for both (#902): refuse, don't
+    approximate. A head loss's own serves both where the element has none
+    (#1553)."""
+
+    def net(area: float | None) -> FlowNetwork:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=2.0e5, Tt=300.0, Y=AIR))
+        g.add_node(PressureBoundary("b", Pt=1.9e5, Tt=300.0, Y=AIR))
+        loss = ConstantHeadLoss(zeta=2.0, area=0.002)
+        g.add_element(PressureLossElement("x", "a", "b", correlation=loss, area=area))
+        return g
+
     with pytest.raises(UnsupportedForGUIError, match="give the element area=0.002"):
-        network_to_gui(net)
+        network_to_gui(net(0.003))
+    for area in (None, 0.002):
+        x = next(n for n in network_to_gui(net(area))["nodes"] if n["id"] == "x")
+        assert x["data"]["area"] == 0.002
+
+
+def test_an_inherited_loss_area_is_not_exported() -> None:
+    """After a solve the element has its neighbour's: written as the user's it
+    would no longer follow it."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=2.0e5, Tt=300.0, Y=AIR))
+    g.add_node(PlenumNode("p"))
+    g.add_node(PressureBoundary("b", Pt=1.9e5, Tt=300.0, Y=AIR))
+    loss = ConstantHeadLoss(zeta=2.0)
+    g.add_element(PressureLossElement("y", "a", "p", correlation=loss, area=1e-3))
+    g.add_element(PressureLossElement("x", "p", "b", correlation=loss))
+    g.resolve_all_topology()
+    assert g.elements["x"].area == 1e-3
+    data = {n["id"]: n["data"] for n in network_to_gui(g)["nodes"]}
+    assert data["y"]["area"] == 1e-3
+    assert data["x"].get("area") is None
 
 
 def test_layouts() -> None:

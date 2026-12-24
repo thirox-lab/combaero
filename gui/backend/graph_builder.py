@@ -322,7 +322,7 @@ def _heat_source_boundary(node_id: str, data: HeatSourceData) -> EnergyBoundary:
     return EnergyBoundary(node_id, Q=data.Q)
 
 
-def build_pressure_loss(data, area: float = 0.1):
+def build_pressure_loss(data, area: float | None = None):
     """Converts PressureLossData schema to a pressure-loss callable."""
     if data is None:
         return None
@@ -536,7 +536,7 @@ def _build_discrete_loss_correlation(
     xi0: float,
     zeta: float,
     zeta0: float,
-    area: float,
+    area: float | None,
     m_ref: float | None = None,
 ):
     """Build a pressure loss correlation object from discrete loss params."""
@@ -1665,7 +1665,7 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 data.xi0,
                 data.zeta,
                 data.zeta0,
-                area if area and area > 0 else 0.1,
+                area if area and area > 0 else None,
                 m_ref=data.m_ref if data.m_ref and data.m_ref > 0 else None,
             )
             theta_source = data.theta_source if data.theta_source not in (None, "none") else None

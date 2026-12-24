@@ -44,6 +44,7 @@ from combaero.network import (
     ThermalWall,
     TurbomachineElement,
 )
+from combaero.network._found_geometry import given_size
 from combaero.network.components import OrificeElement, SmoothModel
 from combaero.network.hole_cd import (
     CD_INCLINATION_MODELS,
@@ -163,13 +164,12 @@ def _loss(elem: PressureLossElement, owner: str, problems: list[str]) -> dict[st
         if c.m_ref is not None:
             d["m_ref"] = float(c.m_ref)
     elif isinstance(c, ConstantHeadLoss):
-        d = {"correlation_type": "constant_head", "zeta": float(c.zeta), "area": float(c.area)}
+        d = {"correlation_type": "constant_head", "zeta": float(c.zeta)}
     elif isinstance(c, LinearThetaHeadLoss):
         d = {
             "correlation_type": "linear_theta_head",
             "k": float(c.k),
             "zeta0": float(c.zeta0),
-            "area": float(c.area),
         }
     else:
         problems.append(f"{owner}: loss correlation {type(c).__name__}")
@@ -211,18 +211,18 @@ def _node(nid: str, node: Any, problems: list[str]) -> tuple[str, dict[str, Any]
         }
     if isinstance(node, MomentumChamberNode):
         d: dict[str, Any] = _surface(node, nid, problems, own_area=False)
-        if not node._auto_area:
+        if given_size(node, "area") is not None:
             d["area"] = float(node.area)
-        if node.Dh is not None:
+        if given_size(node, "Dh") is not None:
             d["Dh"] = float(node.Dh)
         if node.length is not None:
             problems.append(f"{nid}: MomentumChamberNode length (no GUI field)")
         return "momentum_chamber", d
     if isinstance(node, CombustorNode):
         d = {"method": node.method, **_surface(node, nid, problems, own_area=False)}
-        if not node._auto_area:
+        if given_size(node, "area") is not None:
             d["area"] = float(node.area)
-        if getattr(node, "Dh", None) is not None:
+        if given_size(node, "Dh") is not None:
             d["Dh"] = float(node.Dh)
         if getattr(node, "energy_boundaries", None):
             problems.append(
@@ -437,14 +437,16 @@ def _element(eid: str, el: Any, problems: list[str]) -> tuple[str, dict[str, Any
         d = _loss(el, eid, problems)
         # The GUI's loss element has ONE area: a head-loss correlation's and the
         # element's flow area are the same field there.
+        # One it took from a neighbour stays the GUI's to infer.
+        own = el.area if el._area_source == "user" else None
         c_area = getattr(el.correlation, "area", None)
-        if c_area is not None and el.area != c_area:
+        if c_area is not None and own not in (None, c_area):
             problems.append(
                 f"{eid}: a head-loss area ({c_area:g} m^2) different from the element's "
-                f"({el.area}); the GUI has one area -- give the element area={c_area:g}"
+                f"({own}); the GUI has one area -- give the element area={c_area:g}"
             )
-        if el.area is not None:
-            d["area"] = float(el.area)
+        if own is not None or c_area is not None:
+            d["area"] = float(own if own is not None else c_area)
         d.update(_surface(el, eid, problems, own_area=False))
         return "discrete_loss", d
     if isinstance(el, LosslessConnectionElement):
