@@ -1929,7 +1929,7 @@ LowMachSolution low_mach_duct_flow(double Pt0, double Tt0, double Tt_exit,
   const auto [f_re_0, df_re_0] = solver::friction_f_re_and_jacobian(model, 0.0, e_D);
   (void)df_re_0;
   if (!(f_re_0 > 0.0)) {
-    return sol;  // unknown friction tag
+    return sol;
   }
 
   const double R = specific_gas_constant(X);

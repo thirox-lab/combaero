@@ -1167,8 +1167,8 @@ double solver::friction_f_re_at_zero(const std::string& tag);
 
 // Smooth f(Re) * Re and d(f * Re)/dRe without the laminar re_floor (#1216):
 // finite and cancellation-free for all Re >= 0, equal to friction_f_re_at_zero
-// at Re = 0. Dispatched through Registry::get_friction_f_re_model; returns
-// {0, 0} for an unknown tag.
+// at Re = 0. Dispatched through Registry::get_friction_f_re_model.
+// Unknown tag: invalid_argument.
 std::tuple<double, double> solver::friction_f_re_and_jacobian_haaland(double Re, double e_D);
 std::tuple<double, double> solver::friction_f_re_and_jacobian_serghides(double Re, double e_D);
 std::tuple<double, double> solver::friction_f_re_and_jacobian_colebrook(double Re, double e_D);
@@ -1177,10 +1177,9 @@ std::tuple<double, double> solver::friction_f_re_and_jacobian(const std::string&
                                                               double Re, double e_D);
 ```
 
-`channel_residuals_and_jacobian` takes its slope at exactly zero flow from
-this limit, `f_mult f_re_0 mu L / (2 rho A D^2)` (Hagen-Poiseuille's
-`32 mu L / (rho A D^2)`), where the kernel's `|m| f` is 0 * inf (#1156). The
-limit leaves out the Re 1e-6 floor.
+`channel_residuals_and_jacobian` forms its drop with this product,
+`m F(Re) mu L / (2 rho A D^2)`, so value and slope are laminar down to zero
+flow (Hagen-Poiseuille's `32 mu L / (rho A D^2)`; #1156, #1550).
 
 ---
 

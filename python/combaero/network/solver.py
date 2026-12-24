@@ -6930,6 +6930,9 @@ class NetworkSolver:
         retries and nested solves included: each cold rung then runs to its
         own share of the budget (#864).
 
+        A solve from a given ``x0`` that fails in a network whose unknowns are
+        all flows is retried once without it (#1550, ``_retry_flows_cold``).
+
         The fraction-loss check (#1004, ``fraction_unanchored``,
         ``__fraction_unanchored__``) runs once on the result of the outermost
         call, after every retry has restored the boundaries.
@@ -6962,9 +6965,67 @@ class NetworkSolver:
             if auto_retry:
                 left = None if timeout is None else timeout - (time.time() - t_start)
                 sol = self._retry_legacy_tees_forward(sol, left, method, options, use_jac)
+                if x0 is not None and not sol.get("__success__", False):
+                    left = None if timeout is None else timeout - (time.time() - t_start)
+                    sol = self._retry_flows_cold(
+                        sol, left, method, options, use_jac, stall_handover
+                    )
             self._tee_forward_retried = False
             sol = self._mark_fraction_unanchored(sol)
         return sol
+
+    def _retry_flows_cold(
+        self,
+        sol: dict[str, Any],
+        timeout: float | None,
+        method: str,
+        options: dict[str, Any] | None,
+        use_jac: bool,
+        stall_handover: bool,
+    ) -> dict[str, Any]:
+        """Retry a failed solve from a given start without it, where every
+        unknown is a flow (#1550).
+
+        Elements between fixed pressures are independent of each other, and the
+        solution of such a network at rest says nothing about where its flows
+        go: they are zero, or what the residual tolerance leaves of them (up
+        to 3e-7 kg/s behind a head loss). hybr sizes its first step by the
+        start and gives up there, at a flow that scales with the network, so
+        no cutoff tells such a start from another. With a pressure among the
+        unknowns a failed start stays the caller's to judge: it can be meant
+        to pick a root. The retry's result is returned only if it succeeds.
+        """
+        # A tee's are m_dot_com and m_dot_branch.
+        if not all(name.split(".")[-1].startswith("m_dot") for name in self.unknown_names):
+            return sol
+        if timeout is not None and timeout <= 0.0:
+            return sol
+        saved = self._snapshot_solve_state()
+        cold = self.solve(
+            method=method,
+            timeout=timeout,
+            options=options,
+            use_jac=use_jac,
+            stall_handover=stall_handover,
+        )
+        if not cold.get("__success__", False):
+            self._restore_solve_state(saved)
+            return sol
+        cold["__message__"] = (
+            "Converged from a cold start after the given x0 failed "
+            f"({str(sol.get('__message__', '')).strip()[:120]}): {cold['__message__']}"
+        )
+        self._keep_caught(sol, cold)
+        return cold
+
+    @staticmethod
+    def _keep_caught(first: dict[str, Any], retry: dict[str, Any]) -> None:
+        """The first attempt's caught exceptions stay on the retry's record."""
+        records = [r for sol in (first, retry) for r in sol.get("__caught_exceptions__", []) or []]
+        retry["__caught_exceptions__"] = records[:_MAX_CAUGHT_RECORDS]
+        retry["__caught_exception_count__"] = sum(
+            int(sol.get("__caught_exception_count__", 0)) for sol in (first, retry)
+        )
 
     def _retry_legacy_tees_forward(
         self,
@@ -7062,13 +7123,7 @@ class NetworkSolver:
             "Converged from a forward start (every legacy tee leg along its tee_type) "
             f"after the cold solve found a root outside the tee's model: {retry['__message__']}"
         )
-        # The cold attempt's caught exceptions stay on the record.
-        cold = list(sol.get("__caught_exceptions__", []) or [])
-        mine = list(retry.get("__caught_exceptions__", []) or [])
-        retry["__caught_exceptions__"] = (cold + mine)[:_MAX_CAUGHT_RECORDS]
-        retry["__caught_exception_count__"] = int(sol.get("__caught_exception_count__", 0)) + int(
-            retry.get("__caught_exception_count__", 0)
-        )
+        self._keep_caught(sol, retry)
         return retry
 
     def _solve_entry(
