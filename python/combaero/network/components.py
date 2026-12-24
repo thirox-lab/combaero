@@ -6206,6 +6206,7 @@ class OrificeElement(NetworkElement):
         # The approach pipes per side, from and to (orifice_approach.py); None
         # where no pipe adjoins. Set in resolve_topology.
         self._approach_sides: tuple[ApproachSide | None, ApproachSide | None] = (None, None)
+        self._plate_section = 1.0  # this bore's part of its plate (#1568)
         # The build-time selection for a plenum-fed bore (beta = 0);
         # resolve_topology re-selects with the pipes' beta.
         if not self._compressible_model_explicit:
@@ -6719,6 +6720,8 @@ class OrificeElement(NetworkElement):
         # The approach pipes. beta, beta_reverse and the diameters below are
         # the geometry's, the narrowest pipe's: the ratio a flow that arrives
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
+        section = self._plate_section = self._part_of_plate(graph)
+
         def _side(node_id: str, end: _PipesAtNode) -> ApproachSide | None:
             sized = [p for p in end.live if p.diameter]
             if not sized:
@@ -6729,7 +6732,7 @@ class OrificeElement(NetworkElement):
                 node_id,
                 d_bore,
                 sized,
-                len(sized) == 1 and not end.rest_feed,
+                len(sized) == 1 and not end.rest_feed and section == 1.0,
                 float(cb.JOBSON_1955_BETA_MAX),
                 others=self._other_streams(graph, node_id, sized),
                 unlisted=isinstance(node, FuelBoundary),
@@ -6737,6 +6740,7 @@ class OrificeElement(NetworkElement):
                 supply=node
                 if isinstance(node, MassFlowBoundary) and not isinstance(node, FuelBoundary)
                 else None,
+                section=section,
             )
 
         self._approach_sides = (
@@ -6744,13 +6748,17 @@ class OrificeElement(NetworkElement):
             _side(self.to_node, ends[1]),
         )
         self.upstream_diameter, self._upstream_source = None, ""
+        cd_pipes: list[float | None] = [None, None]
+        whole = 1.0 / math.sqrt(section)  # the pipe over this bore's part of it
         if self._approach_sides[0] is not None:
             p = self._approach_sides[0].narrowest
-            self.beta, self.upstream_diameter = d_bore / p.D, p.D
+            cd_pipes[0] = p.D
+            self.beta, self.upstream_diameter = d_bore / p.D, p.D * whole
             self._upstream_source = f"channel '{p.id}'"
         if self._approach_sides[1] is not None:
             p = self._approach_sides[1].narrowest
-            self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D
+            cd_pipes[1] = p.D
+            self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D * whole
             self._reverse_pipe_source = f"channel '{p.id}'"
 
         # The compressible model, selected once here from the correlation and
@@ -6766,8 +6774,28 @@ class OrificeElement(NetworkElement):
             )
 
         if self.use_correlation:
-            self._orifice_geom = self._cd_geometry(self.upstream_diameter)
-            self._orifice_geom_reverse = self._cd_geometry(self._reverse_pipe_diameter)
+            self._orifice_geom, self._orifice_geom_reverse = map(self._cd_geometry, cd_pipes)
+
+    def _part_of_plate(self, graph: "FlowNetwork") -> float:
+        """This bore's part of the open area of all the orifices in parallel
+        with it, drawn either way: together they are one plate (#1568)."""
+        ends = {self.from_node, self.to_node}
+        at_node = (
+            graph.get_upstream_elements(self.to_node),
+            graph.get_downstream_elements(self.to_node),
+        )
+        # One that is resolved later has not taken its default bore yet.
+        default = math.pi * DEFAULT_ORIFICE_BORE**2 / 4.0
+        others = {
+            e.id: default if e.area is None else e.area
+            for e in (*at_node[0], *at_node[1])
+            if isinstance(e, OrificeElement)
+            and e._meets_pipes
+            and e.in_pipe
+            and e.id != self.id
+            and {e.from_node, e.to_node} == ends
+        }
+        return self.area / (self.area + sum(others.values()))
 
     def _pipes_at(self, graph: "FlowNetwork", node_id: str) -> "_PipesAtNode":
         """The channels this orifice meets at ``node_id``, none where it is
@@ -6835,6 +6863,9 @@ class OrificeElement(NetworkElement):
     #: Is ``diameter`` the bore's? A plate's or a row's is that of the circle
     #: of all its holes' area, and not a size to set.
     _diameter_is_bore = True
+    #: Does it take the pipes beside it into account (``in_pipe``)? The hole
+    #: elements and the two connections of a given Cd A do not.
+    _meets_pipes = True
 
     def _size_check(self, name: str) -> None:
         built = "_area_source" in vars(self)
@@ -8141,6 +8172,7 @@ class EffusionPlateElement(OrificeElement):
     _deprecated_init_kwargs = ("correlation", "Cd")
 
     _diameter_is_bore = False
+    _meets_pipes = False
 
     def __init__(
         self,
@@ -9118,6 +9150,7 @@ class FilmCoolingElement(OrificeElement):
     _deprecated_init_kwargs = ("correlation", "Cd")
 
     _diameter_is_bore = False
+    _meets_pipes = False
 
     def __init__(
         self,
@@ -9395,6 +9428,7 @@ class SlotFilmElement(OrificeElement):
     _deprecated_init_kwargs = ("correlation", "Cd")
 
     _diameter_is_bore = False
+    _meets_pipes = False
 
     def __init__(
         self,
@@ -10066,6 +10100,7 @@ class ImpingementPlateElement(OrificeElement):
     _seed_Cd_default = cb.FLORSCHUETZ_1981_DEFAULT_CD
 
     _diameter_is_bore = False
+    _meets_pipes = False
 
     def __init__(
         self,
@@ -10539,6 +10574,8 @@ class EffectiveAreaConnectionElement(OrificeElement):
     _selects_compressible_model = False  # keeps the nozzle (#861)
     _init_kwarg_attrs = {"effective_area": "area"}  # stored as self.area (#1099)
 
+    _meets_pipes = False
+
     def __init__(self, id: str, from_node: str, to_node: str, effective_area: float) -> None:
         """
         Initialize with effective area (Cd * A product).
@@ -10618,6 +10655,8 @@ class DiameterDischargeCoefficientConnectionElement(OrificeElement):
     """
 
     _selects_compressible_model = False  # keeps the nozzle (#861)
+
+    _meets_pipes = False
 
     def __init__(
         self,

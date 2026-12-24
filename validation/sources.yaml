@@ -3163,7 +3163,7 @@ documents:
     PDF pp. 112-114) and 4-13 to 4-16 are the cases F1 = infinity and F1 = F2. With the contraction as C they
     are the expansion of the vena contracta that ISO 5167-2''s loss is derived from. Diagram 3-17''s table
     misses its own formula by up to 12% (f 0.25: 38 for 34; 0.15: 98 for 108); the formula is used. For a
-    grid of holes f is their total area over the pipe''s (3-17, 3-18), not yet followed (#1568).'
+    grid of holes f is their total area over the pipe''s (3-17, 3-18): orifices in parallel are one plate (#1568).'
   read_for: [area change closures (#731/#733/#736), wall orifice Cd (#409), orifice in-pipe loss (#645/#654),
     'junction joining alpha (#197, #283-#285)', ideal tee split loss (#517), 'hole-inclination Cd term (diagram
       3-2 in Eq. 4-20)', 'reference density of an entrance coefficient (Eq. 1-64/1-66, #1137)',

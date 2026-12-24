@@ -294,7 +294,8 @@ loss is `(s / C - b)^2` with `s^2 = 1 - n^2 (1 - C^2)`, so
 `s / C = x = b + sqrt(zeta0)` and `C_eq^2 = (1 - n^2) / (x^2 - n^2)`. A sharp edge's `x`
 does not contain `b`: its C is the contraction. Diagram 3-17's printed table
 misses its own formula by up to 12% (f 0.25: 38 for 34; 0.15: 98 for 108); the
-formula is used. A grid of holes takes their total area there (#1568).
+formula is used. A grid of holes takes their total area there; the network does
+so for orifices in parallel (#1568).
 
 McGreehan-Schotsch and Lichtarowicz take 4-14's thick shape at their `L/d`.
 M-S's edge radius is not in that shape: Idelchik has no in-pipe diagram that

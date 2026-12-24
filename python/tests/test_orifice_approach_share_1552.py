@@ -36,7 +36,8 @@ def _boundary(g: FlowNetwork, name: str, Pt: float) -> None:
 
 def _node(P1: float, n: int, feed: float, runs: bool = False, bore: float = BORE) -> FlowNetwork:
     """2.0e5 Pa through a hole at rest and P1 through a pipe into v, n orifices
-    out of it, into a pipe each if ``runs``."""
+    out of it, each to a place of its own (else they are one plate, #1568):
+    into a pipe if ``runs``."""
     g = FlowNetwork()
     _boundary(g, "p", P1)
     _boundary(g, "o", 1.6e5)
@@ -48,7 +49,9 @@ def _node(P1: float, n: int, feed: float, runs: bool = False, bore: float = BORE
         )
     g.add_element(ChannelElement("t", "p", "v", length=0.1, diameter=PIPE))
     for i in range(n):
-        end = "o"
+        end = f"o{i}" if i else "o"
+        if i and not runs:
+            _boundary(g, end, 1.6e5)
         if runs:
             end = f"w{i}"
             g.add_node(PlenumNode(end))

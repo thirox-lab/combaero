@@ -49,6 +49,12 @@ bore wider than the pipe the gas still goes into the pipe: its loss there, on
 the pipe's head, falls on as the bore grows, and with no limit a bore of Cd 1
 would have none at all.
 
+Holes in parallel between the same two nodes are one plate (#1568). Idelchik's
+grids take the holes' total area over the pipe's (1966, diagrams 3-17, 3-18),
+so each hole has the part of every pipe's section it has of the plate's open
+area (``section``), and D_i is the diameter of that part. Their split does not
+move the flow then.
+
 At a solution what enters a node leaves it. At an iterate where it does not,
 the larger of the two divides, joined so that no solution lies on a corner
 (``_weight``).
@@ -111,7 +117,8 @@ class Stream:
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
     node, ``beta`` is the ratio it counts with: the bore over its diameter
-    ``D``, at a shared node up to BETA_LIMIT."""
+    ``D``, that of the hole's own part of it, at a shared node up to
+    BETA_LIMIT."""
 
     id: str
     D: float
@@ -176,7 +183,9 @@ class ApproachSide:
     the orifice. ``supply``: a flow boundary, whose ``m_dot`` [kg/s] enters.
     ``unlisted``: is there a stream neither gives (a ``FuelBoundary``'s own)?
     It is what the others leave to balance. ``reservoir``: a node held at its pressure,
-    where gas is at rest and a jet's head lost, whatever pipes meet there."""
+    where gas is at rest and a jet's head lost, whatever pipes meet there.
+    ``section``: the hole's part of the pipes' sections, below 1 for one of
+    several in a plate."""
 
     def __init__(
         self,
@@ -190,6 +199,7 @@ class ApproachSide:
         unlisted: bool = False,
         reservoir: bool = False,
         supply: Any | None = None,
+        section: float = 1.0,
     ) -> None:
         self.orifice_id = orifice_id
         self.node_id = node_id
@@ -201,15 +211,12 @@ class ApproachSide:
         self.reservoir = reservoir
         self.supply = supply
         self._no_jet = JET_RE_MIN * _JET_MU * 0.25 * math.pi * bore
-        self.pipes = [
-            ApproachPipe(
-                e.id,
-                float(e.diameter),
-                bore / e.diameter if in_line else min(bore / e.diameter, BETA_LIMIT),
-                1.0 if e.to_node == node_id else -1.0,
-            )
-            for e in pipes
-        ]
+        self.pipes = []
+        for e in pipes:
+            D = float(e.diameter) * math.sqrt(section)
+            beta = bore / D if in_line else min(bore / D, BETA_LIMIT)
+            sign = 1.0 if e.to_node == node_id else -1.0
+            self.pipes.append(ApproachPipe(e.id, D, beta, sign))
         #: Its beta is the largest beta_eff the side can reach.
         self.narrowest = min(self.pipes, key=lambda p: p.D)
         self._whole = ApproachState(self.narrowest.beta, self.narrowest.D)

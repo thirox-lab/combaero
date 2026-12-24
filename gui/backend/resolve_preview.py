@@ -152,6 +152,9 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
         # field's source says which. Reversed flow
         # approaches through the to-node's pipes (#554). E comes from the
         # C++ factor the kernels use, never re-derived in the frontend.
+        ratio = "derived from bore / pipe D"
+        if item._plate_section < 1.0:
+            ratio = "derived from the total area of the orifices in parallel / the pipe's"
         beta = _f(item, "beta") or 0.0
         beta_rev = _f(item, "beta_reverse") or 0.0
         return {
@@ -160,12 +163,12 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
             "pipe_diameter": FieldResolution(
                 _f(item, "upstream_diameter"), _s(item, "_upstream_source")
             ),
-            "beta": FieldResolution(beta, "derived from bore / pipe D"),
+            "beta": FieldResolution(beta, ratio),
             "E": _approach_factor(item, 0),
             "pipe_diameter_reverse": FieldResolution(
                 _f(item, "_reverse_pipe_diameter"), _s(item, "_reverse_pipe_source")
             ),
-            "beta_reverse": FieldResolution(beta_rev, "derived from bore / pipe D"),
+            "beta_reverse": FieldResolution(beta_rev, ratio),
             "E_reverse": _approach_factor(item, 1),
             # The compressible model the element runs (#861): 1 = jobson1955,
             # 0 = anything else; selected at build unless the user set one.

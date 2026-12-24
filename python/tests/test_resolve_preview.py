@@ -428,3 +428,20 @@ def test_orifice_reports_the_expansion_model_per_direction() -> None:
         f = resolve_preview(net)["ori"].fields
         seen[far_edge] = (f["jobson1955"].value, f["jobson1955_reverse"].value)
     assert seen == {"sharp": (0.0, 1.0), "same": (0.0, 0.0)}
+
+
+def test_orifices_in_parallel_report_the_pipe_and_their_plates_beta() -> None:
+    from combaero.network import OrificeElement
+
+    net = FlowNetwork()
+    net.add_node(PressureBoundary("in", Pt=2e5, Tt=300.0, Y=Y_AIR))
+    net.add_node(PlenumNode("p"))
+    net.add_node(PressureBoundary("out", Pt=1e5, Tt=300.0, Y=Y_AIR))
+    net.add_element(ChannelElement("ch", "in", "p", length=1.0, diameter=0.1))
+    for i in range(4):
+        net.add_element(OrificeElement(f"o{i}", "p", "out", diameter=0.03))
+    f = resolve_preview(net)["o2"].fields
+    assert f["pipe_diameter"].value == pytest.approx(0.1, rel=1e-12)
+    assert f["pipe_diameter"].source == "channel 'ch'"
+    assert f["beta"].value == pytest.approx(0.6, rel=1e-12)
+    assert "orifices in parallel" in f["beta"].source
