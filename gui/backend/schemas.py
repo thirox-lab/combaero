@@ -521,7 +521,8 @@ class OrificeData(HoleNodeData):
     tap: Literal["Corner", "Flange", "D_D2"] = "Flange"
     # False: no pipe diameter -- a lumped Cd*A restriction (a hole in a wall,
     # beta = 0) whatever channels adjoin it (#788). True: the adjoining pipe
-    # sets beta; a bore equal to it is no orifice, a larger one is refused.
+    # sets beta; a bore equal to the one it is in line with is no orifice, a
+    # larger one is refused.
     in_pipe: bool = True
     regime: Literal["default", "incompressible", "compressible"] = "default"
     # How the compressible regime expands the flow (#854). "default" lets the

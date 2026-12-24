@@ -50,11 +50,26 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+#: The largest beta a pipe counts with at a node other elements share. A pipe
+#: there may be as narrow as the bore, or narrower (#1540): its stream reaches
+#: the hole at least as fast as it passes it, and the plate would take nothing
+#: from it. That limit is singular (E at beta = 1, a loss that vanishes), and a
+#: stream that crosses a node with others in it does not arrive whole. Scan on
+#: the 300 stress networks `random`, 268 of them with such a pipe, of which
+#: 258 solve with these pipes left out: 258, 257, 257, 257 solve at 0.75,
+#: 0.80, 0.85, 0.90, then 253 and 243 at 0.95 and 0.98, in up to 40 % more
+#: time. The largest value before that knee is the nearest to an orifice in
+#: line, which has its own beta up to the pass-through. A network's flows move
+#: by at most 3 % of its largest between 0.85 and 0.90, 7 % between 0.75 and
+#: 0.90 (medians below 1e-3).
+BETA_LIMIT = 0.90
+
 
 @dataclass(frozen=True)
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
-    node, ``beta`` is the bore over its diameter ``D``."""
+    node, ``beta`` is the ratio it counts with: the bore over its diameter
+    ``D``, at a shared node up to BETA_LIMIT."""
 
     id: str
     D: float
@@ -108,12 +123,15 @@ class ApproachSide:
         self.in_line = len(pipes) == 1 and not rest_feed
         self.pipes = [
             ApproachPipe(
-                e.id, float(e.diameter), bore / e.diameter, 1.0 if e.to_node == node_id else -1.0
+                e.id,
+                float(e.diameter),
+                bore / e.diameter if self.in_line else min(bore / e.diameter, BETA_LIMIT),
+                1.0 if e.to_node == node_id else -1.0,
             )
             for e in pipes
         ]
         #: Its beta is the largest beta_eff the side can reach.
-        self.narrowest = max(self.pipes, key=lambda p: p.beta)
+        self.narrowest = min(self.pipes, key=lambda p: p.D)
         self._whole = ApproachState(self.narrowest.beta, self.narrowest.D, 1.0)
 
     @property

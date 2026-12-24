@@ -95,7 +95,6 @@ describe("orificePipeNote", () => {
 		inPipe: true,
 		pipeD: 0.2,
 		passThrough: false,
-		boreDiameter: 0.12,
 	};
 
 	it("shows the refusal against the downstream pipe", () => {
@@ -130,10 +129,11 @@ describe("orificePipeNote", () => {
 		).toBeNull();
 	});
 
-	it("flags a bore wider than the upstream pipe before the preview has", () => {
-		expect(orificePipeNote({ ...base, pipeD: 0.1, preview: null })).toEqual({
-			kind: "larger",
-		});
+	it("says nothing of a bore wider than a pipe the solver accepts", () => {
+		// At a node other elements share (#1540): resolved, whatever the pipe.
+		expect(
+			orificePipeNote({ ...base, pipeD: 0.1, preview: preview("resolved") }),
+		).toBeNull();
 	});
 
 	it("reports the pass-through and says nothing for a fitting bore", () => {
