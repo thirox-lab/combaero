@@ -246,7 +246,7 @@ def test_a_side_jet_does_not_recover_in_the_pipe_beyond() -> None:
     g = _pipe_net(recover=True, merge=True)
     g.resolve_all_topology()
     el = g.elements["orf"]
-    assert el.beta > 0.0 and not (el._recovery_fwd or el._recovery_rev)
+    assert el.beta > 0.0 and el._jet_side(True) is None
     assert el._hole_cd.exit_static is True
 
 
@@ -255,7 +255,7 @@ def test_a_recovering_in_pipe_orifice_keeps_the_pt_pt_drive() -> None:
     g = _pipe_net(recover=True)
     g.resolve_all_topology()
     el = g.elements["orf"]
-    assert el.beta > 0.0 and el._recovery_fwd is True
+    assert el.beta > 0.0 and el._jet_side(True) is not None
     assert el._discharges_to_exit_static(g) is False
     assert el._hole_cd.exit_static is False
     from combaero.network._eval_context import EvalContext
@@ -273,7 +273,7 @@ def test_an_approach_pipe_alone_does_not_exclude_a_side_jet() -> None:
     g = _pipe_net(recover=False, merge=True)
     g.resolve_all_topology()
     el = g.elements["orf"]
-    assert el.beta > 0.0 and not (el._recovery_fwd or el._recovery_rev)
+    assert el.beta > 0.0 and el._jet_side(True) is None
     assert el._hole_cd.exit_static is True
 
 
@@ -474,14 +474,16 @@ def test_the_jacobian_is_analytic_with_an_approach_pipe(build, dp: float, sign: 
 def test_dp_tap_is_the_reversed_kernels_drive() -> None:
     # Two chambers (the supply pipe's 'a', P < Pt, and the flowing 'ch'),
     # the orifice reversed: the kernel draws from ch's static and discharges
-    # against a's Pt, so dP_tap = P_ch - Pt_a (a fixed Cd: no tap rescale).
-    # It used to read a's own static, off by a's dynamic head.
+    # against a's Pt less what its jet recovers in a's pipe (#1556): k dP_tap =
+    # P_ch - Pt_a, k = (1 - Cd (d/D)^2)^2 (a fixed Cd: no tap rescale). It used
+    # to read a's own static, off by a's dynamic head.
     s, r = _solve(_approach_net(-0.06, Cd=0.7, correlation="fixed"))
     assert r["orf.m_dot"] < 0.0
     assert r["a.P"] < r["a.Pt"] < r["ch.P"]
     d = r["__element_diag__"]["orf"]
-    assert d["dP_tap"] == pytest.approx(r["ch.P"] - r["a.Pt"], rel=1e-12)
-    assert abs(d["dP_tap"] - (r["ch.P"] - r["a.P"])) > 1.0  # not the old reading
+    k = (1.0 - 0.7 * 0.4**2) ** 2
+    assert k * d["dP_tap"] == pytest.approx(r["ch.P"] - r["a.Pt"], rel=1e-12)
+    assert abs(k * d["dP_tap"] - (r["ch.P"] - r["a.P"])) > 1.0  # not the old reading
     assert d["beta_flow"] == 0.0  # the reversed leg reads no approach
 
 

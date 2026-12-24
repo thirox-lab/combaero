@@ -3157,12 +3157,19 @@ documents:
     density, which fixed the crossflow reservoir-entry density to the carried (reservoir) gas (#1137). A
     convention check, no data scored. Eq. 7-1 (printed p. 250, both inlets of a converging tee at one static)
     is the control volume a merge chamber''s side streams follow (#1545), without the test-based correction A
-    of Table 7-1 (1.0 to 0.6 at 90 deg); diagram 7-7 repeats the formula and is no independent evidence.'
+    of Table 7-1 (1.0 to 0.6 at 90 deg); diagram 7-7 repeats the formula and is no independent evidence.
+    Orifice between a pipe or space F1 and a pipe or space F2 of any size (2026-12-24, #1556): Eq. 4-18 and
+    4-20 (PDF p. 126, printed 120), of which 3-7 and 3-8 (entrance through an orifice, diagrams 3-17 to 3-19,
+    PDF pp. 112-114) and 4-13 to 4-16 are the cases F1 = infinity and F1 = F2. With the contraction as C they
+    are the expansion of the vena contracta that ISO 5167-2''s loss is derived from. Diagram 3-17''s table
+    misses its own formula by up to 12% (f 0.25: 38 for 34; 0.15: 98 for 108); the formula is used. For a
+    grid of holes f is their total area over the pipe''s (3-17, 3-18), not yet followed (#1568).'
   read_for: [area change closures (#731/#733/#736), wall orifice Cd (#409), orifice in-pipe loss (#645/#654),
     'junction joining alpha (#197, #283-#285)', ideal tee split loss (#517), 'hole-inclination Cd term (diagram
       3-2 in Eq. 4-20)', 'reference density of an entrance coefficient (Eq. 1-64/1-66, #1137)',
-    'kinetic-energy coefficient of an uneven approach (Eq. 1-25 and 1-30, PDF pp. 25-26, #1530)']
-  issues: [197, 271, 272, 282, 283, 284, 285, 409, 410, 517, 645, 654, 731, 733, 736, 1137, 1530]
+    'kinetic-energy coefficient of an uneven approach (Eq. 1-25 and 1-30, PDF pp. 25-26, #1530)',
+    'orifice with pipes of any two sizes, or none, before and behind (Eq. 4-18, 4-20, 3-7, 3-8; #1556)']
+  issues: [197, 271, 272, 282, 283, 284, 285, 409, 410, 517, 645, 654, 731, 733, 736, 1137, 1530, 1556, 1568]
   records: [validation/junction/data/idelchik1966/, validation/cooling/extractions/idelchik_1966_wall_orifice.md,
     validation/cooling/hole_cd_inclination_runner.py,
     validation/area_change/extractions/idelchik_1966_area_change.md, validation/area_change/extractions/idelchik_1966_contraction.md,

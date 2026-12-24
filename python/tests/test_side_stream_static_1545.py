@@ -56,7 +56,7 @@ REGIMES = ("compressible", "incompressible")
 def _net(
     end: str | float, Pt_side: float, regime: str = "compressible", merge: bool = True
 ) -> FlowNetwork:
-    """Main 2.3e5 Pa through a 30 mm orifice, side pipe "s" (1.5 m) from
+    """Main 2.3e5 Pa through a 30 mm hole, side pipe "s" (1.5 m) from
     Pt_side ending in ``end`` (a number: a bore of that size; "none": no side), 40 mm chamber
     and tail to 1.8e5 Pa. Without ``merge`` the side pipe is the only inflow."""
     g = FlowNetwork()
@@ -68,7 +68,14 @@ def _net(
         g.add_node(MomentumChamberNode("m1", regime=regime))
         g.add_element(
             OrificeElement(
-                "mo", "main", "m1", Cd=0.7, diameter=0.03, correlation="fixed", regime=regime
+                "mo",
+                "main",
+                "m1",
+                Cd=0.7,
+                diameter=0.03,
+                correlation="fixed",
+                regime=regime,
+                in_pipe=False,
             )
         )
         g.add_element(ChannelElement("mp", "m1", "ch", length=0.1, diameter=0.04, regime=regime))

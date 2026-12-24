@@ -171,7 +171,7 @@ def test_no_pipe_diameter_is_the_plenum_fed_wall_hole(correlation: str, bore: fl
     plenum.resolve_all_topology()
     a, b = lumped.elements["o"], plenum.elements["o"]
     assert a.beta == a.beta_reverse == 0.0 and a.upstream_diameter is None
-    assert not (a._recovery_fwd or a._recovery_rev or a._pass_through)
+    assert a._approach_sides == (None, None) and not a._pass_through
     for m in (0.2, -0.05):
         si = NetworkMixtureState(P=1.6e5, Pt=1.7e5, Tt=320.0, m_dot=m, Y=Y_AIR)
         so = NetworkMixtureState(P=1.2e5, Pt=1.25e5, Tt=300.0, m_dot=m, Y=Y_AIR)

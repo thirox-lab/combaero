@@ -1789,7 +1789,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "into static pressure P_static (C1 across sonic choke, analytic partials, #1128).");
   py::class_<solver::OrificeTapPressure>(
       m, "OrificeTapPressure",
-      "Downstream tap pressure of an orifice plate between pipes (#645)")
+      "Downstream tap pressure of an orifice whose jet recovers (#645)")
       .def_readonly("p_tap", &solver::OrificeTapPressure::p_tap)
       .def_readonly("loss_ratio", &solver::OrificeTapPressure::loss_ratio)
       .def_readonly("d_dP_static_up", &solver::OrificeTapPressure::d_dP_static_up)
@@ -1798,16 +1798,19 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("d_dC", &solver::OrificeTapPressure::d_dC)
       .def_readonly("d_dbeta", &solver::OrificeTapPressure::d_dbeta)
       .def_readonly("d_dcarried", &solver::OrificeTapPressure::d_dcarried)
+      .def_readonly("d_dmomentum", &solver::OrificeTapPressure::d_dmomentum)
+      .def_readonly("d_denergy", &solver::OrificeTapPressure::d_denergy)
       .def_readonly("floored", &solver::OrificeTapPressure::floored)
       .def_readonly("in_range", &solver::OrificeTapPressure::in_range);
   m.def("orifice_tap_pressure_and_jacobian", &solver::orifice_tap_pressure_and_jacobian,
         py::arg("P_static_up"), py::arg("Pt_up"), py::arg("Pt_down"),
-        py::arg("beta"), py::arg("C"), py::arg("compressible"), py::arg("carried") = 1.0,
-        "p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C): the\n"
-        "tap pressure that a recovered drop between two pipes implies, with\n"
+        py::arg("beta"), py::arg("C"), py::arg("compressible"), py::arg("carried"),
+        py::arg("momentum"), py::arg("energy"),
+        "The tap pressure that a recovered drop Pt_up - Pt_down implies, with\n"
         "its derivatives (d_dP_total_up/down are with respect to Pt_up/down).\n"
-        "k is ISO 5167-2's permanent-loss ratio. carried: the share of the jet\n"
-        "the pipes beyond carry away; the rest loses its whole head (#1548).\n"
+        "carried, momentum, energy: what the pipes behind make of the jet\n"
+        "(orifice_loss_ratio); the share they do not carry loses its whole\n"
+        "head. (1, beta^2, beta^4) is ISO 5167-2's plate between two pipes.\n"
         "Compressible, p_tap is floored below any critical ratio.");
 
 
@@ -6705,9 +6708,28 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "k = [s - C b^2] / [s + C b^2], s = sqrt(1 - b^4 (1 - C^2)).\n"
         "Derived for vena-contracta (D-D/2) taps. Raises ValueError outside\n"
         "0 < beta < 1 or C <= 0.");
-  m.def("permanent_loss_ratio_and_dbeta", &permanent_loss_ratio_and_dbeta, py::arg("beta"),
-        py::arg("C"),
-        "(k, dk/dbeta) of permanent_loss_ratio_and_dC's relation at fixed C.");
+  py::class_<OrificeLossRatio>(m, "OrificeLossRatio",
+                               "Loss of an orifice's jet over its tapping differential (#1556)")
+      .def_readonly("k", &OrificeLossRatio::k)
+      .def_readonly("d_dC", &OrificeLossRatio::d_dC)
+      .def_readonly("d_dbeta", &OrificeLossRatio::d_dbeta)
+      .def_readonly("d_dcarried", &OrificeLossRatio::d_dcarried)
+      .def_readonly("d_dmomentum", &OrificeLossRatio::d_dmomentum)
+      .def_readonly("d_denergy", &OrificeLossRatio::d_denergy);
+  m.def(
+      "orifice_loss_ratio",
+      [](double beta, double C, double carried, double momentum, double energy) {
+        return orifice_loss_ratio(beta, C, JetBehind{carried, momentum, energy});
+      },
+      py::arg("beta"), py::arg("C"), py::arg("carried"), py::arg("momentum"), py::arg("energy"),
+      "Loss of an orifice's jet over its tapping differential, any pipes\n"
+      "before and behind: k = sum r_i (s - C b_i)^2 / (1 - beta^4),\n"
+      "s = sqrt(1 - beta^4 (1 - C^2)), for the parts r_i of the jet the pipes\n"
+      "behind carry away at b_i = F0/F2 of the hole's velocity: carried =\n"
+      "sum r_i, momentum = sum r_i b_i, energy = sum r_i b_i^2. One pipe of the\n"
+      "approach's size is ISO 5167-2's relation, beta = 0 Idelchik's Eq. 3-8.\n"
+      "Raises ValueError outside 0 <= beta < 1, C > 0 and\n"
+      "0 <= energy <= momentum <= carried <= 1.");
   m.def("velocity_of_approach_factor", &velocity_of_approach_factor, py::arg("beta"),
         "ISO 5167-1 velocity-of-approach factor E = 1 / sqrt(1 - beta^4).\n"
         "Returns 1 outside 0 < beta < 1 (no approach pipe, or a bore at\n"
@@ -6963,16 +6985,25 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "orifice in a straight pipe, zeta1 = DH / (rho w1^2 / 2), referenced to\n"
         "the PIPE velocity. High-Re, incompressible. Raises ValueError outside\n"
         "0 < beta < 1 and for Constant.");
-  m.def("discharge_pipe_cd_ratio_and_dbeta", &discharge_pipe_cd_ratio_and_dbeta,
-        py::arg("correlation"), py::arg("hole"), py::arg("beta"),
-        "(R, dR/dbeta) of discharge_pipe_cd_ratio, for a beta that moves with\n"
-        "the flows (#1530).");
+  m.def(
+      "discharge_pipe_cd_ratio_and_derivatives",
+      [](DischargeCdCorrelation correlation, const DischargeHoleGeometry& hole, double beta,
+         double momentum) {
+        const auto r = discharge_pipe_cd_ratio_and_derivatives(correlation, hole, beta, momentum);
+        return std::make_tuple(r.R, r.d_dbeta, r.d_dmomentum);
+      },
+      py::arg("correlation"), py::arg("hole"), py::arg("beta"), py::arg("momentum"),
+      "(R, dR/dbeta, dR/dmomentum) with C_pipe = Cd_wall R, for a hole with a\n"
+      "pipe before it (beta = d / D1, 0 for none), behind it (momentum =\n"
+      "F0/F2, 0 for none; orifice_loss_ratio's for several), or both:\n"
+      "orifice_loss_ratio with C_pipe is the loss of Idelchik (1966) Eq. 4-18\n"
+      "and 4-20. Raises ValueError outside 0 <= beta < 1, 0 <= momentum <= 1.");
   m.def("discharge_pipe_cd_ratio", &discharge_pipe_cd_ratio, py::arg("correlation"),
         py::arg("hole"), py::arg("beta"),
         "R with C_pipe = Cd_wall R: carries a plenum-measured discharge Cd into a\n"
-        "pipe through ISO 5167-2's permanent-loss relation, so the network's\n"
-        "recovery row gives discharge_pipe_zeta. R -> 1 as beta -> 0. Geometry\n"
-        "only. 1 outside 0 < beta < 1 and for Constant.");
+        "run of one pipe through ISO 5167-2's permanent-loss relation, so the\n"
+        "network's recovery row gives discharge_pipe_zeta. R -> 1 as beta -> 0.\n"
+        "Geometry only. 1 outside 0 < beta < 1 and for Constant.");
 
   m.def(
       "discharge_cd_and_derivatives",

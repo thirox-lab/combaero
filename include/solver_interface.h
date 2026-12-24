@@ -275,25 +275,25 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
     const std::vector<double>& Y_up, double P_static_down, double Cd, double area,
     double beta);
 
-// An orifice plate between pipes recovers pressure downstream of its vena
-// contracta (#645). The network row sees the RECOVERED drop, the stagnation
-// difference between the two pipes' nodes, while C is referenced to the
-// tapping differential dp = dw / k (k: permanent_loss_ratio_and_dC). This
-// maps the recovered drop to the downstream TAP pressure the kernels expand
-// to:
-//   p_tap = P_static_up - (Pt_up - Pt_down) / k(beta, C).
-// `carried` = r, the share of the jet that recovers in the pipes beyond
-// (#1548): that share loses k dp, the rest its whole head, dp plus the
-// approach head q = Pt_up - P_static_up. Averaged by mass,
-//   Pt_up - Pt_down = [r k + (1 - r)] dp + (1 - r) q,  p_tap = P_static_up - dp.
-// r = 1 is ISO's plate between two pipes, r = 0 a jet that expands to Pt_down.
+// An orifice whose jet a pipe carries away recovers pressure downstream of its
+// vena contracta (#645, #1556). The network row sees the RECOVERED drop, the
+// stagnation difference between the nodes, while C is referenced to the
+// tapping differential dp. This maps the recovered drop to the downstream TAP
+// pressure the kernels expand to. carried = r, momentum and energy are the
+// JetBehind of orifice.h: the share r of the jet loses k dp
+// (orifice_loss_ratio), the rest its whole head, dp plus the approach head
+// q = Pt_up - P_static_up. Averaged by mass,
+//   Pt_up - Pt_down = [k + (1 - r)] dp + (1 - r) q,  p_tap = P_static_up - dp.
+// r = 1, momentum = beta^2 and energy = beta^4 are ISO's plate between two
+// pipes, r = 0 a jet that expands to Pt_down. Without an approach pipe
+// (beta = 0) P_static_up is the source's Pt.
 // Compressible, p_tap is held at ORIFICE_TAP_PRESSURE_FLOOR P_static_up,
 // below any critical ratio, so the choked nozzle reads it as choked; the
 // incompressible map has no floor. ISO's relation is incompressible:
 // p_tap / P_static_up < ORIFICE_RECOVERY_MIN_PRESSURE_RATIO is outside it
 // (in_range false), ISO 5167-2's own expansibility limit.
 // The static pressure an orifice's approach pipe carries (#651): the flow at
-// mass flux G = |m| / A_pipe from the upstream node's stagnation state (Pt,
+// mass flux G = m / A_pipe from the upstream node's stagnation state (Pt,
 // Tt). With E applied the orifice drives from this, not from its node's own
 // static pressure, so a PlenumNode (P = Pt by definition) and a
 // MomentumChamberNode give the same flow, and beta, E and p1 all refer to the
@@ -360,13 +360,15 @@ inline constexpr double ORIFICE_RECOVERY_MIN_PRESSURE_RATIO = 0.75;
 
 struct OrificeTapPressure {
   double p_tap;
-  double loss_ratio;        // k = dw / dp
+  double loss_ratio;        // k of the carried share
   double d_dP_static_up;
   double d_dP_total_up;    // d/dPt_up
   double d_dP_total_down;  // d/dPt_down
-  double d_dC;              // through k(C)
-  double d_dbeta;           // through k(beta), at fixed pressures (#1530)
-  double d_dcarried;        // d/dr (#1548)
+  double d_dC;              // through k, as the next four, at fixed pressures
+  double d_dbeta;
+  double d_dcarried;
+  double d_dmomentum;
+  double d_denergy;
   bool floored;
   bool in_range;
 };
@@ -376,7 +378,9 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double Pt_down,
                                                      double beta, double C,
                                                      bool compressible,
-                                                     double carried = 1.0);
+                                                     double carried,
+                                                     double momentum,
+                                                     double energy);
 
 // -----------------------------------------------------------------------------
 // 2. Heat Transfer Components

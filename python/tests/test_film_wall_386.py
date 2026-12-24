@@ -152,7 +152,11 @@ def _net(
     else:
         g.add_node(PressureBoundary("cool", Pt=cool_pt, Tt=700.0, Y=Y_AIR))
         supply = "cool"
-    g.add_element(OrificeElement("hin", "hot_in", "g", Cd=0.8, diameter=0.06, correlation="fixed"))
+    g.add_element(
+        OrificeElement(
+            "hin", "hot_in", "g", Cd=0.8, diameter=0.06, correlation="fixed", in_pipe=False
+        )
+    )
     if hot_mix:
         g.add_node(PressureBoundary("hot2", Pt=2.15e5, Tt=1100.0, Y=Y_AIR))
         g.add_element(

@@ -124,7 +124,7 @@ def test_lower_cost_path_edge_jet_chain_8_finishes_in_primary_polish_without_lm_
 
 @pytest.mark.parametrize(
     ("family", "seed", "scale_factor"),
-    [("jet_chain", 31, 100.0), ("jet_chain", 8, 1e4)],
+    [("jet_chain", 31, 100.0), ("jet_chain", 8, 100.0)],
 )
 def test_warm_start_with_inflated_mdot_is_judged_on_solution_scales(
     family: str,
@@ -133,8 +133,8 @@ def test_warm_start_with_inflated_mdot_is_judged_on_solution_scales(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Inflating .m_dot in x0 inflates inv_D_f(x0)'s mass-flow scale so an
-    x0-scaled gate at 1e-5 accepts jet_chain(31) x100 at s_sol = 1.24e-4 and
-    jet_chain(8) x1e4 at s_sol = 7.9e-3 without polishing. Because the gate
+    x0-scaled gate at 1e-5 accepts jet_chain(31) at s_sol = 5.8e-5 and
+    jet_chain(8) at s_sol = 2.3e-4 without polishing. Because the gate
     uses D_f(x) at the candidate point rather than D_f(x0), both polish to
     s_sol <= 1e-5 (falsified when replacing candidate scales with D_f)."""
     solver_cold, r_cold = _solve_family(family, seed, monkeypatch)

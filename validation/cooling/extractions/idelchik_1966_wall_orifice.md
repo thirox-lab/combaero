@@ -265,9 +265,10 @@ row for `n <= 0.8` (C++ `DischargePipe.ZetaReproducesIdelchiksInPipeTables`):
 | wall tables (shipped) | 4.1% (4-13 sharp, from Idelchik's own 2.85 vs 2.914) |
 
 **How the network uses it.** The plenum-measured `Cd` is carried into the
-pipe as `C_pipe = Cd_wall(Re, hole) R(beta)`. `R = C_eq(beta) / C_eq(0)`, where
-`C_eq` solves ISO 5167-2's permanent-loss relation
-`k(C) (1 - beta^4) / (C^2 beta^4) = zeta1` for C.
+pipe as `C_pipe = Cd_wall(Re, hole) R`, `R = C_eq / C_eq(no pipe)`, where
+`C_eq` is the C with which the jet's expansion from its vena contracta
+(ISO 5167-2's derivation, C++ `orifice_loss_ratio`) loses the source's zeta. It
+has a closed form (below).
 - **What that gives:** the recovery row added for metering plates in #650 then
   charges Idelchik's in-pipe loss, `R -> 1` as the pipe grows, and the wall Cd
   keeps its Re and crossflow dependence.
@@ -277,6 +278,23 @@ pipe as `C_pipe = Cd_wall(Re, hole) R(beta)`. `R = C_eq(beta) / C_eq(0)`, where
 - **The one known gap:** with length, the wall Cd uses smooth-pipe `lam(Re)`
   (0.012 there) where 4-14's table uses 0.02, giving 0.5-0.8% less loss at
   `l/d = 1`.
+
+**Pipes of any two sizes, or none (#1556, 2026-12-24).** The general formulas are
+Eq. 4-18 and 4-20 (PDF p. 126), on the hole's head, `n = F0/F1` before and
+`b = F0/F2` behind:
+
+| edge | form |
+|---|---|
+| sharp, beveled, rounded | `zeta0 = [1 - b + sqrt(zeta' (1 - n))]^2` |
+| thick | `zeta0 = zeta' (1 - n) + tau sqrt(1 - n) (1 - b) + (1 - b)^2 + lam l/Dh` |
+
+`b = n` gives the diagrams above and `n = 0` the entrance to a pipe through an
+orifice (Eq. 3-7, 3-8, diagrams 3-17 to 3-19, PDF pp. 112-114). The expansion's
+loss is `(s / C - b)^2` with `s^2 = 1 - n^2 (1 - C^2)`, so
+`s / C = x = b + sqrt(zeta0)` and `C_eq^2 = (1 - n^2) / (x^2 - n^2)`. A sharp edge's `x`
+does not contain `b`: its C is the contraction. Diagram 3-17's printed table
+misses its own formula by up to 12% (f 0.25: 38 for 34; 0.15: 98 for 108); the
+formula is used. A grid of holes takes their total area there (#1568).
 
 McGreehan-Schotsch and Lichtarowicz take 4-14's thick shape at their `L/d`.
 M-S's edge radius is not in that shape: Idelchik has no in-pipe diagram that
