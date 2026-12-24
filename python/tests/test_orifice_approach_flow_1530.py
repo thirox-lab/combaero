@@ -182,14 +182,14 @@ def test_the_share_and_its_partials() -> None:
 
     d = 0.02
     pipes = [_P("a", 0.03, "q"), _P("b", 0.04, "other")]  # b is drawn out of q
-    for rest_feed in (True, False):
-        side = ApproachSide("x", "q", d, pipes, rest_feed)
+    for unlisted in (True, False):
+        side = ApproachSide("x", "q", d, pipes, False, unlisted=unlisted)
         for fa, fb, m in ((0.02, -0.01, 0.05), (0.04, -0.03, 0.05), (0.02, 0.01, -0.05)):
             fl = {"a": fa, "b": fb, "x": m}
             st = side.at(fl)
             S = fa + max(-fb, 0.0)
-            phi = S / abs(m)
-            tot = 1.0 if phi >= 1.0 else phi if rest_feed else phi * (2.0 - phi)
+            phi = S / (abs(m) + max(fb, 0.0))  # over all that leaves
+            tot = 1.0 if phi >= 1.0 else phi if unlisted else phi * (2.0 - phi)
             s = [tot * fa / S, tot * max(-fb, 0.0) / S]
             assert st.share == pytest.approx(tot, rel=1e-14)
             want = (s[0] ** 3 * (d / 0.03) ** 4 + s[1] ** 3 * (d / 0.04) ** 4) ** 0.25
@@ -203,11 +203,11 @@ def test_the_share_and_its_partials() -> None:
                 key = OWN_FLOW_AT_ITERATE if name == "x" else f"{name}.m_dot"
                 assert st.dbeta.get(key, 0.0) == pytest.approx(
                     (up.beta - dn.beta) / 2e-7, rel=1e-6, abs=1e-6
-                ), (rest_feed, name)
+                ), (unlisted, name)
                 assert st.dshare.get(key, 0.0) == pytest.approx(
                     (up.share - dn.share) / 2e-7, rel=1e-6, abs=1e-6
-                ), (rest_feed, name)
-    assert ApproachSide("x", "q", d, pipes, True).at({"a": -0.1, "b": 0.1, "x": 0.05}).beta == 0.0
+                ), (unlisted, name)
+    assert side.at({"a": -0.1, "b": 0.1, "x": 0.05}).beta == 0.0
 
 
 def test_pipes_alone_leave_no_corner_at_their_solution() -> None:
@@ -218,7 +218,7 @@ def test_pipes_alone_leave_no_corner_at_their_solution() -> None:
         def __init__(self, i: str) -> None:
             self.id, self.diameter, self.to_node = i, 0.03, "q"
 
-    side = ApproachSide("x", "q", 0.02, [_P("a"), _P("b")], rest_feed=False)
+    side = ApproachSide("x", "q", 0.02, [_P("a"), _P("b")], in_line=False)
     fl, h = {"a": 0.03, "b": 0.02}, 1e-6
     b0 = side.at({**fl, "x": 0.05}).beta
     assert side.at({**fl, "x": 0.05 - h}).beta == b0
@@ -280,6 +280,7 @@ def test_the_flow_meets_the_plenum_fed_one_as_the_pipe_runs_dry(corr: str) -> No
 def test_a_pipe_past_jobsons_range_brings_the_nozzle_in_by_its_weight(m_e: float) -> None:
     """d / D 0.8: the row is Jobson's where the pipe brings nothing, the
     nozzle's where it brings it all, and s^3 of the way between."""
+    m_s = max(0.06 - m_e, 0.0)  # the other feed makes up the rest
 
     def flow(model: str | None) -> tuple[float, np.ndarray, np.ndarray, float]:
         g = _boundaries(a=(2e5, 500.0), z=(2e5, 300.0), o=(1.2e5, 300.0))
@@ -294,14 +295,14 @@ def test_a_pipe_past_jobsons_range_brings_the_nozzle_in_by_its_weight(m_e: float
             warnings.simplefilter("ignore")
             s._build_x0()
         names = s.unknown_names
-        at = {"q.Pt": 1.9e5, "q.P": 1.9e5, "e.m_dot": m_e, "s.m_dot": 0.01, "x.m_dot": 0.06}
+        at = {"q.Pt": 1.9e5, "q.P": 1.9e5, "e.m_dot": m_e, "s.m_dot": m_s, "x.m_dot": 0.06}
         x = np.array([at[n] for n in names])
         row = next(i for i, (o, _) in enumerate(s._row_kinds(x)) if "x" in o)
         F, J = s._residuals_and_jacobian(x)
         J = np.asarray(J.toarray() if hasattr(J, "toarray") else J)[row]
         fd = J if m_e == 0.0 else fd_jacobian(s, x)[row]  # one-sided in e there
         el = s.network.elements["x"]
-        approach = el._approach_along(True, {"e": m_e, "x": 0.06})  # noqa: SLF001
+        approach = el._approach_along(True, {"e": m_e, "s": m_s, "x": 0.06})  # noqa: SLF001
         w = el._nozzle_weight(True, approach)  # noqa: SLF001
         return 0.06 - float(F[row]), J * np.abs(x), fd * np.abs(x), w
 

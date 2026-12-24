@@ -297,7 +297,7 @@ def test_the_share_is_continuous_and_its_partials_exact(unlisted: bool) -> None:
         "v",
         0.02,
         [Pipe("a", 0.03), Pipe("b", 0.01)],
-        True,
+        False,
         others=(Stream("c", 1.0, {"c.m_dot": 1.0}), Stream("d", -1.0, {"d.m_dot": 1.0})),
         unlisted=unlisted,
     )
@@ -414,7 +414,7 @@ def test_no_jet_no_recovery() -> None:
         id, diameter, to_node = "a", 0.03, "far"
 
     d = 0.02
-    side = ApproachSide("x", "v", d, [Pipe()], True, others=(Stream("c", -1.0, {"c.m_dot": 1.0}),))
+    side = ApproachSide("x", "v", d, [Pipe()], False, others=(Stream("c", -1.0, {"c.m_dot": 1.0}),))
     scale = JET_RE_MIN * 1.8e-5 * np.pi * d / 4.0
 
     def at(m: float) -> tuple[float, dict[str, float]]:

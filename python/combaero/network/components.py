@@ -5775,7 +5775,8 @@ class OrificeElement(NetworkElement):
     beta is that of the pipes on the side the flow comes from, by what their
     own flows bring, however they are drawn (#1530, orifice_approach.py):
     d / D of a pipe in line with the orifice; at a node other elements share,
-    beta_eff^4 = sum s_i^3 beta_i^4 with s_i pipe i's share of the flow.
+    beta_eff^4 = sum s_i^3 beta_i^4 with s_i pipe i's part of all that
+    enters the node.
 
     Between pipes (a pipe on the side the flow comes from sets beta, and a
     pipe on the side it goes to recovers the pressure) a metering or 'fixed'
@@ -6554,8 +6555,8 @@ class OrificeElement(NetworkElement):
         # The approach pipes. beta, beta_reverse and the diameters below are
         # the geometry's, the narrowest pipe's: the ratio a flow that arrives
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
-        def _side(node_id: str, pipes: list[ChannelElement], rest: bool) -> ApproachSide | None:
-            sized = [p for p in pipes if p.diameter]
+        def _side(node_id: str, end: _PipesAtNode) -> ApproachSide | None:
+            sized = [p for p in end.live if p.diameter]
             if not sized:
                 return None
             node = graph.nodes.get(node_id)
@@ -6564,17 +6565,19 @@ class OrificeElement(NetworkElement):
                 node_id,
                 d_bore,
                 sized,
-                rest,
+                len(sized) == 1 and not end.rest_feed,
                 float(cb.JOBSON_1955_BETA_MAX),
                 others=self._other_streams(graph, node_id, sized),
                 unlisted=isinstance(node, FuelBoundary),
                 reservoir=isinstance(node, PressureBoundary),
-                supply=node if type(node) is MassFlowBoundary else None,
+                supply=node
+                if isinstance(node, MassFlowBoundary) and not isinstance(node, FuelBoundary)
+                else None,
             )
 
         self._approach_sides = (
-            _side(self.from_node, ends[0].live, ends[0].rest_feed),
-            _side(self.to_node, ends[1].live, ends[1].rest_feed),
+            _side(self.from_node, ends[0]),
+            _side(self.to_node, ends[1]),
         )
         self.upstream_diameter, self._upstream_source = None, ""
         if self._approach_sides[0] is not None:
