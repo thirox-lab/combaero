@@ -115,6 +115,49 @@ def test_only_holes_between_the_same_nodes_and_in_a_pipe_are_one_plate() -> None
     assert beta["w"] == 0.0
 
 
+def test_in_a_dead_end_they_carry_nothing() -> None:
+    """Each is a dead end to the other, so the pipe looked in line with the
+    plate, which may be wider than it: refused as a beta above 1."""
+    h = FlowNetwork()
+    h.add_node(PressureBoundary("a", Pt=1.05e5, Tt=300.0, Y=Y_AIR))
+    h.add_node(PressureBoundary("o", Pt=1e5, Tt=300.0, Y=Y_AIR))
+    h.add_node(PlenumNode("q"))
+    h.add_node(PlenumNode("v"))
+    h.add_element(ChannelElement("e", "a", "q", length=0.05, diameter=D))
+    h.add_element(ChannelElement("by", "a", "o", length=0.05, diameter=0.02))
+    kw = {"Cd": 0.6, "correlation": "fixed", "diameter": D * math.sqrt(0.6)}
+    h.add_element(OrificeElement("x0", "q", "v", **kw))
+    h.add_element(OrificeElement("x1", "v", "q", **kw))
+    r = _solve(h)
+    assert abs(r["x0.m_dot"]) < 1e-9
+
+
+def test_a_users_subclass_is_a_hole_of_the_plate() -> None:
+    class Mine(OrificeElement):
+        pass
+
+    g = _net([0.35])
+    kw = {"Cd": 0.6, "correlation": "fixed", "regime": "incompressible"}
+    g.add_element(Mine("x1", "q", "v", diameter=D * math.sqrt(0.05), **kw))
+    assert _flow(_solve(g)) == pytest.approx(_flow(_solve(_net([0.4]))), rel=1e-7)
+
+
+def test_above_the_limit_the_plate_passes_less_than_a_hole_in_line() -> None:
+    ratio = {a: _flow(_solve(_net([a / 2] * 2))) / _flow(_solve(_net([a]))) for a in (0.81, 0.99)}
+    assert ratio[0.81] == pytest.approx(1.0, abs=1e-6)
+    assert 0.90 < ratio[0.99] < 0.92
+    m = [_flow(_solve(_net([a / 2] * 2))) for a in (0.7, 0.81, 0.9, 1.0, 1.2, 2.0)]
+    assert m == sorted(m)
+
+
+def test_a_norm_plate_has_one_hole() -> None:
+    kw = {"correlation": "ReaderHarrisGallagher", "Cd": None}
+    one, four = (_solve(_net(a, **kw)) for a in ([0.4], [0.1] * 4))
+    assert one["x0.Cd_in_range"] == 1.0 and four["x0.Cd_in_range"] == 0.0
+    # Only the size and Re terms of its Cd differ.
+    assert _flow(four) == pytest.approx(_flow(one), rel=0.015)
+
+
 def test_a_neighbour_resized_between_two_solves_counts_at_once() -> None:
     g = _net([0.2, 0.2])
     s = NetworkSolver(g)
