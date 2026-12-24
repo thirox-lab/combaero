@@ -7564,13 +7564,15 @@ class OrificeElement(NetworkElement):
         """Row m - m*(x), with m* = m_calc(m*, x) solved here (#651).
 
         m_calc reads the element's own flow through the approach pipe's static
-        state, p1 = p(Pt, G), G = m / A_pipe of what arrives in it, and, for the discharge-hole family,
-        through Cd(Re(m)) as in _self_consistent_residuals (#582). Newton on
-        h(a) = a - m_calc(a): the approach makes d(m_calc)/da <= 0, so h' >= 1
-        from it, and a flow against the drive finds no head, so h has no root
-        there (#875: with |m| it had one, tens of times the true flow); where a rising Cd pulls h' below 0.1 the contracting
-        fixed-point step is taken instead. A metering Cd stays at the
-        iterate (its documented form), so its m column is carried through.
+        state, p1 = p(Pt, G), G = m / A_pipe of what arrives in it, and, for
+        the discharge-hole family, through Cd(Re(m)) as in
+        _self_consistent_residuals (#582). Newton on h(a) = a - m_calc(a):
+        the approach makes d(m_calc)/da <= 0, so h' >= 1 from it, and a flow
+        against the drive finds no head, so h has no root there (#875: with
+        |m| it had one, tens of times the true flow). Where a rising Cd pulls
+        h' below 0.1 the contracting fixed-point step is taken instead. A
+        metering Cd stays at the iterate (its documented form), so its m
+        column is carried through.
         Sensitivities by the implicit function:
           dm*/dx = d(m_calc)/dx|_m / (1 - d(m_calc)/dm).
         """

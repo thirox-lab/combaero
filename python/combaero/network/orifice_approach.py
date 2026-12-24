@@ -74,11 +74,12 @@ from typing import Any
 #: beta = 1, a loss that vanishes), and a stream that crosses a node with
 #: others in it does not arrive whole. Scan on the 300 stress networks
 #: `random`: 255, 256, 255, 252, 255 solve at 0.75, 0.80, 0.85, 0.90, 0.95,
-#: then 249 and 247 at 0.98 and 0.999, in up to 20 % more time. With the
-#: approach side alone (#1540) the knee came at 0.95, so the largest value
-#: before either is the nearest to an orifice in line, which has its own beta
-#: up to the pass-through. A network's flows move by at most 13 % of its
-#: largest between 0.85 and 0.90, 20 % between 0.90 and 0.95 (medians 1e-6).
+#: then 249 and 247 at 0.98 and 0.999, in up to 20 % more time. By this count
+#: anything up to 0.95 would do; with the approach side alone (#1540) the knee
+#: came at 0.95, and one limit serves both. It is no plateau of the flow: a
+#: network's flows move by at most 13 % of its largest between 0.85 and 0.90,
+#: 20 % between 0.90 and 0.95 (medians 1e-6). An orifice in line has its own
+#: beta up to the pass-through.
 BETA_LIMIT = 0.90
 
 
