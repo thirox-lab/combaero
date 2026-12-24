@@ -45,7 +45,7 @@ from combaero.network import (
     TurbomachineElement,
 )
 from combaero.network._found_geometry import given_size
-from combaero.network.components import OrificeElement, SmoothModel
+from combaero.network.components import OrificeElement, SmoothModel, is_side_stream
 from combaero.network.hole_cd import (
     CD_INCLINATION_MODELS,
     HOLE_CD_CORRELATIONS,
@@ -625,12 +625,7 @@ def network_to_gui(
         raise UnsupportedForGUIError(problems)
 
     def side_inlet(eid: str, to: str) -> bool:
-        node = net.nodes[to]
-        return (
-            isinstance(node, MomentumChamberNode)
-            and node.main_inlet is not None
-            and node.main_inlet != eid
-        )
+        return is_side_stream(net.nodes[to], net.elements[eid])
 
     flow: list[tuple[str, str, str | None, str | None]] = []
     for sid, (inlet, outs, _) in splitters.items():

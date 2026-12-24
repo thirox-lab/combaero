@@ -3103,10 +3103,14 @@ documents:
     Figs 18-27.
   status: accuracy
   verdict: 'Cross-source accuracy set at psi > 1, scored at kernel level (water): ideal tee, Bassett and
-    the shipped tee; Bassett and the shipped tee are level (MAE 0.21 vs 0.22). Set no constant.'
+    the shipped tee; Bassett and the shipped tee are level (MAE 0.21 vs 0.22). Set no constant. Also decided
+    which static a merge chamber''s side stream meets (#1545, accuracy, cross-source): mode 2, 90 deg, sharp
+    edge, phi 1/0.69/0.44, K_side = -h_yb of the curves. Mean error on the main face''s static 0.14 / 0.21 /
+    1.12 at side shares up to 20 %, 20-50 % and above 50 %; on the outlet''s 0.51 / 0.95 / 0.82.'
   read_for: [joining/dividing data at psi > 1 (#505 follow-up), closure comparison ideal/Bassett/shipped]
-  issues: [532, 533, 534, 535, 537, 538]
-  records: [validation/junction/data/gardel1970/, validation/junction/gardel1970_score.py, python/tests/test_junction_gardel1970.py]
+  issues: [532, 533, 534, 535, 537, 538, 1545]
+  records: [validation/junction/data/gardel1970/, validation/junction/gardel1970_score.py, python/tests/test_junction_gardel1970.py,
+    python/tests/test_side_stream_static_1545.py]
 - file: sources/junction/hager1984.pdf
   sha256: 'f9d5c2b24644afde39deab821b49ee91ef691d20c0baedf5389042ea1c970039'
   citation: 'Hager, W. H. (1984). An approximate treatment of flow in branches and bends. Proc. IMechE
@@ -3151,7 +3155,9 @@ documents:
     a coefficient is referred to the dynamic head gamma_op w_op^2 / 2g of the fluid in its section at that
     fluid''s operating density; an entrance coefficient (diagram 3-1) therefore applies at the duct stream''s
     density, which fixed the crossflow reservoir-entry density to the carried (reservoir) gas (#1137). A
-    convention check, no data scored.'
+    convention check, no data scored. Eq. 7-1 (printed p. 250, both inlets of a converging tee at one static)
+    is the control volume a merge chamber''s side streams follow (#1545), without the test-based correction A
+    of Table 7-1 (1.0 to 0.6 at 90 deg); diagram 7-7 repeats the formula and is no independent evidence.'
   read_for: [area change closures (#731/#733/#736), wall orifice Cd (#409), orifice in-pipe loss (#645/#654),
     'junction joining alpha (#197, #283-#285)', ideal tee split loss (#517), 'hole-inclination Cd term (diagram
       3-2 in Eq. 4-20)', 'reference density of an entrance coefficient (Eq. 1-64/1-66, #1137)',

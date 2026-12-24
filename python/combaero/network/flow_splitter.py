@@ -53,6 +53,7 @@ from .components import (
     NetworkNode,
     PressureBoundary,
     SplitterOutletElement,
+    delivery_Pt,
 )
 
 if TYPE_CHECKING:
@@ -273,7 +274,9 @@ def _pumping(
         if e.reference or (at_root and e.id not in failed):
             continue
         m = float(sol.get(f"{e.id}.m_dot", 0.0))
-        drop = float(sol.get(f"{e.from_node}.Pt", 0.0)) - float(sol.get(f"{e.to_node}.Pt", 0.0))
+        drop = float(sol.get(f"{e.from_node}.Pt", 0.0)) - float(
+            delivery_Pt(sol, e.id, e.to_node, 0.0)
+        )
         if m * drop < 0.0:  # flow against the drop: a pump
             out.append(e.id)
     return out
@@ -342,7 +345,11 @@ def solve_with_reference_swaps(solver: NetworkSolver, kw: dict[str, Any]) -> dic
         converged = bool(sol.get("__converged__", False))
         pumps = {sid: _pumping(g, sol, at_root=converged) for sid, g in groups.items()}
         failed = set(sol.get("__second_law_failures__") or []) if converged else set()
-        others = failed - {eid for p in pumps.values() for eid in p}
+        # A merge chamber a pump feeds is refused with it: its volume takes the
+        # stream at the splitter's inlet, below the pressure it enters at.
+        pumping = {eid for p in pumps.values() for eid in p}
+        fed = {e.to_node for g in groups.values() for e in g if e.id in pumping}
+        others = failed - pumping - fed
         if not any(pumps.values()) or others:
             break  # refused for something a reference cannot fix
         moved = False
@@ -351,7 +358,7 @@ def solve_with_reference_swaps(solver: NetworkSolver, kw: dict[str, Any]) -> dic
             g = groups[sid]
             if not p or len(left[sid]) >= len(g) - 1:
                 continue
-            need = {e.id: float(sol.get(f"{e.to_node}.Pt", -math.inf)) for e in g}
+            need = {e.id: float(delivery_Pt(sol, e.id, e.to_node, -math.inf)) for e in g}
             new = max(need, key=lambda k: need[k])
             if new in tried[sid]:
                 continue

@@ -154,6 +154,7 @@ uv run python scripts/stress/summarize.py tmp/stress/after.jsonl --compare tmp/s
   - series of vortex/connection elements;
   - crossflow chains fed by inclined jets;
   - flow splitters;
+  - merge chambers (`merge_chamber`, #1133): a declared main inlet and 1-3 side streams, each an open pipe or what ends one, an orifice, a connection, or film or effusion holes, supplied below, inside or above the chamber's dynamic-head band;
   - fuel controllers (`fuel_controller`, #1049): a `FuelBoundary` on a combustor, one case per seed in turn (lean, rich, near the peak, below the unfuelled Tt, above the peak, rich asked with only a lean root, a fuel leak past the combustor, a wall-cooled or fixed-PR-turbine downstream), on a direct, injector or premix route, complete or equilibrium combustion.
 - **Per solve, the runner records:**
   - the outcome;

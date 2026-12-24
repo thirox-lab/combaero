@@ -46,6 +46,7 @@ from .components import (
     film_discharge_node,
     film_on_wall_side,
     film_sources,
+    is_side_stream,
     target_energy_boundaries,
 )
 from .graph import FlowNetwork
@@ -524,7 +525,7 @@ _HEAT_FADE_TOL = 1e-6
 # A compressible momentum chamber's closure Pt = P0(P, T0, |m|/A) had two
 # static roots for one (Pt, m): the subsonic one and a supersonic one below the
 # sonic P*. No element here accelerates a stream past Mach 1 (a constant-area
-# channel chokes at 1; an orifice discharges at the chamber's static P), so a
+# channel chokes at 1; an orifice discharges at a static P there), so a
 # chamber on the supersonic root was an artifact of the root finder, not a
 # flow. Since #788 the closure is continued past P* so that each Pt has one
 # root; a chamber past its sonic point (Mach above 1 by more than this) has a
@@ -1979,7 +1980,7 @@ class NetworkSolver:
         # its resistance would take more than xi Pt_up; below that it stays a
         # resistance (with a design flow m_ref, the dynamic head the loss fades
         # with). Between two fixed ends the flow is not its to set: its K.
-        from .components import _node_exit_head_lost
+        from .components import _end_nodes_of, _node_exit_head_lost
 
         frac: dict[int, tuple[float, float | None]] = {}
         frac_q_exit: dict[int, tuple[float, float]] = {}
@@ -1998,8 +1999,9 @@ class NetworkSolver:
                 exit_area = e._exit_head_area()
                 if exit_area is not None:
                     q_k = 1.0 / (2.0 * rho * exit_area * exit_area)
-                    q_fwd = q_k if _node_exit_head_lost(net.nodes.get(e.to_node)) else 0.0
-                    q_rev = q_k if _node_exit_head_lost(net.nodes.get(e.from_node)) else 0.0
+                    q_rev, q_fwd = (
+                        q_k if _node_exit_head_lost(n) else 0.0 for n in _end_nodes_of(e, net)
+                    )
                     if q_fwd > 0.0 or q_rev > 0.0:
                         frac_q_exit[k] = (q_fwd, q_rev)
         # A loose machine is a ratio row in its declared direction for good:
@@ -5416,7 +5418,10 @@ class NetworkSolver:
                 nd.inflows = []
                 nd.upstream_m_dot_jac = {}
             if isinstance(node, MomentumChamberNode) and node.main_inlet is not None:
-                nd.total_m_dot, nd.upstream_m_dot_jac = self._merge_throughflow(node, x)
+                net, jac = self._merge_throughflow(node, x)
+                nd.outlet_reversed = net < 0.0
+                nd.total_m_dot = abs(net)
+                nd.upstream_m_dot_jac = {k: -v for k, v in jac.items()} if net < 0.0 else jac
             # No clamp: the node carries its T(h) as is. The gas is ideal down
             # to 0 K (the thermo's low tail); at or below it T is the mixer's
             # continuation on h's line, derivatives consistent with it: the
@@ -5523,7 +5528,7 @@ class NetworkSolver:
     def _merge_throughflow(
         self, node: MomentumChamberNode, x: np.ndarray
     ) -> tuple[float, dict[str, float]]:
-        """(|flow| on its way to a merge chamber's outlet, its partials by
+        """(flow on its way to a merge chamber's outlet, its partials by
         unknown): the side streams that flow in, and the main with its sign.
 
         The chamber's (P, Pt) is its outlet's state, so its dynamic head is
@@ -5532,7 +5537,7 @@ class NetworkSolver:
         inflows, any other chamber's throughflow, held that part too, and the
         chamber's static fell below the pressure its outlet discharges to
         (#1559). What a reversed outlet brings is no part of it: with the main
-        reversed too, the magnitude is that flow. A side stream that leaves
+        reversed too, it is that flow, negative. A side stream that leaves
         splits off without a loss to the rest. With everything running forward
         it is the sum of the inflows."""
         flows, jac = [], {}
@@ -5547,45 +5552,53 @@ class NetworkSolver:
             for col, coeff in elem.flow_jac_at_node(node.id, indices).items():
                 name = self.unknown_names[col]
                 jac[name] = jac.get(name, 0.0) + coeff
-        m = float(sum(flows))  # sum(): rounds as the inflows' own sum does
-        return (m, jac) if m >= 0.0 else (-m, {k: -v for k, v in jac.items()})
+        return float(sum(flows)), jac  # sum(): rounds as the inflows' own sum does
 
     @staticmethod
-    def _main_face(element: Any, node_out: Any, state_out: NetworkMixtureState) -> Any:
-        """Hand ``state_out`` the main-inlet face of a merge chamber (#471).
+    def _chamber_face(
+        element: Any, node_out: Any, state_out: NetworkMixtureState
+    ) -> dict[str, dict[str, float]] | None:
+        """Hand ``state_out`` the face of a merge chamber the element meets.
 
-        The chamber's (P, Pt) is its outlet state; the declared main inlet
-        arrives at the face state the impulse balance gives. Returns the face
-        (for the Jacobian chain) or None when it does not apply.
+        The chamber's (P, Pt) is its outlet state. The declared main inlet
+        arrives at the face state the impulse balance gives (#471). A side
+        stream meets the side static (``side_static``, #1545): gas at rest
+        there (``MergeChamberSide``), or, for a hole or an orifice with a
+        static drive of its own, that static in place of the chamber's P, which
+        the state keeps for what reads the moving gas (``outlet_P``).
+
+        Returns the face's Jacobian chain, {the name an element's row uses:
+        its partials by unknown}, or None when it does not apply.
         """
+        P_name, Pt_name = f"{element.to_node}.P", f"{element.to_node}.Pt"
+        if is_side_stream(node_out, element):
+            P, dP = node_out.side_static(state_out)
+            if element.meets_chamber_side(node_out):
+                state_out.P = state_out.Pt = P
+                return {P_name: dP, Pt_name: dP}
+            state_out.__dict__["_P_outlet"] = state_out.P
+            state_out.P = P
+            return {P_name: dP, f"{element.to_node}.P_outlet": {P_name: 1.0}}
         if getattr(node_out, "main_inlet", None) != element.id:
             return None
         if not node_out.has_side_streams(state_out):
             return None
         # The element's own signed flow into the chamber: a reversed main
         # keeps its face (#493).
-        face = node_out.main_face_state(state_out, m_main=float(state_out.m_dot))
-        state_out.P = face[0]
-        state_out.Pt = face[1]
-        return face
+        P, Pt, dP, dPt = node_out.main_face_state(state_out, m_main=float(state_out.m_dot))
+        state_out.P, state_out.Pt = P, Pt
+        return {P_name: dP, Pt_name: dPt}
 
     @staticmethod
-    def _chain_main_face(elem_jac: dict, node_id: str, face: Any) -> None:
-        """Replace the element's d/d(chamber P, Pt) by the face's chain.
-
-        The element was handed the face (P_face, Pt_face) in place of the
-        chamber's (P, Pt), so its entries for those names are really
-        d(res)/d(P_face) and d(res)/d(Pt_face); the face depends on the
-        chamber state and the flows through jac_P / jac_Pt.
-        """
-        _, _, jac_P, jac_Pt = face
+    def _chain_chamber_face(elem_jac: dict, face: dict[str, dict[str, float]]) -> None:
+        """Replace the element's partials in what it was handed of a merge
+        chamber's face by the face's own chain (``_chamber_face``)."""
         for row in elem_jac.values():
-            c_P = row.pop(f"{node_id}.P", 0.0)
-            c_Pt = row.pop(f"{node_id}.Pt", 0.0)
-            for coeff, offs in ((c_P, jac_P), (c_Pt, jac_Pt)):
+            taken = [(row.pop(name, 0.0), chain) for name, chain in face.items()]
+            for coeff, chain in taken:
                 if coeff == 0.0:
                     continue
-                for k, v in offs.items():
+                for k, v in chain.items():
                     row[k] = row.get(k, 0.0) + coeff * v
 
     def _network_flows(self, obj: Any, x: np.ndarray) -> dict[str, float] | None:
@@ -6468,11 +6481,11 @@ class NetworkSolver:
         mass_terms: list[tuple[int, Any, str, list[int], float]] = []
         # (row, column, coefficient) for a FuelBoundary's own m_dot unknown (#892)
         fuel_terms: list[tuple[int, int, float]] = []
-        # terms index -> (chamber id, face) for an element feeding a merge
-        # chamber's main face: its Jacobian is chained onto the face in
+        # terms index -> the face's chain for an element meeting a merge
+        # chamber's main face or side: its Jacobian is chained onto the face in
         # assemble(), once, after the composition directions are set -- not
         # here, where reading it would resolve a LazyJacobian without them.
-        main_faces: dict[int, tuple[str, Any]] = {}
+        chamber_faces: dict[int, dict[str, dict[str, float]]] = {}
 
         try:
             relay = self._propagate_states(x, with_relay=compute_jacobian, ctx=ctx)
@@ -6607,7 +6620,7 @@ class NetworkSolver:
                         state_in.m_dot = x[m_indices[0]]
                         state_out.m_dot = x[m_indices[0]]
 
-                    face = self._main_face(element, node_out, state_out)
+                    face = self._chamber_face(element, node_out, state_out)
 
                     flows = self._network_flows(element, x)
                     res_kw: dict[str, Any] = {}
@@ -6617,7 +6630,7 @@ class NetworkSolver:
                         res_kw["eval_ctx"] = ctx
                     elem_res, elem_jac = element.residuals(state_in, state_out, **res_kw)
                     if face is not None:
-                        main_faces[len(terms)] = (node_out.id, face)
+                        chamber_faces[len(terms)] = face
                 res.extend(elem_res)
                 terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
 
@@ -6662,9 +6675,9 @@ class NetworkSolver:
             name_to_index = self._name_to_index
             for t_idx, (start, jac_dict, chain_pt, where) in enumerate(terms):
                 try:
-                    main_face = main_faces.pop(t_idx, None)
-                    if main_face is not None:
-                        self._chain_main_face(jac_dict, *main_face)
+                    chamber_face = chamber_faces.pop(t_idx, None)
+                    if chamber_face is not None:
+                        self._chain_chamber_face(jac_dict, chamber_face)
                     for eq_idx, var_derivs in jac_dict.items():
                         row = start + eq_idx
                         for unk_name, deriv in var_derivs.items():
@@ -10034,7 +10047,7 @@ class NetworkSolver:
                         if arrival is not None:
                             end_state.Tt = arrival[0]
                             end_state.Y = arrival[1]
-                    self._main_face(element, self.network.nodes[element.to_node], state_out)
+                    self._chamber_face(element, self.network.nodes[element.to_node], state_out)
                     flows = self._network_flows(element, final_x)
                     temps = self._network_temperatures(element, final_x, lagged=False, ctx=ctx_root)
                     diag_kw: dict[str, Any] = {}

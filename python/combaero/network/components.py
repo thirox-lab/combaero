@@ -3770,8 +3770,64 @@ class NetworkNode(ABC):
 # ---------------------------------------------------------------------------
 
 
+def is_side_stream(node: Any, element: Any) -> bool:
+    """Whether ``element`` flows into ``node`` as a side stream of a merge
+    chamber (#471): a MomentumChamberNode with ``main_inlet`` declared, met at
+    the element's to-node by an element that is not that main inlet."""
+    return (
+        isinstance(node, MomentumChamberNode)
+        and node.main_inlet is not None
+        and node.main_inlet != element.id
+        and node.id == element.to_node
+    )
+
+
+class MergeChamberSide:
+    """A merge chamber as a side stream without a drive of its own meets it
+    (#1545): gas at rest at the side static
+    (``MomentumChamberNode.side_static``).
+
+    The stream discharges against that static and loses its own head there;
+    reversed it draws from it, with no share of the main stream's head. So the
+    element reads the same two flags as at a static-coupled PressureBoundary.
+    The solver hands it the matching state (``NetworkSolver._chamber_face``)."""
+
+    state_at_rest: bool = True
+
+    def __init__(self, chamber: "MomentumChamberNode") -> None:
+        self.id = chamber.id
+
+    def exit_head_lost(self, is_outflow: bool) -> bool:
+        """The head of a flow into the chamber is lost; one out of it has
+        none yet."""
+        return bool(is_outflow)
+
+
+def delivery_Pt(sol: dict[str, Any], eid: str, nid: str, default: Any = None) -> Any:
+    """The total pressure element ``eid`` delivers its stream against at its
+    to-node ``nid``, from a solution: the element's own report, which holds a
+    merge chamber's face or side static where it meets one. Without a report
+    (a failed solve whose state could not be evaluated) the node's."""
+    diag = (sol.get("__element_diag__") or {}).get(eid) or {}
+    return diag.get("Pt_out", sol.get(f"{nid}.Pt", default))
+
+
+def _met_node(element: Any, graph: "FlowNetwork | None", node_id: str) -> Any:
+    """The node ``node_id`` as ``element`` meets it: the graph's, but a merge
+    chamber's side where the element is a side stream (#1545)."""
+    node = graph.nodes.get(node_id) if graph is not None else None
+    return MergeChamberSide(node) if element.meets_chamber_side(node) else node
+
+
+def _end_nodes_of(element: Any, graph: "FlowNetwork") -> tuple[Any, Any]:
+    """(from, to) node as ``element`` meets them (``_met_node``)."""
+    return tuple(_met_node(element, graph, nid) for nid in (element.from_node, element.to_node))
+
+
 def _node_exit_head_lost(node: Any) -> bool:
-    """True when ``node`` is a boundary declaring exit_head_lost on outflow (#1128)."""
+    """True when ``node``, as the element meets it (``_end_nodes_of``), takes a
+    flow at its static pressure: a boundary declaring exit_head_lost on outflow
+    (#1128), or a merge chamber's side (#1545)."""
     return node is not None and hasattr(node, "exit_head_lost") and bool(node.exit_head_lost(True))
 
 
@@ -4076,6 +4132,12 @@ class NetworkElement(ABC):
         """Called automatically by FlowNetwork to resolve neighbors."""
         pass
 
+    def meets_chamber_side(self, node: Any) -> bool:
+        """Whether the element meets ``node`` as a merge chamber's side
+        (``MergeChamberSide``, #1545): it is a side stream there and does not
+        read the chamber's static pressure itself."""
+        return is_side_stream(node, self)
+
     def all_source_nodes(self) -> list[str]:
         """All node IDs this element draws flow FROM."""
         return [self.from_node]
@@ -4272,7 +4334,8 @@ class MomentumChamberNode(NetworkNode):
         # further inflows as SIDE STREAMS, still one outlet. Its axis is the
         # outlet direction; the main stream arrives along it, each side stream
         # brings m u_jet cos(theta) of axial momentum (the injecting element's
-        # injection_momentum) and discharges at the chamber static pressure.
+        # injection_momentum) and discharges at the main face's static
+        # (side_static, #1545).
         # The node's (P, Pt) is the chamber/outlet state; the main-inlet
         # element sees the main-face state from chamber_merge_face_state.
         # Splits stay refused: one momentum equation cannot set two outlet
@@ -4329,8 +4392,7 @@ class MomentumChamberNode(NetworkNode):
     ) -> _DerivedStateReturn:
         """Derived T and Y for a momentum chamber (simple mixing + energy boundaries)."""
 
-        # Total mass flow for use in residuals (carried on NodeDerived, #1460).
-        # A merge chamber's is the solver's _merge_throughflow (#1559).
+        # Total mass flow for use in residuals (carried on NodeDerived, #1460)
         total_m_dot = sum(s.m_dot for s in upstream_states) if upstream_states else 1.0
 
         # Named m_dot Jacobian: {var_name: d(m_total)/d(var)}.
@@ -4374,11 +4436,18 @@ class MomentumChamberNode(NetworkNode):
             mix_res,
         )
 
+    @staticmethod
+    def outlet_P(state: NetworkMixtureState) -> float:
+        """The chamber's own static P: ``state.P``, but for the state a side
+        stream is handed, whose P is the side static (``_chamber_face``)."""
+        own = state.__dict__.get("_P_outlet")
+        return state.P if own is None else own
+
     def _closure(self, state: NetworkMixtureState, m_dot: float | None = None) -> Any:
         """The chamber closure at ``state`` in this chamber's regime (#588)."""
         m = _state_total_m_dot(self, state) if m_dot is None else m_dot
         return _solver_tools.momentum_chamber_residual_and_jacobian(
-            state.P,
+            self.outlet_P(state),
             state.Pt,
             m,
             state.Tt,
@@ -4430,7 +4499,7 @@ class MomentumChamberNode(NetworkNode):
 
         r = surface.htc_and_T(
             T=T_static,
-            P=state.P,
+            P=self.outlet_P(state),
             X=state.X,
             velocity=u,
             diameter=diameter,
@@ -4492,8 +4561,37 @@ class MomentumChamberNode(NetworkNode):
             return False
         return any(eid != self.main_inlet for eid, _, _ in _state_inflows(self, state))
 
+    def side_static(self, state: NetworkMixtureState) -> tuple[float, dict[str, float]]:
+        """(P, dP/d(name)) of the static pressure a side stream meets (#1545).
+
+        A side stream enters where the main stream does, before the two have
+        mixed: its opening sees the static of the MAIN FACE, not the outlet's,
+        which the impulse of the flow it adds has lowered. This is the control
+        volume of Idelchik's converging tee (1966, Eq. 7-1, both inlets at one
+        static); on Gardel & Rechsteiner's 90 deg tees (1970) it misses K of
+        the side by 0.14 up to 20 % side flow, the outlet's static by 0.51
+        (and that one creates flow work where a side as wide as the main
+        brings over half the flow).
+
+        Only what flows IN has a face to meet: with the main reversed the
+        streams feed both ends from the junction's core, the same balance with
+        no main momentum, P + rho u^2 of either end; with the outlet reversed
+        its gas arrives at the chamber's own P. Both hold for normal jets: the
+        axial impulse J of inclined ones takes J / A off, on either side of
+        the switch, so that it stays continuous. With no side stream flowing
+        in there is no face: the chamber's own P."""
+        own = {e.id for e in self.upstream_elements} - {self.main_inlet}
+        if not any(eid in own for eid, _, _ in _state_inflows(self, state)):
+            return float(self.outlet_P(state)), {f"{self.id}.P": 1.0}
+        reversed_outlet = bool(getattr(state.__dict__.get("_derived"), "outlet_reversed", False))
+        P, _, dP, _ = self.main_face_state(state, m_out=0.0 if reversed_outlet else None)
+        return P, dP
+
     def main_face_state(
-        self, state: NetworkMixtureState, m_main: float | None = None
+        self,
+        state: NetworkMixtureState,
+        m_main: float | None = None,
+        m_out: float | None = None,
     ) -> tuple[float, float, dict[str, float], dict[str, float]]:
         """(P_face, Pt_face, dP_face/d(name), dPt_face/d(name)) for the main inlet.
 
@@ -4509,9 +4607,17 @@ class MomentumChamberNode(NetworkNode):
         m_main^2 / (rho A) both ways), so the face is kept: the fluid at the
         face is then the chamber's, and the outlet carries the side streams
         less the main's outflow. It used to switch off, a 245 Pa step in the
-        main's exit pressure as its flow crossed zero.
+        main's exit pressure as its flow crossed zero. ``m_out``: the outlet
+        flow in place of the state's own throughflow (``side_static``).
         """
         elems = {e.id: e for e in self.upstream_elements}
+        P_out = self.outlet_P(state)
+        # The jets' impulse is reckoned to the chamber's own P, whichever
+        # state asks (a hole's exit crossflow holds the side static as its P).
+        own = state
+        if P_out != state.P:
+            own = copy.copy(state)
+            own.P = P_out
         main_state, main_names = None, {}
         S, dS = 0.0, {}
         for eid, st, names in _state_inflows(self, state):
@@ -4521,12 +4627,12 @@ class MomentumChamberNode(NetworkNode):
             hook = getattr(elems.get(eid), "injection_momentum", None)
             if hook is None:
                 continue
-            J, dJ = hook(st, state)
+            J, dJ = hook(st, own)
             S += J
             for k, v in dJ.items():
                 dS[k] = dS.get(k, 0.0) + v
-        out_names = dict(_state_upstream_m_dot_jac(self, state))
-        m_out = _state_total_m_dot(self, state)
+        out_names = dict(_state_upstream_m_dot_jac(self, state)) if m_out is None else {}
+        m_out = _state_total_m_dot(self, state) if m_out is None else m_out
         main_T_key = None
         if main_state is not None:
             m_main = float(main_state.m_dot)
@@ -4546,7 +4652,7 @@ class MomentumChamberNode(NetworkNode):
             T_main,
             X_main,
             m_out,
-            state.P,
+            P_out,
             state.Tt,
             state.X,
             S,
@@ -6316,17 +6422,18 @@ class OrificeElement(NetworkElement):
         """The plates' (effusion, film, slot, impingement) check against an
         adjacent momentum chamber (#1016): their resolve_topology skips the
         pipe discovery, so this is the whole of #788's rule for them."""
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
         self._pass_through = False
         self._pass_through_reason = ""
         reason = self._bore_against_chambers(graph)
         if reason:
-            self._set_pass_through(reason)
+            self._set_pass_through(reason, graph)
 
-    def _set_pass_through(self, reason: str) -> None:
+    def _set_pass_through(self, reason: str, graph: "FlowNetwork") -> None:
         """No orifice (#788, #1016): beta = 1, no recovery, no pipe Cd."""
         self._pass_through = True
         self._pass_through_reason = reason
+        # After the flag: what the bore meets follows it (meets_chamber_side).
+        self._end_nodes = _end_nodes_of(self, graph)
         self._approach_sides = (None, None)
         self.beta = 1.0
         self._recovery_fwd = False
@@ -6346,10 +6453,10 @@ class OrificeElement(NetworkElement):
         _discharges_to_exit_static holds; elsewhere Pt to Pt as before."""
         self._hole_cd.resolve_drive(graph, exit_static=self._discharges_to_exit_static(graph))
         if self._hole_cd.exit_static:
-            # Its jet's head is lost against the chamber's static (#1544).
+            # Its jet's head is lost against the side static (#1544, #1545).
             self._recovery_fwd = self._recovery_rev = False
         if self._hole_cd.exit_static and self._orifice_geom_reverse is not None:
-            # Reversed it draws from the chamber's static, with no approach
+            # Reversed it draws from that static, with no approach
             # pipe (_approach_along): its Cd reads none either.
             self._orifice_geom_reverse = self._cd_geometry(None)
 
@@ -6358,23 +6465,25 @@ class OrificeElement(NetworkElement):
         SIDE JET into a merge chamber, i.e. the to-node is a
         MomentumChamberNode with ``main_inlet`` declared and this element is
         not that main inlet, and the restriction is not closed and not a
-        pass-through. The jet then discharges against the chamber's static,
-        which the main stream sets, and its head is lost there: a pipe beyond
+        pass-through. The jet then discharges against the main face's static
+        (``MomentumChamberNode.side_static``), and its head is lost there: a pipe beyond
         carries the main stream too, so ISO's loss between two pipes (#645),
         one flow through both, is not its (#1544). Every other configuration
         -- the orifice as the chamber's main inlet, a chamber without
         main_inlet, a metering orifice between pipes included -- keeps the
         Pt-Pt form exactly. (resolve_drive itself only asks for a
         MomentumChamberNode: the hole elements pass True unconditionally.)
-        On a side jet's reversed leg the flow draws from the chamber static
+        On a side jet's reversed leg the flow draws from that static
         with no velocity of approach (_approach_side)."""
-        node = graph.nodes.get(self.to_node)
-        merge_side_jet = (
-            isinstance(node, MomentumChamberNode)
-            and node.main_inlet is not None
-            and node.main_inlet != self.id
-        )
-        return merge_side_jet and not (self.closed or self._pass_through)
+        side = is_side_stream(graph.nodes.get(self.to_node), self)
+        return side and not (self.closed or self._pass_through)
+
+    def meets_chamber_side(self, node: Any) -> bool:
+        """A jet with its own static drive (``_discharges_to_exit_static``, the
+        hole elements) is handed the side static as its P, and the rest of the
+        chamber's state for the crossflow; only a bore that is no orifice meets the side
+        as a plain connection does (#1545)."""
+        return super().meets_chamber_side(node) and self._pass_through
 
     def network_flow_inputs(self) -> list[tuple[str, str]]:
         """The approach pipes' flows and this one's, at a shared node."""
@@ -6384,7 +6493,7 @@ class OrificeElement(NetworkElement):
     def _approach_side(self, forward: bool) -> ApproachSide | None:
         """The side a flow of this direction approaches from; None without a
         pipe there. On the reversed leg of a static exit drive (#1087) the
-        source is the discharge chamber's STATIC pressure: the approach
+        source is the STATIC pressure it discharges against: the approach
         pipe's static correction (#651) and E would count its head a second
         time, so the reversed leg has no velocity of approach there."""
         if not forward and self._hole_cd.exit_static:
@@ -6482,7 +6591,6 @@ class OrificeElement(NetworkElement):
     def _resolve_orifice_geometry(self, graph: "FlowNetwork") -> None:
         """Pipe discovery, beta, recovery and the Cd geometry (#554, #645,
         #788, #1016)."""
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
         self._to_node_obj = graph.nodes.get(self.to_node)
         self._to_side_closed = self._side_is_closed(graph, self.to_node)
         if self.closed:
@@ -6572,7 +6680,7 @@ class OrificeElement(NetworkElement):
         pass_through = self._bore_against_chambers(graph) or pass_through
         if pass_through:
             # beta = 1: no restriction, and no orifice physics to set up.
-            self._set_pass_through(pass_through)
+            self._set_pass_through(pass_through, graph)
             return
 
         # The approach pipes. beta, beta_reverse and the diameters below are
@@ -10496,8 +10604,8 @@ class EffectiveAreaConnectionElement(OrificeElement):
         the effective area is user-specified and already accounts for all geometric effects.
         No Beta ratio correction is needed or applied.
         The drive pair is resolved as OrificeElement's (#1087): into a
-        MomentumChamberNode the flow runs from the upstream Pt to the
-        chamber's static.
+        merge chamber as a side stream the flow runs from the upstream Pt to
+        the side static (#1545).
         """
         # No geometry to discover: the drive pair (#1087) only, the static
         # of a MomentumChamberNode it discharges into (_discharges_to_exit_static).
@@ -10597,8 +10705,8 @@ class DiameterDischargeCoefficientConnectionElement(OrificeElement):
         The physical area and discharge coefficient are user-specified and already account
         for all geometric effects. No Beta ratio correction is needed or applied.
         The drive pair is resolved as OrificeElement's (#1087): into a
-        MomentumChamberNode the flow runs from the upstream Pt to the
-        chamber's static.
+        merge chamber as a side stream the flow runs from the upstream Pt to
+        the side static (#1545).
         """
         # No geometry to discover: the drive pair (#1087) only, the static
         # of a MomentumChamberNode it discharges into (_discharges_to_exit_static).
@@ -10612,7 +10720,10 @@ class DiameterDischargeCoefficientConnectionElement(OrificeElement):
 class LosslessConnectionElement(NetworkElement):
     """
     An ideal connection with no friction or momentum loss.
-    Inherently preserves total pressure: Pt_in = Pt_out.
+    Inherently preserves total pressure: Pt_in = Pt_out. Where it discharges
+    against a static pressure (a static-coupled boundary, a merge chamber's
+    side) the head of its section, or of the momentum chamber it leaves, is
+    lost there.
     Does not require geometric parameters.
     """
 
@@ -10649,7 +10760,7 @@ class LosslessConnectionElement(NetworkElement):
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         # End nodes for exit_head_lost (#1128) and exit_head_recovered.
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
+        self._end_nodes = _end_nodes_of(self, graph)
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]
@@ -10878,7 +10989,7 @@ class SplitterOutletElement(NetworkElement):
         self._outlet_nodes = {e.id: e.to_node for e in members}
         self._reference_id = refs[0]
         # The receiving node, for exit_head_recovered (diagnostics only).
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
+        self._end_nodes = _end_nodes_of(self, graph)
 
     def _throughput(self, m_self: float, flows: dict[str, float] | None) -> tuple[float, list[str]]:
         """(sum of the splitter's outlet flows, the sibling ids)."""
@@ -10999,11 +11110,11 @@ class SplitterOutletElement(NetworkElement):
         if self.reference:
             return ""
         Pt_in = sol.get(f"{self.from_node}.Pt")
-        Pt_out = sol.get(f"{self.to_node}.Pt")
+        Pt_out = delivery_Pt(sol, self.id, self.to_node)
         if Pt_in is None or Pt_out is None or not float(Pt_out) > float(Pt_in):
             return ""
         need = {
-            eid: float(sol.get(f"{nid}.Pt", float("nan")))
+            eid: float(delivery_Pt(sol, eid, nid, float("nan")))
             for eid, nid in self._outlet_nodes.items()
         }
         worst = max(need, key=lambda k: need[k] if math.isfinite(need[k]) else -math.inf)
@@ -11491,7 +11602,7 @@ class PressureLossElement(NetworkElement):
             if zeta is not None and area:
                 base = float(zeta) / (2.0 * rho * area * area)
         graph = getattr(self, "_graph_ref", None)
-        to_node = graph.nodes.get(self.to_node) if graph is not None else None
+        to_node = _met_node(self, graph, self.to_node)
         exit_area = self._exit_head_area() if _node_exit_head_lost(to_node) else None
         if exit_area is not None:
             q_k = 1.0 / (2.0 * rho * exit_area * exit_area)
@@ -11737,7 +11848,7 @@ class PressureLossElement(NetworkElement):
         # At an outflow PressureBoundary declaring exit_head_lost (#1128) and
         # with a velocity area, Pt_exit_req is the exit stagnation pressure at
         # static pressure dn.Pt (C1 across sonic choke); otherwise dn.Pt.
-        dn_node = graph.nodes.get(dn_id) if graph is not None else None
+        dn_node = _met_node(self, graph, dn_id)
         exit_area = self._exit_head_area() if _node_exit_head_lost(dn_node) else None
         dt = None
         if exit_area is not None:
@@ -12032,11 +12143,7 @@ class PressureLossElement(NetworkElement):
         ``exit_head_lost`` (#1128), or when on the DEFAULT_CHAMBER_AREA
         placeholder (a fraction loss with no velocity reference)."""
         area = self._exit_head_area()
-        nodes = (
-            (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
-            if graph is not None
-            else (None, None)
-        )
+        nodes = _end_nodes_of(self, graph) if graph is not None else (None, None)
         dn_node = nodes[1] if float(state_in.m_dot) >= 0.0 else nodes[0]
         if area is not None and _node_exit_head_lost(dn_node):
             return 0.0
@@ -13376,8 +13483,7 @@ class ChannelElement(NetworkElement):
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         # Cached for the exit-coupling lookup in residuals (#360); done before
         # the early return so it is set even when the diameter is explicit.
-        self._downstream_node = graph.nodes.get(self.to_node)
-        self._upstream_node = graph.nodes.get(self.from_node)
+        self._upstream_node, self._downstream_node = _end_nodes_of(self, graph)
         # A side of a ThermalWall: its heat is deposited on the node the flow
         # goes into, so the end nodes' Tt ratio is this duct's heating (#551).
         # An adiabatic wall (#970) heats nothing.
@@ -13549,7 +13655,8 @@ class CrossflowSegmentElement(ChannelElement):
       no loss; compressible, the duct end takes its Pt; incompressible, the
       head is at the duct's static density, its far end's P, the mirror of
       the forward entry).
-    * an exit into a MomentumChamberNode (no to-station) carries the head:
+    * an exit into a MomentumChamberNode (no to-station; not a side stream of
+      a merge chamber, whose side is at rest, #1545) carries the head:
       the duct's exit TOTAL meets the chamber's Pt, in both regimes, as a
       ChannelElement into a chamber. Incompressible, the row adds the exit
       head m^2/(2 rho A_to^2) to the end statics (``_chamber_exit_head``),
@@ -14011,7 +14118,8 @@ class CrossflowSegmentElement(ChannelElement):
         Station nodes hold the channel's STATIC pressure, so an exit with no
         to-station into a node at rest (a plenum, a combustor, a boundary)
         already discharges at static continuity: the dynamic head is lost by
-        construction. Into a MomentumChamberNode the exit total meets the
+        construction (a merge chamber's side is one, #1545). Into any other
+        MomentumChamberNode the exit total meets the
         chamber's Pt and the head is carried, not lost (``_duct_ends``,
         ``_chamber_exit_head``). ChannelElement's exit head at a pressure
         boundary would charge it a second time (#588).
@@ -14108,8 +14216,8 @@ class CrossflowSegmentElement(ChannelElement):
     def _seed_exit_head(self) -> bool:
         """Whether the start guess charges one exit head: wherever the exit
         loses it by static continuity (``_exit_head_lost``). An exit with no
-        to-station into a MomentumChamberNode carries its head into the
-        chamber, so it is not charged. Before topology is resolved the head
+        to-station into a MomentumChamberNode, but as a side stream, carries
+        its head into the chamber, so it is not charged. Before topology is resolved the head
         is charged, as it always was."""
         if not hasattr(self, "_downstream_node"):
             return True
@@ -14694,7 +14802,7 @@ class AreaChangeElement(NetworkElement):
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         # The receiving node, for exit_head_recovered (diagnostics only).
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
+        self._end_nodes = _end_nodes_of(self, graph)
         # An explicit face against the pipe at it (#1023): before inference,
         # so an inherited face (equal by construction) is never compared.
         if self._F0_source == "user" and self.F0:
@@ -16028,7 +16136,7 @@ class VortexElement(NetworkElement):
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         # The receiving node, for exit_head_recovered (diagnostics only).
-        self._end_nodes = (graph.nodes.get(self.from_node), graph.nodes.get(self.to_node))
+        self._end_nodes = _end_nodes_of(self, graph)
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]

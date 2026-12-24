@@ -2234,8 +2234,9 @@ Each refusal names the element or node, the input and the limit, and raises `Val
 A `MomentumChamberNode` with `main_inlet` declared accepts further inflows as
 SIDE STREAMS, still with exactly one outlet. The chamber's axis is its outlet
 direction; the main stream arrives along it; each side stream brings
-`m u_jet cos(theta)` of axial momentum and discharges at the chamber's static
-pressure. A constant-area control volume closes it:
+`m u_jet cos(theta)` of axial momentum and discharges at the static pressure
+of the main face, whatever brings it: a hole, an orifice, an open pipe or a
+plain connection (#1545). A constant-area control volume closes it:
 
     P_face A + m_main u_main + sum(m_s u_jet cos theta) = P A + m_out u_out
 
@@ -2259,11 +2260,41 @@ panel = EffusionPlateElement("eff", "coolant", "liner", hole_diameter=0.8e-3,
   from momentum; transverse momentum is reacted by the walls and its kinetic
   energy dissipated. Normal injection costs the main stream its mixing loss;
   inclined jets push it, ejector-like.
+- **A side stream meets the main face's static** (#1545,
+  `MomentumChamberNode.side_static`). It enters where the main stream does,
+  before the two have mixed, so its opening sees `P_face`, not the chamber's
+  own (outlet) `P`, which the impulse of the flow it adds has lowered:
+  `P_face - P = 2 q (1 - (m_main / m_out)^2)` for a normal incompressible side
+  stream, q the outlet's dynamic head.
+  - It loses its own exit head there, as at a static-coupled
+    `PressureBoundary`, and a reversed one draws gas at rest from it. It blows
+    wherever its supply is above that static, also below the chamber's `Pt`.
+  - Holes, orifices and connections drive against the same static, so a bore
+    that grows to its pipe's size meets the open pipe without a step.
+  - Every side stream reports that static as its `P_out`; the chamber's own
+    `P` and `Pt` stay the outlet's.
+  - For a normal side pipe the loss is Idelchik's converging tee (1966, Eq.
+    7-1) without his correction A: `K = 1 + (w_s / w_out)^2 - 2 (m_main /
+    m_out)^2` on q. Against Gardel & Rechsteiner's sharp 90 deg tees (1970,
+    three area ratios; accuracy, cross-source) K is off by 0.14 on average up
+    to 20 % side flow and 0.21 from 20 to 50 %. Above half the flow it
+    overstates the loss, by 1.1. The outlet's static, off by 0.51, 0.95 and
+    0.82 in the three ranges, fits better there, but creates flow work at
+    equal bores. Use a tee element there.
+  - Not covered: a port of a junction (a tee, an ejector) placed on the
+    chamber meets its `Pt` as before.
+  - Only holes and orifices bring axial momentum; a pipe's is taken as normal
+    to the axis.
 - **A main inlet that runs backwards** (#493, #1559): the side streams then
   feed both ends. The chamber's head and the impulse balance both read the
   outlet flow, what the side streams bring less what leaves through the main.
-  A side stream that runs backwards takes gas from the chamber's static and
-  leaves the rest its total pressure: a split without loss along the main.
+  The side streams meet the junction's core, `P + rho u^2` of either end; with
+  the outlet reversed instead, the outlet's own `P`, where its gas enters.
+  (For normal jets. Inclined ones lower both by their axial impulse over the
+  area, which keeps the switch between them continuous; a mirrored network's
+  side flow then differs by up to some 9 %.)
+  A side stream that runs backwards leaves the rest its total pressure: a
+  split without loss along the main.
 - **Directions live only inside the junction.** Edges carry scalars and a
   channel is 1D along its own axis, so no angle is ever passed on.
 - **One area.** The main inlet's port area is the chamber area, inherited
@@ -2291,7 +2322,8 @@ conventions at the node the flow goes into.
   - `CrossflowSegmentElement`: its stations hold the duct static, and an exit
     with no to-station into a node at rest (the node's own `state_at_rest`:
     plenum, combustor, boundary) meets it at static continuity, in both
-    regimes (#1136). Into a `MomentumChamberNode` the exit is
+    regimes (#1136). Into a `MomentumChamberNode` (a side stream of a merge
+    chamber aside, see the receiver table) the exit is
     total-receiving instead: the duct's exit `Pt` meets the chamber's `Pt`,
     compressible and incompressible alike (the incompressible row carries the
     exit head `m^2/(2 rho A_to^2)`, its low-Mach limit). A BARE segment (no
@@ -2318,7 +2350,9 @@ conventions at the node the flow goes into.
     head lost at a static outflow `PressureBoundary` when it carries an area
     or leaves a `MomentumChamberNode`), the `SplitterOutletElement` reference
     and `VortexElement`;
-  - the turbomachines, whose pressure ratio is total-to-total;
+  - the turbomachines, whose pressure ratio is total-to-total (as a side
+    stream of a merge chamber its outlet total is the side static: gas at
+    rest);
   - the junction port rows (`MultiPortChamberBase`): the port chambers own
     each port's head, and the Mynard and constant-K losses are defined on `Pt`.
 
@@ -2328,6 +2362,7 @@ The receiving node decides where a total-receiving element's head goes:
 |---|---|---|
 | `PlenumNode`, `CombustorNode` | at rest, `Pt = P` | recovered: the node takes the element's exit `Pt` as its `P`, so no dump loss is charged |
 | `MomentumChamberNode` | `Pt = P + q`, the head of its own throughput at its own `area` | carried by the chamber; with the element's exit area the two conventions agree |
+| a merge chamber, met as a SIDE STREAM (`main_inlet` declared, the element not it) | the main face's static, gas at rest (`MergeChamberSide`, #1545) | lost, as at a boundary with `exit_head_lost`; reversed, the flow draws from that static |
 | `PressureBoundary` | `exit_head_lost(is_outflow)` from `coupling` (`"auto"`: lost on outflow) | lost when the element has an exit area (`ChannelElement`, `PortDischargeElement`, `PressureLossElement`, `AreaChangeElement`, `LosslessConnectionElement` with an area or leaving a `MomentumChamberNode`, and pass-through `OrificeElement`; #1128); recovered under `coupling="total"` |
 
 Into a plenum a total-receiving element is a perfect diffuser. That is by
@@ -2345,14 +2380,15 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
   `DiameterDischargeCoefficientConnectionElement` that is a SIDE JET into a
   merge chamber (a `MomentumChamberNode` with `main_inlet` declared, the
   element not being that main inlet), takes its direction from its drive
-  against the chamber's STATIC pressure. A reversed jet draws from that
-  static and discharges against the supply's `Pt`. Inside the band
-  `P_to < Pt_from < Pt_to` it blows; the flow passes zero once, where
-  `Pt_from = P_to`. The forward drive already ran to the downstream static.
+  against the STATIC pressure it meets: a merge chamber's main face's (#1545;
+  the chamber's own `P` until then). A reversed jet draws from that
+  static and discharges against the supply's `Pt`. Between that static and
+  the chamber's `Pt` it blows; the flow passes zero once, where `Pt_from` is
+  that static. The forward drive already ran to the downstream static.
   A side jet's reversed leg applies no velocity of approach (`beta_flow`
   reports 0): the chamber's through-flow is not an approach to the bore.
   Its tap and model diagnostics and its second-law control volume read the
-  kernel's pair, so `dP_tap` of a reversed jet is the chamber static minus
+  kernel's pair, so `dP_tap` of a reversed jet is that static minus
   the supply `Pt`. A pipe on the jet's inlet side and one leaving the chamber
   make no difference: the pipe beyond carries the main stream too, so the jet
   does not recover in it (#1544; until then it kept `Pt - Pt` there).
@@ -2360,7 +2396,8 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
   `Pt - Pt` direction exactly: one in line with a pipe that is not such a side jet, one that is the
   chamber's `main_inlet`, one into a `MomentumChamberNode` without
   `main_inlet`, a recovering metering orifice between two pipes with one
-  stream through both (ISO permanent loss, #645), a pass-through bore (#788, #1016) and a closed restriction
+  stream through both (ISO permanent loss, #645), a pass-through bore (#788, #1016; as a side stream it
+  meets the main face's static like any plain connection, #1545) and a closed restriction
   (#1024). The one gate is `OrificeElement._discharges_to_exit_static`.
 - **Supply side.** A duct-fed `EffusionPlateElement` (each `EffusionLiner`
   panel) drives from the duct's TOTAL pressure at its station, rebuilt from
@@ -2619,8 +2656,8 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
     second-law control volumes read the same pair of pressures.
 - **A hole into a flowing chamber (#1087, since 0.12.0).** A film,
   effusion or slot hole discharging into a `MomentumChamberNode` takes its
-  direction from its supply drive against the chamber's STATIC pressure,
-  the pressure its jet discharges against; reversed (ingesting), it draws
+  direction from its supply drive against the STATIC pressure its jet
+  discharges against (a merge chamber's main face's, #1545); reversed (ingesting), it draws
   from that static (none of the chamber's dynamic head is taken as
   recovered: no source gives the fraction). Before, the direction came from
   the two nodes' Pt, which reversed a hole that blows wherever

@@ -1021,8 +1021,9 @@ class _HoleCdChain:
         orifice or connection where OrificeElement._discharges_to_exit_static
         holds -- a side jet into a merge chamber): a hole
         discharging into a MomentumChamberNode takes its direction from the
-        chamber's STATIC pressure, the pressure its jet discharges against,
-        and a reversed jet draws from that static (#1087: none of the
+        STATIC pressure its jet discharges against, and a reversed jet draws
+        from that static (#1087; the P of the state it is handed: the main
+        face's of a merge chamber, #1545; none of the
         chamber's dynamic head is taken as recovered, as no source gives the
         fraction). A plenum's P is its Pt, so nothing changes there."""
         from .components import MomentumChamberNode, PlenumNode
@@ -2007,6 +2008,10 @@ class _HoleCdChain:
         for var, d in drho.items():
             key = _DCD_DM_VIA_CHAMBER if var == own else var
             dq[key] = dq.get(key, 0.0) - q / rho * d
+        if "_P_outlet" in state_out.__dict__:
+            # The face hangs on the chamber's own P, not on the side static
+            # this hole's rows call its P (NetworkSolver._chamber_face).
+            dq[f"{node.id}.P_outlet"] = dq.pop(f"{node.id}.P", 0.0)
         return q, dq
 
     def validate_exit_crossflow(self) -> None:

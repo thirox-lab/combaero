@@ -29,6 +29,8 @@ class NodeDerived:
     T_unburned: float | None = None
     T_burned: float | None = None
     unburned_streams: list[tuple[Any, ...]] = field(default_factory=list)
+    #: A merge chamber whose outlet runs backwards (``_merge_throughflow``).
+    outlet_reversed: bool = False
 
 
 class _DerivedStateReturn:

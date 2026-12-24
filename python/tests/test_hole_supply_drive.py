@@ -17,7 +17,8 @@ whole head. "static" is the v0.11.1 drive.
 Design record: docs/archive/hole_drive_convention.md.
 
 Exit side. A film, effusion or slot hole into a MomentumChamberNode takes its
-direction from its supply drive against the chamber's STATIC pressure, the
+direction from its supply drive against a STATIC pressure (a merge chamber's
+main face's, #1545), the
 pressure the jet discharges against, and a reversed jet draws from that
 static. Before, the direction came from Pt - Pt, which reversed a hole that
 blows wherever P_static,chamber < Pt_coolant < Pt_chamber.
@@ -468,15 +469,16 @@ def _chamber_net(element, dp: float, m_gas: float = 2.0, area: float = 0.01) -> 
 
 @pytest.mark.parametrize("make", [_film, _plate, _slot])
 def test_a_hole_between_the_chambers_static_and_total_blows(make) -> None:
-    # The #1087 band: P_static,chamber < Pt_coolant < Pt_chamber. The jet
-    # discharges against the static, so it blows; is_ingesting agrees with
-    # the sign of the solved flow.
+    # The #1087 band: P_static < Pt_coolant < Pt_chamber. The jet discharges
+    # against the static at the main face (#1545), so it blows; is_ingesting
+    # agrees with the sign of the solved flow.
     s, r = _solve(_chamber_net(make(), dp=-0.01))
     d = r["__element_diag__"]["eff"]
     pt_c = 5e5 * 0.99
-    assert r["ch.P"] < pt_c < r["ch.Pt"]  # inside the band
+    P_side = r["__element_diag__"]["feed"]["P_out"]
+    assert r["ch.P"] < P_side < pt_c < r["ch.Pt"]  # inside the band
     assert r["eff.m_dot"] > 0.0
-    assert d["dP_drive"] == pytest.approx(pt_c - r["ch.P"], rel=1e-9)
+    assert d["dP_drive"] == pytest.approx(pt_c - P_side, rel=1e-9)
     assert d.get("is_ingesting", 0.0) == 0.0
     # Falsification: with the Pt - Pt direction the same root reverses.
     el = s.network.elements["eff"]
