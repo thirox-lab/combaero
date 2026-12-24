@@ -232,7 +232,7 @@ def test_the_width_follows_the_losss_own_area() -> None:
         (fraction, None, most),
         (fraction, 1.0, most),
         (_OwnModel(), A, flux * A),
-        (_UserHead(A), None, flux * _area(0.004)),  # the area it is given to compute with
+        (_UserHead(A), None, flux * A),
         (ConstantHeadLoss(zeta=2.0), A, 0.0),
         (ConstantFractionLoss(xi=0.002, m_ref=0.1), None, 0.0),
         (ConstantFractionLoss(xi=0.0), None, 0.0),

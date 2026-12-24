@@ -128,6 +128,7 @@ from typing import Any
 import combaero as cb
 from combaero import _solver_tools
 from combaero.network._ejector_huang1999 import ANCHOR_CLOSURES, ETA_P, ETA_S, EjectorGeometry
+from combaero.network._found_geometry import Size
 from combaero.network.components import (
     DEFAULT_REGIME,
     NEIGHBOUR_AREA_RTOL,
@@ -213,6 +214,8 @@ class EjectorElement(MultiPortChamberBase):
     validity_mach_keys = ("mach_jet",)
 
     # to_dict serialises the given mixing area, not the inherited one (#1099).
+    mixing_area = Size("_mixing_source", auto="_auto_mixing")
+
     _init_kwarg_attrs = {"mixing_area": lambda e: None if e._auto_mixing else e.mixing_area}
 
     def __init__(
@@ -400,11 +403,17 @@ class EjectorElement(MultiPortChamberBase):
                     f"must exceed nozzle_exit_area ({self.nozzle_exit_area:.4g} m^2). "
                     f"Set mixing_area explicitly or widen the outlet pipe."
                 )
-            a3, ap1 = self.mixing_area, self.nozzle_exit_area
-            self.port_areas = [ap1, a3 - ap1, a3]
-            self._port_area_sources = ["user", self._mixing_source, self._mixing_source]
         else:
             self._check_mixing_against_outlet_pipe(graph)
+        # Of the mixing area as it is now: it may have been set since (#1555).
+        a3, ap1 = float(self.mixing_area), self.nozzle_exit_area
+        if not a3 > ap1:
+            raise ValueError(
+                f"EjectorElement '{self.id}': mixing_area ({a3:.4g} m^2) must exceed "
+                f"nozzle_exit_area ({ap1:.4g} m^2)."
+            )
+        self.port_areas = [ap1, a3 - ap1, a3]
+        self._port_area_sources = ["user", self._mixing_source, self._mixing_source]
         self._size_outlet_port_node(graph)
         super().resolve_topology(graph)
         self.seed_warm_start(graph)

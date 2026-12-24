@@ -268,7 +268,9 @@ def test_pressure_loss_inherits_area_from_a_chamber():
     net.resolve_all_topology()
 
     assert loss.area == pytest.approx(_CHAMBER_AREA)
-    assert loss.correlation.area == pytest.approx(_CHAMBER_AREA), "correlation must see it too"
+    model = loss._built_in_model()
+    assert model.area == pytest.approx(_CHAMBER_AREA), "the loss is computed with it"
+    assert loss.correlation.area is None, "the caller's object stays as it was (#1553)"
 
 
 # ---------------------------------------------------------------------------

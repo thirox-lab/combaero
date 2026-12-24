@@ -5,13 +5,16 @@ import warnings
 from collections import deque
 from typing import TYPE_CHECKING, Any, Self
 
+from ._found_geometry import forget_found_geometry, geometry_state, record_found_geometry
+
 if TYPE_CHECKING:
     from .components import NetworkElement, NetworkNode, ThermalWall
 
 #: Passes of resolve_all_topology before it refuses a network whose inherited
-#: geometry does not settle (#1148). Each pass is nodes, then elements twice;
-#: the deepest inheritance chain measured needs 3.
-RESOLVE_MAX_PASSES = 8
+#: geometry does not settle (#1148), beside one for each of its components: an
+#: area handed along a row of losses against the order they were added in moves
+#: one of them a pass. Each pass is nodes, then elements twice.
+RESOLVE_MIN_PASSES = 8
 
 
 class FlowNetwork:
@@ -40,6 +43,7 @@ class FlowNetwork:
         if node.id in self.nodes:
             raise ValueError(f"Node '{node.id}' already exists in topology.")
         self.nodes[node.id] = node
+        node._set_since = set()  # what its constructor set is no change (Size)
         self._upstream_of_node[node.id] = []
         self._downstream_of_node[node.id] = []
 
@@ -62,6 +66,7 @@ class FlowNetwork:
             )
 
         self.elements[element.id] = element
+        element._set_since = set()  # what its constructor set is no change (Size)
 
         for src in element.all_source_nodes():
             self._downstream_of_node[src].append(element.id)
@@ -167,54 +172,77 @@ class FlowNetwork:
         whose resolve_topology raises ValueError is recorded there by id (and
         dropped again once it resolves) instead of stopping the pass, so a
         partly-specified network still resolves everything else.
+
+        What the last resolve found is taken back first
+        (``forget_found_geometry``), so geometry changed since counts and
+        nothing depends on what was solved before.
         """
+        comps = [*self.nodes.values(), *self.elements.values()]
+        for comp in comps:
+            forget_found_geometry(comp)
+        before = [geometry_state(comp) for comp in comps]
+        try:
+            self._pass_until_settled(refusals, max(RESOLVE_MIN_PASSES, len(comps) + 2))
+        finally:
+            for comp, old in zip(comps, before, strict=True):
+                record_found_geometry(comp, old)
+        for comp in comps:
+            report = getattr(comp, "report_unresolved_geometry", None)
+            if report is not None:
+                report()
+
+    def _pass_until_settled(self, refusals: dict[str, str] | None, limit: int) -> None:
+        """A component that finds no size in one pass may in the next: its
+        refusal counts, or is raised, once the others have settled."""
+        errors: dict[str, ValueError] = {}
         sig = self._resolved_signature()
-        for _ in range(RESOLVE_MAX_PASSES):
-            self._resolve_pass(refusals)
+        for _ in range(limit):
+            try:
+                self._resolve_pass(errors)
+            except Exception:
+                if errors and refusals is None:  # which says what is wrong
+                    raise next(iter(errors.values())) from None
+                raise
             new = self._resolved_signature()
             if new == sig:
-                return
+                break
             sig = new
-        raise RuntimeError(
-            f"FlowNetwork.resolve_all_topology: the inherited geometry still changes after "
-            f"{RESOLVE_MAX_PASSES} passes; a component's resolve_topology is not convergent."
-        )
+        else:
+            raise RuntimeError(
+                f"FlowNetwork.resolve_all_topology: the inherited geometry still changes after "
+                f"{limit} passes; a component's resolve_topology is not convergent."
+            )
+        if refusals is not None:
+            refusals.update({cid: str(exc) for cid, exc in errors.items()})
+        elif errors:
+            raise next(iter(errors.values()))
 
-    def _resolve_pass(self, refusals: dict[str, str] | None = None) -> None:
+    def _resolve_pass(self, errors: dict[str, ValueError]) -> None:
         for node in self.nodes.values():
-            self._resolve_item(node, refusals)
+            self._resolve_item(node, errors)
         for element in self.elements.values():
-            self._resolve_item(element, refusals)
+            self._resolve_item(element, errors)
         # Second pass: elements that inherit from other elements (e.g. TeeJunction.F_C from a
         # channel whose D was itself inherited) get a second chance after the first pass resolved
         # all direct values.
         for element in self.elements.values():
-            self._resolve_item(element, refusals)
+            self._resolve_item(element, errors)
 
-    def _resolve_item(self, item: Any, refusals: dict[str, str] | None) -> None:
-        if refusals is None:
-            item.resolve_topology(self)
-            return
+    def _resolve_item(self, item: Any, errors: dict[str, ValueError]) -> None:
         try:
             item.resolve_topology(self)
         except ValueError as exc:
-            refusals[item.id] = str(exc)
+            errors[item.id] = exc
         else:
-            refusals.pop(item.id, None)
+            errors.pop(item.id, None)
 
     def _resolved_signature(self) -> list[tuple[str, tuple[tuple[str, Any], ...]]]:
-        """Every node's and element's scalar attributes: what resolve_topology
-        sets (areas, diameters, their sources), compared between passes."""
-        out = []
-        for comp in (*self.nodes.values(), *self.elements.values()):
-            # repr: a NaN attribute compares equal to itself, so it settles.
-            items = tuple(
-                (k, repr(v))
-                for k, v in vars(comp).items()
-                if v is None or isinstance(v, (bool, int, float, str))
-            )
-            out.append((comp.id, items))
-        return out
+        """Every node's and element's state a resolve can set, compared between
+        passes. repr: a NaN attribute compares equal to itself, so it settles."""
+        return [
+            (comp.id, tuple((k, repr(v)) for k, v in geometry_state(comp).items()))
+            for comp in (*self.nodes.values(), *self.elements.values())
+        ]
 
     def _reachable_from(self, start_id: str, through_closed: bool = True) -> set[str]:
         """BFS over undirected adjacency to find all node IDs reachable from start_id.
