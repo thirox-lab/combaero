@@ -242,3 +242,58 @@ TEST(PressureLossCompose, InputsAModelDoesNotReadAreIgnored) {
   EXPECT_THROW(cb::pressure_loss_compose(fraction_model(0.01, 0.02, 0.0), in),
                std::invalid_argument);
 }
+
+TEST(LossReversal, IsThePointOfTheCurveWithItsSum) {
+  const double width = 1e-4;
+  const double M = 0.3;
+  for (double r : {-3.0, -1.0, -0.99, -0.2, 0.0, 1e-9, 0.5, 0.999, 1.0, 1.001, 40.0}) {
+    for (double m : {-5.0, -0.1, -1e-4, 0.0, 1e-7, 2e-4, 0.03, 100.0}) {
+      const auto p = cb::loss_reversal(r, m, width, M);
+      const double s = r + m / M;
+      // The curve's flow for that ratio is what is left of the sum.
+      const double y = (s - p.ratio) * M / (2.0 * width);
+      EXPECT_NEAR(std::tanh(y), p.ratio, 1e-12) << r << " " << m;
+      EXPECT_GE(p.dratio, 0.0);
+      EXPECT_LE(p.dratio, 1.0);
+      const auto back = cb::loss_reversal(-r, -m, width, M);
+      EXPECT_EQ(back.ratio, -p.ratio);
+      EXPECT_EQ(back.dratio, p.dratio);
+    }
+  }
+}
+
+TEST(LossReversal, HoldsOnTheCurveAndNowhereElse) {
+  const double width = 3e-5;
+  const double M = 0.02;
+  for (double m : {-1.0, -2e-4, -1e-5, 0.0, 4e-5, 1e-3, 7.0}) {
+    const double r = std::tanh(m / (2.0 * width));
+    EXPECT_NEAR(cb::loss_reversal(r, m, width, M).ratio, r, 1e-13);
+    EXPECT_GT(cb::loss_reversal(r - 0.01, m, width, M).ratio, r - 0.01);
+    EXPECT_LT(cb::loss_reversal(r + 0.01, m, width, M).ratio, r + 0.01);
+  }
+}
+
+TEST(LossReversal, Partials) {
+  const double width = 1e-4;
+  const double M = 0.3;
+  for (double r : {-1.2, -0.7, 0.0, 0.3, 0.98, 1.0, 1.3}) {
+    for (double m : {-0.2, -1e-3, 0.0, 5e-5, 0.02}) {
+      const auto p = cb::loss_reversal(r, m, width, M);
+      const double h = 1e-6;
+      const double k = h * M;
+      const double fd_r = (cb::loss_reversal(r + h, m, width, M).ratio -
+                           cb::loss_reversal(r - h, m, width, M).ratio) / (2.0 * h);
+      const double fd_m = (cb::loss_reversal(r, m + k, width, M).ratio -
+                           cb::loss_reversal(r, m - k, width, M).ratio) / (2.0 * k);
+      EXPECT_NEAR(p.dratio, fd_r, 1e-6) << r << " " << m;
+      EXPECT_NEAR(p.dmdot * k / h, fd_m * k / h, 1e-6) << r << " " << m;
+    }
+  }
+}
+
+TEST(LossReversal, RefusesWhatIsNoState) {
+  EXPECT_THROW(cb::loss_reversal(std::nan(""), 0.0, 1e-4, 0.1), std::invalid_argument);
+  EXPECT_THROW(cb::loss_reversal(0.0, std::nan(""), 1e-4, 0.1), std::invalid_argument);
+  EXPECT_THROW(cb::loss_reversal(0.0, 0.0, 0.0, 0.1), std::invalid_argument);
+  EXPECT_THROW(cb::loss_reversal(0.0, 0.0, 1e-4, 0.0), std::invalid_argument);
+}

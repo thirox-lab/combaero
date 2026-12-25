@@ -5676,6 +5676,19 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "combustor_fraction_loss; Head: combustor_head_loss, its value at the\n"
         "state's mole fractions X_in when given. Internal: the composition point\n"
         "of PressureLossElement's built-in correlations.");
+  py::class_<combaero::LossReversal>(m, "LossReversal",
+                                     "A point of the zero-flow reversal curve (loss_reversal).")
+      .def_readonly("ratio", &combaero::LossReversal::ratio)
+      .def_readonly("dratio", &combaero::LossReversal::dratio)
+      .def_readonly("dmdot", &combaero::LossReversal::dmdot);
+  m.def("loss_reversal", &combaero::loss_reversal, py::arg("drop_ratio"), py::arg("mdot"),
+        py::arg("width"), py::arg("step"),
+        "The point of ratio = tanh(m / (2 width)), a loss that holds at any flow\n"
+        "as it turns round, with ratio + m / step = drop_ratio + mdot / step:\n"
+        "drop_ratio = loss_reversal(drop_ratio, mdot, width, step).ratio holds on\n"
+        "the curve and nowhere else, with slopes a Newton step can use on both\n"
+        "sides of it. dratio and dmdot are the partials by drop_ratio and mdot.\n"
+        "Internal: the row of a PressureLossElement's fraction loss.");
   m.def("combustion_state",
         static_cast<CombustionStateBaseFn>(&combustion_state),
         py::arg("X_fuel"), py::arg("X_ox"), py::arg("phi"),

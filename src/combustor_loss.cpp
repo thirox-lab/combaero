@@ -5,6 +5,7 @@
 #include "../include/thermo.h"
 #include "../include/thermo_transport_data.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -123,6 +124,38 @@ PressureLossResult pressure_loss_compose(const PressureLossModel &model,
   if (model.k != 0.0) {
     out.dxi_dx[PRESSURE_LOSS_INPUT_THETA] = dxi_dtheta;
   }
+  return out;
+}
+
+LossReversal loss_reversal(double drop_ratio, double mdot, double width, double step) {
+  if (!validation::is_finite(drop_ratio) || !validation::is_finite(mdot) ||
+      !validation::is_finite_positive(width) || !validation::is_finite_positive(step)) {
+    throw std::invalid_argument(
+        "loss_reversal: needs finite drop_ratio and mdot, and width and step > 0");
+  }
+  // tanh(y) + q y = s for y = m / (2 width) on the curve, odd in s. For s > 0
+  // the left side is concave, and both starts lie left of its root (tanh y is
+  // below y and below 1), so Newton climbs to it without passing it.
+  const double q = 2.0 * width / step;
+  const double s = drop_ratio + mdot / step;
+  const double a = std::abs(s);
+  double y = std::max(a / (1.0 + q), (a - 1.0) / q);
+  double slope = 0.0; // d tanh(y) / dy
+  for (int i = 0; i < 100; ++i) {
+    const double c = std::cosh(std::min(y, 40.0));
+    slope = 1.0 / (c * c);
+    const double dy = (a - std::tanh(y) - q * y) / (slope + q);
+    if (!(dy > 1e-15 * y)) {
+      break;
+    }
+    y += dy;
+  }
+  LossReversal out;
+  const double full = std::tanh(y);
+  out.ratio = std::copysign(full, s);
+  // Where the value has reached the full loss to the last bit, so has it here.
+  out.dratio = full < 1.0 ? slope / (slope + q) : 0.0;
+  out.dmdot = out.dratio / step;
   return out;
 }
 
