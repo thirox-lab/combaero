@@ -288,8 +288,8 @@ enum class CombustionMethod {
 // Bundle of thermodynamic and transport properties for a gas mixture
 // Combines ThermoState + TransportState in a single call
 struct CompleteState {
-  ThermoState thermo;       // All 16 thermodynamic properties
-  TransportState transport; // All 9 transport properties
+  ThermoState thermo;       // All thermodynamic properties
+  TransportState transport; // All transport properties
 };
 
 // -------------------------------------------------------------

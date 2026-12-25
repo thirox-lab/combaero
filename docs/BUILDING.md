@@ -5,7 +5,7 @@ This document provides detailed instructions for building the CombAero C++ libra
 ## Prerequisites
 
 - **C++ Compiler**: A C++17 compatible compiler (GCC 8+, Clang 7+, or MSVC 2019+).
-- **CMake**: Version 3.10 or higher.
+- **CMake**: Version 3.15 or higher (3.21 or higher for Python bindings).
 - **Python**: Version 3.12 or higher (for Python bindings).
 - **uv**: Recommended for Python dependency management.
 
@@ -28,8 +28,9 @@ ctest --output-on-failure
 
 ### Build Options
 
-- `-DCOMBAERO_BUILD_TESTS=ON/OFF`: Build C++ unit tests (default: ON).
+- `-DCOMBAERO_ENABLE_TESTS=ON/OFF`: Build C++ unit tests (default: ON).
 - `-DCOMBAERO_BUILD_EXAMPLES=ON/OFF`: Build C++ examples (default: ON).
+- `-DCOMBAERO_BUILD_PYTHON=ON/OFF`: Build Python bindings via CMake directly (default: OFF).
 - `-DCMAKE_BUILD_TYPE=Release/Debug`: Specify build configuration.
 
 ## Python Bindings Build

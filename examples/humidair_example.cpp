@@ -131,10 +131,10 @@ int main() {
             << "%" << std::endl;
 
   // Use embedded state object for seamless robust thermo property calculation
-  std::cout << "Specific Heat (Cp): " << air.state.cp() << " J/(mol*K)"
+  std::cout << "Specific Heat (Cp): " << air.state.cp() << " J/(kg*K)"
             << std::endl;
-  std::cout << "Enthalpy (H): " << air.state.h() << " J/mol" << std::endl;
-  std::cout << "Entropy (S): " << air.state.s() << " J/(mol*K)" << std::endl;
+  std::cout << "Enthalpy (H): " << air.state.h() << " J/kg" << std::endl;
+  std::cout << "Entropy (S): " << air.state.s() << " J/(kg*K)" << std::endl;
   std::cout << "Density: " << air.state.rho() << " kg/m^3" << std::endl;
   std::cout << "Viscosity: " << air.state.mu() * 1.0e6 << " uPa*s" << std::endl;
   std::cout << "Thermal Conductivity: " << air.state.k() << " W/(m*K)"

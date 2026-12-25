@@ -3120,7 +3120,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       "Provides IDE autocomplete and type safety.\n\n"
       "Attributes:\n"
       "  thermo    : ThermoState with all 16 thermodynamic properties\n"
-      "  transport : TransportState with all 9 transport properties")
+      "  transport : TransportState with all transport properties")
       .def_readonly("thermo", &CompleteState::thermo,
                     "ThermoState with all thermodynamic properties")
       .def_readonly("transport", &CompleteState::transport,
@@ -3159,7 +3159,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       "Returns: CompleteState object with nested attributes:\n"
       "  thermo.T, thermo.P, thermo.rho, thermo.cp, thermo.h, etc. (16 "
       "properties)\n"
-      "  transport.mu, transport.k, transport.Pr, etc. (9 properties)\n\n"
+      "  transport.mu, transport.k, transport.Pr, etc.\n\n"
       "Example:\n"
       "  >>> X = cb.species.dry_air()\n"
       "  >>> state = cb.complete_state(T=300, P=101325, X=X)\n"
@@ -7188,7 +7188,7 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "Returns: converged mass flow rate [kg/s]\n\n"
         "Raises: RuntimeError if fails to converge\n\n"
         "Example:\n"
-        "  >>> geom = OrificeGeometry(d=0.05, D=0.1)\n"
+        "  >>> geom = OrificeGeometry(); geom.d = 0.05; geom.D = 0.1\n"
         "  >>> mdot = solve_orifice_mdot(geom, 10000, 1.2, 1.8e-5)\n"
         "  >>> print(f'Mass flow: {mdot:.4f} kg/s')");
 

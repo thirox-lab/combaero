@@ -96,11 +96,12 @@ struct RibRange {
 // #389 exists to remove. It was removed from the dataset's `uncertainty`
 // field in #415 and it was still here, one level down.
 //
-// Of the three shipped sets, only han_1988_orthogonal's figures are the
+// Of the shipped sets, only han_1988_orthogonal's figures are the
 // author's own claim. han_park_1988_angled's were measured by this project
 // THROUGH evaluate_rib -- through the very code path they would be judging
 // -- and rallabandi_2009_high_re's from the printed equation against
-// digitised data. Both are useful information and neither is a band.
+// digitised data. Both are useful information and neither is a band. The
+// others state none (Unstated).
 enum class AccuracyProvenance {
   // No figure available. `value` is NaN and must not be read.
   Unstated,
