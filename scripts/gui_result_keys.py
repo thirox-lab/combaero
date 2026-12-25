@@ -188,6 +188,7 @@ def networks() -> Iterator[tuple[str, str, dict]]:
     import test_gui_effusion_plate as eff
     import test_gui_http_routes as http
     import test_gui_impingement_array as imp
+    import test_gui_merge_chamber as merge
 
     for kind in http._palette_kinds():
         if kind in _DISPLAY_ONLY:
@@ -282,6 +283,7 @@ def networks() -> Iterator[tuple[str, str, dict]]:
         graph["solver_settings"] = {"timeout": 20.0}
         return graph
 
+    yield "momentum_chamber", "merge, inclined jets", _renamed(merge.inclined_jets(), "ch")
     yield "effusion_plate", "on a gas-side chamber", _renamed(eff._liner(), "eff")
     yield (
         "effusion_plate",

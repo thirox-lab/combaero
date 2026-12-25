@@ -705,7 +705,7 @@ class NetworkSolver:
 
     @staticmethod
     def _is_pressure_unknown(name: str) -> bool:
-        return name.endswith(".P") or name.endswith(".Pt")
+        return name.endswith((".P", ".Pt", ".P_side"))
 
     @staticmethod
     def _is_mdot_unknown(name: str) -> bool:
@@ -3146,7 +3146,7 @@ class NetworkSolver:
                             x0_list.append(guess_dict[unk])
                         elif unk in self._init_overrides:
                             x0_list.append(self._init_overrides[unk])
-                        elif unk.endswith(".P") or unk.endswith(".Pt"):
+                        elif self._is_pressure_unknown(unk):
                             # A seed is a start, never a state the solve
                             # refuses (#1427): the resistance seed floors at
                             # half the lowest fixed pressure and the walk can
@@ -5680,15 +5680,18 @@ class NetworkSolver:
         return {P_name: dP, Pt_name: dPt}
 
     def _main_face_choked(self, nid: str, node: Any, x: np.ndarray, ctx: EvalContext) -> bool:
-        """Is ``nid`` a merge chamber whose main face is at its choked bound?"""
+        """Is ``nid`` a merge chamber whose main face is at its choked bound,
+        or, incompressible, without a pressure above zero?"""
         main = self.network.elements.get(getattr(node, "main_inlet", None) or "")
-        if main is None or node.regime == "incompressible":
+        if main is None:
             return False
         state = self._get_node_state(node, x, ctx)
         if not node.has_side_streams(state):
             return False
         indices = self._unknown_indices.get(main.id)
         m_main = float(main.flow_at_node(nid, x, indices)) if indices else float(state.m_dot)
+        if node.regime == "incompressible":
+            return not node.main_face_state(state, m_main=m_main)[0] > 0.0
         return bool(node.main_face_choked(state, m_main))
 
     @staticmethod
@@ -6525,10 +6528,13 @@ class NetworkSolver:
             state_dict["Tt"] = derived.Tt
             state_dict["Y"] = derived.Y
 
+        extra: dict[str, float] = {}
         for i, unk in zip(indices, unknowns, strict=False):
             var_name = unk.split(".")[-1]
             if var_name in state_dict:
                 state_dict[var_name] = x[i]
+            elif var_name == "P_side":
+                extra[var_name] = float(x[i])
             elif var_name.startswith("Y[") and var_name.endswith("]"):
                 idx_str = var_name[2:-1]
                 idx = int(idx_str)
@@ -6556,6 +6562,8 @@ class NetworkSolver:
         )
         if derived is not None:
             st_node._derived = derived  # type: ignore[attr-defined]
+        if "P_side" in extra:
+            st_node.P_side = extra["P_side"]  # type: ignore[attr-defined]
         return st_node
 
     def _residuals_and_jacobian(
@@ -9958,7 +9966,7 @@ class NetworkSolver:
                 outcome = SolveOutcome.INCONSISTENT
                 message = (
                     f"Converged with the main inlet's face of merge chamber(s) {_choked_faces} "
-                    "choked: the outlet's impulse less the side streams' is below the least "
+                    "choked, or below zero pressure if incompressible: the outlet's impulse less the side streams' is below the least "
                     "any flow of the main stream's mass flux has in the chamber's area, so "
                     "the state there is a bound, not a solution. The chamber's area may be "
                     "too small for the flow, or the side streams too strong."

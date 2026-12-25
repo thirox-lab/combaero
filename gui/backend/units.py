@@ -31,6 +31,7 @@ UNIT_MAP: dict[str, str] = {
     "P_total": "Pa",
     "P_in": "Pa",
     "P_out": "Pa",
+    "P_side": "Pa",  # the static a merge chamber's side streams meet (#1562)
     "Pt_in": "Pa",
     "Pt_out": "Pa",
     "dP": "Pa",

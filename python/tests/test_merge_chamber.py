@@ -93,7 +93,8 @@ def test_the_solution_satisfies_the_control_volume_momentum_balance(angle: float
         rho_face = chamber_static_density(P_face, 1200.0, m_main, A, list(X_AIR))
     eff = s.network.elements["eff"]
     supply = NetworkMixtureState(P=1.03e5, Pt=1.03e5, Tt=600.0, m_dot=d["eff"]["m_dot"], Y=Y_AIR)
-    chamber = NetworkMixtureState(P=P, Pt=r["ch.Pt"], Tt=T, m_dot=m_out, Y=Y_AIR)
+    # The jets enter at the main face's static (#1545, #1562).
+    chamber = NetworkMixtureState(P=P_face, Pt=r["ch.Pt"], Tt=T, m_dot=m_out, Y=Y_AIR)
     S, _ = eff.injection_momentum(supply, chamber)
     lhs = P_face * A + m_main**2 / (rho_face * A) + S
     rhs = P * A + m_out**2 / (rho * A)
@@ -229,7 +230,8 @@ def test_a_compressible_liner_balances_the_exact_impulse() -> None:
     P_face = d["duct"]["P_out"]
     rho_face = chamber_static_density(P_face, 1200.0, m_main, A, list(X_AIR))
     supply = NetworkMixtureState(P=1.35e5, Pt=1.35e5, Tt=600.0, m_dot=d["eff"]["m_dot"], Y=Y_AIR)
-    chamber = NetworkMixtureState(P=P, Pt=r["ch.Pt"], Tt=T, m_dot=m_out, Y=Y_AIR)
+    # The jets enter at the main face's static (#1545, #1562).
+    chamber = NetworkMixtureState(P=P_face, Pt=r["ch.Pt"], Tt=T, m_dot=m_out, Y=Y_AIR)
     S, _ = s.network.elements["eff"].injection_momentum(supply, chamber)
     lhs = P_face * A + m_main**2 / (rho_face * A) + S
     rhs = P * A + m_out**2 / (rho * A)

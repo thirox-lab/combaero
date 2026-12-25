@@ -4386,10 +4386,31 @@ class MomentumChamberNode(NetworkNode):
 
     def unknowns(self) -> list[str]:
         # Pure Pressure-Flow: Temperature and Composition are derived forward, not unknowns.
-        # A Tt_target EnergyBoundary adds its heat flow (#792).
-        return [f"{self.id}.P", f"{self.id}.Pt"] + [
-            eb.unknown_name for eb in target_energy_boundaries(self)
+        # Jets that bring axial momentum add the static they meet, a Tt_target
+        # EnergyBoundary its heat flow (#792).
+        return [
+            f"{self.id}.P",
+            f"{self.id}.Pt",
+            *([self.side_P_name] if self._has_inclined_jets() else []),
+            *(eb.unknown_name for eb in target_energy_boundaries(self)),
         ]
+
+    @property
+    def side_P_name(self) -> str:
+        """The unknown for the static its side streams meet (``side_static``)."""
+        return f"{self.id}.P_side"
+
+    def _has_inclined_jets(self) -> bool:
+        """Does a side stream bring axial momentum? Its impulse lowers the
+        static of the main face, and that static sets the jet's velocity: the
+        two are solved with the network, not inside the chamber (#1562)."""
+        if self.main_inlet is None:
+            return False
+        return any(
+            e.id != self.main_inlet
+            and abs(math.cos(math.radians(getattr(e, "injection_angle_deg", 90.0)))) > 1e-12
+            for e in self.upstream_elements
+        )
 
     def compute_derived_state(
         self,
@@ -4558,6 +4579,13 @@ class MomentumChamberNode(NetworkNode):
             if coeff != 0.0:
                 jac[0][var_name] = jac[0].get(var_name, 0.0) + result.d_res_dmdot * coeff
 
+        P_side = getattr(state, "P_side", None)
+        if P_side is not None:
+            P, dP = self.side_static(state)
+            jac[1] = {k: -v for k, v in dP.items()}
+            jac[1][self.side_P_name] = jac[1].get(self.side_P_name, 0.0) + 1.0
+            res.append(P_side - P)
+
         _energy_target_rows(self, state, res, jac)
         return res, jac
 
@@ -4584,16 +4612,47 @@ class MomentumChamberNode(NetworkNode):
         Only what flows IN has a face to meet: with the main reversed the
         streams feed both ends from the junction's core, the same balance with
         no main momentum, P + rho u^2 of either end; with the outlet reversed
-        its gas arrives at the chamber's own P. Both hold for normal jets: the
-        axial impulse J of inclined ones takes J / A off, on either side of
-        the switch, so that it stays continuous. With no side stream flowing
-        in there is no face: the chamber's own P."""
+        its gas arrives at the chamber's own P.
+
+        The axial impulse J of inclined jets lies between the two ends, and
+        takes J / A off seen from the main's, nothing seen from the outlet's.
+        With the streams feeding both it counts by the part of them that
+        leaves through the outlet: continuous to either case, and a chamber
+        turned round is the same chamber (#1562). In proportion, though the
+        slope jumps at either end: the jets must not raise the total pressure,
+        and with the part s through the outlet that bounds the share g by
+        (s + g - 1)^2 <= 1 - 3 s + 3 s^2, so a slope of at least 1/2 at the
+        ends. With no side stream flowing in there is no face: the chamber's
+        own P."""
         own = {e.id for e in self.upstream_elements} - {self.main_inlet}
-        if not any(eid in own for eid, _, _ in _state_inflows(self, state)):
-            return float(self.outlet_P(state)), {f"{self.id}.P": 1.0}
+        m_side, dm_side = 0.0, {}
+        for eid, st, names in _state_inflows(self, state):
+            if eid in own:
+                m_side += float(st.m_dot)
+                for k, v in names.items():
+                    dm_side[k] = dm_side.get(k, 0.0) + v
         reversed_outlet = bool(getattr(state.__dict__.get("_derived"), "outlet_reversed", False))
-        P, _, dP, _ = self.main_face_state(state, m_out=0.0 if reversed_outlet else None)
-        return P, dP
+        if not m_side > 0.0 or reversed_outlet:
+            return float(self.outlet_P(state)), {f"{self.id}.P": 1.0}
+        m_out = _state_total_m_dot(self, state)
+        share, dshare = 1.0, {}
+        if m_out < m_side:
+            share = max(m_out / m_side, 0.0)
+            dshare = {k: v / m_side for k, v in _state_upstream_m_dot_jac(self, state).items()}
+            for k, v in dm_side.items():
+                dshare[k] = dshare.get(k, 0.0) - share * v / m_side
+        r, chain = self._main_face(state, share=share, dshare=dshare)
+        dP = chain(
+            r.dPf_dm_main,
+            r.dPf_dm_out,
+            r.dPf_dJ,
+            r.dPf_dP,
+            r.dPf_dT,
+            r.dPf_dT_main,
+            r.dPf_dY,
+            r.dPf_dY_main,
+        )
+        return float(r.P_face), dP
 
     def main_face_choked(self, state: NetworkMixtureState, m_main: float) -> bool:
         """Does the impulse balance leave the main stream no subsonic state at
@@ -4604,7 +4663,6 @@ class MomentumChamberNode(NetworkNode):
         self,
         state: NetworkMixtureState,
         m_main: float | None = None,
-        m_out: float | None = None,
     ) -> tuple[float, float, dict[str, float], dict[str, float]]:
         """(P_face, Pt_face, dP_face/d(name), dPt_face/d(name)) for the main inlet.
 
@@ -4620,10 +4678,9 @@ class MomentumChamberNode(NetworkNode):
         m_main^2 / (rho A) both ways), so the face is kept: the fluid at the
         face is then the chamber's, and the outlet carries the side streams
         less the main's outflow. It used to switch off, a 245 Pa step in the
-        main's exit pressure as its flow crossed zero. ``m_out``: the outlet
-        flow in place of the state's own throughflow (``side_static``).
+        main's exit pressure as its flow crossed zero.
         """
-        r, chain = self._main_face(state, m_main, m_out)
+        r, chain = self._main_face(state, m_main)
         return (
             float(r.P_face),
             float(r.Pt_face),
@@ -4653,17 +4710,21 @@ class MomentumChamberNode(NetworkNode):
         self,
         state: NetworkMixtureState,
         m_main: float | None = None,
-        m_out: float | None = None,
+        share: float = 1.0,
+        dshare: dict[str, float] | None = None,
     ) -> tuple[Any, Callable[..., dict[str, float]]]:
-        """The face's C++ state, and the map of its partials onto the unknowns."""
+        """The face's C++ state, and the map of its partials onto the unknowns.
+        ``share``: the part of the jets' impulse that counts (``side_static``)."""
         elems = {e.id: e for e in self.upstream_elements}
         P_out = self.outlet_P(state)
-        # The jets' impulse is reckoned to the chamber's own P, whichever
-        # state asks (a hole's exit crossflow holds the side static as its P).
+        # The jets' impulse is reckoned to the static they meet, an unknown,
+        # and without it (a state not of the solver's) to the chamber's own P.
+        P_side = getattr(state, "P_side", None)
+        P_jet = P_out if P_side is None else P_side
         own = state
-        if P_out != state.P:
+        if P_jet != state.P:
             own = copy.copy(state)
-            own.P = P_out
+            own.P = P_jet
         main_state, main_names = None, {}
         S, dS = 0.0, {}
         for eid, st, names in _state_inflows(self, state):
@@ -4676,9 +4737,16 @@ class MomentumChamberNode(NetworkNode):
             J, dJ = hook(st, own)
             S += J
             for k, v in dJ.items():
+                if P_side is not None and k == f"{self.id}.P":
+                    k = self.side_P_name
                 dS[k] = dS.get(k, 0.0) + v
-        out_names = dict(_state_upstream_m_dot_jac(self, state)) if m_out is None else {}
-        m_out = _state_total_m_dot(self, state) if m_out is None else m_out
+        if dshare:
+            dS = {k: share * v for k, v in dS.items()}
+            for k, v in dshare.items():
+                dS[k] = dS.get(k, 0.0) + S * v
+            S *= share
+        out_names = dict(_state_upstream_m_dot_jac(self, state))
+        m_out = _state_total_m_dot(self, state)
         main_T_key = None
         if main_state is not None:
             m_main = float(main_state.m_dot)
@@ -6998,7 +7066,7 @@ class OrificeElement(NetworkElement):
         """Streamwise momentum this jet brings into a merge chamber (#471).
 
         J = m w cos(theta), with w from C++'s ``jet_impulse``: the isentropic
-        velocity from the supply's (Pt, Tt) to the chamber static pressure,
+        velocity from the supply's (Pt, Tt) to the static it enters at,
         or, choked, the sonic momentum plus its pressure thrust. Cd sets the
         jet's area, not its velocity, so it does not enter. Returns (J,
         dJ/d(name)) keyed by unknown name. Normal injection (90 deg) brings

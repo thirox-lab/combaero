@@ -11,6 +11,7 @@ import pytest
 from gui.backend.graph_builder import build_network_from_schema
 from gui.backend.runner import NetworkRunner
 from gui.backend.schemas import NetworkGraphSchema
+from gui.backend.units import unit_of
 
 
 def _node(nid, ntype, data):
@@ -44,6 +45,24 @@ def _schema(main_handle: str | None = "flow-target") -> dict:
             _edge("e6", "hole", "ch", "side-target"),
         ],
     }
+
+
+def inclined_jets() -> dict:
+    """A plate with holes at 30 deg in place of the hole."""
+    graph = _schema()
+    size = {"hole_diameter": 0.8e-3, "wall_thickness": 2e-3, "pitch_x": 6e-3, "pitch_y": 6e-3}
+    data = {**size, "panel_length": 0.1, "panel_width": 0.1, "angle_deg": 30.0}
+    graph["nodes"][-1] = _node("hole", "effusion_plate", data)
+    return graph
+
+
+def test_inclined_jets_report_the_static_they_meet() -> None:
+    """The chamber's own unknown for it (#1562), the plate's P_out."""
+    result = NetworkRunner.from_dict(inclined_jets()).solve(timeout=120.0)
+    assert result.success
+    raw = result._raw
+    assert raw["ch.P_side"] == pytest.approx(raw["hole.P_out"], rel=1e-9)
+    assert unit_of("P_side") == "Pa"
 
 
 def test_the_flow_handle_inflow_is_the_main_inlet() -> None:
