@@ -9,6 +9,8 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 // Port colours: blue = inlet, green = outlet (matches handle triangle colours).
 const INLET = "#3b82f6";
@@ -24,6 +26,7 @@ const EjectorNode = ({ id, data, selected }: NodeProps) => {
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "ejector", data);
 
 	const primaryBase = Position.Left;
 	const secondaryBase = Position.Bottom;
@@ -55,9 +58,10 @@ const EjectorNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Ejector"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div className="text-[9px] font-mono whitespace-nowrap text-sky-500">
 					{hasResult && data.result?.entrainment_ratio != null
 						? `ER ${Number(data.result.entrainment_ratio).toFixed(3)}`

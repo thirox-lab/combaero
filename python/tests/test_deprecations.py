@@ -551,7 +551,10 @@ def test_a_gui_solve_of_a_saved_stolz_orifice_is_a_400_naming_the_replacement() 
     with pytest.raises(HTTPException) as info:
         asyncio.run(solve(NetworkGraphSchema(**graph)))
     assert info.value.status_code == 400
-    assert "Stolz" in info.value.detail and "ReaderHarrisGallagher" in info.value.detail
+    assert (
+        "Stolz" in info.value.detail
+        and 'Pick "Reader-Harris/Gallagher (Sharp)" for' in info.value.detail
+    )
 
 
 # --- Deprecated in 0.12.0, removed in 0.13.0: the per-element hole-Cd keywords.

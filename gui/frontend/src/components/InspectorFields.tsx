@@ -82,6 +82,7 @@ export interface SelectFieldProps<T extends string = string> {
 	id?: string;
 	hint?: React.ReactNode;
 	compact?: boolean;
+	disabled?: boolean;
 }
 
 export function SelectField<T extends string = string>({
@@ -92,6 +93,7 @@ export function SelectField<T extends string = string>({
 	id,
 	hint,
 	compact = false,
+	disabled = false,
 }: SelectFieldProps<T>) {
 	const ownId = useId();
 	return (
@@ -109,11 +111,12 @@ export function SelectField<T extends string = string>({
 			<select
 				id={id ?? ownId}
 				value={value}
+				disabled={disabled}
 				onChange={(e) => onChange(e.target.value as T)}
 				className={
 					compact
-						? "p-1 border rounded text-xs"
-						: "p-2 border rounded bg-white text-xs border-stone-200"
+						? "p-1 border rounded text-xs disabled:bg-stone-100 disabled:text-stone-400 disabled:cursor-not-allowed"
+						: "p-2 border rounded bg-white text-xs border-stone-200 disabled:bg-stone-100 disabled:text-stone-400 disabled:cursor-not-allowed"
 				}
 			>
 				{options.map((o) => (

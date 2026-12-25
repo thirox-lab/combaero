@@ -120,14 +120,14 @@ def test_no_through_flow_reports_no_heat() -> None:
 
 
 def test_an_unwired_heat_source_is_refused() -> None:
-    _assert_readable_error(_post("/solve", _graph(wire_to="")), "Heat source 'x'", "not wired")
+    _assert_readable_error(_post("/solve", _graph(wire_to="")), "Heat Source 1", "not wired")
 
 
 @pytest.mark.parametrize("target", ["c1", "in"])
 def test_a_heat_source_on_an_element_or_a_boundary_is_refused(target: str) -> None:
     _assert_readable_error(
         _post("/solve", _graph(wire_to=target)),
-        "Heat source 'x'",
+        "Heat Source 1",
         "plenum, momentum chamber or combustor",
     )
 
@@ -136,14 +136,14 @@ def test_a_heat_source_on_two_nodes_is_refused() -> None:
     g = _graph()
     g["nodes"].append(_node("p2", "plenum"))
     g["edges"].append(_edge("h2", "x", "p2", sh="heat-out", th="flow-top"))
-    _assert_readable_error(_post("/solve", g), "Heat source 'x'", "2 nodes")
+    _assert_readable_error(_post("/solve", g), "Heat Source 1", "2 nodes")
 
 
 def test_two_outlet_temperatures_on_one_node_are_refused() -> None:
     g = _graph({"mode": "Tt_target", "Tt_target": 400.0})
     g["nodes"].append(_node("y", "heat_source", {"mode": "Tt_target", "Tt_target": 500.0}))
     g["edges"].append(_edge("h2", "y", "pl", sh="heat-out", th="flow-left"))
-    _assert_readable_error(_post("/solve", g), "Heat source 'y'", "second time")
+    _assert_readable_error(_post("/solve", g), "Heat Source 2", "second time")
 
 
 def test_two_set_heats_on_one_node_add_up() -> None:
@@ -158,6 +158,6 @@ def test_two_set_heats_on_one_node_add_up() -> None:
 def test_a_non_physical_target_is_refused() -> None:
     _assert_readable_error(
         _post("/solve", _graph({"mode": "Tt_target", "Tt_target": -10.0})),
-        "Node 'x'",
+        "Node Heat Source 1",
         "Tt_target",
     )

@@ -12,6 +12,7 @@ import { useCopyPaste } from "../hooks/useCopyPaste";
 import useStore, { stripResults } from "../store/useStore";
 import { defaultFilmSide, FILM_HANDLE } from "../utils/filmLink";
 import { heatSourceConnectionError } from "../utils/heatSource";
+import { nextDisplayIndex } from "../utils/nodeNames";
 import { NODE_ORIGIN, SNAP_GRID } from "../utils/nodeOrigin";
 import {
 	DISPLAY_ONLY_KINDS,
@@ -51,13 +52,13 @@ const NetworkCanvas = () => {
 	useEffect(() => {
 		if (loadVersion === 0) return;
 		let frame = 0;
-		const fit = (tries: number) => {
+		const tryFit = (tries: number) => {
 			frame = requestAnimationFrame(() => {
 				if (!fitView({ padding: 0.2, maxZoom: 1.0 }) && tries > 0)
-					fit(tries - 1);
+					tryFit(tries - 1);
 			});
 		};
-		fit(60);
+		tryFit(60);
 		return () => cancelAnimationFrame(frame);
 	}, [loadVersion, fitView]);
 
@@ -83,7 +84,7 @@ const NetworkCanvas = () => {
 			});
 
 			const id = `node_${Date.now()}`;
-			let data = { id };
+			let data: any = { id, display_index: nextDisplayIndex(type, nodes) };
 
 			if (type === "mass_boundary") {
 				data = {

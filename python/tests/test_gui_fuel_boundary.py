@@ -41,4 +41,4 @@ def test_no_combustor_is_refused_by_name() -> None:
 def test_a_combustor_id_naming_another_kind_is_refused() -> None:
     g = _graph(combustor_id="c1")
     body = http._post("/solve", g)
-    assert "is not a CombustorNode" in body.text
+    assert "is not a Combustor" in body.text

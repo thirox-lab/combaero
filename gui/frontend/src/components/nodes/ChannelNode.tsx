@@ -12,12 +12,15 @@ import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { formatGeneric } from "../../utils/quantities";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const ChannelNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "channel", data);
 	// An unset D is inherited: show the solver's value greyed (#559), or
 	// amber when nothing could be inherited and the default stands (#570).
 	const previewItems = useStore((s) => s.previewItems);
@@ -49,9 +52,10 @@ const ChannelNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<span className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Channel"}
-				</span>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<span className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
 					L:{typeof data.L === "number" ? formatGeneric(data.L) : data.L} D:
 					{data.D != null ? (

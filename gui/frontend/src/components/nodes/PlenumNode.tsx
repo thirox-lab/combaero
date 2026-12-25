@@ -9,12 +9,15 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const PlenumNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "plenum", data);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
 	useEffect(() => {
@@ -43,9 +46,7 @@ const PlenumNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-center flex-1 min-w-0"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-xs font-bold whitespace-nowrap">
-					{data.label ? data.label : "Plenum"}
-				</div>
+				<CardName name={displayName} className="text-xs" />
 				{hasResult && <NodeDiagRows kind="plenum" result={data.result} />}
 			</div>
 

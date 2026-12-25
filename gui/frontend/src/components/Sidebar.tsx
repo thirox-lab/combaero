@@ -10,9 +10,10 @@ import NumericInput from "./NumericInput";
 
 const Sidebar = () => {
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const [filename, setFilename] = useState("network");
 
 	const {
+		filename,
+		setFilename,
 		saveNetwork,
 		loadNetwork,
 		solverSettings,
@@ -112,7 +113,7 @@ const Sidebar = () => {
 		reader.onload = (e) => {
 			try {
 				const json = JSON.parse(e.target?.result as string);
-				loadNetwork(json);
+				loadNetwork(json, file.name);
 			} catch (error) {
 				console.error("Failed to parse network JSON:", error);
 				alert("Invalid network file");
@@ -191,6 +192,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "mass_boundary")}
+				title="Fixed mass flow rate, total temperature and composition (Pt is solved)"
 				draggable
 			>
 				<NodeIcon type="mass_boundary" size={18} />
@@ -212,6 +214,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "plenum")}
+				title="Zero-velocity reservoir (P = Pt); mixes inflows and splits outflows"
 				draggable
 			>
 				<NodeIcon type="plenum" size={18} />
@@ -222,6 +225,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "pressure_boundary")}
+				title="Fixed total pressure, total temperature and composition (flow is solved)"
 				draggable
 			>
 				<NodeIcon type="pressure_boundary" size={18} />
@@ -232,6 +236,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "wall")}
+				title="Closed dead end (m_dot = 0)"
 				draggable
 			>
 				<NodeIcon type="wall" size={18} />
@@ -242,6 +247,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "combustor")}
+				title="Adiabatic combustion chamber (complete or partial equilibrium) with mixing"
 				draggable
 			>
 				<NodeIcon type="combustor" size={18} />
@@ -263,6 +269,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "momentum_chamber")}
+				title="Finite-area flow chamber (Pt > P, Mach from area); accepts side streams on s"
 				draggable
 			>
 				<NodeIcon type="momentum_chamber" size={18} />
@@ -288,6 +295,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "channel")}
+				title="Pipe or duct with friction (Fanno/Darcy) and convective wall heat transfer"
 				draggable
 			>
 				<NodeIcon type="channel" size={18} />
@@ -298,6 +306,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "orifice")}
+				title="Flow restriction with discharge-coefficient correlation (ISO 5167, Idelchik, M-S, Lichtarowicz, or fixed Cd)"
 				draggable
 			>
 				<NodeIcon type="orifice" size={18} />
@@ -385,6 +394,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "area_change")}
+				title="Sudden (sharp) or gradual (conical) cross-section expansion or contraction"
 				draggable
 			>
 				<NodeIcon type="area_change" size={18} />
@@ -395,6 +405,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "discrete_loss")}
+				title="Lumped pressure drop: constant or temperature-ratio (Theta) fraction or Euler head loss"
 				draggable
 			>
 				<NodeIcon type="discrete_loss" size={18} />
@@ -405,6 +416,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "lossless_connection")}
+				title="Zero-loss link (equal total pressure, no friction or heat transfer)"
 				draggable
 			>
 				<NodeIcon type="lossless_connection" size={18} />
@@ -415,6 +427,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "mpce_tee")}
+				title="Three-port branching or merging tee (Mynard momentum CV, Constant K, or Ideal momentum)"
 				draggable
 			>
 				<NodeIcon type="mpce_tee" size={18} />
@@ -436,6 +449,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "ejector")}
+				title="Critical-mode supersonic ejector (primary motive + secondary suction to mixed outlet)"
 				draggable
 			>
 				<NodeIcon type="ejector" size={18} />
@@ -446,6 +460,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border rounded cursor-grab hover:bg-stone-50 transition-colors w-full text-left bg-white"
 				onDragStart={(event) => onDragStart(event, "vortex")}
+				title="Free or forced rotating-cavity vortex (radial pressure gradient from shaft speed)"
 				draggable
 			>
 				<NodeIcon type="vortex" size={18} />
@@ -460,6 +475,7 @@ const Sidebar = () => {
 				type="button"
 				className="flex items-center gap-2 p-2 border border-blue-200 rounded cursor-grab hover:bg-blue-50 transition-colors w-full text-left bg-white text-blue-700"
 				onDragStart={(event) => onDragStart(event, "probe")}
+				title="Display-only readout pinned to any node or thermal wall; does not affect the solve"
 				draggable
 			>
 				<NodeIcon type="probe" size={18} />

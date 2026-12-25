@@ -6,7 +6,7 @@ import {
 	unacceptedNote,
 	unacceptedResult,
 } from "../../utils/diagnostics";
-import { nodeTypeLabel } from "../../utils/nodeUtils";
+import { nodeDisplayName } from "../../utils/nodeNames";
 import { withPortArm } from "../../utils/portArms";
 import {
 	PROBE_HANDLE,
@@ -53,24 +53,39 @@ function ProbeSlot({
 	);
 }
 
-function ProbeNode({ data, selected }: { data: any; selected?: boolean }) {
+function ProbeNode({
+	id,
+	data,
+	selected,
+}: {
+	id: string;
+	data: any;
+	selected?: boolean;
+}) {
 	const { nodes, edges, solveResults } = useStore();
 
-	const targetElement = useMemo(
-		() =>
-			nodes.find((n) => n.id === data.target_id) ||
-			edges.find((e) => e.id === data.target_id),
-		[nodes, edges, data.target_id],
+	const targetNode = useMemo(
+		() => nodes.find((n) => n.id === data.target_id),
+		[nodes, data.target_id],
 	);
+	const targetEdge = useMemo(
+		() => (targetNode ? undefined : edges.find((e) => e.id === data.target_id)),
+		[targetNode, edges, data.target_id],
+	);
+	const targetElement = targetNode ?? targetEdge;
 
 	const result = targetElement?.data?.result;
-	const label = data.label || "Probe";
-	const isWall = (targetElement as any)?.data?.type === "thermal";
+	const label = nodeDisplayName({ id, type: "probe", data }, nodes);
+	const isWall = (targetEdge as any)?.data?.type === "thermal";
 	const targetLabel = isWall
-		? (targetElement?.data?.label ?? "Thermal Wall")
-		: targetElement?.data?.label ||
-			nodeTypeLabel(targetElement?.type) ||
-			(data.target_id ? "Unknown target" : "No target");
+		? (targetEdge?.data?.label ?? "Thermal Wall")
+		: targetNode
+			? nodeDisplayName(targetNode, nodes)
+			: targetEdge
+				? targetEdge.data?.label || targetEdge.id
+				: data.target_id
+					? "Unknown target"
+					: "No target";
 	const hasTarget = !!data.target_id;
 	const missing = hasTarget && !targetElement;
 	// The backend returns the last iterate of a solve that did not converge,

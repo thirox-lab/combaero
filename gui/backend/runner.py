@@ -38,6 +38,7 @@ import pandas as pd
 import combaero as cb
 
 from .graph_builder import build_network_from_schema
+from .messages import node_display_names
 from .results import input_cells
 from .schemas import (
     DEFAULT_SOLVE_TIMEOUT,
@@ -430,6 +431,7 @@ class NetworkResult:
         reads this frame, or its CSV, into the one-row-per-case table.
         """
         species_labels: list[str] = list(cb.species.names)
+        display_names = node_display_names(self._schema)
         data: list[dict] = []
 
         for node_id, res in self._node_results.items():
@@ -444,6 +446,7 @@ class NetworkResult:
                 "combustion_method": self._id_to_method.get(node_id, ""),
                 "id": node_id,
                 "label": self._id_to_label.get(node_id, ""),
+                "name": display_names.get(node_id, node_id),
                 **state_data,
             }
             for i, y_val in enumerate(Y):
@@ -465,11 +468,13 @@ class NetworkResult:
                     "combustion_method": "",
                     "id": elem_id,
                     "label": self._id_to_label.get(elem_id, ""),
+                    "name": display_names.get(elem_id, elem_id),
                     **elem_data,
                 }
             )
 
         for wall_id, res in self._edge_results.items():
+            wall_label = self._id_to_label.get(wall_id, "")
             data.append(
                 {
                     "type": "thermal_wall",
@@ -477,7 +482,8 @@ class NetworkResult:
                     "is_boundary": False,
                     "combustion_method": "",
                     "id": wall_id,
-                    "label": self._id_to_label.get(wall_id, ""),
+                    "label": wall_label,
+                    "name": wall_label or "Thermal Wall",
                     **res,
                 }
             )
@@ -492,14 +498,18 @@ class NetworkResult:
         # Builder-internal rows (#783) say what they are and which drawn item
         # they belong to; a drawn row's parent is empty.
         for row in data:
-            meta = _synthetic_meta(str(row["id"]), self._schema, self._id_to_label)
+            rid = str(row["id"])
+            meta = _synthetic_meta(rid, self._schema, self._id_to_label)
             if meta is not None:
                 kind, label, parent = meta
                 row["kind"] = row.get("kind") or kind
                 row["label"] = row.get("label") or label
                 row["parent"] = parent
+                display_meta = _synthetic_meta(rid, self._schema, display_names)
+                row["name"] = display_meta[1] if display_meta is not None else row["label"]
             else:
                 row.setdefault("parent", "")
+                row.setdefault("name", display_names.get(rid, row.get("label") or rid))
 
         df = pd.DataFrame(data)
         if "parent" in df.columns and "label" in df.columns:
@@ -521,6 +531,10 @@ class NetworkResult:
         at = list(df.columns).index("label") + 1 if "label" in df.columns else 0
         for offset, (col, value) in enumerate(status.items()):
             df.insert(at + offset, col, [value] * len(df))
+        if "name" in df.columns and "parent" in df.columns:
+            cols = list(df.columns)
+            cols.insert(cols.index("parent") + 1, cols.pop(cols.index("name")))
+            df = df[cols]
         df = df.rename(columns={col: label_with_unit(col) for col in df.columns})
         inputs = pd.DataFrame([cells.get(rid, {}) for rid in df["id"]], index=df.index)
         return pd.concat([df, inputs], axis=1)

@@ -150,6 +150,46 @@ export const resolvedCorrelation = (
 ): HoleCdCorrelation =>
 	hc?.correlation ?? HOLE_CD_RULES[type].defaultCorrelation;
 
+/**
+ * True when the node's active supply-crossflow setting requires the
+ * McGreehan-Schotsch discharge correlation (e.g. duct-fed effusion liner).
+ */
+export const inletCrossflowActive = (
+	type: HoleCdNodeType,
+	hc: HoleCdData | null | undefined,
+): boolean => {
+	const inlet = hc?.inlet_crossflow ?? "auto";
+	return (
+		HOLE_CD_RULES[type].inletCrossflow.length > 0 &&
+		(inlet === "mcgreehan_schotsch" ||
+			(inlet === "auto" && autoInletCrossflow(type) === "mcgreehan_schotsch"))
+	);
+};
+
+/**
+ * Reason why a Discharge Model option cannot work on this element as currently
+ * configured, or undefined if allowed.
+ *
+ * Numeric geometry rules (e.g. Lichtarowicz's C++ l/d bound) come straight from
+ * the backend's `/resolve_preview` (`backendDisabled`) rather than copying any
+ * threshold into the frontend. The effusion liner's supply-crossflow rule is
+ * structural (no numeric threshold) and is also checked immediately before the
+ * preview response arrives.
+ */
+export const disabledCorrelationReason = (
+	type: HoleCdNodeType,
+	correlation: HoleCdCorrelation,
+	hc: HoleCdData | null | undefined,
+	backendDisabled?: Record<string, string>,
+): string | undefined => {
+	const fromBackend = backendDisabled?.[correlation];
+	if (fromBackend) return fromBackend;
+	if (inletCrossflowActive(type, hc) && correlation !== "McGreehanSchotsch") {
+		return 'Requires Supply Crossflow = "None"';
+	}
+	return undefined;
+};
+
 // The node fields "auto" inclination reads besides the spec.
 interface HoleGeometry {
 	hole_type?: string;

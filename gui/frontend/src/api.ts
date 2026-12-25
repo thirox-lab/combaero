@@ -3,6 +3,7 @@ import type { ExampleListing } from "./utils/exampleInfo";
 import { prepareGraphForSend } from "./utils/fieldDefaults";
 import type { IncompressibleFlag } from "./utils/incompressible";
 import type { Ledger, SecondLawFlag } from "./utils/secondLaw";
+import type { AdviceItem } from "./utils/solveBanner";
 
 const API_BASE_URL = "";
 
@@ -38,6 +39,10 @@ export interface SolveResponse {
 	/** NetworkSolver's SolveOutcome: "converged", "inconsistent", ... */
 	outcome?: string;
 	message: string;
+	/** Actionable advice from structured solver keys and element hints. */
+	advice?: AdviceItem[];
+	/** Reason for a zero-flow success when all pressure boundaries share Pt. */
+	zero_flow_reason?: string | null;
 	final_norm?: number;
 	node_results: Record<string, NodeResult>;
 	element_results?: Record<string, any>;
@@ -77,6 +82,9 @@ export interface PreviewItem {
 	// A resolved geometry the solver refuses at validate() (#1024): overlapping
 	// holes, a zero-area duct or node, a Dh no section of its area has.
 	refusal?: string;
+	// Per-field disabled select options evaluated by the backend rules:
+	// { "hole_cd.correlation": { "Lichtarowicz": "Not valid below ..." } }.
+	disabled_options?: Record<string, Record<string, string>>;
 	fields: Record<string, PreviewField>;
 }
 

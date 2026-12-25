@@ -2,8 +2,11 @@ import { Handle, type NodeProps, Position } from "reactflow";
 import { cardBorderClass } from "../../utils/cardStatus";
 import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
-const LosslessNode = ({ data, selected }: NodeProps) => {
+const LosslessNode = ({ id, data, selected }: NodeProps) => {
+	const displayName = useNodeDisplayName(id, "lossless_connection", data);
 	return (
 		<div
 			className={`px-3 py-1 shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 ${cardBorderClass(selected, data.result)}`}
@@ -14,9 +17,7 @@ const LosslessNode = ({ data, selected }: NodeProps) => {
 			</div>
 
 			<div className="flex flex-col">
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap">
-					Lossless
-				</div>
+				<CardName name={displayName} className="text-[10px] uppercase" />
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap">
 					<CardStatusTag result={data.result} />
 					connection

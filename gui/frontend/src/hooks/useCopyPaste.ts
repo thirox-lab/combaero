@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Node } from "reactflow";
 import useStore, { stripResults } from "../store/useStore";
+import { nextDisplayIndex } from "../utils/nodeNames";
 import { DISPLAY_ONLY_KINDS } from "../utils/probeLink";
 
 const PASTE_OFFSET = 50;
@@ -42,18 +43,21 @@ export const useCopyPaste = () => {
 			if (e.key === "v" && clipboard.current?.length) {
 				e.preventDefault();
 				const stamp = Date.now().toString(36);
+				const accumulated: Node[] = [...nodesRef.current];
 				const newNodes: Node[] = clipboard.current.map((n, i) => {
-					// Copy physics/config data; strip identity fields and stale results.
+					// Copy physics/config data; strip identity fields, numbering and stale results.
 					// structuredClone again: repeated pastes from the same clipboard
 					// must not share nested data objects with each other either.
 					const {
 						id: _id,
 						label: _label,
+						display_index: _displayIndex,
 						result: _result,
 						...physicsData
 					} = structuredClone(n.data) as Record<string, unknown>;
 					const newId = `node_${stamp}_${i}`;
-					return {
+					const display_index = nextDisplayIndex(n.type ?? "", accumulated);
+					const created: Node = {
 						...n,
 						id: newId,
 						position: {
@@ -64,8 +68,11 @@ export const useCopyPaste = () => {
 						data: {
 							...physicsData,
 							id: newId,
+							display_index,
 						},
 					};
+					accumulated.push(created);
+					return created;
 				});
 
 				// Structural edit: stored results solved a different network,

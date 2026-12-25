@@ -23,11 +23,13 @@ would) but does not solve or mutate solver state.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import combaero as cb
 from combaero.network.components import (
+    DEFAULT_ORIFICE_BORE,
     AreaChangeElement,
     ChannelElement,
     CombustorNode,
@@ -42,6 +44,8 @@ from combaero.network.orifice_approach import BETA_LIMIT
 
 if TYPE_CHECKING:
     from combaero.network.graph import FlowNetwork
+
+    from .schemas import NetworkGraphSchema
 
 
 @dataclass
@@ -267,3 +271,106 @@ def _geometry_refusal(item: Any) -> str:
         return str(check() or "")
     except (ValueError, TypeError, ArithmeticError):
         return ""
+
+
+def _short_lichtarowicz_reason(exc_text: str, l_over_d: float) -> str:
+    """Short user-facing reason derived directly from C++'s Lichtarowicz refusal."""
+    head = exc_text.split(",", 1)[0].split(".", 1)[0].strip()
+    for prefix in ("Lichtarowicz (1965) is ", "Lichtarowicz (1965): "):
+        if head.startswith(prefix):
+            head = head[len(prefix) :]
+            break
+    head = head[0].upper() + head[1:] if head else "Not valid for this l/d"
+    return f"{head} (current l/d = {l_over_d:.2g})"
+
+
+def _hole_geometry_for_schema_node(node_type: str, raw_data: dict[str, Any]) -> Any | None:
+    """Build C++ DischargeHoleGeometry from one drawn hole node's schema data."""
+    from pydantic import ValidationError
+
+    from .schemas import (
+        EffusionLinerData,
+        EffusionPlateData,
+        FilmCoolingData,
+        ImpingementArrayData,
+        OrificeData,
+        SlotFilmData,
+    )
+
+    angled_models = {
+        "effusion_plate": EffusionPlateData,
+        "film_cooling": FilmCoolingData,
+        "effusion_liner": EffusionLinerData,
+    }
+    try:
+        if node_type == "orifice":
+            d_obj = OrificeData(**raw_data)
+            d = d_obj.diameter if d_obj.diameter is not None else DEFAULT_ORIFICE_BORE
+            L = d_obj.plate_thickness
+        elif node_type == "impingement_array":
+            d_obj = ImpingementArrayData(**raw_data)
+            d, L = d_obj.d_jet, d_obj.plate_thickness
+        elif node_type == "slot_film":
+            d_obj = SlotFilmData(**raw_data)
+            d = 2.0 * d_obj.slot_height * d_obj.span / (d_obj.slot_height + d_obj.span)
+            L = d_obj.lip_thickness
+        elif node_type in angled_models:
+            d_obj = angled_models[node_type](**raw_data)
+            d = d_obj.hole_diameter
+            L = d_obj.wall_thickness / math.sin(math.radians(d_obj.angle_deg))
+        else:
+            return None
+    except (ValidationError, ValueError, ZeroDivisionError):
+        return None
+
+    if not (d > 0.0 and L >= 0.0):
+        return None
+    hole = cb.DischargeHoleGeometry()
+    hole.d = float(d)
+    hole.L = float(L)
+    hole.inclination_deg = 90.0
+    return hole
+
+
+def preview_option_refusals(
+    schema: NetworkGraphSchema,
+) -> dict[str, dict[str, dict[str, str]]]:
+    """Return per-node disabled select options directly from the backend rules.
+
+    Shape: ``{node_id: {field_key: {option_value: reason}}}``.
+    - Lichtarowicz is checked by calling C++ ``cb.discharge_cd`` on the node's
+      current hole geometry (so C++'s ``l_over_d_min`` stays the single source
+      of truth; no threshold is copied into Python or TypeScript).
+    - Effusion liner non-McGreehan-Schotsch discharge models are checked against
+      the liner's supply-crossflow rule (refused unless ``inlet_crossflow`` is
+      ``"none"``).
+    """
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    for node in schema.nodes:
+        raw_data = node.data or {}
+        corr_refusals: dict[str, str] = {}
+
+        hole = _hole_geometry_for_schema_node(node.type, raw_data)
+        if hole is not None:
+            try:
+                cb.discharge_cd(
+                    cb.DischargeCdCorrelation.Lichtarowicz1965,
+                    hole,
+                    cb.DischargeHoleState(Re=1.0e4),
+                )
+            except ValueError as exc:
+                corr_refusals["Lichtarowicz"] = _short_lichtarowicz_reason(
+                    str(exc), hole.L / hole.d
+                )
+
+        if node.type == "effusion_liner":
+            inlet_xf = (raw_data.get("hole_cd") or {}).get("inlet_crossflow", "auto")
+            if inlet_xf != "none":
+                # Duct-fed panels need McGreehan-Schotsch's U1/Vi crossflow term;
+                # other discharge models are refused unless Supply Crossflow is None.
+                for other in ("IdelchikThick", "Lichtarowicz", "fixed"):
+                    corr_refusals[other] = 'Requires Supply Crossflow = "None"'
+
+        if corr_refusals:
+            out[node.id] = {"hole_cd.correlation": corr_refusals}
+    return out

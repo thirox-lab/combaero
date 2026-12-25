@@ -7,11 +7,14 @@ import {
 } from "reactflow";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const PressureBoundaryNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "pressure_boundary", data);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
 	useEffect(() => {
@@ -33,14 +36,13 @@ const PressureBoundaryNode = ({ id, data, selected }: NodeProps) => {
 			<NodeIcon type="pressure_boundary" size={20} className="shrink-0" />
 
 			<div
-				className="flex flex-col items-start"
+				className="flex flex-col items-start min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				{data.label && (
-					<span className="text-[10px] font-bold text-gray-500 uppercase whitespace-nowrap truncate max-w-full">
-						{data.label}
-					</span>
-				)}
+				<CardName
+					name={displayName}
+					className="text-[10px] text-gray-600 uppercase"
+				/>
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full">
 					{(data.Pt / 1e5).toFixed(2)} bar
 				</div>

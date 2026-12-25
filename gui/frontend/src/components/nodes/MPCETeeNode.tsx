@@ -9,6 +9,8 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 // Port colours: blue = input arm, green = output arm (matches handle triangle colours).
 const portColor = (isInput: boolean) => (isInput ? "#3b82f6" : "#22c55e");
@@ -18,6 +20,7 @@ const MPCETeeNode = ({ id, data, selected }: NodeProps) => {
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "mpce_tee", data);
 	const isMerge = (data.flow_direction ?? "branch") === "merge";
 
 	// Merge:  S(left, in) + B(bottom, in)  → C(right, out)
@@ -58,9 +61,10 @@ const MPCETeeNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Tee"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div
 					className={`text-[9px] font-mono whitespace-nowrap ${isMerge ? "text-indigo-500" : "text-rose-500"}`}
 				>

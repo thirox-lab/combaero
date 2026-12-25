@@ -9,7 +9,9 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
 import { FilmHandle } from "./FilmHandle";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 // A 2-D film slot (#714): coolant in, into the gas out. Like the film holes it
 // owns no wall and has no thermal handles: a thermal wall on the gas duct
@@ -19,6 +21,7 @@ const SlotFilmNode = ({ id, data, selected }: NodeProps) => {
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "slot_film", data);
 	const slotMm = (data.slot_height ?? 6.3e-3) * 1000;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
@@ -44,9 +47,10 @@ const SlotFilmNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Film Slot"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
 					S {slotMm.toFixed(1)} mm, Tu{" "}
 					{((data.turbulence_intensity ?? 0.14) * 100).toFixed(0)}%

@@ -1210,6 +1210,14 @@ class IncompressibleFlag(BaseModel):
     limit: float
 
 
+class AdviceItem(BaseModel):
+    """One actionable advice line for a failed or refused solve."""
+
+    text: str
+    #: Drawn canvas node ids named in this item (clickable in the GUI banner).
+    node_ids: list[str] = []
+
+
 class SolveResponse(BaseModel):
     success: bool
     #: The two questions ``success`` conflates (NetworkSolver's
@@ -1219,6 +1227,11 @@ class SolveResponse(BaseModel):
     consistent: bool | None = None
     outcome: str = ""
     message: str = ""
+    #: Actionable advice extracted from structured solver keys and element hints.
+    advice: list[AdviceItem] = []
+    #: On a successful zero-flow solve where every pressure boundary shares Pt
+    #: and nothing else drives flow, the plain reason why m_dot == 0.
+    zero_flow_reason: str | None = None
     final_norm: float | None = None
     node_results: dict[str, NodeResult] = {}
     element_results: dict[str, ElementResult] = {}

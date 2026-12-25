@@ -654,13 +654,13 @@ def test_a_removed_surface_says_why_and_where(route: str) -> None:
     object and never sees the union."""
     graph = _pipe()
     graph["nodes"][1]["data"]["surface"] = {"type": "dimpled", "depth": 0.2}
-    _assert_readable_error(_post(route, graph), "removed in 0.7.0", "#339", "'ch'")
+    _assert_readable_error(_post(route, graph), "removed in 0.7.0", "#339", "Channel 1")
 
 
 def test_an_unknown_surface_is_named() -> None:
     graph = _pipe()
     graph["nodes"][1]["data"]["surface"] = {"type": "wavy"}
-    _assert_readable_error(_post("/solve", graph), "'wavy'", "'ch'")
+    _assert_readable_error(_post("/solve", graph), "'wavy'", "Channel 1")
 
 
 def test_a_bad_field_value_names_the_node_and_the_field() -> None:
@@ -668,7 +668,7 @@ def test_a_bad_field_value_names_the_node_and_the_field() -> None:
     with several channels the user could not tell which one."""
     graph = _pipe()
     graph["nodes"][1]["data"]["L"] = "abc"
-    _assert_readable_error(_post("/solve", graph), "'ch'", "L")
+    _assert_readable_error(_post("/solve", graph), "Channel 1", "L")
 
 
 def test_a_bad_thermal_wall_value_names_the_edge() -> None:
@@ -698,7 +698,7 @@ def test_non_positive_geometry_is_a_failed_solve_that_names_the_element(
     assert r.status_code == 200, r.text[:300]
     body = r.json()
     assert body["success"] is False
-    assert "'ch' [Channel]" in body["message"] and "positive" in body["message"], body["message"]
+    assert "Channel 1" in body["message"] and "positive" in body["message"], body["message"]
 
 
 @pytest.mark.parametrize("D", [0.0, -0.05])
@@ -711,7 +711,7 @@ def test_a_duct_without_area_is_refused_before_the_solve_naming_it(D: float) -> 
     r = _post("/solve", graph)
     assert r.status_code == 400, r.text[:300]
     detail = r.json()["detail"]
-    assert "'ch' [Channel]" in detail and "positive" in detail, detail
+    assert "Channel 1" in detail and "positive" in detail, detail
 
 
 def test_nan_geometry_in_a_preview_is_not_a_bare_500() -> None:

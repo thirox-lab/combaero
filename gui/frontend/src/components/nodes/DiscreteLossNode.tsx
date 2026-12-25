@@ -9,12 +9,15 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const DiscreteLossNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "discrete_loss", data);
 
 	const formulaByType: Record<string, string> = {
 		constant_fraction: "ΔP = ξ·P",
@@ -47,9 +50,10 @@ const DiscreteLossNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Discrete Loss"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				{hasResult ? (
 					<NodeDiagRows kind="discrete_loss" result={data.result} maxRows={2} />
 				) : (

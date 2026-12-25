@@ -2,6 +2,10 @@ import { Activity, Crosshair, RotateCw } from "lucide-react";
 import useStore from "../store/useStore";
 import { isCardKind } from "../utils/cardRows";
 import {
+	isThetaCorrelation,
+	plateDischargesToPlenum,
+} from "../utils/controlState";
+import {
 	probeKeyOptions,
 	resolveField,
 	unacceptedNote,
@@ -31,7 +35,11 @@ import {
 	unresolvedReason,
 } from "../utils/inheritance";
 import { junctionGuessKey } from "../utils/legacyKeys";
-import { nodeTypeLabel } from "../utils/nodeUtils";
+import {
+	nodeDisplayName,
+	nodeDisplayNameById,
+	nodeTypeTitle,
+} from "../utils/nodeNames";
 import { withPortArm } from "../utils/portArms";
 import {
 	formatSignificant,
@@ -48,7 +56,7 @@ import {
 	validateSplitter,
 } from "../utils/splitter";
 import { bassettDesignK, designNetLoss } from "../utils/teeK";
-import { validateNetwork } from "../utils/validation";
+import { validateNetworkIssues } from "../utils/validation";
 import {
 	designArrangement,
 	orientationGlyph,
@@ -86,6 +94,9 @@ const ORIFICE_FAMILY_TYPES = new Set([
 	"film_cooling",
 	"slot_film",
 ]);
+
+const PLENUM_GAS_SIDE_REASON =
+	"Used only when discharging into a Momentum Chamber (into a Plenum, only Imposed Heat Flux applies).";
 
 const REGIME_OPTIONS: readonly SelectOption[] = [
 	{ value: "default", label: "Default (Global)" },
@@ -193,6 +204,7 @@ const Inspector = () => {
 	const {
 		nodes,
 		edges,
+		selectNode,
 		updateNodeData,
 		updateEdgeData,
 		speciesMetadata,
@@ -206,7 +218,7 @@ const Inspector = () => {
 		previewItems,
 	} = useStore();
 
-	const validationErrors = validateNetwork(nodes);
+	const validationIssues = validateNetworkIssues(nodes);
 
 	// Get selected nodes and edges (editing the first when several are selected)
 	const selectedNodes = nodes.filter((n) => n.selected);
@@ -216,7 +228,7 @@ const Inspector = () => {
 
 	const multiSelectNotice =
 		selectedNodes.length > 1
-			? `${selectedNodes.length} selected, editing ${selectedNode.data?.label || nodeTypeLabel(selectedNode.type) || selectedNode.id}`
+			? `${selectedNodes.length} selected, editing ${nodeDisplayName(selectedNode, nodes)}`
 			: !selectedNode && selectedEdges.length > 1
 				? `${selectedEdges.length} selected, editing ${selectedEdge.data?.label || selectedEdge.id}`
 				: null;
@@ -305,7 +317,7 @@ const Inspector = () => {
 				)}
 				<h2 className="text-lg font-bold border-b pb-2 flex items-center gap-2 text-blue-600">
 					<Crosshair size={18} />
-					<span>Probe</span>
+					<span>{nodeDisplayName(selectedNode, nodes)}</span>
 				</h2>
 
 				{/* Label */}
@@ -348,7 +360,7 @@ const Inspector = () => {
 								.filter((n) => n.id !== selectedNode?.id && n.type !== "probe")
 								.map((n) => (
 									<option key={n.id} value={n.id}>
-										{n.data?.label || nodeTypeLabel(n.type) || n.id}
+										{nodeDisplayName(n, nodes)}
 									</option>
 								))}
 						</optgroup>
@@ -428,18 +440,40 @@ const Inspector = () => {
 						{multiSelectNotice}
 					</div>
 				)}
-				{validationErrors.length > 0 && (
+				{validationIssues.length > 0 && (
 					<div className="bg-amber-50 border border-amber-200 p-2 rounded text-[10px] text-amber-800 flex flex-col gap-1">
 						<div className="font-bold uppercase">Network Warnings</div>
 						<ul className="list-disc pl-3">
-							{validationErrors.map((err, i) => (
-								<li key={i}>{err}</li>
+							{validationIssues.map((issue, i) => (
+								<li key={i}>
+									{issue.nodeId ? (
+										<button
+											type="button"
+											onClick={() => selectNode(issue.nodeId as string)}
+											className="text-left underline decoration-dotted hover:decoration-solid hover:text-blue-700"
+										>
+											{issue.message}
+										</button>
+									) : (
+										issue.message
+									)}
+								</li>
 							))}
 						</ul>
 					</div>
 				)}
-				<h2 className="text-lg font-bold border-b pb-2 capitalize flex justify-between items-center">
-					<span>{nodeTypeLabel(selectedNode.type) || "unknown"} Node</span>
+				<h2 className="text-lg font-bold border-b pb-2 flex justify-between items-center gap-2">
+					<span
+						className="truncate"
+						title={nodeDisplayName(selectedNode, nodes)}
+					>
+						{nodeDisplayName(selectedNode, nodes)}
+						{selectedNode.data?.label?.trim() && (
+							<span className="block text-[10px] font-normal text-gray-400">
+								{nodeTypeTitle(selectedNode.type)}
+							</span>
+						)}
+					</span>
 					<div className="flex gap-2">
 						<button
 							type="button"
@@ -678,7 +712,7 @@ const Inspector = () => {
 										{ value: "", label: "(none)" },
 										...combustors.map((c) => ({
 											value: c.id,
-											label: c.data?.label || c.id,
+											label: nodeDisplayName(c, nodes),
 										})),
 									]}
 									onChange={(val) =>
@@ -1118,11 +1152,10 @@ const Inspector = () => {
 									Heats{" "}
 									<span className="font-mono font-bold">
 										{heatedNode
-											? heatedNode.data.label || heatedNode.id
+											? nodeDisplayName(heatedNode, nodes)
 											: "nothing yet"}
 									</span>
-									{heatedNode ? ` (${nodeTypeLabel(heatedNode.type)})` : ""}. Q
-									&gt; 0 heats the fluid, Q &lt; 0 cools it.
+									. Q &gt; 0 heats the fluid, Q &lt; 0 cools it.
 								</div>
 								<SelectField
 									id={`hs_mode_${selectedNode.id}`}
@@ -1175,7 +1208,10 @@ const Inspector = () => {
 										</div>
 										<div className="flex flex-col">
 											<span className="text-stone-400 text-[9px] font-bold">
-												Tt (total) of {heatedNode?.data.label || heated}
+												Tt (total) of{" "}
+												{heatedNode
+													? nodeDisplayName(heatedNode, nodes)
+													: heated}
 											</span>
 											<span className="font-mono text-xs font-bold">
 												{formatKelvin(res.state?.Tt)}
@@ -1476,6 +1512,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="orifice"
 									value={selectedNode.data.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) =>
 										updateNodeData(selectedNode.id, { hole_cd })
 									}
@@ -1751,6 +1792,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="effusion_liner"
 									value={d.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ angle_deg: d.angle_deg }}
 								/>
@@ -1782,33 +1828,49 @@ const Inspector = () => {
 									placeholder="1"
 									onChange={(gas_augmentation) => set({ gas_augmentation })}
 								/>
-								<GasFilmFields
-									nodeId={selectedNode.id}
-									gasFilm={d.gas_film}
-									turbulenceIntensity={d.turbulence_intensity}
-									onChange={set}
-								/>
-								<NumericField
-									id={`gas_heat_flux_${selectedNode.id}`}
-									label="Imposed Heat Flux [W/m²] (plenum)"
-									value={d.gas_heat_flux ?? 0}
-									placeholder="0"
-									onChange={(gas_heat_flux) => set({ gas_heat_flux })}
-								/>
-								<SelectField
-									id={`film_direction_${selectedNode.id}`}
-									label="Gas Flow Past the Panels"
-									value={d.film_direction || "with_coolant"}
-									options={FILM_DIRECTION_OPTIONS}
-									onChange={(film_direction) => set({ film_direction })}
-									hint='Orders the panels for the film this liner lays on a wall downstream (drag its "f" handle onto that wall).'
-								/>
-								<RadiationEditor
-									id={`radiation_${selectedNode.id}`}
-									label="Gas Radiation on the Panels (opt-in)"
-									value={d.radiation}
-									onChange={(radiation) => set({ radiation })}
-								/>
+								{(() => {
+									const intoPlenum = plateDischargesToPlenum(
+										selectedNode.id,
+										selectedNode.type,
+										nodes,
+										edges,
+									);
+									return (
+										<>
+											<GasFilmFields
+												nodeId={selectedNode.id}
+												gasFilm={d.gas_film}
+												turbulenceIntensity={d.turbulence_intensity}
+												disabled={intoPlenum}
+												disabledReason={PLENUM_GAS_SIDE_REASON}
+												onChange={set}
+											/>
+											<NumericField
+												id={`gas_heat_flux_${selectedNode.id}`}
+												label="Imposed Heat Flux [W/m²] (plenum)"
+												value={d.gas_heat_flux ?? 0}
+												placeholder="0"
+												onChange={(gas_heat_flux) => set({ gas_heat_flux })}
+											/>
+											<SelectField
+												id={`film_direction_${selectedNode.id}`}
+												label="Gas Flow Past the Panels"
+												value={d.film_direction || "with_coolant"}
+												options={FILM_DIRECTION_OPTIONS}
+												onChange={(film_direction) => set({ film_direction })}
+												hint='Orders the panels for the film this liner lays on a wall downstream (drag its "f" handle onto that wall).'
+											/>
+											<RadiationEditor
+												id={`radiation_${selectedNode.id}`}
+												label="Gas Radiation on the Panels (opt-in)"
+												value={d.radiation}
+												disabled={intoPlenum}
+												disabledReason={PLENUM_GAS_SIDE_REASON}
+												onChange={(radiation) => set({ radiation })}
+											/>
+										</>
+									);
+								})()}
 								{rows && rows.length > 0 && (
 									<div className="flex flex-col gap-1 mt-2">
 										<label className="text-[10px] font-bold text-blue-500 uppercase tracking-wider">
@@ -1949,6 +2011,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="effusion_plate"
 									value={d.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ angle_deg: d.angle_deg }}
 									rowburyFields={
@@ -2021,25 +2088,41 @@ const Inspector = () => {
 										the same baseline.
 									</p>
 								)}
-								<GasFilmFields
-									nodeId={selectedNode.id}
-									gasFilm={d.gas_film}
-									turbulenceIntensity={d.turbulence_intensity}
-									onChange={set}
-								/>
-								<NumericField
-									id={`gas_heat_flux_${selectedNode.id}`}
-									label="Imposed Heat Flux [W/m²] (plenum)"
-									value={d.gas_heat_flux ?? 0}
-									placeholder="0"
-									onChange={(gas_heat_flux) => set({ gas_heat_flux })}
-								/>
-								<RadiationEditor
-									id={`radiation_${selectedNode.id}`}
-									label="Gas Radiation on the Hot Face (opt-in)"
-									value={d.radiation}
-									onChange={(radiation) => set({ radiation })}
-								/>
+								{(() => {
+									const intoPlenum = plateDischargesToPlenum(
+										selectedNode.id,
+										selectedNode.type,
+										nodes,
+										edges,
+									);
+									return (
+										<>
+											<GasFilmFields
+												nodeId={selectedNode.id}
+												gasFilm={d.gas_film}
+												turbulenceIntensity={d.turbulence_intensity}
+												disabled={intoPlenum}
+												disabledReason={PLENUM_GAS_SIDE_REASON}
+												onChange={set}
+											/>
+											<NumericField
+												id={`gas_heat_flux_${selectedNode.id}`}
+												label="Imposed Heat Flux [W/m²] (plenum)"
+												value={d.gas_heat_flux ?? 0}
+												placeholder="0"
+												onChange={(gas_heat_flux) => set({ gas_heat_flux })}
+											/>
+											<RadiationEditor
+												id={`radiation_${selectedNode.id}`}
+												label="Gas Radiation on the Hot Face (opt-in)"
+												value={d.radiation}
+												disabled={intoPlenum}
+												disabledReason={PLENUM_GAS_SIDE_REASON}
+												onChange={(radiation) => set({ radiation })}
+											/>
+										</>
+									);
+								})()}
 								{r && r.T_wall_hot != null && (
 									<div className="flex flex-col gap-0.5 mt-2 bg-blue-50/50 p-2 rounded border border-blue-100/50 text-[10px] font-mono">
 										<span>
@@ -2209,6 +2292,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="film_cooling"
 									value={d.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) => set({ hole_cd })}
 									geom={{ hole_type: d.hole_type, angle_deg: d.angle_deg }}
 									rowburyFields={
@@ -2275,6 +2363,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="slot_film"
 									value={d.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) => set({ hole_cd })}
 								/>
 								<SelectField
@@ -2398,6 +2491,11 @@ const Inspector = () => {
 									id={`hole_cd_${selectedNode.id}`}
 									type="impingement_array"
 									value={d.hole_cd}
+									disabledCorrelations={
+										previewItems?.[selectedNode.id]?.disabled_options?.[
+											"hole_cd.correlation"
+										]
+									}
 									onChange={(hole_cd) => set({ hole_cd })}
 								/>
 								<NumericField
@@ -3534,9 +3632,7 @@ const Inspector = () => {
 							thetaSource !== null && thetaSource !== "none";
 						const corrType: string =
 							selectedNode.data.correlation_type ?? "constant_fraction";
-						const isThetaCorr =
-							corrType === "linear_theta_fraction" ||
-							corrType === "linear_theta_head";
+						const isThetaCorr = isThetaCorrelation(corrType);
 
 						const areaWarning =
 							(userSetArea ? selectedNode.data.area : inheritedArea) != null &&
@@ -3770,17 +3866,16 @@ const Inspector = () => {
 									<SelectField
 										label="Theta Source"
 										value={thetaSource ?? ""}
+										disabled={!isThetaCorr}
 										options={[
 											{
 												value: "",
-												label: `Auto${autoDefault ? ` (→ ${autoDefault})` : " (cold-flow)"}`,
+												label: `Auto${autoDefault ? ` (→ ${nodeDisplayNameById(autoDefault, nodes)})` : " (cold-flow)"}`,
 											},
 											{ value: "none", label: "None (cold-flow)" },
 											...thetaNodes.map((n) => ({
 												value: n.id,
-												label: n.data?.label
-													? `${n.data.label} (${n.id})`
-													: `Combustor: ${n.id}`,
+												label: nodeDisplayName(n, nodes),
 											})),
 										]}
 										onChange={(val) =>
@@ -3789,9 +3884,11 @@ const Inspector = () => {
 											})
 										}
 										hint={
-											thetaNodes.length === 0
-												? "No combustor nodes in network. Only ξ/ζ correlations available."
-												: undefined
+											!isThetaCorr
+												? "Used by Linear Θ correlations only."
+												: thetaNodes.length === 0
+													? "No combustor nodes in network. Only ξ/ζ correlations available."
+													: undefined
 										}
 									/>
 								</div>
@@ -4322,10 +4419,7 @@ const Inspector = () => {
 					);
 					const d = selectedEdge.data;
 					const r = d.result;
-					const sideLabel = (nid: string) => {
-						const n = nodes.find((m) => m.id === nid);
-						return n?.data?.label || nid;
-					};
+					const sideLabel = (nid: string) => nodeDisplayNameById(nid, nodes);
 					return (
 						<div className="flex flex-col gap-2 border-t pt-4">
 							<label className="text-xs font-bold text-gray-500 uppercase">
@@ -4348,7 +4442,7 @@ const Inspector = () => {
 								<option value="">None</option>
 								{providers.map((n) => (
 									<option key={n.id} value={n.id}>
-										{n.data?.label || n.id} ({nodeTypeLabel(n.type ?? "")})
+										{nodeDisplayName(n, nodes)}
 									</option>
 								))}
 							</select>
@@ -4432,10 +4526,7 @@ const Inspector = () => {
 					// source, side B its target, as for the per-side areas.
 					const d = selectedEdge.data;
 					const r = d.result;
-					const sideLabel = (nid: string) => {
-						const n = nodes.find((m) => m.id === nid);
-						return n?.data?.label || nid;
-					};
+					const sideLabel = (nid: string) => nodeDisplayNameById(nid, nodes);
 					const face = (side: "a" | "b") => {
 						const q = r?.[`q_rad_${side}`];
 						if (q == null || !Number.isFinite(q)) return null;
@@ -4736,11 +4827,15 @@ const GasFilmFields = ({
 	nodeId,
 	gasFilm,
 	turbulenceIntensity,
+	disabled = false,
+	disabledReason,
 	onChange,
 }: {
 	nodeId: string;
 	gasFilm?: string;
 	turbulenceIntensity?: number;
+	disabled?: boolean;
+	disabledReason?: string;
 	onChange: (patch: Record<string, unknown>) => void;
 }) => (
 	<>
@@ -4748,9 +4843,11 @@ const GasFilmFields = ({
 			label="Film"
 			value={gasFilm || "none"}
 			options={GAS_FILM_OPTIONS}
+			disabled={disabled}
+			hint={disabled ? disabledReason : undefined}
 			onChange={(gas_film) => onChange({ gas_film })}
 		/>
-		{gasFilm === "baldauf_sellers" && (
+		{!disabled && gasFilm === "baldauf_sellers" && (
 			<NumericField
 				id={`turbulence_intensity_${nodeId}`}
 				label="Turbulence Intensity"
