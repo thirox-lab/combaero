@@ -4,7 +4,9 @@
     uv run python scripts/stress/summarize.py tmp/stress/after.jsonl --compare tmp/stress/before.jsonl
 
 Prints per family: solves, converged, failed, raised out of solve(), caught
-exceptions, slowest solve, outcomes and row-kind verdicts; for draws that
+exceptions, slowest solve, outcomes and row-kind verdicts; per-family counts
+of failed solves with and without an impossible-request note (``__impossible__``,
+#1579) so the solver's own failures stand out; for draws that
 declare their outcome (``expect:`` tags, run.py ``check_expected``), how many
 met it and every one that did not, with what the solver said; then every
 DISAGREE row (a misfiled residual row, RESIDUAL-ROW-SCALING), every
@@ -55,6 +57,15 @@ def summarize(recs: list[dict[str, Any]]) -> None:
             f"{fam:14s} {len(rs):4d} {conv:5d} {len(rs) - conv - raised:5d} {raised:5d} {caught:6d} "
             f"{max(r['dt'] for r in rs):6.1f}  {dict(oc)} {dict(rk)}"
         )
+    failed = [r for r in recs if "exc" not in r and not r.get("success")]
+    if failed:
+        print("\nFailed solves, with an impossible request (#1579) and without:")
+        print(f"  {'family':14s} {'failed':>6s} {'with':>5s} {'without':>7s}  kinds")
+        for fam in sorted({r["family"] for r in failed}):
+            asked = [r.get("impossible") or [] for r in failed if r["family"] == fam]
+            kinds = collections.Counter("+".join(sorted({q["kind"] for q in a})) for a in asked if a)
+            n = kinds.total()
+            print(f"  {fam:14s} {len(asked):6d} {n:5d} {len(asked) - n:7d}  {dict(kinds)}")
     declared = [r for r in recs if any(t.startswith("expect:") for t in r.get("tags", []))]
     if declared:
         print("\nDeclared outcomes (expect: tags), met / unexpected:")
