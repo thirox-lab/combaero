@@ -6208,7 +6208,6 @@ class OrificeElement(NetworkElement):
         # The approach pipes per side, from and to (orifice_approach.py); None
         # where no pipe adjoins. Set in resolve_topology.
         self._approach_sides: tuple[ApproachSide | None, ApproachSide | None] = (None, None)
-        self._plate_section = 1.0  # this bore's part of its plate (#1568)
         # The build-time selection for a plenum-fed bore (beta = 0);
         # resolve_topology re-selects with the pipes' beta.
         if not self._compressible_model_explicit:
@@ -6743,13 +6742,13 @@ class OrificeElement(NetworkElement):
         # The approach pipes. beta, beta_reverse and the diameters below are
         # the geometry's, the narrowest pipe's: the ratio a flow that arrives
         # in it alone would have; it counts at a shared node up to BETA_LIMIT.
-        section = self._plate_section = self._part_of_plate(graph)
 
         def _side(node_id: str, end: _PipesAtNode) -> ApproachSide | None:
             sized = [p for p in end.live if p.diameter]
             if not sized:
                 return None
             node = graph.nodes.get(node_id)
+            section = self._part_of_plate(graph, node_id)
             return ApproachSide(
                 self.id,
                 node_id,
@@ -6773,16 +6772,15 @@ class OrificeElement(NetworkElement):
         )
         self.upstream_diameter, self._upstream_source = None, ""
         cd_pipes: list[float | None] = [None, None]
-        whole = 1.0 / math.sqrt(section)  # the pipe over this bore's part of it
         if self._approach_sides[0] is not None:
-            p = self._approach_sides[0].narrowest
+            p, section = self._approach_sides[0].narrowest, self._approach_sides[0].section
             cd_pipes[0] = p.D
-            self.beta, self.upstream_diameter = d_bore / p.D, p.D * whole
+            self.beta, self.upstream_diameter = d_bore / p.D, p.D / math.sqrt(section)
             self._upstream_source = f"channel '{p.id}'"
         if self._approach_sides[1] is not None:
-            p = self._approach_sides[1].narrowest
+            p, section = self._approach_sides[1].narrowest, self._approach_sides[1].section
             cd_pipes[1] = p.D
-            self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D * whole
+            self.beta_reverse, self._reverse_pipe_diameter = d_bore / p.D, p.D / math.sqrt(section)
             self._reverse_pipe_source = f"channel '{p.id}'"
 
         # The compressible model, selected once here from the correlation and
@@ -6808,32 +6806,44 @@ class OrificeElement(NetworkElement):
         return self._seed_Cd * area
 
     def _orifices_at(self, graph: "FlowNetwork", node_id: str) -> "dict[str, OrificeElement]":
-        """The other orifices in a pipe at this node."""
+        """The other orifices in a pipe at this node, side streams of a merge
+        chamber aside: their jets lose their head at its side static (#1544),
+        and join the main stream behind the face it is met at."""
+        node = graph.nodes.get(node_id)
         return {
             e.id: e
             for e in (
                 *graph.get_upstream_elements(node_id),
                 *graph.get_downstream_elements(node_id),
             )
-            if isinstance(e, OrificeElement) and e._meets_pipes and e.in_pipe and e.id != self.id
+            if isinstance(e, OrificeElement)
+            and e._meets_pipes
+            and e.in_pipe
+            and e.id != self.id
+            and e._nominal_Aeff > 0.0
+            and not is_side_stream(node, e)
         }
 
     def _in_parallel(self, e: "OrificeElement") -> bool:
         """Between the same two nodes, drawn either way?"""
         return {e.from_node, e.to_node} == {self.from_node, self.to_node}
 
-    def _part_of_plate(self, graph: "FlowNetwork") -> float:
-        """This bore's part of the Aeff of all the orifices in parallel with
-        it: together they are one plate (#1568)."""
-        at_node = self._orifices_at(graph, self.to_node).values()
+    def _part_of_plate(self, graph: "FlowNetwork", node_id: str) -> float:
+        """This bore's part, at this node, of the Aeff of all the orifices in
+        parallel with it: together they are one plate (#1568)."""
+        if not self._nominal_Aeff > 0.0:
+            return 1.0  # refused by the solve (Cd = 0)
+        at_node = self._orifices_at(graph, node_id).values()
         others = sum(e._nominal_Aeff for e in at_node if self._in_parallel(e))
-        return self._nominal_Aeff / (self._nominal_Aeff + others)
+        return self._nominal_Aeff / (self._nominal_Aeff + others) if others else 1.0
 
     def _neighbours(self, graph: "FlowNetwork", node_id: str) -> list[Neighbour]:
         """The orifices it shares the pipes at this node with (#1574)."""
+        if not self._nominal_Aeff > 0.0:
+            return []
         return [
             Neighbour(
-                e.id,
+                e,
                 1.0 if e.to_node == node_id else -1.0,
                 e._nominal_Aeff / self._nominal_Aeff,
             )

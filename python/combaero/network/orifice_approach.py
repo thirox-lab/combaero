@@ -64,6 +64,9 @@ passes the hole's own. So the flow ratio x = q_j / q_k counts as
 1 with slope 1 at x = 1, so holes of about equal drops have the parts of V and
 a Cd that is only about right does no harm; at most 2; and 0 with no slope at
 x = 0, where a neighbour turns round to flow against the hole (#1574).
+A bore as wide as the pipe or chamber behind it is that one's end, no hole,
+and takes no part, as no pipe does. So the flow of the holes beside it steps as
+a bore reaches its pipe's size.
 ``section`` is the part a hole has by its geometry: Aeff_k over that of the
 holes in parallel with it, between the same two nodes, whose flows always run
 together (#1568). D_i is the diameter of that part; what the flows change is
@@ -150,9 +153,20 @@ class Neighbour:
     """Another orifice at the node: ``sign`` turns its flow into one INTO the
     node, ``ratio`` is its Aeff over this orifice's."""
 
-    id: str
+    element: Any
     sign: float
     ratio: float
+
+    @property
+    def id(self) -> str:
+        return self.element.id
+
+    @property
+    def is_hole(self) -> bool:
+        """One as wide as its own pipe or chamber is no orifice (#788), but
+        that pipe's end, and takes no part. Asked when it is read: the element
+        may be resolved after this one."""
+        return not self.element._pass_through
 
 
 @dataclass(frozen=True)
@@ -163,8 +177,8 @@ class ApproachState:
     beta: float = 0.0
     D: float | None = None
     #: sum of s_i^3, each pipe's weight in beta_eff^4, over the pipes beyond
-    #: the side's ``beta_max``. One that only the neighbours' flows take there
-    #: counts in part, all of it at BETA_LIMIT.
+    #: the side's ``beta_max``. One that the bore alone does not take there,
+    #: but the other holes with it, counts in part, all of it at BETA_LIMIT.
     beyond: float = 0.0
     dbeta: Mapping[str, float] = field(default_factory=dict)
     dbeyond: Mapping[str, float] = field(default_factory=dict)
@@ -251,7 +265,8 @@ class ApproachSide:
             beta = bore / D if in_line else min(bore / D, BETA_LIMIT)
             sign = 1.0 if e.to_node == node_id else -1.0
             self.pipes.append(ApproachPipe(e.id, D, beta, sign))
-        #: Its beta is the largest beta_eff the side can reach.
+        #: Its beta is the largest beta_eff the side can reach with no flow in
+        #: the orifices that share its pipes.
         self.narrowest = min(self.pipes, key=lambda p: p.D)
         self._whole = ApproachState(self.narrowest.beta, self.narrowest.D)
         self._whole_jet = JetBehind(1.0, self.narrowest.beta**2, self.narrowest.beta**4)
@@ -335,6 +350,11 @@ class ApproachSide:
 
         return _Part(f, w, by_name)
 
+    @property
+    def shares(self) -> bool:
+        """Do other holes meet the pipes here?"""
+        return any(n.is_hole for n in self.neighbours)
+
     def _crowd(self, flows: Mapping[str, float], way: float) -> tuple[float, dict[str, float]]:
         """(x, d x / d name): the hole has 1 / x of its plate's part of the
         pipes' sections, for a flow it draws from the node (``way`` 1) or
@@ -344,7 +364,7 @@ class ApproachSide:
         x, by_name, d_own = self.section, {}, 0.0
         for n in self.neighbours:
             y = -way * n.sign * float(flows[n.id]) / n.ratio
-            if not y > 0.0:
+            if not (y > 0.0 and n.is_hole):
                 continue
             c, total = self.section * n.ratio, y**2 + rest
             x += c * 2.0 * y**2 / total
@@ -428,9 +448,16 @@ class ApproachSide:
 
     def _beyond(self, p: ApproachPipe, b: float, db: float) -> tuple[float, float]:
         """(v, dv/dx): does the pipe, at beta^2 = ``b``, count beyond
-        ``beta_max``? By the geometry alone it does or does not; what the
-        neighbours' flows add takes it there with no step."""
-        if p.beta > self.beta_max:
+        ``beta_max``? By its own bore it does or does not; what the other
+        holes add, in parallel or not, takes it there with no step.
+
+        All of it counts from BETA_LIMIT, the largest beta there is. Scan of
+        that end on 200 plates of 2 to 5 holes at beta 0.70 to 0.95, unlike
+        outlets, five starts each: at 0.751, 0.76 and 0.78 12, 5 and 2 have
+        two solutions, at 0.80, 0.85, 0.90 and 1.0 none, and every start
+        solves. Their flow at 0.80 is within 3 % of that at 0.90 (median
+        0.1 %)."""
+        if self.bore * math.sqrt(self.section) > self.beta_max * p.D:
             return 1.0, 0.0
         beta = math.sqrt(b)
         if beta <= self.beta_max:

@@ -16,6 +16,7 @@ import combaero as cb
 from combaero.network import (
     ChannelElement,
     FlowNetwork,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
@@ -140,6 +141,11 @@ def test_a_hole_that_feeds_the_node_takes_no_part_of_the_section() -> None:
         assert max(abs(c) for _, dx in at for c in dx.values()) < 5e-3
 
 
+class _Hole:
+    def __init__(self, i: str) -> None:
+        self.id, self._pass_through = i, False
+
+
 class _P:
     def __init__(self, i: str, diameter: float, to: str) -> None:
         self.id, self.diameter, self.to_node = i, diameter, to
@@ -155,7 +161,7 @@ def _side(d: float = 0.02, beta_max: float = 0.75) -> ApproachSide:
         False,
         beta_max,
         others=[Stream("n", -1.0, {"n.m_dot": 1.0}), Stream("f", 1.0, {"f.m_dot": 1.0})],
-        neighbours=[Neighbour("n", -1.0, 1.7), Neighbour("f", 1.0, 0.6)],
+        neighbours=[Neighbour(_Hole("n"), -1.0, 1.7), Neighbour(_Hole("f"), 1.0, 0.6)],
         section=0.9,
     )
 
@@ -236,3 +242,73 @@ def test_a_plate_with_neighbours_is_not_the_norms() -> None:
             kw = {"diameter": 0.06, "correlation": "ReaderHarrisGallagher"}
             g.add_element(OrificeElement(f"x{i}", "q", f"o{i}", **kw))
         assert _solve(g)["x0.Cd_in_range"] == (1.0 if n == 1 else 0.0)
+
+
+@pytest.mark.parametrize("area", [0.4, 0.6, 0.75])
+@pytest.mark.parametrize("corr", ["ReaderHarrisGallagher", "McGreehanSchotsch"])
+def test_equal_outlets_are_one_node_with_jobsons_jet(corr: str, area: float) -> None:
+    """The model an unset ``compressible_model`` takes follows the plate's
+    beta, 0.63 to 0.87, not how its outlets are drawn."""
+    flows = []
+    for outlets in (True, False):
+        g = _net([area / 4] * 4, [5e4] * 4, outlets=outlets)
+        for i in range(4):
+            o, d = g.elements[f"x{i}"].to_node, D * math.sqrt(area / 4)
+            kw = {"plate_thickness": 0.004} if corr == "McGreehanSchotsch" else {}
+            g.elements[f"x{i}"] = OrificeElement(
+                f"x{i}", "q", o, diameter=d, correlation=corr, **kw
+            )
+        flows.append(_flows(_solve(g), 4))
+    assert flows[0] == pytest.approx(flows[1], rel=1e-6)
+
+
+@pytest.mark.parametrize("last", [True, False], ids=["drawn last", "drawn first"])
+def test_a_bore_as_wide_as_its_pipe_is_that_pipe(last: bool) -> None:
+    reg = "incompressible"
+    kw: dict = {"Cd": 0.6, "correlation": "fixed", "regime": reg}
+
+    def net(orifice: bool) -> FlowNetwork:
+        g = FlowNetwork()
+        for n, P in (("a", 1.05e5), ("o", 1e5), ("z", 1e5)):
+            g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=Y_AIR))
+        g.add_node(PlenumNode("q"))
+        g.add_element(ChannelElement("e", "a", "q", length=0.05, diameter=D, regime=reg))
+        holes = [OrificeElement("x0", "q", "o", diameter=D * math.sqrt(0.3), **kw)]
+        if orifice:
+            g.add_node(PlenumNode("m"))
+            holes.append(OrificeElement("x1", "q", "m", diameter=0.04, **kw))
+        for e in holes if last else holes[::-1]:
+            g.add_element(e)
+        up = "m" if orifice else "q"
+        g.add_element(ChannelElement("b", up, "z", length=0.2, diameter=0.04, regime=reg))
+        return g
+
+    assert _solve(net(True))["x0.m_dot"] == pytest.approx(_solve(net(False))["x0.m_dot"], rel=1e-7)
+
+
+def test_a_side_stream_takes_no_part_of_the_pipe_behind_a_merge_chamber() -> None:
+    """The main face is met before the side jets join: x0 expands into the
+    whole pipe, 1 - 0.51 of the tapping drop lost, whatever they bring."""
+    ratio = []
+    for side in (0.02, 0.5):
+        g = FlowNetwork()
+        for n, P in (("a", 1.1e5), ("s", 1.1e5), ("o", 1e5)):
+            g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=Y_AIR))
+        g.add_node(MomentumChamberNode("c", main_inlet="x0"))
+        reg = "incompressible"
+        for i, up, area in (("x0", "a", 0.5), ("s0", "s", side)):
+            kw: dict = {"Cd": 0.6, "correlation": "fixed", "regime": reg}
+            g.add_element(OrificeElement(i, up, "c", diameter=D * math.sqrt(area), **kw))
+        g.add_element(ChannelElement("t", "c", "o", length=0.2, diameter=D, regime=reg))
+        ratio.append(_solve(g)["x0.loss_ratio"])
+    assert ratio == pytest.approx([0.49, 0.49], rel=1e-9)
+
+
+@pytest.mark.parametrize("outlets", [True, False], ids=["apart", "in parallel"])
+def test_a_hole_of_no_cd_is_refused_as_before(outlets: bool) -> None:
+    g = _net([0.1, 0.1], Cd=[0.6, 1.0], outlets=outlets)
+    g.elements["x1"].Cd = 0.0
+    g.resolve_all_topology()
+    assert g.elements["x0"]._approach_sides[0].neighbours == ()  # noqa: SLF001
+    with pytest.raises(ValueError, match="C > 0"):
+        _solve(g)
