@@ -7,7 +7,8 @@
 
 Per solve: converged/success/outcome, the caught-exception log
 (``__caught_exceptions__``, #615), an exception that escaped ``solve()``,
-inconsistent elements, the second-law verdicts and ledger, and the
+inconsistent elements, impossible-request notes on failed solves
+(``__impossible__``, #1579), the second-law verdicts and ledger, and the
 RESIDUAL-ROW-SCALING check (``check_row_kinds``) at the solution, and, for a
 draw that declares its outcome (an ``expect:`` tag), whether it was met
 (``unexpected``: None, or why not). Lenient by
@@ -112,6 +113,10 @@ def run_one(task: tuple[str, int, float, bool]) -> dict[str, Any]:
         rec["outcome"] = str(r.get("__outcome__"))
         rec["final_norm"] = _clean(r.get("__final_norm__"))
         rec["message"] = str(r.get("__message__") or "")[:600]
+        if not rec["success"]:
+            rec["impossible"] = [
+                {k: _clean(v) for k, v in q.items()} for q in r.get("__impossible__") or []
+            ]
         rec["fuel_phi"] = {
             k[: -len(".rich_branch")]: _clean(r.get(k[: -len(".rich_branch")] + ".phi"))
             for k in r

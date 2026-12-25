@@ -17,6 +17,7 @@ from scipy.optimize import root
 import combaero as cb
 from combaero import _solver_tools
 
+from . import _impossible_request
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
 from ._lagged_loop import LaggedLoop
 from .components import (
@@ -2949,6 +2950,7 @@ class NetworkSolver:
             "__heat_faded__": [],
             "__supersonic_chambers__": [],
             "__choked_bounded_junctions__": [],
+            "__impossible__": [],
             "__outcome__": SolveOutcome.NOT_CONVERGED,
             "__final_norm__": float("inf"),
             "__worst_residuals__": [],
@@ -4318,6 +4320,80 @@ class NetworkSolver:
                 if text:
                     hints.append(text)
         return " ".join(hints)
+
+    def _outflow(self, nid: str, x: np.ndarray, ctx: EvalContext) -> float:
+        """What leaves a node at ``x`` [kg/s], as its mass row counts it."""
+        node = self.network.nodes[nid]
+        out = max(-self._own_supply(nid, ctx), 0.0) if isinstance(node, MassFlowBoundary) else 0.0
+        ends = (
+            (self.network.get_upstream_elements(nid), -1.0, "from_node"),
+            (self.network.get_downstream_elements(nid), 1.0, "to_node"),
+        )
+        for elements, sign, far in ends:
+            for e in elements:
+                own = self._unknown_indices.get(e.id)
+                if own:
+                    m = float(e.flow_at_node(nid, x, own))
+                else:
+                    m = float(self._boundary_m_dot(self.network.nodes[getattr(e, far)], ctx))
+                out += max(sign * m, 0.0)
+        return out
+
+    def _impossible_requests(
+        self, x: np.ndarray, ctx: EvalContext | None = None
+    ) -> list[dict[str, Any]]:
+        """What a failed solve's network probably asks for in vain, read at
+        ``x`` (_impossible_request.py, #1579), and nothing where ``x`` gives no
+        states to read: a diagnostic never breaks a solve."""
+        warned = getattr(self, "_propagation_cap_warned", False)
+        found: list[dict[str, Any]] = []
+        with warnings.catch_warnings(), contextlib.suppress(Exception):
+            warnings.simplefilter("ignore")
+            if ctx is None:
+                ctx = EvalContext()
+                # The nodes before the one it stops at are what we ask about.
+                with contextlib.suppress(Exception):
+                    self._propagate_states(x, with_relay=False, ctx=ctx)
+            for nid, node in self.network.nodes.items() if ctx.propagation_settled else ():
+                with contextlib.suppress(Exception):
+                    request = self._impossible_request(nid, node, x, ctx)
+                    if request is not None:
+                        found.append(request)
+        self._propagation_cap_warned = warned
+        return found
+
+    def _impossible_request(
+        self, nid: str, node: NetworkNode, x: np.ndarray, ctx: EvalContext
+    ) -> dict[str, Any] | None:
+        """The one of node ``nid``. Of the heat only what the user takes out
+        by a fixed amount: a target sets its own, and a wall stops at the
+        other side's temperature, though it may bring some back."""
+        cooled = (
+            _applied_heat(node) < 0.0
+            and not isinstance(node, PressureBoundary)
+            and not target_energy_boundaries(node)
+        )
+        chamber = isinstance(node, MomentumChamberNode) and node.area
+        if not (cooled or chamber):
+            return None
+        inflows = self._node_inflows(nid, ctx=ctx)
+        m_out = self._outflow(nid, x, ctx)
+        Y = ctx.nodes[nid].Y
+        if cooled:
+            wall_q = ctx.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+            fraction = sum(eb.fraction for eb in node.energy_boundaries)
+            request = _impossible_request.heat_request(
+                nid, -_applied_heat(node, extra_Q=wall_q), inflows, Y, m_out, fraction
+            )
+            if request is not None:
+                return request
+        if not chamber or nid in ctx.choked_bounded or nid in ctx.T_no_gas:
+            return None
+        state = self._get_node_state(node, x, ctx)
+        m_in = sum(m for m, _, _ in inflows)
+        return _impossible_request.sonic_request(
+            nid, float(node.area), float(state.Pt), float(state.Tt), Y, m_in, m_out
+        )
 
     @staticmethod
     def _junction_streams(
@@ -6837,12 +6913,16 @@ class NetworkSolver:
         self._last_solve_ctx = None
         loc = where or str(getattr(exc, "_eval_where", ""))
         at_where = f" at {loc}" if loc else ""
+        message = (
+            f"The starting point could not be evaluated{at_where}: "
+            f"{type(exc).__name__}: {str(exc)[:300]}"
+        )
+        impossible = self._impossible_requests(x0_use)
+        if impossible:
+            message = f"{message} {_impossible_request.note(impossible)}"
         return {
             "__success__": False,
-            "__message__": (
-                f"The starting point could not be evaluated{at_where}: "
-                f"{type(exc).__name__}: {str(exc)[:300]}"
-            ),
+            "__message__": message,
             "__iterations__": 0,
             "__converged__": False,
             "__consistent__": None,
@@ -6852,6 +6932,7 @@ class NetworkSolver:
             "__heat_faded__": [],
             "__supersonic_chambers__": [],
             "__choked_bounded_junctions__": [],
+            "__impossible__": impossible,
             "__outcome__": SolveOutcome.ERROR,
             "__final_norm__": float("inf"),
             "__worst_residuals__": [],
@@ -8617,6 +8698,7 @@ class NetworkSolver:
                 "__converged__": True,
                 "__consistent__": None,
                 "__inconsistent_elements__": [],
+                "__impossible__": [],
                 "__outcome__": SolveOutcome.NO_UNKNOWNS,
                 "__worst_residuals__": [],
             }
@@ -9851,6 +9933,7 @@ class NetworkSolver:
                     "chamber's area is smaller than the flow it is given needs."
                 )
 
+        _impossible: list[dict[str, Any]] = []
         if not success:
             try:
                 _hint = self._declared_direction_hints(final_x)
@@ -9858,6 +9941,10 @@ class NetworkSolver:
                 _hint = ""
             if _hint:
                 message = f"{message} {_hint}"
+            _impossible = self._impossible_requests(final_x, ctx_check or _stagnant_ctx)
+            if _impossible:
+                _told = {*_T_clamped, *_supersonic}
+                message = f"{message} {_impossible_request.note(_impossible, _told)}"
             warnings.warn(
                 f"NetworkSolver did not converge: {message} "
                 f"(|F|={final_norm:.3e}). "
@@ -10559,6 +10646,7 @@ class NetworkSolver:
         sol_dict["__wall_above_limit__"] = _wall_above_limit
         sol_dict["__supersonic_chambers__"] = list(_supersonic)
         sol_dict["__choked_bounded_junctions__"] = list(_choked_bounded)
+        sol_dict["__impossible__"] = _impossible
         sol_dict["__outcome__"] = outcome
         # The rows carrying the residual, largest first. Already computed for
         # the diagnostic payload; a failed solve is far easier to read with
