@@ -1845,11 +1845,12 @@ net.add_wall(ThermalWall(
 - **The gas is the gas before the coolant mixed in (#694).** Baldauf and
   Colban define `eta = (T_inf - T_aw)/(T_inf - T_c)` with T_inf the
   mainstream before injection. When the covered side is fed by the node the
-  holes discharge into (a plenum or momentum chamber), T_inf is that node's
+  holes discharge into (a plenum, a momentum chamber or a `MassFlowBoundary`,
+  its own supply included, #1533), T_inf is that node's
   other inflows mixed without the holes' stream (its energy boundaries and
   wall heat into it included, #1169): the side's T_aw shifts by
-  `T_inf - T_mix` and DR takes T_inf. Otherwise (a combustor, a boundary, a
-  side further downstream) the side's own state stands in, flagged by
+  `T_inf - T_mix` and DR takes T_inf. Otherwise (a combustor, a pressure
+  boundary, a side further downstream) the side's own state stands in, flagged by
   `film_gas_undiluted = 0`. Mixing-out further downstream in a confined
   duct is outside both correlations: where `eta` falls below the coolant's
   mixed-in share, a filmed wall reads HOTTER than the same wall unfilmed
