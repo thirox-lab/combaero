@@ -220,12 +220,7 @@ nusselt_and_jacobian_petukhov(double Re, double Pr, double f) {
   }
   double Nu = nusselt_petukhov(Re, Pr, f);
 
-  // Central finite difference in Re (holding f fixed), consistent with
-  // Gnielinski Jacobian treatment.
-  const double eps = std::max(1.0, std::abs(Re) * 1e-6);
-  double Nu_plus = nusselt_petukhov(Re + eps, Pr, f);
-  double Nu_minus = nusselt_petukhov(Re - eps, Pr, f);
-  double dNu_dRe = (Nu_plus - Nu_minus) / (2.0 * eps);
+  const double dNu_dRe = nusselt_petukhov_with_partials(Re, Pr, f).dNu_dRe;
   return {{Nu, dNu_dRe}, CorrelationValidity::VALID, ""};
 }
 
@@ -2571,26 +2566,6 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
       Y_up, Tt_up);
 }
 
-SonicStatic sonic_static_pressure(double Tt, double G, const std::vector<double>& Y) {
-  auto X_of = [](const std::vector<double>& Yv) {
-    return combaero::mass_to_mole(combaero::normalize_fractions(Yv));
-  };
-  const auto st = combaero::sonic_static_state(Tt, G, X_of(Y));
-  SonicStatic out{};
-  out.P = st.P;
-  out.T = st.T;
-  out.dP_dTt = st.dP_dTt;
-  out.dP_dG = st.dP_dG;
-  out.dP_dY.assign(Y.size(), 0.0);
-  const double eps_Y = 1e-6;
-  for (std::size_t i = 0; i < Y.size(); ++i) {
-    std::vector<double> Y_plus = Y;
-    Y_plus[i] += eps_Y;
-    out.dP_dY[i] = (combaero::sonic_static_state(Tt, G, X_of(Y_plus)).P - out.P) / eps_Y;
-  }
-  return out;
-}
-
 namespace {
 
 // d P* / dX_j of duct_static_state's choked branch (#964), the mole fractions
@@ -2603,8 +2578,13 @@ namespace {
 //   dgamma/dX_j = -R_u cp_j(T) / (cp - R_u)^2,  dR/dX_j = -R W_j / MW,
 //   dT*/dX_j = -(dF/dX_j) / (dF/dT),
 //   dlnP*/dX_j = -(s_j(Tt) - s_j(T*)) / R_u + cp(T*) / (R_u T*) dT*/dX_j.
-std::vector<double> choked_duct_dP_dX(double Tt, double T, double P,
-                                      const std::vector<double>& X) {
+// At a given flux G instead, P* = G sqrt(R T* / gamma):
+//   dlnP*/dX_j = (dR_j/R + dT*_j/T* - dgamma_j/gamma) / 2, dgamma_j total.
+struct SonicSlopesX {
+  std::vector<double> dlnP_at_Pt;
+  std::vector<double> dlnP_at_G;
+};
+SonicSlopesX sonic_slopes_dX(double Tt, double T, const std::vector<double>& X) {
   const std::size_t n = X.size();
   const double Ru = combaero::thermo::R_GAS;
   const double MWg = combaero::mwmix(X);  // g/mol
@@ -2623,21 +2603,48 @@ std::vector<double> choked_duct_dP_dX(double Tt, double T, double P,
     dH += X[j] * dh[j];
   }
   dH /= MW;
-  std::vector<double> out(n, 0.0);
+  SonicSlopesX out;
+  out.dlnP_at_Pt.resize(n);
+  out.dlnP_at_G.resize(n);
   for (std::size_t j = 0; j < n; ++j) {
     const double W = combaero::species_molar_mass(j) / 1000.0;
     const double dg = -Ru * combaero::cp_species(j, T) / (cv * cv);
     const double dR = -R * W / MW;
     const double dF = (dh[j] - dH * W) / MW - 0.5 * T * (R * dg + g * dR);
     const double dT = -dF / dF_dT;
-    const double dlnP =
+    out.dlnP_at_Pt[j] =
         -(combaero::s_species(j, Tt) - combaero::s_species(j, T)) / Ru + c / (Ru * T) * dT;
-    out[j] = P * dlnP;
+    out.dlnP_at_G[j] = 0.5 * (dR / R + dT / T - (dg + dg_dT * dT) / g);
+  }
+  return out;
+}
+
+std::vector<double> choked_duct_dP_dX(double Tt, double T, double P,
+                                      const std::vector<double>& X) {
+  std::vector<double> out = sonic_slopes_dX(Tt, T, X).dlnP_at_Pt;
+  for (double& v : out) {
+    v *= P;
   }
   return out;
 }
 
 }  // namespace
+
+SonicStatic sonic_static_pressure(double Tt, double G, const std::vector<double>& Y) {
+  const std::vector<double> X = combaero::mass_to_mole(combaero::normalize_fractions(Y));
+  const auto st = combaero::sonic_static_state(Tt, G, X);
+  SonicStatic out{};
+  out.P = st.P;
+  out.T = st.T;
+  out.dP_dTt = st.dP_dTt;
+  out.dP_dG = st.dP_dG;
+  std::vector<double> dP_dX = sonic_slopes_dX(Tt, st.T, X).dlnP_at_G;
+  for (double& v : dP_dX) {
+    v *= st.P;
+  }
+  out.dP_dY = combaero::mole_gradient_to_raw_mass(Y, X, dP_dX);
+  return out;
+}
 
 ApproachStatic approach_static_pressure(double Pt, double Tt, double G,
                                         const std::vector<double>& Y,
@@ -2840,6 +2847,8 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
 // -----------------------------------------------------------------------------
 
 namespace {
+constexpr double TEE_VELOCITY_FLOOR_SQ = 1e-12;  // [(m/s)^2]
+
 // Shared core computation for merging/branching tee wrappers.
 // Returns residuals + analytical m_dot Jacobians given pre-computed K values.
 struct TeeCore {
@@ -2867,9 +2876,8 @@ TeeCore tee_core(double m_dot_com, double m_dot_branch,
     const double q = m_dot_branch * m_dot_com / m_com_sq_safe;
 
     // Regularised u_com^2 so residual is finite even at zero flow.
-    constexpr double eps_v_sq = 1e-12; // (m/s)^2
     const double u_com_sq_safe =
-        m_com_sq / (rho * rho * F_C * F_C) + eps_v_sq;
+        m_com_sq / (rho * rho * F_C * F_C) + TEE_VELOCITY_FLOOR_SQ;
     const double q_dyn = 0.5 * rho * u_com_sq_safe;
 
     // Residuals
@@ -2897,72 +2905,34 @@ TeeCore tee_core(double m_dot_com, double m_dot_branch,
             dRb_dmcom, dRb_dmbranch, q_dyn, q};
 }
 
-// Finite-difference Jacobians for density-dependent variables (T, P_static, Y).
-// Evaluates func(rho_perturbed) to get the FD derivative.
-void tee_fd_density_jacobians(
-    double m_dot_com, double m_dot_branch,
-    double dP0_straight, double dP0_branch,
-    double P_static, double T,
-    const std::vector<double>& X,
-    double theta, double psi, double F_C, double blend_k,
-    bool is_merging,
-    double& dRs_dP, double& dRb_dP,
-    double& dRs_dT, double& dRb_dT,
-    std::vector<double>& dRs_dY, std::vector<double>& dRb_dY,
-    const std::vector<double>& Y) {
+// Slopes over the common port's state (P_static, T, Y), which enters through
+// its density alone: R = dP0 - K q_dyn(rho), q_dyn as in tee_core.
+void tee_density_jacobians(TeeJunctionResult& res, double Ks, double Kb,
+                           double m_dot_com, double F_C, double rho,
+                           double drho_dT, double drho_dP,
+                           const std::vector<double>& X,
+                           const std::vector<double>& Y) {
+    const double u = m_dot_com / (rho * F_C);
+    const double dq_drho = 0.5 * (TEE_VELOCITY_FLOOR_SQ - u * u);
+    const double dRs_drho = -Ks * dq_drho;
+    const double dRb_drho = -Kb * dq_drho;
+    res.dR_straight_dP_static_com = dRs_drho * drho_dP;
+    res.dR_branch_dP_static_com = dRb_drho * drho_dP;
+    res.dR_straight_dT_com = dRs_drho * drho_dT;
+    res.dR_branch_dT_com = dRb_drho * drho_dT;
 
-    // K depends only on q/psi/theta -- compute once, reuse across all rho evals.
-    constexpr double eps_m = 1e-10;
-    const double q = m_dot_branch * m_dot_com
-                     / (m_dot_com * m_dot_com + eps_m * eps_m);
-    double Ks, dKs, Kb, dKb;
-    if (is_merging) {
-        Ks  = merging_tee_K_straight(q, psi, theta, blend_k);
-        dKs = merging_tee_dK_straight_dq(q, psi, theta, blend_k);
-        Kb  = merging_tee_K_branch(q, psi, theta, blend_k);
-        dKb = merging_tee_dK_branch_dq(q, psi, theta, blend_k);
-    } else {
-        Ks  = branching_tee_K_straight(q, psi, theta, blend_k);
-        dKs = branching_tee_dK_straight_dq(q, psi, theta, blend_k);
-        Kb  = branching_tee_K_branch(q, psi, theta, blend_k);
-        dKb = branching_tee_dK_branch_dq(q, psi, theta, blend_k);
+    // rho is proportional to the mixture's molar mass sum_i X_i MW_i.
+    const double mw = combaero::mwmix(X);
+    std::vector<double> drho_dX(X.size());
+    for (std::size_t i = 0; i < X.size(); ++i) {
+        drho_dX[i] = rho * combaero::species_molar_mass(i) / mw;
     }
-
-    auto eval = [&](double rho) {
-        auto c = tee_core(m_dot_com, m_dot_branch, dP0_straight, dP0_branch,
-                          rho, F_C, Ks, dKs, Kb, dKb);
-        return std::make_pair(c.R_straight, c.R_branch);
-    };
-
-    // Central FD w.r.t. P_static -- scale with pressure so the step is
-    // never negligibly small at high-altitude or high-pressure conditions.
-    const double eps_P = std::max(1.0, std::abs(P_static) * 1e-4);
-    auto [Rs_pp, Rb_pp] = eval(std::get<0>(density_and_jacobians(T, P_static + eps_P, X)));
-    auto [Rs_pm, Rb_pm] = eval(std::get<0>(density_and_jacobians(T, P_static - eps_P, X)));
-    dRs_dP = (Rs_pp - Rs_pm) / (2.0 * eps_P);
-    dRb_dP = (Rb_pp - Rb_pm) / (2.0 * eps_P);
-
-    // Central FD w.r.t. T
-    const double eps_T = 1e-3;
-    auto [Rs_tp, Rb_tp] = eval(std::get<0>(density_and_jacobians(T + eps_T, P_static, X)));
-    auto [Rs_tm, Rb_tm] = eval(std::get<0>(density_and_jacobians(T - eps_T, P_static, X)));
-    dRs_dT = (Rs_tp - Rs_tm) / (2.0 * eps_T);
-    dRb_dT = (Rb_tp - Rb_tm) / (2.0 * eps_T);
-
-    // Central FD w.r.t. Y[i] (composition)
-    const double eps_Y = 1e-6;
-    dRs_dY.assign(Y.size(), 0.0);
-    dRb_dY.assign(Y.size(), 0.0);
+    const std::vector<double> drho_dY = combaero::mole_gradient_to_raw_mass(Y, X, drho_dX);
+    res.dR_straight_dY_com.resize(Y.size());
+    res.dR_branch_dY_com.resize(Y.size());
     for (std::size_t i = 0; i < Y.size(); ++i) {
-        std::vector<double> Y_p = Y, Y_m = Y;
-        Y_p[i] += eps_Y;
-        Y_m[i] -= eps_Y;
-        auto X_p = combaero::mass_to_mole(combaero::normalize_fractions(Y_p));
-        auto X_m = combaero::mass_to_mole(combaero::normalize_fractions(Y_m));
-        auto [Rs_yp, Rb_yp] = eval(std::get<0>(density_and_jacobians(T, P_static, X_p)));
-        auto [Rs_ym, Rb_ym] = eval(std::get<0>(density_and_jacobians(T, P_static, X_m)));
-        dRs_dY[i] = (Rs_yp - Rs_ym) / (2.0 * eps_Y);
-        dRb_dY[i] = (Rb_yp - Rb_ym) / (2.0 * eps_Y);
+        res.dR_straight_dY_com[i] = dRs_drho * drho_dY[i];
+        res.dR_branch_dY_com[i] = dRb_drho * drho_dY[i];
     }
 }
 } // anonymous namespace
@@ -3002,12 +2972,7 @@ TeeJunctionResult merging_tee_residuals_and_jacobian(
     res.dR_branch_d_mdot_com = core.dRb_d_mcom;
     res.dR_branch_d_mdot_branch = core.dRb_d_mbranch;
 
-    tee_fd_density_jacobians(
-        m_dot_com, m_dot_branch, dP0_straight, dP0_branch,
-        P_static_com, T_com, X_com, theta, psi, F_C, blend_k, true,
-        res.dR_straight_dP_static_com, res.dR_branch_dP_static_com,
-        res.dR_straight_dT_com, res.dR_branch_dT_com,
-        res.dR_straight_dY_com, res.dR_branch_dY_com, Y_com);
+    tee_density_jacobians(res, Ks, Kb, m_dot_com, F_C, rho, drho_dT, drho_dP, X_com, Y_com);
 
     res.K_straight = Ks;
     res.K_branch = Kb;
@@ -3055,12 +3020,7 @@ TeeJunctionResult branching_tee_residuals_and_jacobian(
     res.dR_branch_d_mdot_com = core.dRb_d_mcom;
     res.dR_branch_d_mdot_branch = core.dRb_d_mbranch;
 
-    tee_fd_density_jacobians(
-        m_dot_com, m_dot_branch, dP0_straight, dP0_branch,
-        P_static_com, T_com, X_com, theta, psi, F_C, blend_k, false,
-        res.dR_straight_dP_static_com, res.dR_branch_dP_static_com,
-        res.dR_straight_dT_com, res.dR_branch_dT_com,
-        res.dR_straight_dY_com, res.dR_branch_dY_com, Y_com);
+    tee_density_jacobians(res, Ks, Kb, m_dot_com, F_C, rho, drho_dT, drho_dP, X_com, Y_com);
 
     res.K_straight = Ks;
     res.K_branch = Kb;

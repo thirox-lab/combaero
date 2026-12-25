@@ -855,7 +855,7 @@ struct TeeJunctionResult {
     double R_straight;
     double dR_straight_d_mdot_com;
     double dR_straight_d_mdot_branch;
-    // Straight path: density-dependent Jacobians (finite difference)
+    // Straight path: slopes over the common port's P, T, Y, through its density
     double dR_straight_dP_static_com;
     double dR_straight_dT_com;
     std::vector<double> dR_straight_dY_com;
@@ -864,7 +864,7 @@ struct TeeJunctionResult {
     double R_branch;
     double dR_branch_d_mdot_com;
     double dR_branch_d_mdot_branch;
-    // Branch path: density-dependent Jacobians (finite difference)
+    // Branch path: slopes over the common port's P, T, Y, through its density
     double dR_branch_dP_static_com;
     double dR_branch_dT_com;
     std::vector<double> dR_branch_dY_com;

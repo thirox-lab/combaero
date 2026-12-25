@@ -1497,6 +1497,8 @@ double nusselt_gnielinski(double Re, double Pr, double f,
 NuAndDerivative nusselt_gnielinski_with_derivative(double Re, double Pr,
                                                    double f, double df_dRe = 0.0);
 NuAndDerivative nusselt_gnielinski_smooth_with_derivative(double Re, double Pr);
+// Petukhov's value and exact partials by Re, Pr and f, each at the others held.
+NuPetukhovPartials nusselt_petukhov_with_partials(double Re, double Pr, double f);
 
 // Channel regime transitions (#448): every switch is a C1 smoothstep, each
 // regime EXACT outside its band. channel_smooth, nusselt_circular_channel and
