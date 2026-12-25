@@ -10605,15 +10605,10 @@ class EffectiveAreaConnectionElement(OrificeElement):
     """
     An orifice element with user-specified effective area (Cd * A product).
 
-    This element calculates orifice flow using the incompressible flow equation:
+    The flow is the isentropic nozzle's through A_eff = Cd * A, choking included.
+    With the attribute ``regime`` set to "incompressible" it is
         m_dot = A_eff * sqrt(2 * rho * dP)
-
-    where A_eff is the effective area (the product Cd * A).
-
-    **Incompressible Formulation**: The solver uses `cb.orifice_mdot_and_jacobian()`,
-    which applies the incompressible Bernoulli equation with regularization for numerical
-    stability. Density is evaluated at upstream conditions. For compressible flows with
-    significant Mach number effects, use a nozzle element instead (future feature).
+    at the upstream density.
 
     **Effective Area Interpretation**: The effective area represents the combined effect
     of discharge coefficient and geometric area. For example:
@@ -10693,13 +10688,11 @@ class DiameterDischargeCoefficientConnectionElement(OrificeElement):
     """
     An orifice element with user-specified physical diameter and discharge coefficient or loss coefficient.
 
-    This element calculates orifice flow using the incompressible flow equation:
+    The flow is the isentropic nozzle's through Cd * A, A the area of the
+    diameter, choking included. With the attribute ``regime`` set to
+    "incompressible" it is
         m_dot = A * Cd * sqrt(2 * rho * dP)
-
-    where A is the computed physical area and Cd is the discharge coefficient.
-
-    **Incompressible Formulation**: Uses the Bernoulli equation with density evaluated
-    at upstream conditions. Valid for low Mach number flows (M < 0.3 typically).
+    at the upstream density.
 
     **Parameters**: User provides either Cd (discharge coefficient) or zeta (loss coefficient).
     The other parameter is calculated automatically using the relationship:

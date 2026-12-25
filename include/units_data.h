@@ -1551,11 +1551,11 @@ inline constexpr Entry function_units[] = {
     // -------------------------------------------------------------------------
     // equilibrium.h - Chemical Equilibrium
     // -------------------------------------------------------------------------
-    {"wgs_equilibrium", "State (T: K, P: Pa, X: mol/mol)", "State"},
-    {"wgs_equilibrium_adiabatic", "State", "State"},
-    {"reforming_equilibrium", "State", "State"},
-    {"reforming_equilibrium_adiabatic", "State", "State"},
-    {"combustion_equilibrium", "State, smooth: bool (default True)", "State"},
+    {"wgs_equilibrium", "State (T: K, P: Pa, X: mol/mol)", "EquilibriumResult"},
+    {"wgs_equilibrium_adiabatic", "State", "EquilibriumResult"},
+    {"reforming_equilibrium", "State", "EquilibriumResult"},
+    {"reforming_equilibrium_adiabatic", "State", "EquilibriumResult"},
+    {"combustion_equilibrium", "State, smooth: bool (default True)", "EquilibriumResult"},
 
     // -------------------------------------------------------------------------
     // state.h - State Properties
@@ -2135,7 +2135,7 @@ inline constexpr Entry function_units[] = {
      "- (Cd), - (dCd/dRe), - (dCd/d(U1/Vi))"},
     {"orifice_mdot_Cd", "-", "kg/s"},
     {"orifice_dP_Cd", "-", "Pa"},
-    {"orifice_Cd_from_measurement", "-", "kg/s"},
+    {"orifice_Cd_from_measurement", "-", "-"},
     {"orifice_K_from_Cd", "-", "-"},
     {"orifice_Cd_from_K", "-", "-"},
     {"OrificeFlowResult::Cd", "-", "-"},

@@ -125,7 +125,7 @@ double P_from_stagnation(double Pt, double Tt, double M,
 // -------------------------------------------------------------
 // For convective heat transfer, the correct hot-side driving temperature is
 // T_aw, not T_static or T_total.  Pass T_aw as T_hot to:
-//   heat_transfer.h : htc_pipe(), nusselt_pipe()
+//   heat_transfer.h : htc_circular_channel(), nusselt_circular_channel()
 //   cooling_correlations.h : cooled_wall_heat_flux()
 //
 // For M < 0.3: T_aw ~ T_static (< 1% error, correction negligible).

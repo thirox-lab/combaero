@@ -56,10 +56,10 @@ The project uses `pre-commit` to ensure code style and basic checks pass before 
 
 ```bash
 # Install hooks (one-time)
-pre-commit install
+uv run pre-commit install
 
 # Run manually on all files
-pre-commit run --all-files
+uv run pre-commit run --all-files
 ```
 
 ## Documentation

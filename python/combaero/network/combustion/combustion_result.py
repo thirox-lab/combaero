@@ -8,8 +8,8 @@ class CombustionResult:
     """Complete thermodynamic state of burned/mixed stream."""
 
     # Composition
-    X: list[float]  # mole fractions [14 species], sums to 1
-    Y: list[float]  # mass fractions [14 species], sums to 1
+    X: list[float]  # mole fractions [-], one per species, sums to 1
+    Y: list[float]  # mass fractions [-], one per species, sums to 1
     mw: float  # mixture molecular weight [g/mol]
 
     # Thermodynamic state - STATIC conditions (low-velocity plenum assumption)
@@ -18,8 +18,8 @@ class CombustionResult:
     m_dot: float  # total mass flow [kg/s]
 
     # Derived properties (computed via CombAero)
-    h: float  # specific enthalpy [J/mol]
-    cp: float  # heat capacity [J/(mol*K)]
+    h: float  # specific enthalpy [J/kg]
+    cp: float  # molar heat capacity [J/(mol*K)]
     rho: float  # density [kg/m^3]
     gamma: float  # isentropic expansion coefficient [-]
     a: float  # speed of sound [m/s]

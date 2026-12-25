@@ -4,18 +4,9 @@ Provides a high-level API for combined convective heat transfer and pressure
 loss in internal cooling channels.  All functions accept ``(T, P, X, ...)``
 and return a :class:`ChannelResult`.
 
-Available models
-----------------
-smooth
-    Smooth channel or duct (Gnielinski / Dittus-Boelter / Sieder-Tate / Petukhov).
-ribbed
-    Rib-enhanced cooling channel (Han et al. 1988).
-dimpled
-    Dimpled surface cooling channel (Chyu et al. 1997).
-pin_fin
-    Pin-fin array cooling channel (Metzger et al. 1982).
-impingement
-    Impingement jet array cooling (Florschuetz et al. 1981 / Martin 1977).
+``smooth`` is the smooth channel or duct (Gnielinski / Dittus-Boelter /
+Sieder-Tate / Petukhov). Ribs, pin fins and jets are surface models of a
+``ConvectiveSurface`` on a network element, re-exported here.
 
 Design notes
 ------------
@@ -127,4 +118,5 @@ __all__ = [
     "PinFinModel",
     "RibbedModel",
     "SmoothModel",
+    "smooth",
 ]

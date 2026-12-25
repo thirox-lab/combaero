@@ -59,8 +59,8 @@ const ThermalMaterial& get_material(const std::string& name);
 std::vector<std::string> list_materials();
 
 // k(T) of a database material [W/(m*K)]. Inside [T_min, T_max] this is
-// kd_func(T).k. Outside it, extrapolate = false (the default) follows the
-// envelope above; extrapolate = true continues the end slope linearly,
+// kd_func(T).k. Outside it, extrapolate = false (Python's default) follows
+// the envelope above; extrapolate = true continues the end slope linearly,
 // unbounded (opt-in). Neither is sourced. Throws for a non-finite T, T <= 0
 // or a continued k <= 0.
 double material_conductivity(const std::string& name, double T, bool extrapolate);

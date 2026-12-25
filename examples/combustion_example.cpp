@@ -112,12 +112,12 @@ int main() {
   std::cout << "  P = " << mixed_stoich.state.P << " Pa\n";
   std::cout << "  mdot = " << mixed_stoich.mdot << " kg/s\n";
   std::cout << "  rho = " << mixed_stoich.state.rho() << " kg/m^3\n";
-  std::cout << "  cp = " << mixed_stoich.state.cp() << " J/(mol*K)\n\n";
+  std::cout << "  cp = " << mixed_stoich.state.cp() << " J/(kg*K)\n\n";
 
   std::cout << "Complete Combustion (CO2 + H2O only):\n";
   std::cout << "  T_ad = " << burned_stoich.T << " K\n";
   std::cout << "  rho = " << burned_stoich.rho() << " kg/m^3\n";
-  std::cout << "  cp = " << burned_stoich.cp() << " J/(mol*K)\n";
+  std::cout << "  cp = " << burned_stoich.cp() << " J/(kg*K)\n";
   std::cout << "  mu = " << burned_stoich.mu() * 1.0e6 << " uPa*s\n";
   std::cout << "  k = " << burned_stoich.k() << " W/(m*K)\n";
   std::cout << "  Pr = " << burned_stoich.Pr() << "\n";

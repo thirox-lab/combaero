@@ -2,6 +2,9 @@
 
 This document provides the technical reference for the CombAero C++ library. For Python usage, see [API_PYTHON.md](API_PYTHON.md).
 
+> [!NOTE]
+> **Namespaces**: Most public headers live in `namespace combaero`. Exceptions are noted in each section: `friction.h` and `orifice.h` declare their top-level symbols in the global namespace (with sub-namespaces such as `orifice::`); `input_validation.h` uses `combaero::validation`; `inner_solve.h` uses `combaero::inner_solve`; `units.h` uses `combaero::units`; `materials.h` uses `combaero::materials`; `rib_correlation.h`, `rib_ratio_correlation.h`, `pin_fin_correlation.h`, `impingement_correlation.h`, and `cooling_correlations.h` use `combaero::cooling`; and `solver_interface.h`, `mpce_junction.h`, `ideal_junction.h`, `ejector.h`, and `vatistas.h` use `combaero::solver`.
+
 ## Table of Contents
 - [Input validation (input_validation.h)](#input-validation-input_validationh)
 - [Thermodynamics (thermo.h)](#thermodynamics-thermoh)
@@ -69,6 +72,19 @@ crossflow-Cd and orifice kernels): finite input keeps them, NaN and inf are
 refused. Solver-iterate arguments are refused only when non-finite; their
 negative or zero values keep the kernels' no-flow and floor branches.
 
+### Correlation Status and Warnings (correlation_status.h)
+```cpp
+namespace combaero {
+enum class CorrelationStatus : uint8_t { Valid = 0, Extrapolated = 1 };
+using WarningHandler = std::function<void(const std::string&)>;
+
+void set_warning_handler(WarningHandler fn);  // empty function suppresses warnings
+WarningHandler get_warning_handler();
+void warn(const std::string& msg);
+bool is_well_behaved(double v, double lo = 1e-12, double hi = 1e15);
+}
+```
+
 ---
 
 ## Thermodynamics (thermo.h)
@@ -83,27 +99,53 @@ negative or zero values keep the kernels' no-flow and floor branches.
 double mwmix(const std::vector<double>& X);
 std::vector<double> mole_to_mass(const std::vector<double>& X);
 std::vector<double> mass_to_mole(const std::vector<double>& Y);
-std::vector<double> normalize_fractions(const std::vector<double>& X);  // negatives -> 0, then sum to 1; absent species stay 0
-std::vector<double> convert_to_dry_fractions(const std::vector<double>& X);
+std::vector<double> normalize_fractions(const std::vector<double>& fractions);  // negatives -> 0, then sum to 1; absent species stay 0
+std::vector<double> convert_to_dry_fractions(const std::vector<double>& mole_fractions);
 ```
 
 ### Species and Mixture Metadata (thermo.h)
 ```cpp
+namespace thermo {
+constexpr double R_GAS = 8.31446261815324;   // [J/(mol*K)]
+constexpr double BOLTZMANN = 1.380649e-23;   // [J/K]
+constexpr double AVOGADRO = 6.02214076e23;   // [1/mol]
+}
+
 // Get species metadata
-std::string species_name(std::size_t index);
+std::string species_name(std::size_t idx);
 std::size_t species_index_from_name(const std::string& name);
-double species_molar_mass(std::size_t index);
+double species_molar_mass(std::size_t idx);
 double species_molar_mass_from_name(const std::string& name);
 std::size_t num_species();
+double J_per_mol_to_J_per_kg(double value, double molar_mass);
+
+// common_names.h: canonical formula <-> human-readable name (throws std::out_of_range if unknown)
+extern const std::unordered_map<std::string, std::string> formula_to_name;  // inline const
+extern const std::unordered_map<std::string, std::string> name_to_formula;  // inline const
+std::string common_name(const std::string& formula);  // e.g., "CH4" -> "Methane"
+std::string formula(const std::string& name);         // e.g., "Methane" -> "CH4"
 ```
 
 ### Thermodynamic Properties (Molar Basis)
 ```cpp
+// Dimensionless per-species NASA-9 evaluations (with low/high tails)
+double cp_R(std::size_t species_idx, double T);
+double h_RT(std::size_t species_idx, double T);
+double s_R(std::size_t species_idx, double T);
+double g_over_RT(std::size_t species_idx, double T);
+
+// Per-species dimensional properties (s_species at P_ref = 101325 Pa)
+double cp_species(std::size_t species_idx, double T);  // [J/(mol*K)]
+double h_species(std::size_t species_idx, double T);   // [J/mol]
+double s_species(std::size_t species_idx, double T);   // [J/(mol*K)]
+
 double cp(double T, const std::vector<double>& X);
 double cv(double T, const std::vector<double>& X);
 double h(double T, const std::vector<double>& X);
 double u(double T, const std::vector<double>& X);
 double s(double T, const std::vector<double>& X, double P, double P_ref = 101325.0);
+double molar_volume(double T, double P);               // [m^3/mol]
+double specific_gas_constant(const std::vector<double>& X);  // [J/(kg*K)]
 ```
 
 ### Thermodynamic Properties (Mass Basis)
@@ -125,7 +167,7 @@ std::pair<double, std::vector<double>> isentropic_expansion_coefficient_dT_dY(
 double cv_mass(double T, const std::vector<double>& X);
 double h_mass(double T, const std::vector<double>& X);
 double u_mass(double T, const std::vector<double>& X);
-double s_mass(double T, double P, const std::vector<double>& X, double P_ref = 101325.0);
+double s_mass(double T, const std::vector<double>& X, double P, double P_ref = 101325.0);
 double density(double T, double P, const std::vector<double>& X);
 double speed_of_sound(double T, const std::vector<double>& X);
 double isentropic_expansion_coefficient(double T, const std::vector<double>& X);
@@ -142,6 +184,8 @@ double calc_T_from_u(double u_target, const std::vector<double>& X, double T_gue
 double calc_T_from_h_mass(double h_mass_target, const std::vector<double>& X, double T_guess = 300.0, double tol = 1.0e-6, std::size_t max_iter = 50);
 double calc_T_from_s_mass(double s_mass_target, double P, const std::vector<double>& X, double T_guess = 300.0, double tol = 1.0e-6, std::size_t max_iter = 50);
 double calc_T_from_u_mass(double u_mass_target, const std::vector<double>& X, double T_guess = 300.0, double tol = 1.0e-6, std::size_t max_iter = 50);
+double calc_T_from_sv_mass(double s_mass_target, double v_mass_target, const std::vector<double>& X, double T_guess = 300.0, double tol = 1.0e-6, std::size_t max_iter = 50);
+double calc_T_from_sh_mass(double s_mass_target, double h_mass_target, const std::vector<double>& X, double T_guess = 300.0, double tol = 1.0e-6, std::size_t max_iter = 50);
 ```
 
 h, s, u and the sv form are strictly increasing in T at every T (the thermo
@@ -210,13 +254,93 @@ non-positive probe T stays finite. h_RT and g_over_RT hold below
 
 ### Complete State Functions
 ```cpp
-struct AirProperties { /* air properties at once */ };
-struct ThermoState { /* thermodynamic properties */ };
-struct CompleteState { /* thermodynamic + transport properties */ };
+// state.h: static thermodynamic state (set_X / set_Y keep X and Y in sync).
+// All scalar property getters (cp, h, s, cv, u, R) are on a MASS basis.
+struct State {
+    double T = 298.15;     // [K]
+    double P = 101325.0;   // [Pa]
+    std::vector<double> X; // Mole fractions [-] (use set_X)
+    std::vector<double> Y; // Mass fractions [-] (use set_Y)
+
+    double mw() const;  double cp() const;  double h() const;   double s() const;
+    double cv() const;  double u() const;   double rho() const; double R() const;
+    double gamma() const; double a() const;
+    double mu() const;  double k() const;   double nu() const;  double Pr() const; double alpha() const;
+
+    State& set_T(double T_new);  State& set_P(double P_new);
+    State& set_X(const std::vector<double>& X_new);
+    State& set_Y(const std::vector<double>& Y_new);
+    // Joint setters: set_TPX, set_TPY, set_TP, set_DP_mass, set_HP_mass,
+    //   set_SP_mass, set_UV_mass, set_SV_mass, set_PV_mass, set_UP_mass,
+    //   set_VH_mass, set_SH_mass
+    // Joint getters: TPX, TPY, TP, DP_mass, HP_mass, SP_mass, UV_mass,
+    //   SV_mass, PV_mass, UP_mass, VH_mass, SH_mass
+    void print() const;
+};
+
+struct MixtureState {
+    double P = 101325.0, Pt = 101325.0, T = 298.15, Tt = 298.15, m_dot = 0.0;
+    std::vector<double> X, Y;
+    State static_state() const;
+    State total_state() const;
+};
+
+struct Stream {
+    State state;
+    double mdot = 0.0;  // [kg/s]
+    // Accessors: T(), P(), X(), Y(), mw(), cp(), h(), s(), rho()
+    // Fluent setters: set_T, set_P, set_X, set_Y, set_mdot
+};
+// Mix streams by mass and enthalpy balance; P_out < 0 uses minimum inlet P.
+Stream mix(const std::vector<Stream>& streams, double P_out = -1.0, double delta_h = 0.0);
+
+struct TransportState {
+    double T, P, rho, mu, k, nu, alpha, Pr, cp, cv, gamma, a;
+};
+using AirProperties = TransportState;
+
+struct ThermoState {
+    double T, P, rho, cp, cv, h, s, u, gamma, a;
+    double cp_mole, cv_mole, h_mole, s_mole, u_mole, mw;
+};
+struct CompleteState {
+    ThermoState thermo;
+    TransportState transport;
+};
+struct EquilibriumResult {
+    State state;
+    double T_in;
+    double delta_T;
+    bool converged;
+};
+enum class CombustionMethod { Complete, Equilibrium };
+struct CombustionState {
+    double phi;
+    std::string fuel_name;
+    CombustionMethod method;
+    CompleteState reactants;
+    CompleteState products;
+    double mixture_fraction;
+    double fuel_burn_fraction;
+};
 
 AirProperties air_properties(double T, double P, double humidity = 0.0);
 ThermoState thermo_state(double T, double P, const std::vector<double>& X, double P_ref = 101325.0);
 CompleteState complete_state(double T, double P, const std::vector<double>& X, double P_ref = 101325.0);
+
+// utils.h: print a formatted summary table of mixture properties to stdout
+void print_mixture_properties(double T, double P, const std::vector<double>& X);
+
+// units.h: runtime lookup of function input/output unit metadata (units_data.h)
+namespace units {
+struct UnitInfo { std::string_view input; std::string_view output; };
+std::optional<UnitInfo> get_units(std::string_view name);
+std::string_view input_units(std::string_view name);
+std::string_view output_units(std::string_view name);
+bool has_units(std::string_view name);
+constexpr const Entry* begin();
+constexpr const Entry* end();
+}
 ```
 
 ### Derivatives
@@ -233,13 +357,12 @@ double dg_over_RT_dT(double T, const std::vector<double>& X);
 ```
 
 > [!NOTE]
-> The species polynomials switch range at 1000 K. Values (cp, h, s, k, mu)
-> are continuous there to ~1e-9, but slopes are one-sided: dcp/dT jumps
-> -0.01% for air and -0.4% for lean CH4 products, and dk/dT -0.01% / -0.1%.
-> Pure H2 is the outlier, with a 20% jump in its own dcp/dT. The
-> data are left unblended: the jump is far below what Newton needs, and a
-> blend would change every species' thermo data. Finite-difference checks
-> should not straddle 1000 K.
+> Under the default `ThermoModel::NASA9_C2` (see `set_thermo_model` below), the
+> NASA-9 interval joins at 1000 K and 6000 K are bridged C2-smoothly so `cp`,
+> `dcp/dT`, and `d2cp/dT2` are continuous there. Only when `ThermoModel::NASA9`
+> is selected explicitly are the raw unblended NASA-9 polynomials evaluated,
+> where `dcp/dT` jumps at 1000 K (1-4% for most species, 20% for H2) and up to
+> 93% at 6000 K.
 
 ### State-Based Overloads
 ```cpp
@@ -269,7 +392,12 @@ double thermal_conductivity(double T, double P, const std::vector<double>& X);
 double prandtl(double T, double P, const std::vector<double>& X);
 double kinematic_viscosity(double T, double P, const std::vector<double>& X);
 double thermal_diffusivity(double T, double P, const std::vector<double>& X);
+double reynolds(double T, double P, const std::vector<double>& X, double V, double L);
+double peclet(double T, double P, const std::vector<double>& X, double V, double L);
 double reynolds_from_state(double rho, double v, double L, double mu);
+TransportState transport_state(double T, double P, const std::vector<double>& X);
+
+constexpr double CV_VIB_SMOOTH_HALF_WIDTH = 0.002;
 
 // Viscosity and conductivity with analytic d/dT (chain through the collision
 // integral interpolation, the modified Eucken factors and both mixing rules).
@@ -303,6 +431,7 @@ std::vector<double> mole_gradient_to_raw_mass(const std::vector<double>& Y,
                                               const std::vector<double>& g_X);
 
 // Omega*(2,2) and dOmega*/dT* (C2 quintic Hermite, see Transport Model below).
+double omega22(double T_star, double delta_star);
 struct Omega22Result { double omega, domega_dTstar; };
 Omega22Result omega22_and_derivative(double T_star, double delta_star);
 
@@ -312,13 +441,14 @@ double d2cp_R_dT2(std::size_t species_idx, double T);
 
 // thermo.h: which species thermo every property evaluates (#549).
 // NASA9: the published NASA-9 polynomials, C0 in cp at the interval
-// joins but not C1 (dcp/dT jumps 0.15-100 % at 1000 K, up to 48 % at 6000 K).
+// joins (1000 K; 6000 K for N2, O2, AR, CO2, CO, H2) but not C1 (dcp/dT jumps
+// 1-4 % at 1000 K, H2 20 %, and up to 93 % at 6000 K).
 // NASA9_C2: each join bridged inside |T - T_join| < 0.05 T_join by a degree-7
 // cp/R, C2 with NASA-9 at both window edges, its h and s rises across the
 // window equal to NASA-9's. Identical to NASA-9 outside the windows; inside,
-// cp within 4.8e-4, h within 1.1e-5 cp T, s within 3.1e-5 R. The bridges are
-// generated (thermo_data_generator/generate_c2_refit.py ->
-// include/thermo_c2_refit_data.h). NASA9_C2 is the default (#549). Process-wide.
+// cp within 1e-4 at 1000 K (5e-4 at 6000 K), h within 1e-5 cp T, s within
+// 3e-5 R. The bridges are generated (thermo_data_generator/generate_c2_refit.py
+// -> include/thermo_c2_refit_data.h). NASA9_C2 is the default (#549). Process-wide.
 enum class ThermoModel { NASA9, NASA9_C2 };
 void set_thermo_model(ThermoModel model);
 ThermoModel thermo_model();
@@ -393,11 +523,16 @@ struct Transport_Props {
 
 ### Stoichiometry & Equivalence Ratio
 ```cpp
+constexpr double COMPLETE_COMBUSTION_NO_FUEL_TOL = 1.0e-12;
+
 double oxygen_required_per_mol_fuel(std::size_t fuel_index);   // mol O2/mol, x + y/4 - z/2 (>= 0)
 double oxygen_required_per_kg_fuel(std::size_t fuel_index);    // kg O2/kg
 double oxygen_required_per_mol_mixture(const std::vector<double>& X);
 double oxygen_required_per_kg_mixture(const std::vector<double>& X);
-double dryair_required_per_mol_fuel(std::size_t fuel_index);   // and _per_kg_fuel, _per_*_mixture
+double dryair_required_per_mol_fuel(std::size_t fuel_index);
+double dryair_required_per_kg_fuel(std::size_t fuel_index);
+double dryair_required_per_mol_mixture(const std::vector<double>& X);
+double dryair_required_per_kg_mixture(const std::vector<double>& X);
 
 // Elemental phi = (2 n_C + n_H / 2) / n_O over ALL atoms of the mixture
 // (CO2/H2O count, so a burnt mixture keeps its phi; dry air reads 0.0019 from
@@ -434,8 +569,8 @@ double equivalence_ratio_from_bilger_Z_mass(double Z, const std::vector<double>&
                                             const std::vector<double>& Y_O);
 
 // LHV, H2O as vapour [J/mol fuel mixture], [J/kg fuel mixture]
-double fuel_lhv_molar(const std::vector<double>& X_fuel, double reference_temperature = 298.15);
-double fuel_lhv_mass(const std::vector<double>& X_fuel, double reference_temperature = 298.15);
+double fuel_lhv_molar(const std::vector<double>& X_fuel, const double reference_temperature = 298.15);
+double fuel_lhv_mass(const std::vector<double>& X_fuel, const double reference_temperature = 298.15);
 ```
 
 ### Complete Combustion Solvers
@@ -465,7 +600,28 @@ CompleteCombustionJacobian complete_combustion_products_and_jacobian(
 ```cpp
 Stream set_fuel_stream_for_phi(double phi, const Stream& fuel, const Stream& oxidizer);
 // Brent inverse solvers on complete combustion (targets finite; out-of-range -> invalid_argument):
-// set_{fuel,oxidizer}_stream_for_{Tad,O2,O2_dry,CO2,CO2_dry}(target, fuel, oxidizer, tol, max_iter[, lean, phi_max])
+Stream set_fuel_stream_for_Tad(double T_ad_target, const Stream& fuel, const Stream& oxidizer,
+                               double tol = 1.0, std::size_t max_iter = 100,
+                               bool lean = true, double phi_max = 10.0);
+Stream set_fuel_stream_for_O2(double X_O2_target, const Stream& fuel, const Stream& oxidizer,
+                              double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_fuel_stream_for_O2_dry(double X_O2_dry_target, const Stream& fuel, const Stream& oxidizer,
+                                  double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_fuel_stream_for_CO2(double X_CO2_target, const Stream& fuel, const Stream& oxidizer,
+                               double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_fuel_stream_for_CO2_dry(double X_CO2_dry_target, const Stream& fuel, const Stream& oxidizer,
+                                   double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_oxidizer_stream_for_Tad(double T_ad_target, const Stream& fuel, const Stream& oxidizer,
+                                   double tol = 1.0, std::size_t max_iter = 100,
+                                   bool lean = true, double phi_max = 10.0);
+Stream set_oxidizer_stream_for_O2(double X_O2_target, const Stream& fuel, const Stream& oxidizer,
+                                  double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_oxidizer_stream_for_O2_dry(double X_O2_dry_target, const Stream& fuel, const Stream& oxidizer,
+                                      double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_oxidizer_stream_for_CO2(double X_CO2_target, const Stream& fuel, const Stream& oxidizer,
+                                   double tol = 1e-6, std::size_t max_iter = 100);
+Stream set_oxidizer_stream_for_CO2_dry(double X_CO2_dry_target, const Stream& fuel, const Stream& oxidizer,
+                                       double tol = 1e-6, std::size_t max_iter = 100);
 
 // Products at T_ad; fuel_burn_fraction = min(1, 1/phi) for Complete.
 // _from_streams: T and P of mix({fuel, ox}) (the lowest inlet P), phi from the mass flows.
@@ -584,7 +740,7 @@ PressureLossResult pressure_loss_compose(const PressureLossModel& model,
 ```cpp
 // Combustion equilibrium (adiabatic): complete combustion with the phi = 1
 // softmin always on (#1048; T is C1 through stoichiometric), then reforming + WGS
-EquilibriumResult combustion_equilibrium(const State& in, bool smooth_phi0 = true,
+EquilibriumResult combustion_equilibrium(const State& reactants, bool smooth_phi0 = true,
                                          double k0 = SMOOTHING_K_PHI0);
 
 // With analytic derivatives (#716): one implicit-function solve on the joint
@@ -609,14 +765,15 @@ struct EquilibriumJacobian {
 // reaction (#1492): NH3 forms as sqrt(n_N2) there, its limit is far off any
 // real step, and the slope is taken at a practical trace of N2 instead
 // (REFORMING_NH3_PRACTICAL_TRACE, 3e-9 of the total).
-EquilibriumJacobian combustion_equilibrium_and_jacobian(const State& in, bool smooth_phi0 = true,
+EquilibriumJacobian combustion_equilibrium_and_jacobian(const State& reactants, bool smooth_phi0 = true,
                                                         double k0 = SMOOTHING_K_PHI0,
                                                         const std::vector<double>* dX_dir = nullptr);
 
 // Shift and reforming reactions
-State wgs_equilibrium(const State& in);
-State wgs_equilibrium_adiabatic(const State& in);
-State reforming_equilibrium(const State& in);
+EquilibriumResult wgs_equilibrium(const State& in);
+EquilibriumResult wgs_equilibrium_adiabatic(const State& in);
+EquilibriumResult reforming_equilibrium(const State& in);
+EquilibriumResult reforming_equilibrium_adiabatic(const State& in);
 ```
 
 ---
@@ -624,11 +781,20 @@ State reforming_equilibrium(const State& in);
 ## Stagnation / Static Conversions (stagnation.h)
 
 ```cpp
-double Tt_from_static(double T, double M, const std::vector<double>& X);
-double Tt_from_static_v(double T, double v, const std::vector<double>& X);
-double Pt_from_static(double P, double T, double M, const std::vector<double>& X);
-double T_from_stagnation(double Tt, double M, const std::vector<double>& X);
-double P_from_stagnation(double Pt, double Tt, double M, const std::vector<double>& X);
+double h0_from_static(double h_static_J_per_kg, double v);
+double v_from_h0(double h0, double h_static_J_per_kg);
+double mach_number(double v, double T, const std::vector<double>& X);
+
+double Tt_from_static(double T, double M, const std::vector<double>& X,
+                      double tol = 1e-8, std::size_t max_iter = 50);
+double Tt_from_static_v(double T, double v, const std::vector<double>& X,
+                        double tol = 1e-8, std::size_t max_iter = 50);
+double Pt_from_static(double P, double T, double M, const std::vector<double>& X,
+                      double tol = 1e-8, std::size_t max_iter = 50);
+double T_from_stagnation(double Tt, double M, const std::vector<double>& X,
+                         double tol = 1e-8, std::size_t max_iter = 50);
+double P_from_stagnation(double Pt, double Tt, double M, const std::vector<double>& X,
+                         double tol = 1e-8, std::size_t max_iter = 50);
 // Removed in 0.9.0 (#782): the T0_from_static, T0_from_static_v,
 // P0_from_static forwarders (use the Tt/Pt names above), solve_P0_from_mdot
 // (compressible.h; use solve_Pt_from_mdot) and T0_/P0_from_static_and_jacobian_M
@@ -636,6 +802,8 @@ double P_from_stagnation(double Pt, double Tt, double M, const std::vector<doubl
 
 double T_adiabatic_wall(double T_static, double v, double T, double P,
                         const std::vector<double>& X, bool turbulent = true);
+double T_adiabatic_wall_mach(double T_static, double M, double T, double P,
+                             const std::vector<double>& X, bool turbulent = true);
 double recovery_factor(double Pr, bool turbulent = true);
 
 double bulk_velocity(double m_dot, double rho, double area);
@@ -691,6 +859,13 @@ struct DuctStaticState {
 DuctStaticState duct_static_state(double Tt, double Pt, double G,
                                   const std::vector<double>& X);
 
+// Near-sonic smooth bend on G_eff for duct heat-transfer evaluation (#551):
+// identical to duct_static_state below (1 - 2*kDuctHtcSonicMargin) * G*,
+// bending C1 onto (1 - kDuctHtcSonicMargin) * G* above it.
+constexpr double kDuctHtcSonicMargin = 1e-3;
+DuctStaticState duct_htc_static_state(double Tt, double Pt, double G,
+                                      const std::vector<double>& X);
+
 // duct_htc_static_state's mass-fraction gradients at fixed Tt, Pt, G (#717):
 // the implicit energy/entropy balances, plus the near-choke bent flux.
 struct DuctStaticStateDY { std::vector<double> dT_dY, dP_dY, drho_dY, dGeff_dY; };
@@ -718,9 +893,13 @@ struct CompressibleFlowSolution {
     bool choked;
 };
 
+struct FannoStation {
+    double x, P, T, rho, u, M, h, s, f, Re;
+};
+
 struct FannoSolution {
     State inlet, outlet;
-    double mdot, h0, L, D, f_avg;
+    double mdot, h0, L, D, f, f_avg, Re_in;
     bool choked;
     double L_choke;
     std::vector<FannoStation> profile;
@@ -743,9 +922,18 @@ FannoSolution fanno_channel(double T_in, double P_in, double u_in, double L, dou
                           double f, const std::vector<double>& X,
                           std::size_t n_steps = 100, bool store_profile = false);
 
+FannoSolution fanno_channel(const State& inlet, double u_in, double L, double D,
+                          double f, std::size_t n_steps = 100, bool store_profile = false);
+
 FannoSolution fanno_channel_rough(double T_in, double P_in, double u_in, double L, double D,
                                 double roughness, const std::vector<double>& X,
                                 const std::string& correlation = "haaland",
+                                double f_multiplier = 1.0,
+                                std::size_t n_steps = 100, bool store_profile = false);
+
+FannoSolution fanno_channel_rough(const State& inlet, double u_in, double L, double D,
+                                double roughness, const std::string& correlation = "haaland",
+                                double f_multiplier = 1.0,
                                 std::size_t n_steps = 100, bool store_profile = false);
 ```
 
@@ -770,18 +958,28 @@ NozzleSolution nozzle_quasi1d(double Tt, double Pt, double P_exit,
                              const AreaFunction& area_func,
                              double x_start, double x_end,
                              const std::vector<double>& X,
-                             std::size_t n_stations = 100);
+                             std::size_t n_stations = 100,
+                             double tol = 1e-8, std::size_t max_iter = 50);
 
 NozzleSolution nozzle_quasi1d(double Tt, double Pt, double P_exit,
                              const std::vector<std::pair<double, double>>& area_profile,
                              const std::vector<double>& X,
-                             std::size_t n_stations = 100);
+                             std::size_t n_stations = 100,
+                             double tol = 1e-8, std::size_t max_iter = 50);
+
+NozzleSolution nozzle_quasi1d_poly(double Tt, double Pt, double P_exit,
+                                  const std::vector<double>& area_coeffs,
+                                  double x_start, double x_end,
+                                  const std::vector<double>& X,
+                                  std::size_t n_stations = 100,
+                                  double tol = 1e-8, std::size_t max_iter = 50);
 
 NozzleSolution nozzle_cd(double Tt, double Pt, double P_exit,
                          double A_inlet, double A_throat, double A_exit,
                          double x_throat, double x_exit,
                          const std::vector<double>& X,
-                         std::size_t n_stations = 100);
+                         std::size_t n_stations = 100,
+                         double tol = 1e-8, std::size_t max_iter = 50);
 ```
 
 ### Inverse Solvers
@@ -851,7 +1049,9 @@ FannoMachState fanno_state_at_mach(double G, double Tt, double M, const std::vec
 double fanno_dx_dmach(double G, double Tt, double M, const std::vector<double>& X, double D,
                       double roughness, const std::string& friction_model,
                       double f_multiplier = 1.0);  // "fixed": constant Darcy f = f_multiplier
-double fanno_length_between(double G, double Tt, double M1, double M2, ...);  // [m]
+double fanno_length_between(double G, double Tt, double M1, double M2,
+                            const std::vector<double>& X, double D, double roughness,
+                            const std::string& friction_model, double f_multiplier = 1.0);  // [m]
 double fanno_inlet_mach(double Pt, double Tt, double G, const std::vector<double>& X);
 double fanno_sonic_mass_flux(double Pt, double Tt, const std::vector<double>& X);
 FannoDuctResult fanno_duct(double Pt, double Tt, double G, const std::vector<double>& X,
@@ -968,7 +1168,10 @@ FannoRayleighMarch fanno_rayleigh_march(double G, double Pt0, double Tt0, double
                                         double roughness, const std::string& friction_model,
                                         double f_multiplier = 1.0);
 // {M_in, M_exit, zeta_min (<= 0: choked), zeta_peak, P_exit, Pt_exit, T_exit}
-double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit, ...);
+double fanno_rayleigh_choked_mass_flux(double Pt0, double Tt0, double Tt_exit,
+                                       const std::vector<double>& X, double L, double D,
+                                       double roughness, const std::string& friction_model,
+                                       double f_multiplier = 1.0);
 // {admissible, G (choked flux), exit_margin [Pa], pressure_gain}: whether choked flow also
 // holds (#1307); with no forward drive, whether a forward flow reaches P_target (#1406).
 FannoChokedAlternative fanno_rayleigh_choked_alternative(double Pt0, double Tt0, double Tt_exit,
@@ -1055,7 +1258,25 @@ ThrustResult nozzle_thrust(double Tt, double Pt, double P_design, double P_amb,
                            double A_inlet, double A_throat, double A_exit,
                            double x_throat, double x_exit,
                            const std::vector<double>& X,
-                           std::size_t n_stations = 100);
+                           std::size_t n_stations = 100,
+                           double tol = 1e-8, std::size_t max_iter = 50);
+```
+
+### Turbomachinery Compression and Expansion (`turbomachinery.h`)
+```cpp
+// Variable-cp ideal-gas compression (expansion = false, PR = P2/P1 >= 1) or
+// expansion (expansion = true, PR = P1/P2 >= 1) at polytropic (polytropic = true)
+// or isentropic (polytropic = false) efficiency eta in (0, 1]. Frozen composition.
+struct TurbomachinePath {
+    double T2, dh, eta_poly, eta_is, T2s;
+    double dT2_dT1, dT2_dPR, dT2_deta;
+    std::vector<double> dT2_dY;
+    double ddh_dT1, ddh_dPR, ddh_deta;
+    std::vector<double> ddh_dY;
+};
+
+TurbomachinePath turbomachine_path(double T1, const std::vector<double>& X, double PR,
+                                   double eta, bool polytropic, bool expansion);
 ```
 
 ---
@@ -1063,9 +1284,60 @@ ThrustResult nozzle_thrust(double Tt, double Pt, double P_design, double P_amb,
 ## Incompressible Flow (incompressible.h)
 
 ```cpp
-double bernoulli_P2(double P1, double v1, double v2, double rho, double dz = 0.0);
+// Layer 1: scalar primitives (constant density)
+double bernoulli_P2(double P1, double v1, double v2, double rho,
+                    double dz = 0.0, double g = 9.80665);
+double bernoulli_v2(double P1, double P2, double v1, double rho,
+                    double dz = 0.0, double g = 9.80665);
+
 double orifice_mdot(double P1, double P2, double A, double Cd, double rho);
+double orifice_Q(double P1, double P2, double A, double Cd, double rho);
+double orifice_velocity(double P1, double P2, double rho);
+double orifice_area(double mdot, double P1, double P2, double Cd, double rho);
+double orifice_dP(double mdot, double A, double Cd, double rho);
+
 double channel_dP(double v, double L, double D, double f, double rho);
+double channel_dP_mdot(double mdot, double L, double D, double f, double rho);
+double channel_velocity(double mdot, double D, double rho);
+double channel_mdot(double v, double D, double rho);
+
+double dynamic_pressure(double v, double rho);
+double velocity_from_q(double q, double rho);
+double pressure_loss(double v, double rho, double zeta);
+double velocity_from_pressure_loss(double dP, double rho, double zeta);
+double zeta_from_Cd(double Cd);   // 1 / Cd^2 (throat area reference)
+double Cd_from_zeta(double zeta); // 1 / sqrt(zeta)
+
+// Layer 2: thermo-aware high-level API
+struct IncompressibleStation { double x, P, T, rho, v, M, h; };
+struct IncompressibleFlowSolution {
+    State inlet, outlet;
+    double mdot, v, dP, Re, rho, f;
+    std::vector<IncompressibleStation> profile;
+};
+using IncompressibleCdFn = std::function<double(double T, double P, const std::vector<double>& X, double Re)>;
+using IncompressibleKLossFn = std::function<double(double T, double P, const std::vector<double>& X, double Re)>;
+
+IncompressibleFlowSolution orifice_flow_thermo(double T, double P, const std::vector<double>& X,
+                                               double P_back, double A, double Cd = 1.0);
+IncompressibleFlowSolution orifice_flow_thermo(double T, double P, const std::vector<double>& X,
+                                               double P_back, double A, const IncompressibleCdFn& cd_fn);
+IncompressibleFlowSolution channel_flow(double T, double P, const std::vector<double>& X,
+                                        double u, double L, double D, double f,
+                                        std::size_t n_steps = 100, bool store_profile = false);
+IncompressibleFlowSolution channel_flow_rough(double T, double P, const std::vector<double>& X,
+                                              double u, double L, double D, double roughness = 0.0,
+                                              const std::string& correlation = "haaland",
+                                              std::size_t n_steps = 100, bool store_profile = false);
+IncompressibleFlowSolution channel_flow_rough(double T, double P, const std::vector<double>& X,
+                                              double u, double L, double D, double roughness,
+                                              const std::string& correlation,
+                                              const IncompressibleKLossFn& k_loss_fn,
+                                              std::size_t n_steps = 10, bool store_profile = false);
+std::tuple<double, double, double> channel_pressure_drop(double T, double P, const std::vector<double>& X,
+                                                         double v, double D, double L,
+                                                         double roughness = 0.0,
+                                                         const std::string& correlation = "haaland");
 ```
 
 ---
@@ -1140,6 +1412,10 @@ AreaChangeResult conical_area_change(double m_dot, double rho, double mu, double
 
 ## Friction Factor Correlations (friction.h)
 
+The functions in `friction.h` are declared in the **global namespace** (with
+correlation constants in `haaland::`, `serghides::`, `laminar_friction::`, and
+`petukhov::`).
+
 ```cpp
 double friction_haaland(double Re, double e_D);
 double friction_serghides(double Re, double e_D);
@@ -1149,6 +1425,11 @@ double friction_petukhov(double Re);
 // used by every smooth-pipe Gnielinski / Petukhov heat-transfer path.
 double friction_petukhov_clamped(double Re);
 double friction_petukhov_clamped_dRe(double Re);
+double friction_colebrook_dRe(double Re, double e_D);  // exact implicit d/dRe
+
+// Channel roughness database [m] (material names case-insensitive)
+double channel_roughness(const std::string& material);
+std::unordered_map<std::string, double> standard_channel_roughness();
 ```
 
 The functions above are the turbulent fits on their own. The network kernels
@@ -1181,6 +1462,21 @@ std::tuple<double, double> solver::friction_f_re_and_jacobian(const std::string&
 `m F(Re) mu L / (2 rho A D^2)`, so value and slope are laminar down to zero
 flow (Hagen-Poiseuille's `32 mu L / (rho A D^2)`; #1156, #1550).
 
+```cpp
+// registry.h (namespace combaero): singleton registry backing friction model dispatch
+class Registry {
+public:
+    using FrictionFunc = std::function<solver::CorrelationResult<std::tuple<double, double>>(double Re, double e_D)>;
+    using FrictionFReFunc = std::function<std::tuple<double, double>(double Re, double e_D)>;
+    static Registry& get();
+    FrictionFunc get_friction_model(const std::string& name) const;
+    FrictionFReFunc get_friction_f_re_model(const std::string& name) const;
+    bool has_friction_model(const std::string& name) const;
+    double friction_f_re_at_zero(const std::string& name) const;
+    std::vector<std::string> available_friction_models() const;
+};
+```
+
 ---
 
 ## Heat Transfer Correlations (heat_transfer.h)
@@ -1191,9 +1487,12 @@ flow (Hagen-Poiseuille's `32 mu L / (rho A D^2)`; #1156, #1550).
 
 ### Nusselt Numbers
 ```cpp
-double nusselt_dittus_boelter(double Re, double Pr, bool heating = true);
-double nusselt_gnielinski(double Re, double Pr);
-double nusselt_gnielinski(double Re, double Pr, double f);
+double nusselt_dittus_boelter(double Re, double Pr, bool heating = true,
+                              CorrelationStatus* status = nullptr);
+double nusselt_gnielinski(double Re, double Pr,
+                          CorrelationStatus* status = nullptr);
+double nusselt_gnielinski(double Re, double Pr, double f,
+                          CorrelationStatus* status = nullptr);
 // Value and EXACT Re-derivative (no warnings); df_dRe = slope of the f passed.
 NuAndDerivative nusselt_gnielinski_with_derivative(double Re, double Pr,
                                                    double f, double df_dRe = 0.0);
@@ -1213,14 +1512,89 @@ FrictionAndDerivative friction_channel_and_derivative(double Re, double e_D);   
 FrictionAndDerivative friction_turbulent_and_derivative(double Re, double e_D);
 NuAndDerivative nusselt_channel_gnielinski_and_derivative(
     double Re, double Pr, double f_turb, double df_turb_dRe, double Nu_laminar);
-double friction_colebrook_dRe(double Re, double e_D);  // implicit, exact (friction.h)
-double nusselt_sieder_tate(double Re, double Pr, double mu_ratio);
+double friction_colebrook_dRe(double Re, double e_D);  // implicit, exact (friction.h, global namespace)
+double nusselt_sieder_tate(double Re, double Pr, double mu_ratio = 1.0,
+                           CorrelationStatus* status = nullptr);
+double nusselt_petukhov(double Re, double Pr, double f,
+                        CorrelationStatus* status = nullptr);
+double nusselt_petukhov(double Re, double Pr,
+                        CorrelationStatus* status = nullptr);
+
+constexpr double NU_LAMINAR_CONST_T = 3.66;
+constexpr double NU_LAMINAR_CONST_Q = 4.36;
+double htc_from_nusselt(double Nu, double k, double L);  // Nu * k / L [W/(m^2*K)]
+
+// State-based circular-channel helpers
+double nusselt_circular_channel(const State& s, double velocity, double diameter,
+                                bool heating = true, double roughness = 0.0);
+double htc_circular_channel(const State& s, double velocity, double diameter,
+                            bool heating = true, double roughness = 0.0);
+// Returns (h [W/(m^2*K)], Nu [-], Re [-])
+std::tuple<double, double, double> htc_circular_channel(
+    double T, double P, const std::vector<double>& X, double velocity, double diameter,
+    const std::string& correlation = "gnielinski", bool heating = true,
+    double mu_ratio = 1.0, double roughness = 0.0);
 ```
 
 ### Overall Heat Transfer
 ```cpp
-double overall_htc(const std::vector<double>& h_values, const std::vector<double>& t_over_k);
-double overall_htc_wall(double h_inner, double h_outer, const std::vector<double>& t_over_k_layers);
+double overall_htc(const std::vector<double>& h_values,
+                   const std::vector<double>& t_over_k = {});
+double overall_htc_wall(double h_inner, double h_outer, double t_wall,
+                        double k_wall, double R_fouling = 0.0);
+double overall_htc_wall(double h_inner, double h_outer,
+                        const std::vector<double>& t_over_k_layers);
+double overall_htc_wall(double h_inner, double h_outer,
+                        const std::vector<double>& t_over_k_layers, double R_fouling);
+
+double thermal_resistance(double h, double A);                  // 1 / (h A) [K/W]
+double thermal_resistance_wall(double thickness, double k, double A);  // t / (k A) [K/W]
+
+double lmtd(double dT1, double dT2);
+double lmtd_counterflow(double T_hot_in, double T_hot_out, double T_cold_in, double T_cold_out);
+double lmtd_parallelflow(double T_hot_in, double T_hot_out, double T_cold_in, double T_cold_out);
+
+double heat_rate(double U, double A, double dT);                // U A dT [W]
+double heat_flux(double U, double dT);                          // U dT [W/m^2]
+double heat_transfer_area(double Q, double U, double dT);       // Q / (U dT) [m^2]
+double heat_transfer_dT(double Q, double U, double A);          // Q / (U A) [K]
+
+// 1-D multi-layer wall temperature profile, inverse heat-flux and edge sensitivities
+std::vector<double> wall_temperature_profile(double T_hot, double T_cold, double h_hot,
+                                             double h_cold, const std::vector<double>& t_over_k,
+                                             double R_fouling, double& q);
+std::vector<double> wall_temperature_profile(double T_hot, double T_cold, double h_hot,
+                                             double h_cold, const std::vector<double>& t_over_k,
+                                             double R_fouling = 0.0);
+std::vector<double> wall_temperature_profile(double T_hot, double T_cold, double h_hot,
+                                             double h_cold, double t_wall, double k_wall,
+                                             double R_fouling = 0.0);
+double heat_flux_from_T_at_edge(double T_measured, std::size_t edge_idx,
+                                double T_hot, double T_cold, double h_hot, double h_cold,
+                                const std::vector<double>& t_over_k);
+double heat_flux_from_T_at_depth(double T_measured, double depth_from_hot,
+                                 double T_hot, double T_cold, double h_hot, double h_cold,
+                                 const std::vector<double>& thicknesses,
+                                 const std::vector<double>& conductivities);
+double bulk_T_from_edge_T_and_q(double T_measured, std::size_t edge_idx, double q,
+                                double h_hot, double h_cold,
+                                const std::vector<double>& t_over_k,
+                                const std::string& solve_for);  // "hot" or "cold"
+double dT_edge_dT_hot(std::size_t edge_idx, double h_hot, double h_cold,
+                      const std::vector<double>& t_over_k);
+double dT_edge_dT_cold(std::size_t edge_idx, double h_hot, double h_cold,
+                       const std::vector<double>& t_over_k);
+std::pair<double, double> dT_edge_dT_bulk(std::size_t edge_idx, double h_hot, double h_cold,
+                                          const std::vector<double>& t_over_k);
+double dT_edge_dq(std::size_t edge_idx, double h_hot, const std::vector<double>& t_over_k);
+
+// NTU-effectiveness helpers
+double ntu(double U, double A, double C_min);
+double capacity_ratio(double C_min, double C_max);
+double effectiveness_counterflow(double NTU, double C_r);
+double effectiveness_parallelflow(double NTU, double C_r);
+double heat_rate_from_effectiveness(double epsilon, double C_min,
+                                    double T_hot_in, double T_cold_in);
 ```
 
 ### Channel Flow Models
@@ -1230,11 +1604,12 @@ ChannelResult channel_smooth(double T, double P, const std::vector<double>& X,
                               double velocity, double diameter, double length,
                               double T_hot = std::numeric_limits<double>::quiet_NaN(),
                               const std::string& correlation = "gnielinski",
-                              bool heating = true, double Nu_multiplier = 1.0,
-                              double f_multiplier = 1.0,
-                              double flow_area = NaN);  // NaN: pi D^2/4; used by the mdot derivatives (#463)
+                              bool heating = true, double mu_ratio = 1.0,
+                              double roughness = 0.0,
+                              double Nu_multiplier = 1.0, double f_multiplier = 1.0,
+                              double flow_area = std::numeric_limits<double>::quiet_NaN());  // NaN: pi D^2/4; used by the mdot derivatives (#463)
 
-// Parametrised rib correlations -- rib_correlation.h
+// Parametrised rib correlations -- rib_correlation.h (namespace combaero::cooling)
 //
 //   R = C_R * (e/D / nD)^a * (p/e / nP)^b * (W/H / nW)^c * (alpha/90)^d
 //   G = C_G * (same geometry terms) * (e+)^n
@@ -1295,11 +1670,11 @@ struct StatedAccuracy {
   static StatedAccuracy measured(double v);
   static StatedAccuracy unstated();
 };
-// set.accuracy_R / set.accuracy_G are StatedAccuracy. Of the four shipped
+// set.accuracy_R / set.accuracy_G are StatedAccuracy. Of the five shipped
 // sets only han_1988_orthogonal's are Stated (Han's "95% within 6%/8%");
 // han_park_1988_angled's and han_1989_narrow_channel's were measured
-// through evaluate_rib itself, and rallabandi_2009_high_re's accuracy_R is
-// Unstated -- previously 0.0, which read as perfect agreement.
+// through evaluate_rib itself, and rallabandi_2009_high_re's accuracy_R and
+// han_zhang_lee_1991's accuracy_R / accuracy_G are Unstated.
 RibResult evaluate_rib(const RibCorrelationSet& set,
                        const RibGeometry& geom, double Re);
 // evaluate_rib never throws: Re may be negative or zero and the guards are
@@ -1353,25 +1728,22 @@ RibRatioSet taslim_spring_1987(double aspect_ratio_taslim, double e_D);
 // (fig. 11). Provenance Fitted; accuracy Unstated.
 
 // Enhanced surfaces removed in 0.7.0 for unprovenanced correlations (issue
-// #339). Ribbed is re-added on han_1988_orthogonal / rallabandi_2009_high_re
-// above, wired through RibbedModel (components.py) into the GUI and network
-// solver. Impingement is re-added below, wired through ImpingementModel /
-// SingleJetImpingementModel (components.py) into the GUI and network solver
-// the same way. Dimpled and pin-fin remain removed, tracked individually
-// (#335-336).
+// #339). Ribbed (above), pin-fin (below), and impingement (below) are
+// re-added on provenanced correlations and wired into the GUI and network
+// solver. Dimpled remains removed (#336).
 ```
 
 ### Pin-Fin Correlations
 ```cpp
-// pin_fin_correlation.h (#335). Sets carry each source's own form and basis;
-// evaluators take and return one canonical basis:
+// pin_fin_correlation.h (#335, namespace combaero::cooling). Sets carry each
+// source's own form and basis; evaluators take and return one canonical basis:
 //   Re_D = mdot D / (mu A_min),  Nu_D = h D / k,  f = dP / (2 rho Vmax^2 N)
 // Heat transfer and friction are separate sets. Outside a set's box the
 // result is flagged `extrapolated`, never refused; evaluators never throw.
 enum class PinArrangement { Staggered, Inline };
 enum class PinNuSurface { Total, Endwall, Pin };
 enum class PinReBasis { DiameterVmax, VanFossenDprime };
-enum class PinFrictionBasis { PerRowVmax, PerRowGapVmax };
+enum class PinFrictionBasis { PerRowVmax, PerRowGapVmax, PerRowHalfHeadVmax };
 struct PinFinGeometry { double S_D, X_D, H_D; int N_rows; PinArrangement arrangement; };
 
 // Exact converters (Armstrong & Winstanley 1988, Eqs 8, 10, 13): D'/D, A'/A_min,
@@ -1387,14 +1759,14 @@ PinFinAreaFractions pin_fin_area_fractions(const PinFinGeometry& g);
 PinFinEfficiency pin_fin_array_efficiency(double h, double k_pin, double D,
                                           double H, double A_f_over_A_t);
 
-PinFinNuResult evaluate_pin_fin_nu(const PinFinNuSet& set, const PinFinGeometry& g,
+PinFinNuResult evaluate_pin_fin_nu(const PinFinNuSet& set, const PinFinGeometry& geom,
                                    double Re_D, double Pr);  // Nu, dNu_dRe, dNu_dPr
 PinFinFrictionResult evaluate_pin_fin_friction(const PinFinFrictionSet& set,
-                                               const PinFinGeometry& g,
+                                               const PinFinGeometry& geom,
                                                double Re_D);        // f, df_dRe
 PinFinModifierResult evaluate_pin_fin_modifier(const PinFinRatioModifier& mod,
-                                               const PinFinGeometry& g, double Re_D);
-void validate_pin_fin_geometry(const PinFinGeometry& g);
+                                               const PinFinGeometry& geom, double Re_D);
+void validate_pin_fin_geometry(const PinFinGeometry& geom);
 void validate_pin_fin_nu_set(const PinFinNuSet& set);
 void validate_pin_fin_friction_set(const PinFinFrictionSet& set);
 void validate_pin_fin_modifier(const PinFinRatioModifier& mod);
@@ -1403,18 +1775,18 @@ PinFinNuSet metzger_1986_staggered_nu();             // default Nu
 PinFinFrictionSet metzger_1982_staggered_friction(); // default f, C1 blend at 1e4
 PinFinNuSet vanfossen_1982_staggered_nu();           // D' basis
 PinFinFrictionSet damerow_1972_staggered_friction(); // per (N-1) rows, wide S/D
-PinFinNuSet chyu_1998_nu(PinArrangement a, PinNuSurface s);
+PinFinNuSet chyu_1998_nu(PinArrangement arrangement, PinNuSurface surface);
 PinFinRatioModifier chyu_1998_inline_over_staggered(); // has_f = false
-PinFinNuSet chyu_1990_nu(PinArrangement a, bool fillet);          // Table 2, pin surface
-PinFinFrictionSet chyu_1990_friction(PinArrangement a, bool fillet); // Fig. 6, Fitted,
+PinFinNuSet chyu_1990_nu(PinArrangement arrangement, bool fillet);          // Table 2, pin surface
+PinFinFrictionSet chyu_1990_friction(PinArrangement arrangement, bool fillet); // Fig. 6, Fitted,
 // basis PerRowHalfHeadVmax (f = 2 dP/(rho Vmax^2 N), 4x canonical); the only
 // inline friction source in hand.
-PinFinRatioModifier chyu_1990_fillet_over_straight(PinArrangement a);
+PinFinRatioModifier chyu_1990_fillet_over_straight(PinArrangement arrangement);
 ```
 
 ### Jet Impingement Correlations
 ```cpp
-// impingement_correlation.h -- two independent regimes, matching
+// impingement_correlation.h (namespace combaero::cooling) -- two independent regimes, matching
 // han_impingement.md's own split, wired into ImpingementModel /
 // SingleJetImpingementModel (components.py). Converting an array's
 // total/mean mass flow into a per-row local Re_j (Florschuetz's own Eq. 7)
@@ -1526,7 +1898,8 @@ StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
 StationHalfDrop segment_area_change_drop(double m, double P, double T,
                                          const std::vector<double>& X, double area_from,
                                          double area_to);
-// Reservoir entry into a duct: (1 + K_in) m|m| / (2 rho A^2).
+// Reservoir entry into a duct: (1 + K_in) max(m, 0)^2 / (2 rho A^2);
+// 0 for reversed flow (m < 0, outflow into a reservoir), C1 through m = 0.
 StationHalfDrop channel_entry_drop(double m, double P, double T,
                                    const std::vector<double>& X, double area, double K_in);
 
@@ -1709,6 +2082,8 @@ JetImpulse jet_impulse(double m, double Pt, double Tt, double P,
 ```
 
 ```cpp
+// ejector.h (namespace combaero::solver; default constants in global namespace ejector)
+//
 // Every ejector function throws std::invalid_argument for non-finite input and
 // out-of-domain parameters (gamma > 1, r_gas > 0, efficiencies in (0, 1],
 // recovery in (0, 1] (above 1: a gain beyond lossless mixing), 1 < A_p1/A_t
@@ -1716,7 +2091,44 @@ JetImpulse jet_impulse(double m, double Pt, double Tt, double P,
 // losses and eps_frac >= 0, blend windows lo < hi); the standalone closures
 // also need a finite, positive supply state. The two whole-element residual
 // functions check their Newton iterates for finiteness only (#769).
-//
+struct EjectorGeometry { double area_ratio_nozzle; double area_ratio_mix; };
+
+// Standalone supersonic / jet-pump closures (value-only and Jacobian variants):
+double ejector_area_over_astar(double mach, double gamma);
+double ejector_mach_from_area_ratio_supersonic(double area_ratio, double gamma);
+double ejector_q_lambda(double lam, double gamma);
+double ejector_choked_mass_flow(double Pt, double Tt, double area_throat,
+                                double gamma, double r_gas, double eta);
+std::tuple<double, double, double> ejector_choked_mass_flow_and_jacobian(
+    double Pt, double Tt, double area_throat, double gamma, double r_gas, double eta);
+double ejector_cd_nozzle_mass_flow(double Pt, double Tt, double p_static_down,
+                                   double area_throat, double area_exit,
+                                   double gamma, double r_gas, double eta, double eps_frac);
+EjectorCDNozzleJacobian ejector_cd_nozzle_mass_flow_and_jacobian(
+    double Pt, double Tt, double p_static_down, double area_throat, double area_exit,
+    double gamma, double r_gas, double eta, double eps_frac);
+EjectorCDExitStaticJacobian ejector_cd_nozzle_exit_static_and_jacobian(
+    double m_dot, double Pt, double Tt, double area_throat, double area_exit,
+    double gamma, double r_gas, double eta, double eps_frac);
+EjectorEntrainmentResult ejector_entrainment_ratio(double p_g, double t_g, double p_e,
+                                                   double t_e, const EjectorGeometry& geom,
+                                                   double gamma);
+EjectorEntrainmentJacobian ejector_entrainment_ratio_and_jacobian(
+    double p_g, double t_g, double p_e, double t_e, const EjectorGeometry& geom, double gamma);
+EjectorCriticalPressureResult ejector_critical_back_pressure(
+    double p_g, double t_g, double p_e, double t_e, const EjectorGeometry& geom,
+    double gamma, double r_gas, double recovery_efficiency);
+EjectorCriticalPressureJacobian ejector_critical_back_pressure_and_jacobian(
+    double p_g, double t_g, double p_e, double t_e, const EjectorGeometry& geom,
+    double gamma, double r_gas, double recovery_efficiency);
+EjectorCriticalPressureJacobian ejector_dead_head_back_pressure_and_jacobian(
+    double p_g, double t_g, double p_e, double t_e, const EjectorGeometry& geom,
+    double gamma, double r_gas, double recovery_efficiency);
+EjectorJetPumpDischargeJacobian ejector_jetpump_discharge_and_jacobian(
+    double p_g, double t_g, double p_e, double t_e, double p_py, double omega,
+    double gamma, double recovery_efficiency, double eta_primary = 1.0,
+    double eta_secondary = 1.0);
+
 // Flag and clamp (#945): the two bisections return their bracket end for a
 // target outside the bracket and say so. The nozzle-exit Mach (bracket
 // M in [1, 50]) by ejector_nozzle_exit_mach and the element result's
@@ -1747,8 +2159,13 @@ EjectorCriticalPressureJacobian ejector_sudden_expansion_dead_head_and_jacobian(
 // r_gas are the secondary port gas's, which moves with the flows, and the
 // EjectorElement chains them onto that node's T0 and composition (#1246).
 EjectorElementResidualJacobian ejector_element_residuals_and_jacobian(
-    /* ... flows, port states, geometry, gamma, r_gas, efficiencies, blend
-       windows ... */, EjectorAnchorClosure anchor_closure = EjectorAnchorClosure::huang1999);
+    double mp, double ms, double mdot_out, double p_g, double t_g, double p_e,
+    double t_e, double p_out, double p_py, const EjectorGeometry& geom,
+    double area_throat, double area_nozzle_exit, double area_secondary,
+    double gamma, double r_gas, double eta_primary, double eta_secondary,
+    double recovery_efficiency, double eps_frac, double s_choke_lo,
+    double s_choke_hi, double s_sub_lo, double s_sub_hi,
+    EjectorAnchorClosure anchor_closure = EjectorAnchorClosure::huang1999);
 ```
 
 ```cpp
@@ -1768,13 +2185,16 @@ EjectorJetPumpIncompressibleResult ejector_jetpump_incompressible_residuals_and_
 WallCouplingResult wall_coupling_and_jacobian(
     double h_a, double T_aw_a, double h_b, double T_aw_b,
     double t_over_k,   // wall_thickness / wall_conductivity [m²·K/W]
-    double A = 1.0     // contact area [m²]
+    double A           // contact area [m²]
 );
-// Multi-layer overload: t_over_k_layers, A, R_fouling. h is used as given
-// at or above WALL_HTC_KNEE = 1e-2 W/(m^2 K); below it the C1, strictly
-// positive floor knee^2/(2 knee - h), so a correlation driven to h <= 0 at a
-// solver iterate still gives a finite wall. dQ/dh is the slope of the
-// floored value.
+WallCouplingResult wall_coupling_and_jacobian(
+    double h_a, double T_aw_a, double h_b, double T_aw_b,
+    const std::vector<double>& t_over_k_layers, double A,
+    double R_fouling = 0.0);
+// h is used as given at or above WALL_HTC_KNEE = 1e-2 W/(m^2 K); below it the
+// C1, strictly positive floor knee^2/(2 knee - h), so a correlation driven to
+// h <= 0 at a solver iterate still gives a finite wall. dQ/dh is the slope of
+// the floored value.
 
 // What the network uses (#627): the heat two streams exchange, the
 // epsilon-NTU integral along the wall, Q = eps(NTU, C_r) C_min (T_aw_a -
@@ -1799,10 +2219,41 @@ std::array<double, 4> wall_resistance_fixed_point_derivatives(
     const std::vector<double>& t_over_k, double R_fouling,
     const std::vector<double>& dr_dTm);  // dR_wall/d(T_hot, T_cold, h_hot, h_cold)
 
-// materials.h: k and its analytic dk/dT on every path of
-// material_conductivity (data, #882 envelope fade, linear continuation).
+// materials.h (namespace combaero::materials): k(T) database and envelope helpers
+namespace materials {
+struct ConductivityAndSlope { double k; double dk_dT; };
+struct ThermalMaterial {
+    std::string name;
+    std::function<ConductivityAndSlope(double)> kd_func;
+    double T_min, T_max;
+    std::string source, notes;
+    double T_solidus;
+    std::string solidus_source;
+    bool hot_cap_at_data_end;
+};
+const ThermalMaterial& get_material(const std::string& name);
+std::vector<std::string> list_materials();
+// k [W/(m*K)] and its analytic dk/dT on every path (data, #882 envelope fade
+// when extrapolate = false, linear continuation when extrapolate = true).
+double material_conductivity(const std::string& name, double T, bool extrapolate);
 ConductivityAndSlope material_conductivity_and_slope(
-    const std::string& name, double T, bool extrapolate);  // {k, dk_dT}
+    const std::string& name, double T, bool extrapolate);
+double envelope_T_min(const ThermalMaterial& mat);
+double envelope_T_max(const ThermalMaterial& mat);
+bool material_in_range(const std::string& name, double T);
+void validate_temperature(const std::string& material_name, double T, double T_min, double T_max);
+
+// Direct k(T) functions [W/(m*K)] (strictly inside each material's sourced range):
+double k_inconel718(double T);         double k_inconel625(double T);
+double k_haynes230(double T);          double k_hastelloy_x(double T);
+double k_haynes188(double T);          double k_haynes263(double T);
+double k_haynes25(double T);           double k_nimonic75(double T);
+double k_copper(double T);             double k_alumina(double T);
+double k_x22crmov12_1(double T);       double k_bondcoat_nicocraly(double T);
+double k_stainless_steel_316(double T); double k_stainless_steel_310(double T);
+double k_stainless_steel_304(double T);
+double k_tbc_ysz(double T, double hours = 0.0, bool is_ebpvd = false);
+}
 ```
 
 ### Slot Film-Side h (`slot_film_htc.h`, #962)
@@ -1834,7 +2285,9 @@ SlotFilmNusselt slot_film_nusselt_ballal_lefebvre_1973(double x_start_over_s,
 SlotFilmHtc slot_film_htc_seban_1960(double x_start, double x_end, double s,
     double G_s, double M, double h_duct, double T_s, double P_s,
     const std::vector<double>& X_s);
-SlotFilmHtc slot_film_htc_ballal_lefebvre_1973(/* same */);
+SlotFilmHtc slot_film_htc_ballal_lefebvre_1973(double x_start, double x_end, double s,
+    double G_s, double M, double h_duct, double T_s, double P_s,
+    const std::vector<double>& X_s);
 // SlotFilmHtc: h, dh_dG_s, dh_dT_s, dh_dM, dh_dh_duct (analytic), h_film,
 // Re_s, fraction_in_box, weight_M, branch, x_in_box, Re_in_box, M_in_box
 ```
@@ -1958,11 +2411,17 @@ struct ChannelResult {
 };
 
 struct WallCouplingResult {
-    double Q;              // Heat transfer rate [W]
-    double dQ_dh_a;        // ∂Q/∂h_a [m²·K/W]
-    double dQ_dh_b;        // ∂Q/∂h_b [m²·K/W]
+    double Q;              // Heat transfer rate [W] (positive A -> B)
+    double T_hot;          // Hot-side wall surface temperature [K]
+    double dQ_dh_a;        // ∂Q/∂h_a [m²·K]
+    double dQ_dh_b;        // ∂Q/∂h_b [m²·K]
     double dQ_dT_aw_a;     // ∂Q/∂T_aw_a [W/K]
     double dQ_dT_aw_b;     // ∂Q/∂T_aw_b [W/K]
+    double dQ_dC_a;        // ∂Q/∂C_a [K] (wall_exchange_and_jacobian only)
+    double dQ_dC_b;        // ∂Q/∂C_b [K] (wall_exchange_and_jacobian only)
+    double UA;             // Overall conductance [W/K] (wall_exchange_and_jacobian only)
+    double effectiveness;  // Q / (C_min dT) [-] (wall_exchange_and_jacobian only)
+    double dQ_dR_wall;     // ∂Q/∂(t/k) = ∂Q/∂R_fouling [W²/(m²·K)]
 };
 ```
 
@@ -1977,9 +2436,10 @@ double hydraulic_diameter_annulus(double D_outer, double D_inner);  // Do - Di
 double circular_area(double D);
 double annular_area(double D_outer, double D_inner);           // pi (Do^2 - Di^2) / 4
 double cylinder_volume(double D, double L);
-// Every function and struct method throws std::invalid_argument unless
-// D_outer > D_inner >= 0 and every size it uses is finite and positive (NaN
-// and inf included, #769); the struct methods check the members they read.
+// Every free function and non-inline struct method throws std::invalid_argument
+// unless D_outer > D_inner >= 0 and every size it uses is finite and positive
+// (NaN and inf included, #769); the inline Annulus::radius_inner() and
+// radius_outer() return D_inner / 2.0 and D_outer / 2.0 without validation.
 
 struct Tube { double L, D; area(); volume(); perimeter(); };
 struct Annulus {
@@ -2005,6 +2465,9 @@ double residence_time_mdot(double V, double mdot, double rho);
 ---
 
 ## Orifice Flow (orifice.h)
+
+Top-level types and functions in `orifice.h` are declared in the **global
+namespace** (with correlation sub-namespaces under `orifice::`).
 
 ### Geometry and State
 ```cpp
@@ -2111,7 +2574,50 @@ double jobson_expansibility(double r, double beta, double Ci, double n);
 
 // Fixed Cd from an explicit value. make_correlation(MeteringCdCorrelation::Constant)
 // can only return the default, so this is how a chosen constant is pinned.
+std::unique_ptr<OrificeCorrelationBase> make_correlation(MeteringCdCorrelation id);
 std::unique_ptr<OrificeCorrelationBase> make_constant_correlation(double Cd);
+using CdFunction = std::function<double(const OrificeGeometry&, const OrificeState&)>;
+std::unique_ptr<OrificeCorrelationBase> make_user_correlation(
+    CdFunction fn, const std::string& name = "UserDefined");
+std::unique_ptr<OrificeCorrelationBase> make_tabulated_correlation(
+    const std::vector<double>& beta_values, const std::vector<double>& Re_values,
+    const std::vector<std::vector<double>>& Cd_table,
+    const std::string& name = "Tabulated");
+
+namespace orifice {
+std::tuple<double, double> tap_positions(OrificeTap tap, double D);
+double Cd_ReaderHarrisGallagher(double beta, double Re_D, double D,
+                                OrificeTap tap = OrificeTap::Flange);
+double K_from_Cd(double Cd, double beta);
+double Cd_from_K(double K, double beta);
+}
+
+// Orifice flow calculations, Cd-Re solver, and utilities
+double orifice_mdot(const OrificeGeometry& geom, double Cd, double dP,
+                    double rho, double epsilon = 1.0);
+double orifice_dP(const OrificeGeometry& geom, double Cd, double mdot,
+                  double rho, double epsilon = 1.0);
+double orifice_Cd_from_measurement(const OrificeGeometry& geom,
+                                   double mdot, double dP, double rho);
+double solve_orifice_mdot(
+    const OrificeGeometry& geom, double dP, double rho, double mu,
+    double P_upstream = 101325.0, double kappa = 0.0,
+    MeteringCdCorrelation correlation = MeteringCdCorrelation::ReaderHarrisGallagher,
+    double tol = 1e-6, int max_iter = 20);
+
+struct OrificeFlowResult {
+    double mdot, v, Re_D, Re_d, Cd, epsilon, rho_corrected;
+};
+OrificeFlowResult orifice_flow(
+    const OrificeGeometry& geom, double dP, double T, double P, double mu,
+    double Z = 1.0, const std::vector<double>& X = {}, double kappa = 0.0,
+    MeteringCdCorrelation correlation = MeteringCdCorrelation::ReaderHarrisGallagher);
+
+double orifice_velocity_from_mdot(double mdot, double rho, double d, double Z = 1.0);
+double orifice_area_from_beta(double D, double beta);
+double beta_from_diameters(double d, double D);
+double orifice_Re_d_from_mdot(double mdot, double d, double mu);
+double expansibility_factor(double beta, double dP, double P_upstream, double kappa);
 ```
 
 ### Discharge holes: a separate selector
@@ -2178,10 +2684,12 @@ struct DischargeCdEnvelope {
     bool in_range() const;
 };
 DischargeCdEnvelope discharge_cd_envelope(DischargeCdCorrelation id,
-                                          const DischargeHoleGeometry&, const DischargeHoleState&);
+                                          const DischargeHoleGeometry& hole,
+                                          const DischargeHoleState& flow);
 // discharge_cd_envelope(...).in_range()
 bool discharge_cd_in_range(DischargeCdCorrelation id,
-                           const DischargeHoleGeometry&, const DischargeHoleState&);
+                           const DischargeHoleGeometry& hole,
+                           const DischargeHoleState& flow);
 
 // Re below which the Cd VALUE is held (Re clamped up to it): its true dCd/dRe
 // is 0 there. Cd_and_derivatives continues the slope below it for
@@ -2196,11 +2704,13 @@ double discharge_cd_re_floor(DischargeCdCorrelation id);
 // takes a pipe before the hole (beta, 0 for none) and behind it (momentum =
 // F0/F2, or JetBehind's for several pipes; 0 for none) apart: the loss of
 // Idelchik Eq. 4-18 and 4-20 through orifice_loss_ratio (#1556).
-double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta);
-double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry&,
+double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
+                           double beta);
+double discharge_pipe_cd_ratio(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,
                                double beta);
 PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(  // R, d_dbeta, d_dmomentum
-    DischargeCdCorrelation id, const DischargeHoleGeometry&, double beta, double momentum);
+    DischargeCdCorrelation id, const DischargeHoleGeometry& hole, double beta,
+    double momentum);
 ```
 
 For the Idelchik members `zeta` is referenced to the hole velocity and carries
@@ -2267,7 +2777,8 @@ double expansion_factor(double cd, double S, double gamma,
 
 // The full chain
 double orifice::Cd_McGreehanSchotsch(double Re, double r_over_d,
-                                     double L_over_d, double U1_over_Vi);
+                                     double L_over_d, double U1_over_Vi,
+                                     double eps = mcgreehan_schotsch::rv_smooth_eps);
 ```
 
 `U1_over_Vi` is the INLET (approach, supply-side) tangential velocity ratio,
@@ -2277,6 +2788,21 @@ header and `validation/cooling/extractions/orifice_discharge_coefficient.md`.
 validity floor -- both deliberate, both from the source.
 
 ### Film cooling: Baldauf et al. (2002)
+
+All film-cooling, effusion, and flat-plate functions below live in
+`cooling_correlations.h` under `namespace combaero::cooling`, alongside these
+general cooling helpers:
+
+```cpp
+// Webb & Eckert (1972) thermal-hydraulic performance factor: (Nu/Nu0)/(f/f0)^(1/3)
+double thermal_performance_factor(double Nu_ratio, double f_ratio);
+// T_aw = T_hot - eta * (T_hot - T_coolant)
+double adiabatic_wall_temperature(double T_hot, double T_coolant, double eta);
+// Single-layer film/effusion-cooled wall heat flux q = U * (T_aw - T_coolant) [W/m^2]
+double cooled_wall_heat_flux(double T_hot, double T_coolant,
+                             double h_hot, double h_coolant, double eta,
+                             double t_wall, double k_wall);
+```
 
 Laterally averaged adiabatic film-cooling effectiveness downstream of one row
 of **cylindrical**, streamwise-inclined holes. Valid from the ejection point
@@ -2326,8 +2852,7 @@ assumption -- seven of its Table 4 coefficients reproduce on radians and fail
 on degrees by 10-30%.
 
 **Eq. (31) is implemented as printed and contradicts the paper's own
-Table 4** by 36% in `b_0`. Under 5% effect below `M ~ 0.5`, up to 50% at
-`M = 2.5`. See
+Table 4** by 36% in `b_0` (impact governed by `x/D` as noted above). See
 `validation/cooling/extractions/baldauf_2002_film_effectiveness.md`.
 
 ### Film cooling: Colban, Thole and Bogard (2011), shaped holes
@@ -2420,6 +2945,12 @@ h_plate = Nu * k / D * A_h / A,   A_h = pi D L,  A = X^2 - pi D^2 / 4
 That factor is 3.46 for Andrews' plate C, so it is not optional. The
 conversion is left to the caller because it needs only geometry.
 
+Scored against Andrews' own Fig. 8 at **-9.9% bias, 11.6% RMSE** (-13.5% /
+14.7% while air's viscosity was 11.8% low, #485), labelled
+**accuracy**: the correlations are the 1986 paper and the data the 1988
+one, and same lab plus different study is cross-source. See
+`validation/cooling/extractions/andrews_effusion_internal_h.md`.
+
 ### Turbulent flat plate (`cooling_correlations.h`)
 
 The unblown reference of the Stanford full-coverage data: NASA CR-2648's
@@ -2442,12 +2973,6 @@ std::tuple<double, double> flat_plate_turbulent_panel_nusselt_and_derivative(
 Outside the data's Re_x 1.5e5-5e6 the status (or `extrapolated`) says so and
 the value is still returned; no warning is printed. `EffusionPlateElement`'s
 `gas_baseline="flat_plate"` is the network use.
-
-Scored against Andrews' own Fig. 8 at **-9.9% bias, 11.6% RMSE** (-13.5% /
-14.7% while air's viscosity was 11.8% low, #485), labelled
-**accuracy**: the correlations are the 1986 paper and the data the 1988
-one, and same lab plus different study is cross-source. See
-`validation/cooling/extractions/andrews_effusion_internal_h.md`.
 
 ### Multi-row film superposition
 
@@ -2522,12 +3047,9 @@ FilmSpanAverageGroups film_span_average_baldauf_2002_groups(
 double mainstream_temperature_correction(double mass_flow_ratio, double a, double b);
 
 double equivalent_slot_width(double hole_area, double pitch);           // Eq. (9)
-double equivalent_blowing_ratio(double M0, double A0, double Ae);        // Eq. (10)
+double equivalent_blowing_ratio(double M_baseline, double area_baseline,
+                                double area_equivalent);                // Eq. (10)
 ```
-
-Both superposition forms also have `..._and_gradient` variants returning
-`(eta, d eta/d eta_i)`, built from partial products so a fully effective row
-does not divide by zero.
 
 **Sellers overestimates, and worsens with row count** -- Gao's measurement,
 and the reason effusion cannot simply reuse a few-row film model. `alpha` is
@@ -2540,16 +3062,119 @@ the correction: an energy balance on mainstream entrained at each injection
 ## Acoustics (acoustics.h)
 
 ```cpp
+inline constexpr double kEndCorrectionFlangedBothFaces = 0.85;  // [-], per d
+enum class BoundaryCondition { Open, Closed };
+struct AcousticMode {
+    int n_axial, n_azimuthal;
+    double frequency;  // [Hz]
+    std::string label() const;  // e.g., "1L", "1T", "1L1T"
+};
+
 std::vector<AcousticMode> tube_axial_modes(const Tube& tube, double c,
                                            BoundaryCondition upstream,
                                            BoundaryCondition downstream,
                                            int n_max = 5);
+std::vector<AcousticMode> annulus_axial_modes(const Annulus& annulus, double c,
+                                              BoundaryCondition upstream,
+                                              BoundaryCondition downstream,
+                                              int n_max = 5);
+std::vector<AcousticMode> annulus_azimuthal_modes(const Annulus& annulus, double c,
+                                                  int m_max = 4);
+std::vector<AcousticMode> annulus_modes(const Annulus& annulus, double c,
+                                        BoundaryCondition upstream,
+                                        BoundaryCondition downstream,
+                                        int n_max = 5, int m_max = 4);
 
-double helmholtz_frequency(double V, double A_neck, double L_neck, double c,
-                           double end_correction = 0.85);
+std::vector<AcousticMode> modes_in_range(const std::vector<AcousticMode>& modes,
+                                         double f_min, double f_max);
+const AcousticMode* closest_mode(const std::vector<AcousticMode>& modes, double f_target);
+double min_mode_separation(const std::vector<AcousticMode>& modes);
 
+// Mean-flow convective shift for axial modes (valid for M < 0.3)
+double axial_mode_upstream(double f0, double M);
+double axial_mode_downstream(double f0, double M);
+std::pair<double, double> axial_mode_split(double f0, double M);
+
+struct AcousticProperties {
+    double wavelength, frequency, impedance, particle_velocity, spl;
+};
+AcousticProperties acoustic_properties(double f, double rho, double c,
+                                       double p_rms = 20e-6, double p_ref = 20e-6);
+
+double wavelength(double f, double c);
+double frequency_from_wavelength(double lambda, double c);
 double acoustic_impedance(double rho, double c);
 double sound_pressure_level(double p_rms, double p_ref = 20e-6);
+double particle_velocity(double p, double rho, double c);
+
+double helmholtz_frequency(double V, double A_neck, double L_neck, double c,
+                           double end_correction = kEndCorrectionFlangedBothFaces);
+double strouhal(double f, double L, double u);
+double frequency_from_strouhal(double St, double L, double u);
+double quarter_wave_frequency(double L, double c);
+double half_wave_frequency(double L, double c);
+bool is_whistling_risk(double freq, double u_bias, double d_orifice);
+
+// Viscothermal boundary layers & quality factor screening estimates
+double stokes_layer(double nu, double f);
+double thermal_layer(double alpha, double f);
+double effective_viscothermal_layer(double delta_nu, double delta_kappa, double gamma);
+double helmholtz_Q(double V, double A_neck, double L_neck,
+                   double nu, double alpha, double gamma, double f);
+double tube_Q(double L, double D, double nu, double alpha, double gamma, double f);
+double damping_ratio(double Q);
+double bandwidth(double f0, double Q);
+
+// Transfer Matrix Method (TMM) and perforated acoustic liners
+struct TransferMatrix {
+    std::complex<double> T11, T12, T21, T22;
+    TransferMatrix operator*(const TransferMatrix& other) const;
+};
+struct AcousticMedium { double rho, c; };
+struct LinerOrificeGeometry { double d_orifice, l_orifice, porosity, Cd; };
+struct LinerFlowState { double u_bias, u_grazing; };
+struct LinerCavity { double depth; };
+
+double absorption_from_impedance_norm(const std::complex<double>& z_norm);
+std::complex<double> liner_sdof_impedance_norm(double freq, const LinerOrificeGeometry& orifice,
+                                               const LinerCavity& cavity,
+                                               const LinerFlowState& flow,
+                                               const AcousticMedium& medium);
+double liner_sdof_absorption(double freq, const LinerOrificeGeometry& orifice,
+                             const LinerCavity& cavity, const LinerFlowState& flow,
+                             const AcousticMedium& medium);
+std::vector<double> sweep_liner_sdof_absorption(const std::vector<double>& freqs,
+                                                const LinerOrificeGeometry& orifice,
+                                                const LinerCavity& cavity,
+                                                const LinerFlowState& flow,
+                                                const AcousticMedium& medium);
+std::complex<double> liner_2dof_serial_impedance_norm(double freq,
+                                                      const LinerOrificeGeometry& face_orifice,
+                                                      const LinerOrificeGeometry& septum_orifice,
+                                                      double depth_1, double depth_2,
+                                                      const LinerFlowState& face_flow,
+                                                      const LinerFlowState& septum_flow,
+                                                      const AcousticMedium& medium);
+double liner_2dof_serial_absorption(double freq, const LinerOrificeGeometry& face_orifice,
+                                    const LinerOrificeGeometry& septum_orifice,
+                                    double depth_1, double depth_2,
+                                    const LinerFlowState& face_flow,
+                                    const LinerFlowState& septum_flow,
+                                    const AcousticMedium& medium);
+std::vector<double> sweep_liner_2dof_serial_absorption(const std::vector<double>& freqs,
+                                                       const LinerOrificeGeometry& face_orifice,
+                                                       const LinerOrificeGeometry& septum_orifice,
+                                                       double depth_1, double depth_2,
+                                                       const LinerFlowState& face_flow,
+                                                       const LinerFlowState& septum_flow,
+                                                       const AcousticMedium& medium);
+std::complex<double> orifice_impedance_with_flow(double freq, double u_bias, double u_grazing,
+                                                 double d_orifice, double l_orifice,
+                                                 double porosity, double Cd, double rho, double c);
+TransferMatrix quarter_wave_resonator_tmm(double freq, double L_tube, double A_duct, double A_tube,
+                                          double d_orifice, double l_orifice, double porosity,
+                                          double Cd, double u_bias, double u_grazing,
+                                          double rho, double c);
 ```
 
 ### Can-annular and annular-duct modes (acoustics.h, can_annular_solvers.h)
@@ -2557,25 +3182,32 @@ double sound_pressure_level(double p_rms, double p_ref = 20e-6);
 ```cpp
 struct CanAnnularGeometry { int n_cans; double length_can, area_can, radius_plenum, area_plenum; };
 struct BlochMode { int m_azimuthal; double frequency; int n_cans; std::string symmetry_type() const; };
-CanAnnularGeometry to_acoustic_geometry(const CanAnnularFlowGeometry&, int n_cans,
+CanAnnularGeometry to_acoustic_geometry(const CanAnnularFlowGeometry& flow_geom, int n_cans,
                                         double L_can, double D_can);
 
 // Bloch-Floquet: per m = 0..N/2, roots of the junction volume-flow balance
 // (can + two plenum sectors). Default method: magnitude minimization + Muller.
-std::vector<BlochMode> can_annular_eigenmodes(const CanAnnularGeometry&, double c_can,
-    double c_plenum, double rho_can, double rho_plenum, double f_max = 2000,
+std::vector<BlochMode> can_annular_eigenmodes(const CanAnnularGeometry& geom, double c_can,
+    double c_plenum, double rho_can, double rho_plenum, double f_max = 2000.0,
     BoundaryCondition bc_can_top = BoundaryCondition::Closed);
 enum class CanAnnularSolverMethod { MagnitudeMinimization, ArgumentPrinciple };
-std::vector<BlochMode> can_annular_eigenmodes_with_method(..., CanAnnularSolverMethod);  // C++ only
-std::vector<BlochMode> solve_magnitude_minimization(...);   // C++ only
-std::vector<BlochMode> solve_argument_principle(...);       // C++ only
+std::vector<BlochMode> can_annular_eigenmodes_with_method(
+    const CanAnnularGeometry& geom, double c_can, double c_plenum,
+    double rho_can, double rho_plenum, double f_max, BoundaryCondition bc_can_top,
+    CanAnnularSolverMethod method = CanAnnularSolverMethod::MagnitudeMinimization);  // C++ only
+std::vector<BlochMode> solve_magnitude_minimization(
+    const CanAnnularGeometry& geom, double c_can, double c_plenum,
+    double rho_can, double rho_plenum, double f_max, BoundaryCondition bc_can_top);  // C++ only
+std::vector<BlochMode> solve_argument_principle(
+    const CanAnnularGeometry& geom, double c_can, double c_plenum,
+    double rho_can, double rho_plenum, double f_max, BoundaryCondition bc_can_top);  // C++ only
 
 // Uniform thin annular duct, rigid at x = 0, bc_ends at x = L (Open = closed-open).
 // Rigid ends include the axially uniform n_axial = 0 mode for m >= 1. f_max exclusive.
-struct AnnularMode { int m_azimuthal, n_axial; double frequency; };
-std::vector<AnnularMode> annular_duct_eigenmodes(const Annulus&, double c, double rho,
+struct AnnularMode { int m_azimuthal, n_axial; double frequency; std::string mode_type() const; };
+std::vector<AnnularMode> annular_duct_eigenmodes(const Annulus& geom, double c, double rho,
     double f_max, BoundaryCondition bc_ends = BoundaryCondition::Closed);
-std::vector<AnnularMode> annular_duct_modes_analytical(const Annulus&, double c,
+std::vector<AnnularMode> annular_duct_modes_analytical(const Annulus& geom, double c,
     double f_max, BoundaryCondition bc_ends = BoundaryCondition::Closed);
 using AnnularDuctGeometry [[deprecated]] = Annulus;  // since v0.2.0, no removal version set
 ```
@@ -2585,8 +3217,19 @@ using AnnularDuctGeometry [[deprecated]] = Annulus;  // since v0.2.0, no removal
 ## Humid Air (humidair.h)
 
 ```cpp
+extern const std::unordered_map<std::string, double> dry_air_composition;
+std::vector<double> dry_air();
+
+double saturation_vapor_pressure(double T);
+double vapor_pressure(double T, double RH);
 double humidity_ratio(double T, double P, double RH);
+double water_vapor_mole_fraction(double T, double P, double RH);
+std::vector<double> humid_air_composition(double T, double P, double RH);
 double dewpoint(double T, double P, double RH);  // RH in (0, 1]; RH = 1 -> T; RH > 1, RH <= 0 or non-finite throw invalid_argument
+double relative_humidity_from_dewpoint(double T, double Tdp, double P);
+double wet_bulb_temperature(double T, double P, double RH);
+double humid_air_enthalpy(double T, double P, double RH);        // ASHRAE psychrometric [J/kg dry air]
+double humid_air_enthalpy_nasa9(double T, double P, double RH);  // NASA-9 datum [J/kg dry air]
 double humid_air_density(double T, double P, double RH);
 
 struct HumidAir {
@@ -2600,6 +3243,8 @@ struct HumidAir {
     double wet_bulb() const;
     double humidity_ratio() const;
     double h_mass() const;   // ASHRAE psychrometric, J/kg dry air
+    std::tuple<double, double, double> TP_RH() const;
+    std::tuple<double, double, double> TP_dewpoint() const;
 };
 ```
 
@@ -2616,6 +3261,8 @@ not the psychrometric one.
 ## Network Solver Interface (solver_interface.h)
 
 Fast-path native interface for network solvers with combined residual and Jacobian evaluations.
+All symbols in `solver_interface.h`, `mpce_junction.h`, `ideal_junction.h`, `ejector.h`,
+and `vatistas.h` live in `namespace combaero::solver` (unless noted otherwise).
 
 ### Result Types
 ```cpp
@@ -2645,8 +3292,11 @@ struct OrificeResult {
     double m_dot_calc;
     double d_mdot_dP_total_up;
     double d_mdot_dP_static_down;
+    double d_mdot_dP_static_up;
+    double d_mdot_dP_rho_ref;
     double d_mdot_dTt_up;
     std::vector<double> d_mdot_dY_up;
+    double d_mdot_dbeta;
 };
 
 struct ChannelResult {
@@ -2674,6 +3324,15 @@ struct MixerResult {
 
 ### Incompressible Flow Components
 ```cpp
+// Scalar primitives:
+// (mdot, d_mdot_d_dP, d_mdot_d_rho)
+std::tuple<double, double, double> orifice_mdot_and_jacobian(
+    double dP, double rho, double Cd, double area, double beta);
+// (dP, d_dP_d_v)
+std::tuple<double, double> pressure_loss_and_jacobian(double v, double rho, double K);
+// (P_in - P_out, d_res_dP_out)
+std::tuple<double, double> lossless_pressure_and_jacobian(double P_in, double P_out);
+
 // With a velocity of approach (0 < beta < 1, approach_from_static) the drive
 // is P_static_up - P_static_down: E = 1/sqrt(1 - beta^4) already carries the
 // approach head. Without one it is P_total_up - P_static_down. Both kernels
@@ -2687,7 +3346,7 @@ inline bool approach_from_static(double beta);
 OrificeResult orifice_residuals_and_jacobian(
     double m_dot, double P_total_up, double P_static_up, double Tt_up,
     const std::vector<double>& Y_up, double P_static_down, double Cd,
-    double area, double beta = 0.0, double P_rho_ref = -1.0);
+    double area, double beta, double P_rho_ref = -1.0);
 
 // d(mu)/dY_k [Pa*s] at fixed (T, P), analytic (Wilke's rule chained to the
 // mass fractions; X the state's mole fractions): the composition column of a
@@ -2701,11 +3360,6 @@ ChannelResult channel_residuals_and_jacobian(
     const std::vector<double>& Y_up, double P_static_down, double L, double D,
     double roughness, const std::string& friction_model,
     double f_multiplier = 1.0, bool exit_head_lost = false);
-
-// Flow restriction (K-factor)
-ChannelResult restriction_residuals_and_jacobian(
-    double m_dot, double P_total_up, double P_static_up, double Tt_up,
-    const std::vector<double>& Y_up, double P_static_down, double K);
 ```
 
 ### Momentum Chamber Closure
@@ -2722,6 +3376,16 @@ ChannelResult restriction_residuals_and_jacobian(
 // (Pt < Pt* at the root: the area cannot carry the flux at that Pt), with
 // P_sonic = P*, Pt_sonic = Pt* [Pa] (zero otherwise); the static-state
 // fields stay the closure's at P.
+struct MomentumChamberResult {
+    double residual, d_res_dP, d_res_dP_total, d_res_dmdot, d_res_dT;
+    std::vector<double> d_res_dY;
+    double T_static, M, dT_static_dP, dT_static_dT, dT_static_dmdot;
+    std::vector<double> dT_static_dY;
+    double q_dyn, rho_static, drho_dP, drho_dT, drho_dmdot;
+    std::vector<double> drho_dY;
+    bool bounded;
+    double P_sonic, Pt_sonic;
+};
 MomentumChamberResult momentum_chamber_residual_and_jacobian(
     double P, double Pt, double m_dot, double Tt,
     const std::vector<double>& Y, double area, bool incompressible = false);
@@ -2779,6 +3443,7 @@ OrificeModelResult orifice_iso5167_residuals_and_jacobian(
 // The sonic static pressure P* = G sqrt(R T* / gamma*) of a chamber at
 // stagnation Tt and mass flux G (#637), T* from h(Tt) - h(T*) = a*^2 / 2: the
 // floor of a junction port's chamber discharging into a pressure boundary.
+struct SonicStatic { double P, T, dP_dTt, dP_dG; std::vector<double> dP_dY; };
 SonicStatic sonic_static_pressure(double Tt, double G, const std::vector<double>& Y);
 
 // The static pressure of an orifice's (or incompressible channel's) approach
@@ -2787,6 +3452,7 @@ SonicStatic sonic_static_pressure(double Tt, double G, const std::vector<double>
 // momentum chamber's low-Mach closure Pt = P + G^2 R Tt / (2 P), root
 // [Pt + sqrt(Pt^2 - 2 G^2 R Tt)] / 2; past its maximum flux P = Pt / 2, choked.
 // dP_dY analytic (#964), subsonic and past the sonic limit.
+struct ApproachStatic { double P, dP_dPt, dP_dTt, dP_dG; std::vector<double> dP_dY; bool choked; };
 ApproachStatic approach_static_pressure(double Pt, double Tt, double G,
                                         const std::vector<double>& Y,
                                         bool incompressible);
@@ -2796,6 +3462,7 @@ ApproachStatic approach_static_pressure(double Pt, double Tt, double G,
 // Choked (P_static < P*): sonic Pt*(Tt, G, X), C1 across M = 1 by the envelope
 // theorem. Incompressible: Pt = P_static + G^2 R Tt / (2 P_static). All
 // derivatives analytic.
+struct DischargeTotal { double Pt, dPt_dP, dPt_dTt, dPt_dG; std::vector<double> dPt_dY; bool choked; };
 DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
                                         const std::vector<double>& Y,
                                         bool incompressible = false);
@@ -2811,6 +3478,14 @@ DischargeTotal discharge_total_pressure(double P_static, double Tt, double G,
 // P_static_up the source's Pt. Compressible, floored at
 // ORIFICE_TAP_PRESSURE_FLOOR * P_static_up (0.1, below any critical ratio);
 // in_range is p_tap / P_static_up >= ORIFICE_RECOVERY_MIN_PRESSURE_RATIO (0.75).
+inline constexpr double ORIFICE_TAP_PRESSURE_FLOOR = 0.1;
+inline constexpr double ORIFICE_RECOVERY_MIN_PRESSURE_RATIO = 0.75;
+struct OrificeTapPressure {
+    double p_tap, loss_ratio;
+    double d_dP_static_up, d_dP_total_up, d_dP_total_down;
+    double d_dC, d_dbeta, d_dcarried, d_dmomentum, d_denergy;
+    bool floored, in_range;
+};
 OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double Pt_up,
                                                      double Pt_down,
@@ -2820,6 +3495,36 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
                                                      double momentum,
                                                      double energy);
 
+// Scalar (f, J) heat-transfer, friction, property, stagnation, and combustion kernels
+CorrelationResult<std::tuple<double, double>> nusselt_and_jacobian_dittus_boelter(double Re, double Pr, bool heating = true);
+CorrelationResult<std::tuple<double, double>> nusselt_and_jacobian_gnielinski(double Re, double Pr, double f);
+CorrelationResult<std::tuple<double, double>> nusselt_and_jacobian_sieder_tate(double Re, double Pr, double mu_ratio);
+CorrelationResult<std::tuple<double, double>> nusselt_and_jacobian_petukhov(double Re, double Pr, double f);
+
+CorrelationResult<std::tuple<double, double>> friction_and_jacobian_haaland(double Re, double e_D);
+CorrelationResult<std::tuple<double, double>> friction_and_jacobian_serghides(double Re, double e_D);
+CorrelationResult<std::tuple<double, double>> friction_and_jacobian_colebrook(double Re, double e_D);
+CorrelationResult<std::tuple<double, double>> friction_and_jacobian_petukhov(double Re);
+CorrelationResult<std::tuple<double, double>> friction_and_jacobian(const std::string& tag, double Re, double e_D);
+
+std::tuple<double, double, double> density_and_jacobians(double T, double P, const std::vector<double>& X);
+std::tuple<double, double> enthalpy_and_jacobian(double T, const std::vector<double>& X);
+std::tuple<double, double, double> viscosity_and_jacobians(double T, double P, const std::vector<double>& X);
+
+std::tuple<double, double> mach_number_and_jacobian_v(double v, double T, const std::vector<double>& X);
+std::tuple<double, double> T_adiabatic_wall_and_jacobian_v(double T_static, double v, double T, double P,
+                                                           const std::vector<double>& X, bool turbulent = true);
+std::tuple<double, double> Tt_from_static_and_jacobian_M(double T, double M, const std::vector<double>& X);
+std::tuple<double, double> Pt_from_static_and_jacobian_M(double P, double T, double M,
+                                                         const std::vector<double>& X,
+                                                         double tol = 1e-8, std::size_t max_iter = 50);
+
+// (T_ad, dT_ad/dT_in, X_products) and (T_ad, dT_ad/dT_in, dT_ad/dP, X_products)
+std::tuple<double, double, std::vector<double>> adiabatic_T_complete_and_jacobian_T(
+    double T_in, double P, const std::vector<double>& X_in);
+std::tuple<double, double, double, std::vector<double>> adiabatic_T_equilibrium_and_jacobians(
+    double T_in, double P, const std::vector<double>& X_in);
+
 // The compressible channel's network residual is m - m_calc with m_calc from
 // fanno_channel_flow (fanno_mach.h): mass flow a duct passes from its feeding
 // node's stagnation state against the other node's pressure, saturating at
@@ -2827,11 +3532,16 @@ OrificeTapPressure orifice_tap_pressure_and_jacobian(double P_static_up,
 ```
 
 ### Tee Junction Components (tee_junction.h + solver_interface.h)
+
+Constants, K-coefficients, and blend helpers in `tee_junction.h` are in
+`namespace combaero`; the solver structs and residual/Jacobian functions in
+`solver_interface.h` are in `namespace combaero::solver`.
+
 ```cpp
-// Constants
+// Constants (tee_junction.h, namespace combaero)
 constexpr double TEE_Q_LO     = 0.0;        // lower bound of validated flow ratio
 constexpr double TEE_Q_HI     = 1.0;        // upper bound of validated flow ratio
-constexpr double TEE_PSI_MIN  = 0.05;       // minimum area ratio psi = A_branch / A_com
+constexpr double TEE_PSI_MIN  = 0.05;       // minimum area ratio psi = F_C / F_B (A_com / A_branch)
 constexpr double TEE_THETA_MAX = M_PI / 2;  // maximum branch angle
 
 // Validity check (non-throwing)
@@ -2845,12 +3555,11 @@ struct TeeInputStatus {
 TeeInputStatus tee_check_inputs(double q, double psi, double theta);
 
 // Raw K-coefficient functions (Bassett 2001, Table 2 + Eq 33/34 angle corrections).
-// Pure math, no input guards. K2 and K5 are psi/theta-independent per Eq 15.
+// Pure math, no input guards. K5 (also Bassett's K2) is psi/theta-independent per Eq 15.
 double K1(double q, double psi, double theta);
-double K2(double q);                                   // = q^2 - 1.5*q + 0.5
 double K3(double q, double psi, double theta);
 double K4(double q, double psi, double theta);
-double K5(double q);                                   // same as K2; separating type 3
+double K5(double q);                                   // = q^2 - 1.5*q + 0.5 (type 2/5 straight-through)
 double K6(double q, double psi, double theta);
 double K7(double q, double psi, double theta);
 double K8(double q, double psi, double theta);
@@ -2886,7 +3595,7 @@ double branching_tee_K_branch(double q, double psi, double theta, double blend_k
 double tee_flow_ratio(double m_dot_branch, double m_dot_com);
 bool   tee_topology_valid(double q, double epsilon = 0.05);
 
-// Solver result struct (declared in solver_interface.h)
+// Solver result struct (solver_interface.h, namespace combaero::solver)
 struct TeeJunctionResult {
     double R_straight, R_branch;
     double dR_straight_d_mdot_com, dR_straight_d_mdot_branch;
@@ -2900,7 +3609,7 @@ struct TeeJunctionResult {
     CorrelationValidity status;
 };
 
-// Solver interface
+// Solver interface (namespace combaero::solver)
 TeeJunctionResult merging_tee_residuals_and_jacobian(
     double m_dot_com, double m_dot_branch,
     double dP0_straight, double dP0_branch,
@@ -2912,11 +3621,32 @@ TeeJunctionResult branching_tee_residuals_and_jacobian(
     double dP0_straight, double dP0_branch,
     double P_static_com, double T_com, const std::vector<double>& Y_com,
     double theta, double psi, double F_C, double blend_k = 30.0);
+
+// Compressible Unified0D tee junction (Mynard & Valen-Sendstad 2015, solver_interface.h)
+struct BranchInput {
+    double P_static, Pt, T, m_dot, A, theta, gamma_eff, R_gas;  // m_dot > 0 = supplier
+};
+struct CompressibleTeeResult {
+    double R_0, R_1;
+    // Plus dR{0|1}_d{Pt|P|T}_{com|str|bra}, dR{0|1}_dmdot_{com|branch},
+    // dR{0|1}_dRgas_{com|str|bra}, and dR{0|1}_dgamma_{com|str|bra}.
+};
+CompressibleTeeResult compressible_branching_tee_rj(const BranchInput& com,
+                                                    const BranchInput& str,
+                                                    const BranchInput& bra);
+CompressibleTeeResult compressible_merging_tee_rj(const BranchInput& com,
+                                                  const BranchInput& str,
+                                                  const BranchInput& bra);
 ```
 
-Port convention: MAIN_INLET=A, BRANCH=B, MAIN_OUTLET=C; `m_dot_com` = common-port
-mass flow, `m_dot_branch` = branch mass flow, `F_C` = cross-sectional area [m^2] at
-the common port, `psi` = A_branch / A_com, `theta` = branch angle [rad].
+Port convention: `MergingTee`: `MAIN_INLET=A`, `BRANCH=B` (inflow), `MAIN_OUTLET=C` (common);
+`BranchingTee`: `MAIN_OUTLET=A`, `BRANCH=B` (outflow), `MAIN_INLET=C` (common).
+`m_dot_com` = common-port mass flow, `m_dot_branch` = branch mass flow, `F_C` =
+cross-sectional area [m^2] at the common port, `psi` = `F_C / F_B` (`A_com / A_branch`),
+`theta` = branch angle [rad].
+
+Residual sign convention: `R_straight = dP0_straight - K_straight * q_dyn`,
+`R_branch = dP0_branch - K_branch * q_dyn`.
 
 ### Momentum-CV Junction: whole-element (f, J)
 
@@ -2929,6 +3659,7 @@ derivation to keep in sync (`include/mpce_junction.h`).
 struct MpceGeometry {
     std::array<double, 3> area, theta_rad, port_sign;
     double joining_etransfer_alpha, eta_scale;
+    std::array<double, 3> gamma{};  // per-port cp/cv; zeros fall back to incompressible head
 };
 
 struct MpceResidualJacobian {
@@ -2968,9 +3699,6 @@ junction in any regime rather than guessing.
 **Thermodynamics stays at the call site**: pass `rho` and `drho/dP` per port.
 A Jacobian is first order, so seeding `rho + (drho/dP)(P - P_val)` is exact.
 For combaero's mixtures `drho/dP = rho/P` holds to 1e-11.
-
-Residual sign convention: `R_straight = dP0_straight + K_straight * q_dyn`,
-`R_branch = dP0_branch + K_branch * q_dyn`.
 
 ### Ideal Momentum Junction: whole-element (f, J)
 
@@ -3081,6 +3809,10 @@ MixerResult adiabatic_T_equilibrium_and_jacobians_from_streams(
 // (T = total temperature); S_heat [W/K] the entropy the heat brought in.
 // sigma = sum_out m s - sum_in m s - S_heat; sigma_norm = sigma / (R m_in),
 // exactly -ln(Pt_out / Pt_in) for an adiabatic two-port.
+struct EntropyGenerationResult {
+    double sigma;       // [W/K]
+    double sigma_norm;  // [-]
+};
 EntropyGenerationResult entropy_generation(
     const std::vector<Stream>& inflows, const std::vector<Stream>& outflows,
     double S_heat = 0.0);
@@ -3106,4 +3838,38 @@ std::tuple<double, double> mixer_heat_per_unit_flow(double mdot_tot);
 MixerResult combustor_residuals_and_jacobians(
     const std::vector<Stream>& streams, double Q, double fraction,
     const PressureLossCorrelation& pressure_loss, bool use_equilibrium = false);
+```
+
+### Vatistas Vortex Model (vatistas.h)
+
+Vatistas, Kozel & Mih (1991) $n$-vortex model (`n >= 1`, default `n = 2`).
+Constants live in global `namespace vatistas`; functions live in
+`namespace combaero::solver`.
+
+```cpp
+namespace vatistas {
+constexpr double n_min = 1.0;
+constexpr double n_default = 2.0;
+}
+
+namespace combaero::solver {
+// Normalised shape functions (r_bar = r / r_c)
+double vatistas_v0_bar(double r_bar, double n);
+double vatistas_dv0_bar_drbar(double r_bar, double n);
+double vatistas_vr_bar(double r_bar, double n);
+double vatistas_dvr_bar_drbar(double r_bar, double n);
+double vatistas_pressure_integral(double r_bar, double n);
+double vatistas_d_pressure_integral_drbar(double r_bar, double n);
+
+// Dimensional tangential velocity [m/s] and static pressure rise P(r) - P(0) [Pa]
+double vatistas_v_theta(double r, double Gamma, double r_c,
+                        double n = vatistas::n_default);
+std::tuple<double, double, double, double> vatistas_v_theta_and_jacobians(
+    double r, double Gamma, double r_c, double n = vatistas::n_default);
+double vatistas_delta_p(double r, double rho, double Gamma, double r_c,
+                        double n = vatistas::n_default);
+std::tuple<double, double, double, double> vatistas_delta_p_and_jacobians(
+    double r, double rho, double Gamma, double r_c,
+    double n = vatistas::n_default);
+}
 ```

@@ -115,6 +115,7 @@ using PipeResult = ChannelResult;
 //   dP   : Differential pressure drop across the orifice [Pa]
 //   rho  : Fluid density [kg/m^3]
 //   Cd   : Discharge coefficient [-]
+//   area : Bore area [m^2]
 //   beta : Orifice beta ratio (d/D) [-]
 //
 // Returns:
@@ -405,7 +406,7 @@ nusselt_and_jacobian_dittus_boelter(double Re, double Pr, bool heating = true);
 // Calculate Nusselt Number and its derivative with respect to Reynolds Number
 // using the Gnielinski correlation.
 //
-// Method: Finite Central Difference
+// Method: analytic, at fixed f (#446)
 CorrelationResult<std::tuple<double, double>>
 nusselt_and_jacobian_gnielinski(double Re, double Pr, double f);
 
@@ -549,7 +550,7 @@ std::tuple<double, double> enthalpy_and_jacobian(double T,
                                                  const std::vector<double> &X);
 
 // Calculate Dynamic Viscosity and its derivatives w.r.t. T and P.
-// Method: Central Finite Difference (tightly bracketed)
+// Method: analytic (transport_and_dT, #485)
 // Inputs:
 //   T : Temperature [K]
 //   P : Pressure [Pa]
@@ -590,12 +591,12 @@ T_adiabatic_wall_and_jacobian_v(double T_static, double v, double T, double P,
                                 bool turbulent = true);
 
 // Calculate Stagnation Temperature from Static and its derivative wrt Mach
-// Method: Central Finite Difference
+// Method: analytic, from h(Tt) = h(T) + (M a)^2 / 2
 std::tuple<double, double>
 Tt_from_static_and_jacobian_M(double T, double M, const std::vector<double> &X);
 
 // Calculate Stagnation Pressure from Static and its derivative wrt Mach
-// Method: Central Finite Difference
+// Method: analytic, from h(Tt) = h(T) + (M a)^2 / 2
 std::tuple<double, double>
 Pt_from_static_and_jacobian_M(double P, double T, double M,
                               const std::vector<double> &X,

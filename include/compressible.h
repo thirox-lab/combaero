@@ -35,7 +35,8 @@ struct CompressibleFlowSolution {
     State outlet;        // Outlet static state (T, P, rho, h, s, a)
                          // For heat transfer at high Mach: use T_adiabatic_wall()
                          // from stagnation.h, not outlet.T, as the hot-side
-                         // driving temperature in htc_pipe() / cooled_wall_heat_flux()
+                         // driving temperature in htc_circular_channel() /
+                         // cooled_wall_heat_flux()
     double v = 0.0;      // Outlet velocity [m/s]
     double M = 0.0;      // Outlet Mach number [-]
     double mdot = 0.0;   // Mass flow rate [kg/s]

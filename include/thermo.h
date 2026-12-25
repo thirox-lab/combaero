@@ -145,7 +145,7 @@ ThermoModel thermo_model();
 const std::vector<double>& cp_breakpoints();
 
 // NASA polynomial evaluations (dimensionless), with the tails beyond the data
-// (thermo::TAIL_FRACTION_LOW/HIGH) under either model.
+// (TAIL_FRACTION_HIGH) under either model.
 double cp_R(std::size_t species_idx, double T);
 // d(cp/R)/dT of one species [1/K]; 0 on the constant tails.
 double dcp_R_dT(std::size_t species_idx, double T);

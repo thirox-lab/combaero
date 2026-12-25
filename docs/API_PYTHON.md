@@ -30,14 +30,17 @@ import combaero as cb
 
 state = cb.State()
 state.TPX = (300.0, 101325.0, "O2:0.21, N2:0.79")
-# OR setting mass fractions directly
+# Set a mole-fraction vector (same order as cb.species_name(i)) directly:
+state.X = cb.species.dry_air()           # or state.set_X(vec) / state.set_TPX(300.0, 101325.0, vec)
+# Or set mass fractions directly:
+y_vector = cb.species.dry_air_mass()
 state.Y = y_vector
 
 print(f"Mole fractions: {state.X}")
 print(f"Mass fractions: {state.Y}")
 
 print(f"Density: {state.rho} kg/m³")
-print(f"Enthalpy: {state.h} J/mol")
+print(f"Enthalpy: {state.h} J/kg")        # mass-specific [J/kg]; molar is state.h_mole [J/mol]
 print(f"Viscosity: {state.mu} Pa·s")
 ```
 
@@ -46,11 +49,14 @@ The `MixtureState` struct is used for network node properties and carries both s
 **Units**: P [Pa], T [K], m_dot [kg/s].
 
 ```python
+import combaero as cb
+
+y_vec = cb.species.dry_air_mass()
 # Constructor: MixtureState(P, Pt, T, Tt, m_dot, Y); P, T static, Pt, Tt total
 node_state = cb.MixtureState(1e5, 1.1e5, 300, 300, 1.5, y_vec)
 
-print(node_state.P)       # Static [Pa]
-print(node_state.m_dot)   # Mass flow [kg/s]
+print(node_state.P)         # Static [Pa]
+print(node_state.m_dot)     # Mass flow [kg/s]
 print(node_state.density()) # Static density [kg/m³]
 ```
 
@@ -67,9 +73,9 @@ Y_air = cb.mole_to_mass(X_air)   # Mass fractions (standard for network)
 # Humid air at T [K], P [Pa], RH [0-1]
 Y_humid = cb.species.humid_air_mass(300, 101325, 0.5)
 
-# Pure species or from mapping
-Y_ch4 = cb.species.pure_species("CH4")
-Y_mix = cb.species.from_mapping({"O2": 0.20, "N2": 78, "AR": 0.02})
+# Pure species or from mapping (returns a raw fraction vector, no conversion)
+X_ch4 = cb.species.pure_species("CH4")
+X_mix = cb.species.from_mapping({"O2": 0.20, "N2": 0.78, "AR": 0.02})
 
 # Explicit conversion
 Y = cb.species.to_mass(X_air)
@@ -78,11 +84,19 @@ X = cb.species.to_mole(Y_air)
 
 ### Species Lookup (Legacy)
 ```python
+import combaero as cb
+
 # Low-level metadata from core
 num = cb.num_species()
 name = cb.species_name(0)
 idx = cb.species_index_from_name("H2O")
 ```
+
+Additional core thermo, transport, composition, and utility functions exported on `combaero`:
+- **Thermo & gas properties**: `cp_mass`, `cv_mass`, `u_mass`, `specific_gas_constant`, `isentropic_expansion_coefficient`, `speed_of_sound`, `molar_volume`, `mwmix`, `molar_mass`, `species_molar_mass`, `species_molar_mass_from_name`.
+- **Transport**: `kinematic_viscosity`, `prandtl`, `thermal_diffusivity`, `peclet`, `transport_state` (returns `TransportState`, also aliased as `AirProperties`), `ThermoState`.
+- **Composition & names**: `mass_to_mole`, `normalize_fractions`, `convert_to_dry_fractions`, `formula_to_name`, `name_to_formula`, `common_name`.
+- **Units & warnings**: `UnitInfo`, `get_units`, `input_units`, `output_units`, `has_units`, `list_functions_with_units`, `all_units`, `get_warning_handler`, `set_warning_handler`, `suppress_warnings`.
 
 ### Species Thermo Model (#549)
 ```python
@@ -201,10 +215,16 @@ the rest stays unburnt (no CO/H2). Model and smoothing: the Combustion note in
 [API_CPP.md](API_CPP.md). Invalid input (NaN, T or P <= 0, non-finite phi or
 target) raises `ValueError`.
 ```python
+import combaero as cb
+
+X_fuel = cb.species.pure_species("CH4")
+X_air = cb.species.dry_air()
 X = cb.set_equivalence_ratio_mole(0.8, X_fuel, X_air)   # phi > 0
-# ADIABATIC flame temperature and products. The Python defaults smooth both
-# phi = 0 and phi = 1 (smooth_phi0=smooth_phi1=True; the C++ default is off).
-burned = cb.complete_combustion(T=300.0, X=X, P=101325.0)
+
+# ADIABATIC flame temperature and products. P defaults to 101325.0 Pa.
+# The Python defaults smooth both phi = 0 and phi = 1
+# (smooth_phi0=smooth_phi1=True; the C++ default is off).
+burned = cb.complete_combustion(T=300.0, X=X)            # P=101325.0 by default
 print(f"Adiabatic T: {burned.T} K")
 exact = cb.complete_combustion(300.0, X, 101325.0, smooth_phi0=False, smooth_phi1=False)
 
@@ -220,11 +240,33 @@ lhv = cb.fuel_lhv_mass(X_fuel)                           # J/kg, H2O vapour
 st = cb.combustion_state(X_fuel, X_air, phi=1.2, T_reactants=300.0, P=1e5)
 st.fuel_burn_fraction                                    # 1/1.2 for Complete
 ```
-Also: `set_equivalence_ratio_mass`, `bilger_stoich_mixture_fraction_mass`,
+
+**Two streams at different temperatures (`Stream` + `combustion_state_from_streams`):**
+`cb.Stream` carries `(T, P, X, mdot)` (note `Stream.set_X` takes a mole-fraction vector, not a Cantera string). `combustion_state_from_streams(fuel_stream, ox_stream, fuel_name="", method=cb.CombustionMethod.Complete, ...)` mixes them by enthalpy balance, computes `phi` from their mass flows, and burns them; `cb.mix([fuel, air])` performs the unburned enthalpy mix alone.
+```python
+import combaero as cb
+
+fuel = cb.Stream().set_T(300.0).set_P(5e5).set_X(cb.species.pure_species("CH4")).set_mdot(0.05)
+air = cb.Stream().set_T(700.0).set_P(5e5).set_X(cb.species.dry_air()).set_mdot(1.2)
+
+cs = cb.combustion_state_from_streams(fuel, air, method=cb.CombustionMethod.Complete)
+# Returned CombustionState fields:
+#   cs.phi, cs.mixture_fraction, cs.fuel_burn_fraction, cs.method, cs.fuel_name
+#   cs.reactants, cs.products  (each a CompleteState with .thermo and .transport)
+print(f"phi={cs.phi:.3f}, T_ad={cs.products.thermo.T:.1f} K, rho={cs.products.thermo.rho:.3f} kg/m3")
+```
+
+Also: `CombustionMethod` (`Complete`, `Equilibrium`), `CombustionState`, `EquilibriumResult`,
+`equivalence_ratio_mass`, `set_equivalence_ratio_mass`, `fuel_lhv_molar`,
+`bilger_stoich_mixture_fraction_mass`,
 `bilger_Z_from_equivalence_ratio_mass`, `equivalence_ratio_from_bilger_Z_mass`,
-`oxygen_required_per_*`, `combustion_state_from_streams`,
-`set_fuel_stream_for_phi` and the `set_{fuel,oxidizer}_stream_for_{Tad,O2,O2_dry,CO2,CO2_dry}`
-inverse solvers.
+`oxygen_required_per_mol_fuel`, `oxygen_required_per_kg_fuel`,
+`oxygen_required_per_mol_mixture`, `oxygen_required_per_kg_mixture`,
+`adiabatic_T_wgs`, `set_fuel_stream_for_phi`, and the inverse stream solvers
+`set_fuel_stream_for_Tad`, `set_fuel_stream_for_O2`, `set_fuel_stream_for_O2_dry`,
+`set_fuel_stream_for_CO2`, `set_fuel_stream_for_CO2_dry`,
+`set_oxidizer_stream_for_Tad`, `set_oxidizer_stream_for_O2`, `set_oxidizer_stream_for_O2_dry`,
+`set_oxidizer_stream_for_CO2`, `set_oxidizer_stream_for_CO2_dry`.
 
 ### Chemical Equilibrium
 Partial equilibrium by design: complete combustion, then steam reforming
@@ -234,8 +276,15 @@ species are present, at any amount (#1314, #1241). No NO/NO2 (no NOx), no
 dissociation, no soot. Scope and limits: the Chemical Equilibrium section of
 [API_CPP.md](API_CPP.md).
 ```python
-# T, P constant equilibrium
+import combaero as cb
+
+X = cb.set_equivalence_ratio_mole(1.2, cb.species.pure_species("CH4"), cb.species.dry_air())
+
+# Complete combustion + reforming/WGS/NH3 equilibrium in one step -> EquilibriumResult.
+# Adiabatic: T is the unburned mixture's temperature, and the products come out
+# at the flame temperature with the same enthalpy.
 eq_state = cb.combustion_equilibrium(T=300.0, X=X, P=101325.0, smooth=True)
+print(eq_state.state.T, eq_state.state.X)  # flame temperature [K], mole fractions
 
 # With analytic derivatives; dX_dir, the direction they will be applied along,
 # where a reactant arrives at a state lacking a species it feeds (#1241): the
@@ -244,8 +293,12 @@ eq_state = cb.combustion_equilibrium(T=300.0, X=X, P=101325.0, smooth=True)
 # is replaced by the slope at a practical N2 trace (#1475, #1492)
 jac = cb.combustion_equilibrium_and_jacobian(T=300.0, X=X, P=101325.0, dX_dir=None)
 
-# Water-gas shift
-wgs = cb.wgs_equilibrium(state)
+# Water-gas shift and reforming equilibria take (T, X, P=101325.0) -> EquilibriumResult
+# (.state, .T_in, .delta_T, .converged): at the given T, or adiabatic from it
+wgs = cb.wgs_equilibrium(T=1500.0, X=eq_state.state.X, P=101325.0)
+wgs_ad = cb.wgs_equilibrium_adiabatic(T=1500.0, X=eq_state.state.X, P=101325.0)
+ref = cb.reforming_equilibrium(T=1200.0, X=X, P=101325.0)
+ref_ad = cb.reforming_equilibrium_adiabatic(T=1200.0, X=X, P=101325.0)
 ```
 
 ---
@@ -255,19 +308,23 @@ wgs = cb.wgs_equilibrium(state)
 CombAero provides symmetric submodules for incompressible and compressible flow.
 
 ```python
+import combaero as cb
 from combaero import incompressible as flow   # OR: from combaero import compressible as flow
 
+air = cb.species.dry_air()
 sol = flow.channel_flow(T=400, P=2e5, X=air, u=10.0, L=2.0, D=0.05, f=0.02)
 print(f"Pressure drop: {sol.dP} Pa")
 print(f"Outlet Mach: {sol.M}") # nan for incompressible
 ```
 
 ### FlowSolution Fields
+- `regime`: `"incompressible"` or `"compressible"`
 - `mdot`: Mass flow rate [kg/s]
 - `v`: bulk velocity [m/s]
 - `dP`: Pressure drop [Pa]
-- `M`: Mach number
-- `choked`: Boolean flag
+- `Re`, `rho`, `f`, `Cd`: Reynolds number [-], density [kg/m³], friction factor [-], discharge coefficient [-]
+- `M`, `choked`: Mach number [-] and boolean flag
+- `T_out`, `P_out`, `h0`, `L_choke`, `profile`: outlet static state, stagnation enthalpy [J/kg], choking length [m], optional station list
 
 ---
 
@@ -275,6 +332,9 @@ print(f"Outlet Mach: {sol.M}") # nan for incompressible
 
 ### Inverse Solvers
 ```python
+import combaero as cb
+
+air = cb.species.dry_air()
 # Solve for unknown given mass flow rate (invert nozzle_flow)
 A_eff = cb.solve_A_eff_from_mdot(Tt=300, Pt=2e5, P_back=1e5, mdot_target=0.1, X=air)
 # Subsonic root; RuntimeError above the choked flow (0.0467 kg/s here)
@@ -289,6 +349,9 @@ Non-positive temperatures, pressures, areas or target flows raise `ValueError`.
 
 ### Utility Functions
 ```python
+import combaero as cb
+
+air = cb.species.dry_air()
 # Critical pressure ratio and Mach number
 P_crit_ratio = cb.critical_pressure_ratio(Tt=300, Pt=2e5, X=air)  # P*/Pt
 Mach = cb.mach_from_pressure_ratio(Tt=300, Pt=2e5, P=1.5e5, X=air)
@@ -297,6 +360,26 @@ Mach = cb.mach_from_pressure_ratio(Tt=300, Pt=2e5, P=1.5e5, X=air)
 G = cb.mass_flux_isentropic(Tt=300, Pt=2e5, P=1.5e5, X=air)
 L_max = cb.fanno_max_length(T_in=300, P_in=2e5, u_in=50, D=0.05, f=0.02, X=air)
 ```
+
+**Pressure drop and Reynolds number of a pipe** in one call, static state at
+the inlet, Darcy-Weisbach at the inlet density:
+
+```python
+import combaero as cb
+
+air = cb.species.dry_air()
+dP, Re, f = cb.channel_pressure_drop(T=300.0, P=1.2e5, X=air, v=20.0, D=0.05, L=10.0, roughness=1e-4)
+f = cb.friction_haaland(Re=Re, e_D=1e-4 / 0.05)  # or friction_colebrook, friction_serghides; friction_petukhov(Re)
+```
+
+For a drop that is not small against the pressure use `fanno_duct` (below), or a
+`ChannelElement` in a network.
+
+Additional standalone flow, friction, geometry, and stagnation helpers exported on `combaero`:
+- **Incompressible & channel flow**: `bernoulli_P2`, `bernoulli_v2`, `channel_dP`, `channel_dP_mdot`, `channel_velocity`, `channel_mdot`, `channel_pressure_drop`, `pressure_drop_channel`, `channel_flow_rough`, `channel_area`, `channel_volume`, `channel_roughness`, `standard_channel_roughness`, `IncompressibleFlowSolution`.
+- **Friction & loss factors**: `friction_haaland`, `friction_serghides`, `friction_colebrook`, `friction_petukhov`, `zeta_from_Cd`, `Cd_from_zeta`.
+- **Geometry & hydraulics**: `circular_area`, `cylinder_volume`, `hydraulic_diameter`, `hydraulic_diameter_rect`, `dynamic_pressure`, `velocity_from_q`.
+- **Compressible & stagnation**: `mach_number`, `h0_from_static`, `v_from_h0`, `recovery_factor`, `T_adiabatic_wall_mach`, `nozzle_thrust`, `CompressibleFlowSolution`, `NozzleStation`, `FannoStation`, `FannoSolution`, `ThrustResult`, `FannoDuctResult`, `FannoMachState`.
 
 A duct's inlet static state from the stagnation state feeding it and its mass
 flux (#636), with partials in Tt, Pt and G; the sonic state above the choked
@@ -1204,46 +1287,84 @@ the paper are in
 `validation/cooling/extractions/orifice_discharge_coefficient.md`.
 
 ### Geometry and Flow Analysis
+
+**Standalone orifice example** (with expansion factor choice, and sharp-edged `Cd` when only the bore diameter is known):
+- `orifice_flow_state(geom, dP, T, P, X, Z=1.0, kappa=0.0, correlation=MeteringCdCorrelation.ReaderHarrisGallagher)` takes the static temperature and pressure upstream of the plate and iterates the discharge coefficient with the flow's Reynolds number (`solve_orifice_mdot(geom, dP, rho, mu, P_upstream, kappa)` is the same iteration from a density and a viscosity, and returns the flow alone). It defaults to `kappa=0.0` (incompressible, `epsilon=1.0`). Pass `kappa=cb.isentropic_expansion_coefficient(T, X)` to include the ISO 5167-2 expansibility factor `epsilon` (for `beta <= 0.75`, `dP/P <= 0.25`).
+- `orifice_mdot(P1, P2, A, Cd, rho)` is incompressible (`epsilon=1.0`, no expansion factor). For compressible isentropic expansion at an effective area `Cd * A`, use `cb.nozzle_flow(Tt, Pt, P_back, A_eff=Cd * A, X=X)`.
+- When only the bore diameter `d` is known (no approach pipe `D`), use `DischargeCdCorrelation.Idelchik1966Sharp` with `DischargeHoleGeometry(d=...)` and `DischargeHoleState(Re=...)`.
+
 ```python
-# Area calculations
-area = cb.orifice_area(d=0.01)
-area = cb.orifice_area_from_beta(beta=0.5, D=0.02)
+import combaero as cb
 
-# Cd-K conversions
-K = cb.orifice_K_from_Cd(Cd=0.65)
-Cd = cb.orifice_Cd_from_K(K=0.5)
+air = cb.species.dry_air()
+T, P, dP = 300.0, 2e5, 2e4
 
-# Flow state analysis
-state = cb.orifice_flow_state(P1=2e5, P2=1e5, rho=1.2, mu=1.8e-5, d=0.01, D=0.02)
+# 1. Metering orifice in a pipe (OrificeGeometry uses default constructor + attribute assignment)
+geom = cb.OrificeGeometry()
+geom.d = 0.01  # bore diameter [m]
+geom.D = 0.02  # pipe diameter [m]
+kappa = cb.isentropic_expansion_coefficient(T, air)
+res = cb.orifice_flow_state(geom, dP=dP, T=T, P=P, X=air, kappa=kappa)  # OrificeFlowResult
+# res.mdot [kg/s], res.v [m/s], res.Re_D, res.Re_d, res.Cd, res.epsilon (< 1 with kappa > 0), res.rho_corrected
+
+# 2. Sharp-edged Cd when only the bore diameter d is known (no pipe diameter D)
+Cd_sharp = cb.discharge_cd(
+    cb.DischargeCdCorrelation.Idelchik1966Sharp,
+    cb.DischargeHoleGeometry(d=0.01),
+    cb.DischargeHoleState(Re=1e5),
+)
+
+# Area and geometry helpers
+area_bore = cb.circular_area(D=0.01)                                     # pi * d^2 / 4 [m^2]
+# Which orifice area passes a given flow?
+area_req = cb.orifice_area(mdot=0.1, P1=2e5, P2=1e5, Cd=0.65, rho=1.2)  # [m^2]
+area_beta = cb.orifice_area_from_beta(D=0.02, beta=0.5)                  # pi * (D * beta / 2)^2 [m^2]
+beta = cb.beta_from_diameters(d=0.01, D=0.02)
+
+# Cd-K conversions (both require beta = d/D)
+K = cb.orifice_K_from_Cd(Cd=0.65, beta=0.5)
+Cd = cb.orifice_Cd_from_K(K=K, beta=0.5)
+
 Re_d = cb.orifice_Re_d_from_mdot(mdot=0.1, d=0.01, mu=1.8e-5)
 ```
 
+Also: `orifice_flow` (explicit `mu`), `solve_orifice_mdot` (coupled `Cd(Re_D)` iteration), `expansibility_factor(beta, dP, P_upstream, kappa)`, `orifice_Cd_from_measurement(geom, mdot, dP, rho)`, `OrificeState`, `OrificeFlowResult`, `DischargeCdEnvelope`.
+
 ### Advanced Flow Functions
 ```python
-# Thermodynamic orifice flow
-sol = cb.orifice_flow_thermo(T=300, P=2e5, X=air, m_dot=0.1, area=1e-4, Cd=0.65)
+import combaero as cb
+
+air = cb.species.dry_air()
+
+# Thermo-aware incompressible orifice flow (evaluates rho from T, P, X; returns IncompressibleFlowSolution)
+sol = cb.orifice_flow_thermo(T=300.0, P=2e5, X=air, P_back=1e5, A=1e-4, Cd=0.65)
 
 # Impedance with flow effects
 # (normalised Z/(rho c) referred to the panel velocity; inertia uses t + 0.85 d)
 Z = cb.orifice_impedance_with_flow(freq=500.0, u_bias=2.0, u_grazing=10.0, d_orifice=1e-3,
                                    l_orifice=1e-3, porosity=0.05, Cd=0.7, rho=1.2, c=340.0)
-
 ```
 
 ### Pressure and Flow Calculations
 ```python
-# Pressure drop
-dP = cb.orifice_dP(mdot=0.1, area=1e-4, Cd=0.65, rho=1.2)
-dP = cb.orifice_dP_Cd(mdot=0.1, area=1e-4, Cd=0.65, rho=1.2)
+import combaero as cb
 
-# Mass flow
-mdot = cb.orifice_mdot(P1=2e5, P2=1e5, area=1e-4, Cd=0.65, rho=1.2)
-mdot = cb.orifice_mdot_Cd(P1=2e5, P2=1e5, area=1e-4, Cd=0.65, rho=1.2)
+geom = cb.OrificeGeometry()
+geom.d = 0.01
+geom.D = 0.02
 
-# Velocity and heat transfer
-v = cb.orifice_velocity(mdot=0.1, area=1e-4, rho=1.2)
-v = cb.orifice_velocity_from_mdot(mdot=0.1, area=1e-4, rho=1.2)
-Q = cb.orifice_Q(mdot=0.1, h1=3e5, h2=2.8e5)
+# Pressure drop (incompressible: A is area [m^2]; *_Cd uses geom, velocity-of-approach E, and optional epsilon)
+dP = cb.orifice_dP(mdot=0.1, A=1e-4, Cd=0.65, rho=1.2)
+dP = cb.orifice_dP_Cd(geom=geom, Cd=0.65, mdot=0.1, rho=1.2, epsilon=1.0)
+
+# Mass flow (incompressible; no expansion factor in orifice_mdot, optional epsilon in orifice_mdot_Cd)
+mdot = cb.orifice_mdot(P1=2e5, P2=1e5, A=1e-4, Cd=0.65, rho=1.2)
+mdot = cb.orifice_mdot_Cd(geom=geom, Cd=0.65, dP=1e5, rho=1.2, epsilon=1.0)
+
+# Ideal velocity, throat velocity from mdot, and volumetric flow rate [m^3/s]
+v_ideal = cb.orifice_velocity(P1=2e5, P2=1e5, rho=1.2)
+v_throat = cb.orifice_velocity_from_mdot(mdot=0.1, rho=1.2, d=0.01)
+Q_vol = cb.orifice_Q(P1=2e5, P2=1e5, A=1e-4, Cd=0.65, rho=1.2)  # volumetric flow rate [m^3/s]
 ```
 
 ---
@@ -1252,12 +1373,20 @@ Q = cb.orifice_Q(mdot=0.1, h1=3e5, h2=2.8e5)
 
 ### Correlations
 ```python
+import combaero as cb
+
 Nu = cb.nusselt_gnielinski(Re=1e5, Pr=0.7)
 h = cb.htc_from_nusselt(Nu, k=0.026, L=0.05)
 
 # Multi-layer wall temperature profile
 temps, q = cb.wall_temperature_profile(T_hot=1200, T_cold=300, h_hot=200, h_cold=20, t_over_k=[0.01/50, 0.05/0.5])
 ```
+
+Additional heat-transfer and cooling helpers exported on `combaero`:
+- **Convection**: `nusselt_dittus_boelter`, `nusselt_sieder_tate`, `nusselt_petukhov`, `nusselt_circular_channel`, `nusselt_channel`, `htc_circular_channel`, `htc_channel`.
+- **Heat exchangers & conduction**: `overall_htc`, `overall_htc_wall`, `overall_htc_wall_multilayer`, `thermal_resistance`, `thermal_resistance_wall`, `lmtd`, `lmtd_counterflow`, `lmtd_parallelflow`, `heat_rate`, `heat_flux`, `heat_transfer_area`, `heat_transfer_dT`, `ntu`, `capacity_ratio`, `effectiveness_counterflow`, `effectiveness_parallelflow`, `heat_rate_from_effectiveness`, `cooled_wall_heat_flux`.
+- **Wall-temperature diagnostics & sensitivities**: `heat_flux_from_T_at_edge`, `heat_flux_from_T_at_depth`, `bulk_T_from_edge_T_and_q`, `dT_edge_dT_hot`, `dT_edge_dT_cold`, `dT_edge_dT_bulk`, `dT_edge_dq`.
+- **Cooling utilities & enums**: `thermal_performance_factor`, `equivalent_blowing_ratio`, `equivalent_slot_width`, `PinArrangement`, `PinNuSurface`, `PinReBasis`, `PinFrictionBasis`, `evaluate_pin_fin_modifier`, `single_jet_impingement`.
 
 #### Liner radiation kernels (#793)
 
@@ -1327,6 +1456,7 @@ fidelity check is `validation/radiation/bordbar2021_slab.py`.
 Defines convective heat transfer properties on network elements. Supports different channel models.
 
 ```python
+import numpy as np
 import combaero as cb
 from combaero.heat_transfer import ConvectiveSurface, PinFinModel, RibbedModel, SmoothModel
 
@@ -1381,8 +1511,11 @@ wall = ThermalWall(
     id="coupling_wall",
     element_a="hot_channel",      # First element ID
     element_b="cold_channel",     # Second element ID
+    # conductivity [W/(m K)] is constant; with a database material, e.g.
+    # material="haynes230" (cb.list_materials()), its k(T) is used and
+    # conductivity is only the value to start from
     layers=[WallLayer(thickness=0.002, conductivity=25.0)],
-    contact_area=None,            # Optional: override surface area
+    contact_area=None,            # [m^2]; None: the smaller of the two surfaces' areas
     orientation="aligned",        # both from_nodes at the same end of the wall
 )
 
@@ -1693,7 +1826,7 @@ net.add_wall(ThermalWall(
 - **By default only the driving temperature changes.** The covered side's
   T_aw becomes `T_aw - eta_bar (T_aw - T_coolant)`; its h, stream capacity
   and heat booking stay the duct's. A slot can also carry its own h
-  (below). `eta_bar` is `cb.film_span_average_*` over the
+  (above). `eta_bar` is `cb.film_span_average_*` over the
   wall's span: the hole type's kernel per row, Sellers over the rows.
 - **Blowing ratio** is the metering mass flux over the duct's gas mass flux;
   **density ratio** is `(W_c/W_g)(T_g/T_c)` at a common static pressure.
@@ -1713,8 +1846,8 @@ net.add_wall(ThermalWall(
   Colban define `eta = (T_inf - T_aw)/(T_inf - T_c)` with T_inf the
   mainstream before injection. When the covered side is fed by the node the
   holes discharge into (a plenum or momentum chamber), T_inf is that node's
-  other inflows mixed without the holes' stream (its energy boundaries
-  included, wall heat into it not): the side's T_aw shifts by
+  other inflows mixed without the holes' stream (its energy boundaries and
+  wall heat into it included, #1169): the side's T_aw shifts by
   `T_inf - T_mix` and DR takes T_inf. Otherwise (a combustor, a boundary, a
   side further downstream) the side's own state stands in, flagged by
   `film_gas_undiluted = 0`. Mixing-out further downstream in a confined
@@ -1726,7 +1859,11 @@ net.add_wall(ThermalWall(
 Elements with convective surfaces support heat transfer calculations.
 
 ```python
-from combaero.network import ChannelElement
+import math
+import combaero as cb
+from combaero.network import ChannelElement, ConvectiveSurface, NetworkMixtureState, SmoothModel
+
+surface = ConvectiveSurface(area=math.pi * 0.04 * 1.0, model=SmoothModel(correlation="gnielinski"))
 
 # Channel with convective heat transfer
 channel = ChannelElement(
@@ -1736,11 +1873,13 @@ channel = ChannelElement(
     diameter=0.04,
     length=1.0,
     roughness=0.0,
-    surface=surface  # ConvectiveSurface instance
+    surface=surface,  # ConvectiveSurface instance
 )
 
-# Get heat transfer coefficient and temperature
-h, T = channel.htc_and_T(state)  # Returns (htc [W/(m²·K)], T [K])
+state = NetworkMixtureState(P=2e5, Pt=2.05e5, Tt=600.0, m_dot=0.2, Y=cb.species.dry_air_mass())
+# Returns a ChannelResult-like object (with .h [W/(m²·K)], .T_aw [K], .Nu, .Re, .f, ...) or None
+res = channel.htc_and_T(state)
+h, T_aw = res.h, res.T_aw
 ```
 
 #### Thermal Coupling Toggle
@@ -1757,6 +1896,8 @@ network.thermal_coupling_enabled = False  # Disable (faster, no heat transfer)
 ## Acoustics
 
 ```python
+import combaero as cb
+
 # Acoustic properties bundle
 props = cb.acoustic_properties(f=1000, rho=1.2, c=340, p_rms=1.0)
 print(f"SPL: {props.spl} dB")
@@ -1769,6 +1910,12 @@ tube = cb.Tube(L=1.0, D=0.1)
 modes = cb.tube_axial_modes(tube, c=340, upstream=cb.BoundaryCondition.Closed,
                             downstream=cb.BoundaryCondition.Open)
 ```
+
+Additional acoustics, liner, and residence-time helpers exported on `combaero`:
+- **Modes & properties**: `AcousticMode`, `AcousticProperties`, `annulus_axial_modes`, `annulus_azimuthal_modes`, `annulus_modes`, `modes_in_range`, `closest_mode`, `min_mode_separation`, `axial_mode_upstream`, `axial_mode_downstream`, `axial_mode_split`, `wavelength`, `frequency_from_wavelength`, `acoustic_impedance`, `sound_pressure_level`, `particle_velocity`.
+- **Resonators, damping & whistling**: `quarter_wave_frequency`, `half_wave_frequency`, `quarter_wave_resonator_tmm`, `stokes_layer`, `thermal_layer`, `effective_viscothermal_layer`, `helmholtz_Q`, `tube_Q`, `damping_ratio`, `bandwidth`, `strouhal`, `frequency_from_strouhal`, `is_whistling_risk`.
+- **Transfer-matrix & liners**: `TransferMatrix`, `CanAnnularGeometry`, `BlochMode`, `AnnularMode`, `AcousticMedium`, `LinerOrificeGeometry`, `LinerFlowState`, `LinerCavity`, `absorption_from_impedance_norm`, `liner_sdof_impedance_norm`, `liner_sdof_absorption`, `sweep_liner_sdof_absorption`, `liner_2dof_serial_impedance_norm`, `liner_2dof_serial_absorption`, `sweep_liner_2dof_serial_absorption`.
+- **Residence time**: `residence_time_tube`, `residence_time_mdot`, `residence_time_mdot_can_annular`, `space_velocity`.
 
 ---
 
@@ -1845,6 +1992,16 @@ bookkeeping keys. Five of them say what happened:
 | `__ledger__` | `dict` | mass and energy over the network's control volume: `streams` (one row per crossing, `m_dot_in` > 0 entering), `m_dot_in/out`, `H_in/out`, `Q_given`, `Q_wall_out`, `Q_withheld`, `Q_loss` (heat to a wall's HeatLoss side, #970), `mass_closure(_rel)`, `energy_closure(_rel)`. Empty when the root finder did not converge. A converged root with either relative closure above `combaero.network.second_law.LEDGER_CLOSURE_TOL = 1e-6` is reported INCONSISTENT (`__success__` False, #552); the suite's accepted solves close to 4.2e-8 (mass) and 1.1e-7 (energy). |
 | `__caught_exceptions__` | `list[dict]` | every exception the solve caught instead of raising, at most 50: `phase` (`start`: an attempt's starting point; `probe` / `probe_jacobian`: a trial point the root finder rejected; `diagnostics`: a node's or element's diagnostics on a FAILED solve's final state, which then reports none for it -- on a successful solve that error raises (#810); a `wall_free_seed:` prefix for the wall-free seed solve), `where` (the node or element being evaluated, or the non-finite Jacobian rows and columns), `type`, `message`, `frames` (innermost three). Empty on a clean solve. |
 | `__caught_exception_count__` | `int` | all caught exceptions, including those beyond the 50 kept |
+
+**Solved result keys per node, element, and wall.** Every solved quantity is placed in the flat result dict under `"<id>.<key>"` (element diagnostics are also nested under `result["__element_diag__"][eid]`):
+
+| Object | Result keys |
+|---|---|
+| **Node** (`<nid>`) | `<nid>.P` (static [Pa]), `<nid>.Pt` (total [Pa]), `<nid>.T` (static [K]), `<nid>.Tt` (total [K]), `<nid>.Y[i]`, `<nid>.X[i]`, `<nid>.mach`, plus node thermo/transport diagnostics (`rho`, `cp`, `h`, `mu`, `k`, ...). `CombustorNode` also reports `.phi`, `.theta`, `.m_dot`. Nodes with an `EnergyBoundary` report `<nid>.Q`, `<eb_id>.Q`, `<nid>.Q_fraction`, `<nid>.Q_withheld`. |
+| **Element** (`<eid>`) | `<eid>.m_dot` [kg/s], `P_in`, `P_out`, `Pt_in`, `Pt_out`, `T_in`, `T_out`, `Tt_in`, `Tt_out`, `dP`, `dPt`, `mach_in`, `mach_out`, `velocity`, `Re`, `sigma_norm`, plus element-specific keys (e.g. `Cd` / `Cd_*` / `mach_throat` on orifices and holes; `f`, `Nu`, `St`, `htc`, `T_aw`, `choked`, `M_in_duct`, `M_exit_duct` on channels). |
+| **`ThermalWall`** (`<wid>`) | `<wid>.Q` [W] (`> 0` flows side A → side B), **`<wid>.T_hot` [K] (always side A's / `element_a`'s wall surface temperature, equal to `<wid>.T_interface[0]`, regardless of which side is hotter)**, `<wid>.T_interface` (`list[float]` [K] from side A face through each layer interface to side B face), `<wid>.h_a`, `<wid>.h_b`, `<wid>.T_aw_a`, `<wid>.T_aw_b`, `<wid>.UA`, `<wid>.NTU`, `<wid>.effectiveness`, `<wid>.counterflow`, `<wid>.material_in_range`, `<wid>.kT_converged`, `<wid>.Q_to_boundary` (plus `<wid>.Q_loss` for a one-sided `HeatLoss` wall, and film/radiation keys when configured). |
+
+Additional `combaero.network` exports: base classes `NetworkElement` and `TurbomachineElement`, `CombustionResult`, head-loss models `ConstantHeadLoss` and `LinearThetaHeadLoss`, and diagnostic schema helpers `DiagnosticSpec`, `spec_for`, `validate_diagnostics`, `ALL_KNOWN_FIELDS`.
 
 **Pressure floor (#1427).** A node's static pressure is the iterate's own down to `cb.P_FLOOR` (1 Pa), the floor below which the kernels answer for 1 Pa (#1431). A node state below it, a pressure boundary's included, is refused: in a solve a rejected probe, at the start an ERROR outcome naming the node. A seeded pressure starts at `P_FLOOR` at least; an `initial_guess` below it is refused. A `MassFlowBoundary` node is refused between 0 and 1 Pa too; at or below zero it is let through to the root and reported in `__P_nonpositive__` as above.
 
@@ -1950,13 +2107,62 @@ Note there is no `__residual_norm__`; the norm is `__final_norm__`.
 
 
 ### Basic Usage
+
+A network has nodes (boundaries, plenums) and elements between them (pipes,
+orifices, losses). Add the nodes first, then the elements, then solve:
+
 ```python
-from combaero.network import FlowNetwork, NetworkSolver, OrificeElement
+from combaero.network import (
+    ChannelElement,
+    FlowNetwork,
+    NetworkSolver,
+    OrificeElement,
+    PlenumNode,
+    PressureBoundary,
+)
 
-graph = FlowNetwork()
-graph.add_element(OrificeElement("ori1", "nodeA", "nodeB", diameter=0.011284))  # Reader-Harris/Gallagher Cd
+net = FlowNetwork()
+net.add_node(PressureBoundary("a", Pt=2.0e5, Tt=500.0))  # Pa, K; dry air by default
+net.add_node(PlenumNode("b"))
+net.add_node(PressureBoundary("c", Pt=1.8e5, Tt=300.0))
 
-solver = NetworkSolver(graph)
+# A pipe 1 m long and 20 mm wide between the nodes a and b
+net.add_element(ChannelElement("pipe", "a", "b", length=1.0, diameter=0.02))
+# Two orifices between the same two nodes b and c
+net.add_element(OrificeElement("hole1", "b", "c", diameter=0.008))
+net.add_element(OrificeElement("hole2", "b", "c", diameter=0.010))
+
+result = NetworkSolver(net).solve()
+if not result["__success__"]:  # did the network solve succeed?
+    raise SystemExit(result["__message__"])  # why not
+print(result["pipe.m_dot"], result["hole1.m_dot"], result["hole2.m_dot"])  # kg/s
+print(result["b.Pt"], result["b.Tt"])  # Pa, K
+```
+
+**Did the solve succeed?** The result key `__success__` says so, True or
+False, and `__message__` says why not. A failed solve does not raise. Every
+other key is `<node or element id>.<quantity>`: `<node>.Pt`, `.P`, `.Tt`, `.T`,
+and `<element>.m_dot` with the element's diagnostics ("What a solve reports",
+above). `NetworkRunner` returns an object with `.success` instead.
+
+**A pipe or duct is a `ChannelElement`**, `ChannelElement(id, from_node, to_node,
+length, diameter=None, Dh=None, roughness=1e-5, regime="compressible",
+friction_model="haaland", htc_model="none", t_hot=None, surface=None,
+default_diameter=None)`, lengths in m:
+
+- `diameter`: found from a neighbouring element where it is not given; refused if
+  there is none. `Dh` is for a duct that is not round.
+- `friction_model`: the friction factor of the pipe, `"haaland"` (default),
+  `"colebrook"`, `"serghides"` or `"petukhov"`.
+- `regime`: `"compressible"` (default, Fanno flow, choking included) or
+  `"incompressible"`.
+- `surface`: a `ConvectiveSurface`; only with one does the pipe exchange heat
+  with a wall.
+
+**Solver options:**
+
+```python
+solver = NetworkSolver(net)
 # init_strategy options: "default", "analytical_pt_prop", "homotopy",
 # "continuation", "outletref_warmstart" ("incompressible_warmstart" was
 # removed in 0.8.0 and raises ValueError).
@@ -2799,7 +3005,8 @@ measured = OrificeElement("measured", "node1", "node2", Cd=0.65, diameter=0.0112
 # The bore against the pipe it is in line with (#788, 0.8.0): equal (to
 # ORIFICE_BORE_PIPE_RTOL = 1e-6 relative) is NO orifice -- zero loss, the row is
 # Pt_in - Pt_out = 0 and the flow passes unchanged -- and larger is refused. A
-# lumped Cd*A restriction is an orifice with no pipe diameter: in_pipe=False
+# lumped Cd*A restriction is an orifice with no pipe diameter: in_pipe=False,
+# also for a hole in the wall of a plenum; the default is in_pipe=True
 # (beta = 0 both ways, no recovery, whatever channels adjoin it).
 lumped = OrificeElement("lumped", "node1", "node2", Cd=0.8, diameter=0.05, correlation="fixed", in_pipe=False)
 # The same against a MomentumChamberNode it opens into or draws from (#1016):
@@ -2837,6 +3044,14 @@ lumped = OrificeElement("lumped", "node1", "node2", Cd=0.8, diameter=0.05, corre
 # the floor and its slope steps there (nozzle 4e-7 at 1 bar, 6.1e-5 at 100
 # bar; Jobson with an approach up to 27%, beta 0.7).
 sharp = OrificeElement("sharp", "node1", "node2", diameter=0.01, compressible_model="jobson1955", Cv=0.982)
+# Parallel orifices between the same two nodes ARE allowed (each has a
+# flow-dependent pressure drop, so the split is well-defined; with in_pipe=True
+# parallel orifices share the pipe section as one plate).
+
+# ChannelElement defaults:
+#   roughness=1e-5 [m], regime="compressible", friction_model="haaland",
+#   htc_model="none", surface=ConvectiveSurface(area=0.0, model=SmoothModel(correlation="gnielinski"))
+#   (when surface.area is left at 0, resolve_topology() auto-fills it to pi * D * L).
 channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05, roughness=1e-4, regime="compressible")
 # Compressible channel (#481): residual m - m_calc, m_calc = A * fanno_channel_flow(
 # feeding node's Pt/Tt, other node's Pt). The duct is fed isentropically from the
@@ -2886,11 +3101,13 @@ panel = EffusionPlateElement(
 # resolution is your choice of segment count.
 
 # Connection elements
-effective_area = EffectiveAreaConnectionElement("ea", "node3", "node4", diameter=0.015958)
+effective_area = EffectiveAreaConnectionElement("ea", "node3", "node4", effective_area=2e-4)
 lossless = LosslessConnectionElement("lossless", "node4", "node5")
 # validate() refuses a closed loop of lossless connections only -- two in
 # parallel between the same nodes, or a ring (#988): Pt is equal all round
-# it, so its circulation is not determined. In the GUI a plain (untyped)
+# it, so its circulation is not determined. (Parallel orifices or channels
+# between the same two nodes ARE allowed because their drop depends on flow.)
+# In the GUI a plain (untyped)
 # edge is a lossless connection. The same refusal covers any closed loop made
 # only of elements whose Pt relation does not depend on their own flow:
 # lossless connections, free vortices, a splitter's reference outlet,
@@ -3210,8 +3427,9 @@ ejector = EjectorElement(
 # Pt_out the outlet total;
 # there is no Pt_jct, as the plane carries two streams at one static
 # pressure and different velocities, hence no single total.
-# verify_solution_consistent(sol) returns True unconditionally now that every
-# regime is modeled.
+# verify_solution_consistent(sol) rejects any root where primary, suction, or
+# outlet flows backwards past EJECTOR_REVERSE_FLOW_TOL (1e-6 of the largest
+# port flow).
 # Warm start: a compressible ejector seeds its own cold start at every
 # resolve_topology (ejector.seed_warm_start(graph); the solver calls it): each
 # port traced to its boundary, port chamber P/Pt, P_jct (= P_c*, or just below
@@ -3364,22 +3582,30 @@ the response is monotone and saturates -- so when in doubt, larger.
 
 ### Combustion Integration
 ```python
-from combaero.network.combustion import (
-    combustion_from_streams, combustion_from_phi, mix_streams, stoichiometric_products
-)
+import combaero as cb
+from combaero.network import NetworkMixtureState
+from combaero.network.combustion import combustion_from_streams, combustion_from_phi
 
-# Create combustion from streams
-# cb.MassStream(m_dot, Tt, Pt, Y): total temperature and pressure
-fuel_stream = cb.MassStream(0.01, 300.0, 2e5, fuel_y)
-oxidizer_stream = cb.MassStream(0.2, 300.0, 2e5, air_y)
+air_y = cb.species.dry_air_mass()
+fuel_y = cb.mole_to_mass(cb.species.pure_species("CH4"))
 
-result = combustion_from_streams([fuel_stream, oxidizer_stream], phi=1.0)
-print(f"Products: {result.products.Y}")
-print(f"Adiabatic T: {result.T_ad} K")
+state_air = NetworkMixtureState(P=2e5, Pt=2e5, Tt=600.0, m_dot=0.2, Y=air_y)
+state_fuel = NetworkMixtureState(P=2e5, Pt=2e5, Tt=300.0, m_dot=0.01, Y=fuel_y)
 
-# Or from equivalence ratio
-result = combustion_from_phi(phi=0.8, T=300, P=2e5, fuel="CH4", oxidizer="air")
+# Returns CombustionResult (.Y, .T_adiabatic, .T, .P, .phi, .Q_released, ...)
+result = combustion_from_streams(state_air, state_fuel, method="complete", eta=1.0, delta_P_frac=0.04)
+print(f"Products Y: {result.Y}")
+print(f"Adiabatic T: {result.T_adiabatic} K, phi: {result.phi:.3f}")
+
+# Or from an oxidizer state, fuel mole fractions, and equivalence ratio
+X_fuel = list(cb.species.pure_species("CH4"))
+result_phi = combustion_from_phi(state_air, X_fuel, phi=0.8, method="complete")
 ```
+
+Both take `method="complete"` (default) or `"equilibrium"`, `eta` (default 1.0)
+and `delta_P_frac`, the combustor's pressure loss as a fraction of the inlet
+pressure. **It defaults to 0.04**: pass `delta_P_frac=0.0` for combustion at the
+inlet pressure.
 
 With `method="equilibrium"`, `combustion_from_streams` raises `RuntimeError`
 where the reforming + WGS equilibrium does not converge (#1262): it returns
@@ -3490,14 +3716,23 @@ two residuals and the full Jacobian.
 import combaero._core as _core
 import math
 
+def _make_branch(P_static, Pt, T, m_dot, A, theta, gamma_eff=1.4, R_gas=287.0):
+    b = _core.BranchInput()  # default constructor; assign read/write fields
+    b.P_static = P_static
+    b.Pt = Pt
+    b.T = T
+    b.m_dot = m_dot
+    b.A = A
+    b.theta = theta
+    b.gamma_eff = gamma_eff
+    b.R_gas = R_gas
+    return b
+
 # Build per-branch state (P_static [Pa], Pt [Pa], T [K], m_dot [kg/s],
 #                         A [m^2], theta [rad], gamma_eff [-], R_gas [J/kg/K])
-com = _core.BranchInput(P_static=1.95e5, Pt=2.0e5, T=400.0, m_dot=0.5,
-                         A=0.01, theta=0.0, gamma_eff=1.4, R_gas=287.0)
-str_b = _core.BranchInput(P_static=1.88e5, Pt=1.95e5, T=400.0, m_dot=0.3,
-                           A=0.01, theta=0.0, gamma_eff=1.4, R_gas=287.0)
-bra = _core.BranchInput(P_static=1.82e5, Pt=1.90e5, T=400.0, m_dot=0.2,
-                         A=0.01, theta=math.pi/2, gamma_eff=1.4, R_gas=287.0)
+com = _make_branch(1.95e5, 2.0e5, 400.0, 0.5, 0.01, 0.0)
+str_b = _make_branch(1.88e5, 1.95e5, 400.0, 0.3, 0.01, 0.0)
+bra = _make_branch(1.82e5, 1.90e5, 400.0, 0.2, 0.01, math.pi / 2)
 
 # Branching: common=supplier, straight+branch=collectors
 res = _core.compressible_branching_tee_rj(com=com, str=str_b, bra=bra)
@@ -3518,9 +3753,11 @@ Y = [0.0] * 15
 Y[0] = 0.767  # N2
 Y[1] = 0.233  # O2
 
-# Check input validity (non-throwing)
-status = _core.tee_check_inputs(q=0.5, psi=1.0, theta=math.pi/2)
-# status.valid, status.q_in_range, status.psi_valid, status.theta_valid
+q, psi, theta = 0.5, 1.0, math.pi / 2
+
+# Check input validity (non-throwing); returns a dict
+status = _core.tee_check_inputs(q=q, psi=psi, theta=theta)
+# status["valid"], status["q_in_range"], status["psi_valid"], status["theta_valid"]
 
 # Raw K-coefficient functions (Bassett 2001 Table 2 + Eq 33/34 angle corrections).
 # K2 and K5 take only q (psi/theta-independent per Eq 15); the rest take (q, psi, theta).
@@ -3825,10 +4062,11 @@ with open("my_network.json", "w") as f:
 ```
 
 - **Supported (phase 1):**
-  - nodes: `PressureBoundary`, `MassFlowBoundary`, `PlenumNode`,
+  - nodes: `PressureBoundary`, `MassFlowBoundary`, `FuelBoundary`, `PlenumNode`,
     `MomentumChamberNode` (side streams on its side inlet), `CombustorNode`;
   - elements: `ChannelElement`, `OrificeElement`, `PressureLossElement` (all
-    four correlations), `LosslessConnectionElement`;
+    four correlations), `LosslessConnectionElement`, `CompressorElement`,
+    `TurbineElement`, `SplitterOutletElement` (exported as a `FlowSplitter` node);
   - the plenum-fed hole elements (#1104), each as its own node with its
     `hole_cd`: `EffusionPlateElement` (`effusion_plate`, with its wall, gas
     side and radiation), `FilmCoolingElement` (`film_cooling`) and
@@ -3859,9 +4097,14 @@ with open("my_network.json", "w") as f:
 
 | Attribute | Type | Description |
 |---|---|---|
-| `success` | `bool` | True when solver converged |
+| `success` | `bool` | True when solver converged **and** consistent |
+| `converged` | `bool` | True when root finder reached residual tolerance |
+| `consistent` | `bool \| None` | Element physical-consistency verdict (`None` if not checked) |
+| `inconsistent_elements` | `list[str]` | IDs of elements that rejected the root |
+| `outcome` | `str` | Machine-readable `SolveOutcome` value |
 | `message` | `str` | Human-readable solver status |
 | `final_norm` | `float \| None` | Residual norm at convergence |
+| `worst_residuals` | `list[dict]` | Largest residual entries at the final iterate |
 
 | Method | Returns | Description |
 |---|---|---|
@@ -3911,26 +4154,29 @@ can_geo = cb.CanAnnularFlowGeometry(
 
 ### Material Properties
 ```python
+import combaero as cb
+
 # List available materials
 materials = cb.list_materials()
 
-# Thermal conductivity [W/(m·K)]
-k_ss = cb.k_stainless_steel_316  # Gen3 CSP measured, 533-1093 K
-k_310 = cb.k_stainless_steel_310  # Gen3 CSP measured, 533-1073 K
-k_304 = cb.k_stainless_steel_304  # CINDAS Report 45 Table 2 (Ho & Chu 1977), 200-1672 K (solidus)
-k_inconel = cb.k_inconel718
-k_haynes = cb.k_haynes230     # HAYNES 230 brochure alpha*cp*rho, 298-1273 K
-k_hx = cb.k_hastelloy_x       # HASTELLOY X brochure + data sheet, 300-1273 K
-k_188 = cb.k_haynes188        # HAYNES 188 brochure table, 300-1273 K
-k_263 = cb.k_haynes263        # HAYNES 263 brochure table, 300-1273 K
-k_25 = cb.k_haynes25          # HAYNES 25 (L-605) brochure table, 298-1273 K
-k_625 = cb.k_inconel625       # Special Metals INCONEL 625 Table 3, 116-1255 K (Gen3 CSP 14-25% higher, #881)
-k_75 = cb.k_nimonic75         # Virgamet N75 table (RT = Special Metals), 293-1273 K
-k_cu = cb.k_copper            # high-purity copper, NSRDS-NBS 8 Table 2b, 100-1200 K
-k_al2o3 = cb.k_alumina        # dense Al2O3, NSRDS-NBS 8 Table 14, 100-2000 K
-k_1_4923 = cb.k_x22crmov12_1  # X22CrMoV12-1 data sheet, 20 and 650 C, 293-923 K
-k_bc = cb.k_bondcoat_nicocraly  # NiCoCrAlY bond coat (Zhu & Miller 1999), 848-1373 K
-k_tbc = cb.k_tbc_ysz
+# Thermal conductivity [W/(m·K)] evaluated at T = 900 K (inside every material's sourced range)
+T = 900.0
+k_ss = cb.k_stainless_steel_316(T)    # Gen3 CSP measured, 533-1093 K
+k_310 = cb.k_stainless_steel_310(T)   # Gen3 CSP measured, 533-1073 K
+k_304 = cb.k_stainless_steel_304(T)   # CINDAS Report 45 Table 2 (Ho & Chu 1977), 200-1672 K (solidus)
+k_inconel = cb.k_inconel718(T)
+k_haynes = cb.k_haynes230(T)          # HAYNES 230 brochure alpha*cp*rho, 298-1273 K
+k_hx = cb.k_hastelloy_x(T)            # HASTELLOY X brochure + data sheet, 300-1273 K
+k_188 = cb.k_haynes188(T)             # HAYNES 188 brochure table, 300-1273 K
+k_263 = cb.k_haynes263(T)             # HAYNES 263 brochure table, 300-1273 K
+k_25 = cb.k_haynes25(T)               # HAYNES 25 (L-605) brochure table, 298-1273 K
+k_625 = cb.k_inconel625(T)            # Special Metals INCONEL 625 Table 3, 116-1255 K (Gen3 CSP 14-25% higher, #881)
+k_75 = cb.k_nimonic75(T)              # Virgamet N75 table (RT = Special Metals), 293-1273 K
+k_cu = cb.k_copper(T)                 # high-purity copper, NSRDS-NBS 8 Table 2b, 100-1200 K
+k_al2o3 = cb.k_alumina(T)             # dense Al2O3, NSRDS-NBS 8 Table 14, 100-2000 K
+k_1_4923 = cb.k_x22crmov12_1(T)       # X22CrMoV12-1 data sheet, 20 and 650 C, 293-923 K
+k_bc = cb.k_bondcoat_nicocraly(T)     # NiCoCrAlY bond coat (Zhu & Miller 1999), 848-1373 K
+k_tbc = cb.k_tbc_ysz(T)
 # Out-of-range or NaN T raises ValueError. get_material_conductivity(name, T)
 # answers any finite T > 0 (solver robustness) and raises for NaN or inf T.
 
@@ -3953,9 +4199,10 @@ cb.material_in_range("hastelloy_x", 1400.0)                                 # Fa
 # segment's slope in range, the envelope's fade outside, 0 where it holds.
 k, dk_dT = cb.get_material_conductivity_and_slope("ss310", 900.0)
 
-# The record: sourced range, source, and the solidus [K] its source prints
-# (NaN where none does), the hot end of the #882 envelope.
-info = cb.get_material_info("haynes230")  # T_min, T_max, T_solidus = 1574.15, solidus_source, ...
+# The record (dict): keys "name", "T_min", "T_max", "source", "notes",
+# "T_solidus" (NaN where none printed), "solidus_source",
+# "T_envelope_min", "T_envelope_max".
+info = cb.get_material_info("haynes230")  # info["T_solidus"] == 1574.15
 # The hot end for a metal whose source prints no solidus [K]: the lowest
 # sourced solidus in the database. An effusion plate's limit without a material.
 cb.GENERIC_METAL_SOLIDUS  # 1533.15
@@ -4808,68 +5055,81 @@ Dittus-Boelter, Sieder-Tate, Petukhov) are unaffected, as are the user-set
 
 ### Complete State Functions
 ```python
-# Air properties bundle
-air = cb.air_properties(T=300, P=101325, humidity=0.0)
-print(f"Density: {air.density} kg/m³")
-print(f"Viscosity: {air.viscosity} Pa·s")
-print(f"Thermal conductivity: {air.thermal_conductivity} W/(m·K)")
+import combaero as cb
 
-# Complete thermodynamic state
-thermo = cb.thermo_state(T=300, P=101325, X=air)
-complete = cb.complete_state(T=300, P=101325, X=air)
+# Air properties bundle (returns TransportState / AirProperties)
+air_props = cb.air_properties(T=300, P=101325, humidity=0.0)
+print(f"Density: {air_props.rho} kg/m³")
+print(f"Viscosity: {air_props.mu} Pa·s")
+print(f"Thermal conductivity: {air_props.k} W/(m·K)")
+
+# Complete thermodynamic state (takes mole fractions X)
+X_air = cb.species.dry_air()
+thermo = cb.thermo_state(T=300, P=101325, X=X_air)
+complete = cb.complete_state(T=300, P=101325, X=X_air)
 ```
 
 ### Derivatives
 ```python
+import combaero as cb
+
+X_air = cb.species.dry_air()
 # Temperature derivatives, molar basis (and per-species dimensionless cp/R)
-dh_dT = cb.dh_dT(T=300, X=air)                      # J/(mol*K), the molar cp
-ds_dT = cb.ds_dT(T=300, X=air)                      # J/(mol*K^2), cp/T
-dcp_dT = cb.dcp_dT(T=300, X=air)                    # J/(mol*K^2)
-d2cp_dT2 = cb.d2cp_dT2(T=300, X=air)                # J/(mol*K^3)
+dh_dT = cb.dh_dT(T=300, X=X_air)                    # J/(mol*K), the molar cp
+ds_dT = cb.ds_dT(T=300, X=X_air)                    # J/(mol*K^2), cp/T
+dcp_dT = cb.dcp_dT(T=300, X=X_air)                  # J/(mol*K^2)
+d2cp_dT2 = cb.d2cp_dT2(T=300, X=X_air)              # J/(mol*K^3)
 d2cp_R_dT2 = cb.d2cp_R_dT2(species_idx=0, T=300)    # 1/K^2, per-species d^2(cp/R)/dT^2
-dg_dT = cb.dg_over_RT_dT(T=300, X=air)
+# Low-level binding on combaero._core (not re-exported on top-level combaero):
+dg_dT = cb._core.dg_over_RT_dT(T=300, X=X_air)
 ```
 
 ### Advanced Inverse Solvers
 ```python
+import combaero as cb
+
+X_air = cb.species.dry_air()
 # Molar-basis inverses (targets in J/mol or J/(mol*K))
-T_from_h   = cb.calc_T_from_h(h_target=3e5, X=air)            # J/mol -> K
-T_from_s   = cb.calc_T_from_s(s_target=7000, P=101325, X=air) # J/(mol*K), Pa -> K
-T_from_cp  = cb.calc_T_from_cp(cp_target=29.1, X=air)         # J/(mol*K) -> K (29 is below air's cp)
-roots_cp   = cb.calc_T_from_cp_roots(cp_target=29.1, X=air)  # every root: [CpRoot(T=...), ...]
-T_from_u   = cb.calc_T_from_u(u_target=2.2e5, X=air)          # J/mol -> K
+T_from_h   = cb.calc_T_from_h(h_target=2.0e4, X=X_air)           # J/mol -> K
+T_from_s   = cb.calc_T_from_s(s_target=210.0, P=101325, X=X_air) # J/(mol*K), Pa -> K
+T_from_cp  = cb.calc_T_from_cp(cp_target=29.1, X=X_air)          # J/(mol*K) -> K (29 is below air's cp)
+roots_cp   = cb.calc_T_from_cp_roots(cp_target=29.1, X=X_air)    # every root: [CpRoot(T=...), ...]
+T_from_u   = cb.calc_T_from_u(u_target=1.5e4, X=X_air)           # J/mol -> K
 
 # Mass-specific inverses (targets in J/kg or J/(kg*K))
-T_from_h_m = cb.calc_T_from_h_mass(h_mass_target=3e5, X=air)
-T_from_s_m = cb.calc_T_from_s_mass(s_mass_target=7000, P=101325, X=air)
-T_from_u_m = cb.calc_T_from_u_mass(u_mass_target=2.2e5, X=air)
+T_from_h_m = cb.calc_T_from_h_mass(h_mass_target=3e5, X=X_air)
+T_from_s_m = cb.calc_T_from_s_mass(s_mass_target=7000, P=101325, X=X_air)
+T_from_u_m = cb.calc_T_from_u_mass(u_mass_target=2.2e5, X=X_air)
 
 # Flash calculations — solve T from two independent properties
-T_from_sv  = cb.calc_T_from_sv_mass(s_mass_target=7000, v_mass_target=0.8, X=air)
-T_from_sh  = cb.calc_T_from_sh_mass(s_mass_target=7000, h_mass_target=3e5, X=air)
+T_from_sv  = cb.calc_T_from_sv_mass(s_mass_target=7000, v_mass_target=0.8, X=X_air)
+T_from_sh  = cb.calc_T_from_sh_mass(s_mass_target=7000, h_mass_target=3e5, X=X_air)
 ```
 
 ### Flow Analysis
 ```python
+import combaero as cb
+
+X_air = cb.species.dry_air()
 # Bulk velocity and kinetic energy
 v = cb.bulk_velocity(m_dot=0.5, rho=1.2, area=1e-3)   # m/s
 KE = cb.kinetic_energy(v=v)                             # J/kg
 
 # Dimensionless numbers
 # From full mixture state (recomputes rho, mu internally):
-Re = cb.reynolds(T=300, P=101325, X=air, V=v, L=0.05)
-# From pre-computed state properties (use when CompleteState is available):
-Re = cb.reynolds_from_state(rho=1.2, v=v, L=0.05, mu=1.8e-5)
+Re = cb.reynolds(T=300, P=101325, X=X_air, V=v, L=0.05)
+# From pre-computed state properties (bound on combaero._core, not top-level combaero):
+Re = cb._core.reynolds_from_state(rho=1.2, v=v, L=0.05, mu=1.8e-5)
 
 # Stagnation conditions from static state and velocity
-Tt, Pt = cb.stagnation_from_static(T=300, P=101325, v=v, X=air)  # (K, Pa)
+Tt, Pt = cb.stagnation_from_static(T=300, P=101325, v=v, X=X_air)  # (K, Pa)
 
 # One at a time, from the Mach number (variable cp), and back
-Tt = cb.Tt_from_static(T=300, M=0.5, X=air)
-Pt = cb.Pt_from_static(P=101325, T=300, M=0.5, X=air)
-Tt = cb.Tt_from_static_v(T=300, v=v, X=air)
-T = cb.T_from_stagnation(Tt=Tt, M=0.5, X=air)
-P = cb.P_from_stagnation(Pt=Pt, Tt=Tt, M=0.5, X=air)
+Tt = cb.Tt_from_static(T=300, M=0.5, X=X_air)
+Pt = cb.Pt_from_static(P=101325, T=300, M=0.5, X=X_air)
+Tt = cb.Tt_from_static_v(T=300, v=v, X=X_air)
+T = cb.T_from_stagnation(Tt=Tt, M=0.5, X=X_air)
+P = cb.P_from_stagnation(Pt=Pt, Tt=Tt, M=0.5, X=X_air)
 ```
 
 ### Stagnation names: Tt/Pt (#782)
@@ -4995,6 +5255,8 @@ deprecated in 0.8.0, removed in 0.9.0. Give the wall layer its conductivity
 ## Psychrometrics (Humid Air)
 
 ```python
+import combaero as cb
+
 air = cb.HumidAir()
 air.set_TP_RH(300.0, 101325.0, 0.5)
 
@@ -5007,3 +5269,8 @@ print(f"Underlying state P: {air.state.P} Pa")
 it is the dry-bulb `T` itself. A supersaturated RH > 1 raises `ValueError`
 (the vapour-pressure step refuses it; the dewpoint solve, clamped to T, would
 otherwise return `T`), as do RH <= 0 and a non-finite RH.
+
+Additional psychrometric functions exported on `combaero`: `humid_air_composition`,
+`humid_air_density`, `humid_air_enthalpy`, `humid_air_enthalpy_nasa9`,
+`saturation_vapor_pressure`, `vapor_pressure`, `humidity_ratio`,
+`water_vapor_mole_fraction`, `wet_bulb_temperature`, `relative_humidity_from_dewpoint`.

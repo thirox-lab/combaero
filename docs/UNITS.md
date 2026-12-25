@@ -389,13 +389,13 @@ All functions use consistent units to avoid conversion errors.
 
 #### Chemical Equilibrium
 
-| Function                          | Input Units                        | Output Unit |
-|-----------------------------------|------------------------------------|-------------|
-| `wgs_equilibrium`                 | State (T: K, P: Pa, X: mol/mol)    | State       |
-| `wgs_equilibrium_adiabatic`       | State                              | State       |
-| `reforming_equilibrium`           | State                              | State       |
-| `reforming_equilibrium_adiabatic` | State                              | State       |
-| `combustion_equilibrium`          | State, smooth: bool (default True) | State       |
+| Function                          | Input Units                        | Output Unit       |
+|-----------------------------------|------------------------------------|-------------------|
+| `wgs_equilibrium`                 | State (T: K, P: Pa, X: mol/mol)    | EquilibriumResult |
+| `wgs_equilibrium_adiabatic`       | State                              | EquilibriumResult |
+| `reforming_equilibrium`           | State                              | EquilibriumResult |
+| `reforming_equilibrium_adiabatic` | State                              | EquilibriumResult |
+| `combustion_equilibrium`          | State, smooth: bool (default True) | EquilibriumResult |
 
 ---
 
@@ -1891,7 +1891,7 @@ All functions use consistent units to avoid conversion errors.
 | `discharge_cd_and_derivatives`                  | correlation: -, hole: m, flow: -, Cd_constant: -                                                                                   | - (Cd), - (dCd/dRe), - (dCd/d(U1/Vi)) |
 | `orifice_mdot_Cd`                               | -                                                                                                                                  | kg/s                                  |
 | `orifice_dP_Cd`                                 | -                                                                                                                                  | Pa                                    |
-| `orifice_Cd_from_measurement`                   | -                                                                                                                                  | kg/s                                  |
+| `orifice_Cd_from_measurement`                   | -                                                                                                                                  | -                                     |
 | `orifice_K_from_Cd`                             | -                                                                                                                                  | -                                     |
 | `orifice_Cd_from_K`                             | -                                                                                                                                  | -                                     |
 | `OrificeFlowResult::Cd`                         | -                                                                                                                                  | -                                     |
