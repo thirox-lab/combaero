@@ -7,6 +7,7 @@ import {
 	useStore as useFlowStore,
 } from "reactflow";
 import useStore from "../store/useStore";
+import { isCardFailed } from "../utils/cardStatus";
 import { FILM_COLOR, filmDuctId } from "../utils/filmLink";
 import {
 	draggedOffset,
@@ -19,6 +20,7 @@ import {
 	orientationOf,
 	solvedArrangement,
 } from "../utils/wallArrangement";
+import { CardStatusTag } from "./NodeDiagRows";
 
 const ARROW_COLOR = "#ff9800";
 const MARKER_SIZE = 6;
@@ -146,6 +148,7 @@ export default function ThermalEdge({
 	}
 
 	const Q: number | undefined = data?.result?.Q;
+	const failed = isCardFailed(data?.result);
 	const flowsForward = Q === undefined || Q >= 0;
 
 	const topoLayers: Array<{ thickness?: number }> = data?.layers || [
@@ -311,8 +314,8 @@ export default function ThermalEdge({
 						padding: "2px 6px",
 						borderRadius: "4px",
 						fontSize: "12px",
-						color: ARROW_COLOR,
-						border: `2px solid ${ARROW_COLOR}`,
+						color: failed ? "#dc2626" : ARROW_COLOR,
+						border: failed ? "2px dashed #ef4444" : `2px solid ${ARROW_COLOR}`,
 						pointerEvents: "all",
 						cursor: dragOffset ? "grabbing" : "grab",
 						touchAction: "none",
@@ -342,6 +345,7 @@ export default function ThermalEdge({
 						>
 							{orientationGlyph(orientationOf(data))}
 						</span>
+						<CardStatusTag result={data?.result} />
 						{labelText}
 					</span>
 					{data?.film && filmNode && (

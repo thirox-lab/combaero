@@ -174,4 +174,53 @@ describe("Inspector (#1570)", () => {
 		await renderNode("impingement_array", {});
 		expect(host.textContent).toContain("12 holes per row");
 	});
+
+	it("shows a multi-select notice naming the node being edited", async () => {
+		const nodes: Node[] = [
+			{
+				id: "n1",
+				type: "channel",
+				position: { x: 0, y: 0 },
+				selected: true,
+				data: { label: "Main Duct", L: 1 },
+			},
+			{
+				id: "n2",
+				type: "channel",
+				position: { x: 100, y: 0 },
+				selected: true,
+				data: { label: "Branch Duct", L: 1 },
+			},
+			{
+				id: "n3",
+				type: "plenum",
+				position: { x: 200, y: 0 },
+				selected: true,
+				data: {},
+			},
+		];
+		useStore.setState({ nodes, edges: [], previewItems: {} });
+		await act(async () => {
+			root.render(<Inspector />);
+		});
+		expect(host.textContent).toContain("3 selected, editing Main Duct");
+	});
+
+	it("stores conditional defaults when enabling conical area_change or multi-row film_cooling", async () => {
+		await renderNode("area_change", { model_type: "sharp" });
+		const modelSel = selectByLabel("Model Type");
+		act(() => {
+			modelSel.value = "conical";
+			modelSel.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		expect(useStore.getState().nodes[0].data.model_type).toBe("conical");
+		expect(useStore.getState().nodes[0].data.length).toBe(0.1);
+
+		await renderNode("film_cooling", { n_rows: 1 });
+		const rowsInput = host.querySelector<HTMLInputElement>("#n_rows_n1");
+		expect(rowsInput).not.toBeNull();
+		typeAndBlur(rowsInput as HTMLInputElement, "2");
+		expect(useStore.getState().nodes[0].data.n_rows).toBe(2);
+		expect(useStore.getState().nodes[0].data.row_pitch).toBe(0.01);
+	});
 });

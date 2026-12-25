@@ -1168,12 +1168,20 @@ class ConstantKTeeElement(MultiPortChamberElement):
         for i in noncommon:
             diag[f"port_{i}_K"] = float(self.K_ports.get(i, 0.0))
         if self.N == 3:
-            diag["K_straight"] = float(self.K_ports.get(noncommon[0], 0.0))
-            diag["K_branch"] = float(self.K_ports.get(noncommon[1], 0.0))
+            k_str = float(self.K_ports.get(noncommon[0], 0.0))
+            k_br = float(self.K_ports.get(noncommon[1], 0.0))
+            diag["K_straight"] = k_str
+            diag["K_branch"] = k_br
+            if self.flow_direction == "merge":
+                diag["K11"] = k_str
+                diag["K12"] = k_br
         if port_mdots is not None and len(port_mdots) == self.N and self.N == 3:
             # NaN, not absent, without a common flow to be a ratio of.
-            m_c = float(port_mdots[common])
-            diag["mass_flow_ratio"] = (
-                abs(float(port_mdots[noncommon[1]])) / abs(m_c) if abs(m_c) > 1e-12 else math.nan
-            )
+            m_com = abs(float(port_mdots[common]))
+            m_str = abs(float(port_mdots[noncommon[0]]))
+            m_br = abs(float(port_mdots[noncommon[1]]))
+            diag["m_dot_com"] = m_com
+            diag["m_dot_straight"] = m_str
+            diag["m_dot_branch"] = m_br
+            diag["mass_flow_ratio"] = m_br / m_com if m_com > 1e-12 else math.nan
         return diag

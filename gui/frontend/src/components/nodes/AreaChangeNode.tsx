@@ -7,6 +7,7 @@ import {
 	useUpdateNodeInternals,
 } from "reactflow";
 import useStore from "../../store/useStore";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { inheritedField } from "../../utils/inheritance";
 import { iconClass } from "../../utils/nodeAppearance";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
@@ -15,7 +16,7 @@ import { NodeDiagRows } from "../NodeDiagRows";
 // A restriction, not a surface: no thermal handles (#720).
 const AreaChangeNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -38,13 +39,7 @@ const AreaChangeNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 48,
@@ -73,7 +68,7 @@ const AreaChangeNode = ({ id, data, selected }: NodeProps) => {
 				<div className="flex flex-row gap-1 text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
 					<div>F₁/F₀: {ratio != null ? ratio.toFixed(2) : "—"}</div>
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="area_change" result={data.result} maxRows={1} />
 				)}
 			</div>

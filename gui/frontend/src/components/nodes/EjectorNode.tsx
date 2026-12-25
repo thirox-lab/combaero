@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -20,7 +21,7 @@ const OUTLET = "#22c55e";
 //   Outlet   -> right (source)
 const EjectorNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -38,13 +39,7 @@ const EjectorNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 56,
@@ -64,11 +59,11 @@ const EjectorNode = ({ id, data, selected }: NodeProps) => {
 					{data.label ? data.label : "Ejector"}
 				</div>
 				<div className="text-[9px] font-mono whitespace-nowrap text-sky-500">
-					{isSolved && data.result?.entrainment_ratio != null
+					{hasResult && data.result?.entrainment_ratio != null
 						? `ER ${Number(data.result.entrainment_ratio).toFixed(3)}`
 						: "critical"}
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="ejector" result={data.result} maxRows={1} />
 				)}
 			</div>

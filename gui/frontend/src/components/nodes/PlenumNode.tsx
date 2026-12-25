@@ -5,13 +5,14 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const PlenumNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -22,13 +23,11 @@ const PlenumNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-md rounded border-2 bg-stone-50 flex items-center gap-2 px-3 py-2 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-amber-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-md rounded border-2 bg-stone-50 flex items-center gap-2 px-3 py-2 ${cardBorderClass(
+				selected,
+				data.result,
+				{ solved: "border-amber-400" },
+			)}`}
 			style={{
 				width: 160,
 				height: 72,
@@ -47,7 +46,7 @@ const PlenumNode = ({ id, data, selected }: NodeProps) => {
 				<div className="text-xs font-bold whitespace-nowrap">
 					{data.label ? data.label : "Plenum"}
 				</div>
-				{isSolved && <NodeDiagRows kind="plenum" result={data.result} />}
+				{hasResult && <NodeDiagRows kind="plenum" result={data.result} />}
 			</div>
 
 			{/* Flow port labels: L/T = i (in), R/B = o (out) */}

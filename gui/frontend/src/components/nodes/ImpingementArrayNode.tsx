@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -15,7 +16,7 @@ import NodeIcon from "../NodeIcon";
 // (#467); unwired, that end of the gap is closed.
 const ImpingementArrayNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -26,13 +27,7 @@ const ImpingementArrayNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 172,
 				height: 48,
@@ -55,7 +50,7 @@ const ImpingementArrayNode = ({ id, data, selected }: NodeProps) => {
 					{data.n_rows ?? 10} rows, d{" "}
 					{((data.d_jet ?? 0.00254) * 1000).toFixed(2)} mm
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows
 						kind="impingement_array"
 						result={data.result}

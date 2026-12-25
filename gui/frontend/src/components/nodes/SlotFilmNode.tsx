@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -15,7 +16,7 @@ import { FilmHandle } from "./FilmHandle";
 // downstream names it as its film, from the "f" handle (NetworkCanvas).
 const SlotFilmNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 	const slotMm = (data.slot_height ?? 6.3e-3) * 1000;
@@ -27,13 +28,7 @@ const SlotFilmNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 48,
@@ -56,7 +51,7 @@ const SlotFilmNode = ({ id, data, selected }: NodeProps) => {
 					S {slotMm.toFixed(1)} mm, Tu{" "}
 					{((data.turbulence_intensity ?? 0.14) * 100).toFixed(0)}%
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="slot_film" result={data.result} maxRows={1} />
 				)}
 			</div>

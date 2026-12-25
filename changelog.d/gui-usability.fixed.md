@@ -1,0 +1,9 @@
+- **Number fields store what was typed, or say why not.** A decimal comma works ("0,05" was stored as 0), text that is no number is refused with a reason and the last value stays, and a value typed before a click on another node goes to the node it was typed for ("2e-4" could end up as 2).
+- **A default shown in the inspector is the one that is solved.** The length of a conical area change, the row pitch of two or more film rows and the start length of a flat-plate effusion baseline were shown but not sent, and the solve refused them as missing.
+- **A failed or refused solve no longer turns the cards green.** Its numbers stay, in a dashed red frame with a tag.
+- **The Delete key removes what is selected**, as Backspace does, and not while typing in a field.
+- **Loading a file over a drawn network asks first**, the same file loads twice in a row, and the view fits the network after a load.
+- **With several nodes selected the inspector says which one it edits.**
+- **A constant-K tee shows its flow** instead of 0 kg/s, and a flow that is not known reads as missing, not as 0.
+- **Ctrl+Enter or Cmd+Enter solves**, and a number field selects its content when clicked.
+- The first item dropped stays where it was dropped, long numbers on cards are rounded, the header and footer keep their height, and the GUI's README no longer lists controls that do not exist.

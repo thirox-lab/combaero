@@ -9,7 +9,7 @@ import type { ExampleListing } from "../utils/exampleInfo";
 // Load does, so it asks first when the canvas holds something.
 const ExamplesMenu = () => {
 	const loadNetwork = useStore((s) => s.loadNetwork);
-	const hasWork = useStore((s) => s.nodes.length > 0);
+	const hasWork = useStore((s) => s.nodes.length > 0 || s.edges.length > 0);
 	const [open, setOpen] = useState(false);
 	const [items, setItems] = useState<ExampleListing[] | null>(null);
 	const [error, setError] = useState<string | null>(null);

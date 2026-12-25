@@ -1,20 +1,16 @@
 import { Handle, type NodeProps, Position } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
+import { formatGeneric } from "../../utils/quantities";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const VortexNode = ({ data, selected }: NodeProps) => {
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const hasLocalRpm = data.shaft_speed_rpm != null;
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{ width: 140, height: 56 }}
 		>
 			<div className="flex items-center justify-center p-1 bg-violet-50 border border-violet-200 rounded shrink-0">
@@ -26,9 +22,11 @@ const VortexNode = ({ data, selected }: NodeProps) => {
 					{data.label ? data.label : "Vortex"}
 				</div>
 				<div className="text-[9px] font-mono text-violet-500 whitespace-nowrap truncate max-w-full">
-					{hasLocalRpm ? `${data.shaft_speed_rpm} rpm` : "global rpm"}
+					{hasLocalRpm
+						? `${typeof data.shaft_speed_rpm === "number" ? formatGeneric(data.shaft_speed_rpm) : data.shaft_speed_rpm} rpm`
+						: "global rpm"}
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="vortex" result={data.result} maxRows={1} />
 				)}
 			</div>

@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, isCardFailed } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import {
 	referenceInUse,
@@ -13,6 +14,7 @@ import {
 	splitterFractions,
 	splitterHeight,
 } from "../../utils/splitter";
+import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const OUTLET = "#22c55e";
@@ -37,6 +39,7 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 	const dPt: (number | null)[] | undefined = data.result?.rows_valve_dPt;
 	// The solve moved the open valve here (amber; the Inspector says from where).
 	const moved = data.result?.reference_swapped === 1;
+	const failed = isCardFailed(data.result);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation and the outlet count move the handles
 	useEffect(() => {
@@ -46,13 +49,7 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 	const top = (i: number) => `calc(${(100 * (i + 0.5)) / n}% - 6px)`;
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-1.5 pl-2 pr-14 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: data.result
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-1.5 pl-2 pr-14 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: SPLITTER_WIDTH,
 				height: splitterHeight(n),
@@ -70,10 +67,22 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
 					{data.label ? data.label : "Splitter"}
 				</div>
-				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
-					{typeof data.result?.m_dot === "number"
-						? `${Number(data.result.m_dot).toPrecision(3)} kg/s`
-						: `${n} outlets`}
+				<div
+					className={`text-[9px] font-mono whitespace-nowrap truncate max-w-full ${
+						failed ? "text-red-600/90" : "text-gray-500"
+					}`}
+				>
+					{typeof data.result?.m_dot === "number" ? (
+						<>
+							<CardStatusTag result={data.result} />
+							{`${Number(data.result.m_dot).toPrecision(3)} kg/s`}
+						</>
+					) : (
+						<>
+							<CardStatusTag result={data.result} />
+							{`${n} outlets`}
+						</>
+					)}
 				</div>
 			</div>
 

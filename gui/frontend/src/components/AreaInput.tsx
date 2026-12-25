@@ -44,7 +44,7 @@ const AreaInput: React.FC<AreaInputProps> = ({
 			<label htmlFor={id} className="text-xs font-medium text-stone-500">
 				{label}
 			</label>
-			<div className="flex gap-1">
+			<div className="flex flex-wrap gap-1">
 				<NumericInput
 					id={id}
 					value={
@@ -55,7 +55,7 @@ const AreaInput: React.FC<AreaInputProps> = ({
 					onChange={(v) => onChange(v / displayScale)}
 					onClear={onClear}
 					readOnly={readOnly}
-					className={`min-w-0 w-full p-1.5 border rounded text-xs bg-stone-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none${inputClassName ? ` ${inputClassName}` : ""}`}
+					className={`flex-1 min-w-0 p-1.5 border rounded text-xs bg-stone-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none${inputClassName ? ` ${inputClassName}` : ""}`}
 					placeholder={scaledPlaceholder}
 				/>
 				<select

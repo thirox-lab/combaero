@@ -195,13 +195,22 @@ def _build_result_objects(
         # Junction elements have no own `.m_dot` unknown (flows live on the
         # connecting elements). Report a representative through-flow from their
         # diagnostics: the tee's common leg (`m_dot_com`), or the ejector's
-        # total outlet flow (`m_dot_outlet`).
-        m_dot = float(
-            result.get(
-                f"{elem_id}.m_dot",
-                diag.get("m_dot_com", diag.get("m_dot_outlet", 0.0)),
-            )
+        # total outlet flow (`m_dot_outlet`). A missing value stays NaN
+        # (serialized as null in JSON), never a fabricated 0.0.
+        raw_m_dot = next(
+            (
+                v
+                for v in (
+                    result.get(f"{elem_id}.m_dot"),
+                    diag.get("m_dot_com"),
+                    diag.get("m_dot_outlet"),
+                    diag.get("m_dot"),
+                )
+                if v is not None
+            ),
+            None,
         )
+        m_dot = math.nan if raw_m_dot is None else float(raw_m_dot)
         diag.pop("m_dot", None)
         diag.update(element_fields((result.get("__second_law__") or {}).get(elem_id)))
         diag.update(validity_fields((result.get("__incompressible_validity__") or {}).get(elem_id)))
@@ -216,8 +225,8 @@ def _build_result_objects(
         if not step or tee_res is None:
             continue
         extra = {
-            f"step_{port}_zeta": float(step.get("zeta", 0.0)),
-            f"step_{port}_dPt": float(step.get("dPt", 0.0)),
+            f"step_{port}_zeta": float(step.get("zeta", math.nan)),
+            f"step_{port}_dPt": float(step.get("dPt", math.nan)),
             f"step_{port}_connected_area_ratio": float(ratio),
         }
         element_results[tee_id] = ElementResult(**{**tee_res.model_dump(), **extra})
@@ -271,11 +280,11 @@ def _aggregate_array_wall(per_row: list[dict]) -> dict:
     """One GUI wall spread over an array's rows: the total heat, and the
     profile of the HOTTEST row (the one a designer checks the wall against).
     The per-row values stay available as ``rows_Q`` and ``rows_T_hot``."""
-    hottest = max(per_row, key=lambda r: float(r.get("T_hot", 0.0)))
+    hottest = max(per_row, key=lambda r: float(r.get("T_hot", -math.inf)))
     out = dict(hottest)
-    out["Q"] = float(sum(float(r.get("Q", 0.0)) for r in per_row))
-    out["rows_Q"] = [float(r.get("Q", 0.0)) for r in per_row]
-    out["rows_T_hot"] = [float(r.get("T_hot", 0.0)) for r in per_row]
+    out["Q"] = float(sum(float(r.get("Q", math.nan)) for r in per_row))
+    out["rows_Q"] = [float(r.get("Q", math.nan)) for r in per_row]
+    out["rows_T_hot"] = [float(r.get("T_hot", math.nan)) for r in per_row]
     return out
 
 
@@ -597,7 +606,7 @@ class NetworkResult:
 
         for e in schema.edges:
             eres = self._element_results.get(e.id)
-            if eres is None:
+            if eres is None or not math.isfinite(eres.m_dot):
                 continue
             if e.data is None:
                 e.data = {}
@@ -614,11 +623,17 @@ class NetworkResult:
             raise ValueError(
                 f"Node '{node_id}' has no connected elements -- cannot determine m_dot."
             )
-        return sum(
+        flows = [
             float(self._element_results[e.id].m_dot)
             for e in connected
             if e.id in self._element_results
-        )
+        ]
+        if not flows or not all(math.isfinite(m) for m in flows):
+            raise ValueError(
+                f"Node '{node_id}' has missing or non-finite adjacent m_dot "
+                "-- cannot determine m_dot."
+            )
+        return sum(flows)
 
 
 # ---------------------------------------------------------------------------

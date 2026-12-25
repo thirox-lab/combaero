@@ -20,6 +20,7 @@ const Sidebar = () => {
 		unitPreferences,
 		setRotSpeedUnit,
 		nodes,
+		edges,
 		setNodes,
 		solveResults,
 		clearCanvas,
@@ -98,20 +99,26 @@ const Sidebar = () => {
 	};
 
 	const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-		const file = event.target.files?.[0];
-		if (file) {
-			const reader = new FileReader();
-			reader.onload = (e) => {
-				try {
-					const json = JSON.parse(e.target?.result as string);
-					loadNetwork(json);
-				} catch (error) {
-					console.error("Failed to parse network JSON:", error);
-					alert("Invalid network file");
-				}
-			};
-			reader.readAsText(file);
+		const input = event.target;
+		const file = input.files?.[0];
+		// Reset so loading the same file twice in a row still triggers onChange.
+		input.value = "";
+		if (!file) return;
+		const hasWork = nodes.length > 0 || edges.length > 0;
+		if (hasWork && !window.confirm(`Replace the canvas with "${file.name}"?`)) {
+			return;
 		}
+		const reader = new FileReader();
+		reader.onload = (e) => {
+			try {
+				const json = JSON.parse(e.target?.result as string);
+				loadNetwork(json);
+			} catch (error) {
+				console.error("Failed to parse network JSON:", error);
+				alert("Invalid network file");
+			}
+		};
+		reader.readAsText(file);
 	};
 
 	return (
@@ -622,7 +629,7 @@ const Sidebar = () => {
 					<label className="text-[10px] font-bold text-gray-400 uppercase">
 						Shaft Speed
 					</label>
-					<div className="flex items-center gap-1 w-full">
+					<div className="flex flex-wrap items-center gap-1 w-full">
 						<NumericInput
 							className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 							value={
@@ -688,7 +695,7 @@ const Sidebar = () => {
 					<label className="text-[10px] font-bold text-gray-400 uppercase">
 						Ambient Temperature
 					</label>
-					<div className="flex items-center gap-1 w-full">
+					<div className="flex flex-wrap items-center gap-1 w-full">
 						<NumericInput
 							className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 							value={solverSettings.ambient_T ?? null}
@@ -705,7 +712,7 @@ const Sidebar = () => {
 					<label className="text-[10px] font-bold text-gray-400 uppercase">
 						Ambient Pressure
 					</label>
-					<div className="flex items-center gap-1 w-full">
+					<div className="flex flex-wrap items-center gap-1 w-full">
 						<NumericInput
 							className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 							value={
@@ -747,7 +754,7 @@ const Sidebar = () => {
 					<label className="text-[10px] font-bold text-gray-400 uppercase">
 						Ambient Rel. Humidity
 					</label>
-					<div className="flex items-center gap-1 w-full">
+					<div className="flex flex-wrap items-center gap-1 w-full">
 						<NumericInput
 							className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 							value={solverSettings.ambient_RH ?? null}

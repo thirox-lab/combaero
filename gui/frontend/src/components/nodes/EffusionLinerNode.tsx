@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -24,7 +25,7 @@ const OUTLET = "#22c55e";
 // The backend expands it into N stations (bleed + duct-fed panel).
 const EffusionLinerNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -40,13 +41,7 @@ const EffusionLinerNode = ({ id, data, selected }: NodeProps) => {
 	const bleed = data.result?.bleed_fraction;
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 150,
 				height: 56,
@@ -66,11 +61,11 @@ const EffusionLinerNode = ({ id, data, selected }: NodeProps) => {
 					{data.label ? data.label : "Effusion Liner"}
 				</div>
 				<div className="text-[9px] font-mono whitespace-nowrap text-gray-500">
-					{isSolved && bleed != null
+					{hasResult && bleed != null
 						? `bleed ${(100 * Number(bleed)).toFixed(0)}%`
 						: `${data.n_segments ?? 4} stations`}
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows
 						kind="effusion_liner"
 						result={data.result}

@@ -6,8 +6,12 @@ import {
 	useUpdateNodeInternals,
 } from "reactflow";
 import useStore from "../../store/useStore";
+import { cardBorderClass, isCardFailed } from "../../utils/cardStatus";
+import { FIELD_DEFAULTS } from "../../utils/fieldDefaults";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { FUEL_LINK_COLOR } from "../../utils/probeLink";
+import { formatGeneric, formatMassFlow } from "../../utils/quantities";
+import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 /**
@@ -32,12 +36,16 @@ const FuelBoundaryNode = ({ id, data, selected }: NodeProps) => {
 	}, [id, rotation, updateNodeInternals]);
 
 	const m = data.result?.state?.m_dot;
-	const branch = data.branch ?? "lean";
+	const failed = isCardFailed(data.result);
+	const branch = data.branch ?? FIELD_DEFAULTS.fuel_boundary.branch;
+	const ttTarget = data.Tt_target ?? FIELD_DEFAULTS.fuel_boundary.Tt_target;
 	return (
 		<div
-			className={`shadow-md rounded border-2 bg-stone-50 flex items-center gap-2 px-4 py-2 ${
-				selected ? "border-blue-500 shadow-blue-100" : "border-stone-400"
-			}`}
+			className={`shadow-md rounded border-2 bg-stone-50 flex items-center gap-2 px-4 py-2 ${cardBorderClass(
+				selected,
+				data.result,
+				{ solved: "border-stone-400", idle: "border-stone-400" },
+			)}`}
 			style={{
 				width: 150,
 				height: 64,
@@ -55,14 +63,25 @@ const FuelBoundaryNode = ({ id, data, selected }: NodeProps) => {
 					{data.label ? data.label : "Fuel"}
 				</div>
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap">
-					{`${data.Tt_target ?? 1500} K ${branch}`}
+					{`${typeof ttTarget === "number" ? formatGeneric(ttTarget) : ttTarget} K ${branch}`}
 				</div>
-				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full">
-					{combustor
-						? typeof m === "number"
-							? `${m.toPrecision(4)} kg/s`
-							: `sets ${combustor.data?.label || combustor.id}`
-						: "no combustor"}
+				<div
+					className={`text-[10px] font-mono whitespace-nowrap truncate max-w-full ${
+						failed ? "text-red-600/90" : "text-gray-500"
+					}`}
+				>
+					{combustor ? (
+						typeof m === "number" ? (
+							<>
+								<CardStatusTag result={data.result} />
+								{`${formatMassFlow(m)} kg/s`}
+							</>
+						) : (
+							`sets ${combustor.data?.label || combustor.id}`
+						)
+					) : (
+						"no combustor"
+					)}
 				</div>
 			</div>
 

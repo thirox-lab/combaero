@@ -31,13 +31,13 @@ const UnitInput: React.FC<UnitInputProps> = ({
 			<label htmlFor={id} className="text-xs font-medium text-stone-500">
 				{label}
 			</label>
-			<div className="flex gap-1">
+			<div className="flex flex-wrap gap-1">
 				<NumericInput
 					id={id}
 					value={value !== null ? value / scale : null}
 					onChange={(v) => onChange(v * scale)}
 					onClear={onClear}
-					className="flex-grow p-1.5 border rounded text-sm bg-stone-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none"
+					className="flex-1 min-w-0 p-1.5 border rounded text-sm bg-stone-50 focus:bg-white focus:ring-1 focus:ring-orange-500 outline-none"
 					placeholder={placeholder != null ? `${placeholder / scale}` : "0.00"}
 				/>
 				<select

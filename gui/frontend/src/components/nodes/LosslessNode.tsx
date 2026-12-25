@@ -1,12 +1,12 @@
-import { Handle, Position } from "reactflow";
+import { Handle, type NodeProps, Position } from "reactflow";
+import { cardBorderClass } from "../../utils/cardStatus";
+import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
-const LosslessNode = ({ data }: { data: any }) => {
-	const isSolved = !!data.result;
-
+const LosslessNode = ({ data, selected }: NodeProps) => {
 	return (
 		<div
-			className={`px-3 py-1 shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 ${isSolved ? "border-green-400" : "border-stone-300"}`}
+			className={`px-3 py-1 shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 ${cardBorderClass(selected, data.result)}`}
 			style={{ minWidth: "120px" }}
 		>
 			<div className="flex flex-col items-center justify-center p-1 bg-white rounded border border-stone-200">
@@ -18,6 +18,7 @@ const LosslessNode = ({ data }: { data: any }) => {
 					Lossless
 				</div>
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap">
+					<CardStatusTag result={data.result} />
 					connection
 				</div>
 			</div>
