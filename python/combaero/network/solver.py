@@ -1047,6 +1047,8 @@ class NetworkSolver:
         # timeout leaves; the GUI, NetworkRunner and the stress harness turn
         # it on.
         self.bc_ramp_retry: bool = False
+        #: Was the last Newton homotopy that failed held back by its budget?
+        self._homotopy_cut_short: bool = False
         # Cold start from a quadratic-resistance network solve (dPt = K m|m|,
         # mass conserved), where every element offers a seed resistance
         # (``_seed_resistance``); other networks keep the propagated start.
@@ -7395,7 +7397,23 @@ class NetworkSolver:
                 if sol.get("__success__", False):
                     return sol
             if self.bc_ramp_retry:
-                return self._bc_ramp_retry(sol, method, timeout, options, use_jac, _h0)
+                sol = self._bc_ramp_retry(sol, method, timeout, options, use_jac, _h0)
+                if (
+                    timeout is not None
+                    and self.homotopy_retry
+                    and self._homotopy_cut_short
+                    and not sol.get("__success__", False)
+                ):
+                    # The ramp left time: the homotopy takes what it was denied.
+                    # Of 55 failed stress networks with time left after the
+                    # ramp it solves 4, with 20 s or 60 s in all.
+                    cap, self.homotopy_budget = self.homotopy_budget, None
+                    try:
+                        sol = self._newton_homotopy_retry(
+                            sol, method, timeout, options, use_jac, _h0
+                        )
+                    finally:
+                        self.homotopy_budget = cap
             return sol
         kw: dict[str, Any] = {
             "method": method,
@@ -7972,6 +7990,7 @@ class NetworkSolver:
         most ``homotopy_budget`` seconds within the caller's time left (default
         NEWTON_HOMOTOPY_BUDGET; None: all of the time left).
         """
+        self._homotopy_cut_short = False
         left0 = None if timeout is None else timeout - (time.time() - t0)
         if left0 is not None and left0 < 1.0:
             return failed
@@ -8031,6 +8050,9 @@ class NetworkSolver:
         finally:
             self._homotopy_offset = None
             self._in_homotopy = False
+        # Held back by its cap, though it left the guess: near the end a step
+        # has no time for its own fallbacks either.
+        self._homotopy_cut_short = left0 is not None and budget < left0 and lam_ok > 0.0
         self._restore_solve_state(saved)
         return failed
 
