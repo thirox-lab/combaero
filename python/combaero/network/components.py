@@ -3327,15 +3327,30 @@ def _hole_spacing_error(
 #: fixed 1e-4 kg/s let a 1 mm passage pass three times its flow (#1542). Of
 #: 1050 solves of random networks of 0.2 to 100 mm passages 940 converge at
 #: 1e-3, 942 at 3e-3, 946 at 1e-2, 941 at 3e-2, 928 at 0.1, 831 at 1, 914 at
-#: 1e-4.
+#: 1e-4 (before #1578, for either).
 LOSS_REVERSAL_FLUX = 1e-2
 
 #: The same in kg/s where such a loss has no flow area of its own, and the most
 #: any takes. Nothing says how large its passage is then: below some 1e-3 kg/s
 #: it loses part of its value, unless its ``area`` is given (#1542). Narrower
 #: costs solves: of 212 random stress networks with one, 166 converge at 1e-4,
-#: 158 at 1e-5, 141 at 1e-6.
+#: 158 at 1e-5, 141 at 1e-6 (before #1578).
 FLOW_REVERSAL_M_SCALE = 1e-4
+
+#: How far a Newton step on such a loss sees across the turn (C++
+#: loss_reversal's step), in widths of the blend: 0.03 kg/s without an area. It
+#: moves no solution, but the law may be missed by up to half as many times the
+#: residual that is left: a step that did not follow the width passed 9 times
+#: the flow of a 1 mm hole. A loss that flows less is told to stop on the way to
+#: its drop, and may be left to the solver's second attempt
+#: (``NetworkSolver._solve_either_turn``). Scan with that, at 30, 100, 300,
+#: 1000, 3000 and 10000 widths: of 560 holes of 0.5 to 100 mm before and behind
+#: a loss with their area 524, 539, 551, 550, 551 and 552 solve (490 with the
+#: plain blend alone). To 3000: of 49 random stress networks that failed 14, 17,
+#: 20, 21 and 22 solve (3), and 288 holes before far wider passages and 540
+#: chains of 1 to 50 mm all do, in 8.8, 10.5, 12.8, 16.9 and 21.7 thousand
+#: evaluations: the least of the plateau from 300 on.
+LOSS_REVERSAL_STEP_WIDTHS = 300.0
 
 #: The part of a loss missing on that blend, 1 - tanh(m / 2 width), above which
 #: a fraction loss is flagged (``fraction_unanchored``): 5.3 widths.
@@ -11971,6 +11986,10 @@ class PressureLossElement(NetworkElement):
         eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         m = float(state_in.m_dot)
+        if self.unanchored_fraction and not (eval_ctx is not None and eval_ctx.plain_loss_turn):
+            fraction_row = self._fraction_row(state_in, state_out, m, eval_ctx)
+            if fraction_row is not None:
+                return fraction_row
         w, dw_dm = _flow_blend(m, self.reversal_width())
         parts: list[tuple[float, float, Callable[[], dict[str, float]]]] = []
         if w > 0.0:
@@ -12006,6 +12025,53 @@ class PressureLossElement(NetworkElement):
             return {0: out}
 
         return res, LazyJacobian(jacobian)
+
+    def _fraction_row(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        m: float,
+        eval_ctx: EvalContext | None,
+    ) -> tuple[list[float], dict[int, dict[str, float]]] | None:
+        """The row of a built-in loss that does not vanish with the flow; None
+        where there is no loss to turn round (xi = k theta + xi0 of 0 or less).
+
+        r_f and r_b are the forward and the reversed loss's residuals, both
+        Pt_to less what it should be, r_f > r_b. Half their difference is the
+        full loss H, and the drop in parts of it is -(r_f + r_b) / (2 H): 1 at
+        a forward root, -1 at a reversed one, tanh(m / 2 width) as the flow
+        turns round. That is written as C++ loss_reversal's, whose slopes a
+        Newton step can use on both sides of the turn. Blending r_f and r_b by
+        the flow has the same roots and no slope in m but on the turn, where a
+        network that gives the loss less than its drop has its only root
+        (#1578)."""
+        r_f, row_f = self._directed(
+            state_in, state_out, self.from_node, self.to_node, m, eval_ctx=eval_ctx
+        )
+        r_b, row_b = self._directed(
+            state_out, state_in, self.to_node, self.from_node, m, eval_ctx=eval_ctx
+        )
+        r_b = -r_b
+        mean, full = 0.5 * (r_f + r_b), 0.5 * (r_f - r_b)
+        if not full > 0.0:
+            return None
+        width = self.reversal_width()
+        at = cb.loss_reversal(-mean / full, m, width, LOSS_REVERSAL_STEP_WIDTHS * width)
+
+        def jacobian() -> dict[int, dict[str, float]]:
+            out: dict[str, float] = {}
+            # res = mean + full ratio(-mean / full, m)
+            by_mean = 1.0 - at.dratio
+            by_full = at.ratio + at.dratio * mean / full
+            for name, c in row_f().items():
+                out[name] = 0.5 * (by_mean + by_full) * c
+            for name, c in row_b().items():  # of -r_b
+                out[name] = out.get(name, 0.0) - 0.5 * (by_mean - by_full) * c
+            key = f"{self.id}.m_dot"
+            out[key] = out.get(key, 0.0) + full * at.dmdot
+            return {0: out}
+
+        return [mean + full * at.ratio], LazyJacobian(jacobian)
 
     def _slope_at_rest(self, ctx: SimpleNamespace) -> float:
         """d(xi)/d|m| of a user's correlation at zero flow, one-sided."""

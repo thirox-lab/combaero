@@ -1054,6 +1054,8 @@ class NetworkSolver:
         # solve(stall_handover=False) turns this off for the duration of the
         # call, nested solves and the wall-free seed solver included (#864).
         self._stall_handover: bool = True
+        #: The attempt under way takes ``EvalContext.plain_loss_turn``.
+        self._plain_loss_turn: bool = False
 
     _SOLVE_STATE_ATTRS: tuple[str, ...] = ("_last_x", "_diagnostic_data", "_last_solve_ctx")
 
@@ -6575,7 +6577,7 @@ class NetworkSolver:
         # Pure Pressure-Flow: Propagate states forward first. The relay
         # (state sensitivities) only for an immediate assembly; a deferred one
         # rebuilds it at the same x if J is asked for.
-        ctx = EvalContext()
+        ctx = EvalContext(plain_loss_turn=self._plain_loss_turn)
         res: list[float] = []
         # (first row, {eq_idx: {unknown: d}}, chains "Pt" relays, owner label)
         terms: list[tuple[int, dict, bool, str]] = []
@@ -8126,6 +8128,65 @@ class NetworkSolver:
         self._restore_solve_state(saved)
         return None
 
+    def _solve_either_turn(self, timeout: float | None, **kw: Any) -> dict[str, Any]:
+        """``_solve_impl``, and where it fails on a network with a fraction loss
+        that jumps at zero flow, again with that loss's row as the plain blend
+        of its two directions. The two have the same solutions and fail on
+        different networks: with the drop a little short of the loss's, the
+        first tells a loss that flows less than its step to stop, and the
+        blend says nothing about the flow of one that has to (#1578)."""
+        losses = [e for e in self.network.elements.values() if isinstance(e, PressureLossElement)]
+        if not losses or getattr(self, "_homotopy_offset", None) is not None:
+            # A homotopy step's offset is the first form's.
+            return self._solve_impl(timeout=timeout, **kw)
+
+        def emit(caught: list[warnings.WarningMessage]) -> None:
+            for w in caught:
+                warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+
+        # Each attempt's warnings are held back: those of the one returned count.
+        t0 = time.time()
+        try:
+            with warnings.catch_warnings(record=True) as first_warnings:
+                warnings.simplefilter("always")
+                sol = self._solve_impl(timeout=timeout, **kw)
+        except Exception:
+            emit(first_warnings)
+            raise
+        left = None if timeout is None else timeout - (time.time() - t0)
+        if (
+            sol.get("__success__", False)
+            or (left is not None and left < 0.5)
+            # Only now: a loss has its area once the first attempt resolved it.
+            or not any(e.unanchored_fraction for e in losses)
+        ):
+            emit(first_warnings)
+            return sol
+        saved = self._snapshot_solve_state()
+        caught, n_caught = list(self._caught_exceptions), self._caught_count
+        again: dict[str, Any] = {}
+        self._plain_loss_turn = True
+        try:
+            with warnings.catch_warnings(record=True) as second_warnings:
+                warnings.simplefilter("always")
+                again = self._solve_impl(timeout=left, **kw)
+        except _STATE_EXCEPTIONS:
+            again = {}  # the first attempt's failure stands
+        finally:
+            self._plain_loss_turn = False
+        if again.get("__success__", False):
+            emit(second_warnings)
+            self._keep_caught(sol, again)
+            again["__message__"] = (
+                "Converged with the other form of a fraction loss's zero-flow turn (the same "
+                f"solutions, #1578) after the first failed ({str(sol.get('__message__', ''))[:120]})."
+            )
+            return again
+        self._restore_solve_state(saved)
+        self._caught_exceptions, self._caught_count = caught, n_caught
+        emit(first_warnings)
+        return sol
+
     def _solve_flow_retries(
         self,
         method: str,
@@ -8153,7 +8214,7 @@ class NetworkSolver:
             and (has_compressible or all_incompressible)
         )
         if not retry_applicable:
-            return self._solve_impl(
+            return self._solve_either_turn(
                 method=method,
                 timeout=timeout,
                 options=options,
@@ -8213,7 +8274,7 @@ class NetworkSolver:
         # liner warned on every operating point the retry then converged).
         with warnings.catch_warnings(record=True) as primary_warnings:
             warnings.simplefilter("always")
-            sol = self._solve_impl(
+            sol = self._solve_either_turn(
                 method=method,
                 timeout=primary_timeout,
                 options=options,

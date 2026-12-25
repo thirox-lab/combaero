@@ -146,6 +146,10 @@ def test_the_analytic_row_matches_the_differenced_path(corr: object, theta_sourc
         out = []
         for k in range(3):
             x = x0 if k == 0 else x0 * (1.0 + 0.02 * rng.standard_normal(x0.size))
+            if getattr(corr, "m_ref", 1.0) is None:
+                # A built-in loss that holds at any flow turns round over a
+                # wider range off its root than a callable does (#1578).
+                x[s.unknown_names.index("loss.m_dot")] = 30.0
             F, J = s._residuals_and_jacobian(x)
             i = [j for j, (o, _) in enumerate(s._row_kinds(x)) if o == "PressureLossElement 'loss'"]
             assert len(i) == 1

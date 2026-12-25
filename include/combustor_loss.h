@@ -117,4 +117,28 @@ struct PressureLossResult {
 PressureLossResult pressure_loss_compose(const PressureLossModel &model,
                                          const PressureLossInputs &inputs);
 
+// A loss that does not vanish with the flow changes sign at zero flow:
+//   r = tanh(m / (2 width)),   r = drop / full loss, -1 to 1.
+// Outside the band the loss says nothing about m, inside it m moves r over
+// its whole range, so a Newton step on this form either has no slope or
+// leaps over the band; yet a network that gives the loss less than its drop
+// has its only root there (#1578). The same curve as a function of
+//   s = r + m / step
+// has slopes between 0 and 1 everywhere (the resolvent of a monotone graph):
+// loss_reversal gives the point of the curve with that s, and
+// r = loss_reversal(r, m, width, step).ratio holds on the curve and nowhere
+// else. step [kg/s] is how far a Newton step sees across the turn; it moves no
+// root. It should be well below the flow of a loss that flows: above it such a
+// loss, its drop a little short on the way, is told to stop.
+struct LossReversal {
+  double ratio = 0.0;   // the curve's r at this s [-]
+  double dratio = 0.0;  // d ratio / d drop_ratio [-], 0 to 1
+  double dmdot = 0.0;   // d ratio / d mdot [1/(kg/s)]
+};
+
+// drop_ratio [-] any finite value, mdot [kg/s] either sign, width and step
+// [kg/s] > 0.
+// Throws std::invalid_argument otherwise.
+LossReversal loss_reversal(double drop_ratio, double mdot, double width, double step);
+
 } // namespace combaero

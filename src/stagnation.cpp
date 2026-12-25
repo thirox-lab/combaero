@@ -603,7 +603,7 @@ namespace {
 struct SonicFlux {
   double G = 0.0;             // [kg/(s m^2)], proportional to Pt
   double dG_dTt = 0.0;        // [kg/(s m^2 K)]
-  std::vector<double> dG_dX;  // mole fractions unnormalised
+  std::vector<double> dG_dX;  // at X of sum 1; chain with mole_gradient_to_mass
 };
 
 SonicFlux sonic_flux_and_slopes(double Tt, double Pt, const std::vector<double> &X,

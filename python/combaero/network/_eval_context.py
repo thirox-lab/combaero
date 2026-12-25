@@ -109,6 +109,10 @@ class EvalContext:
     #: False when the last propagation into this context stopped unsettled
     #: (the pass cap or the early stop): its states are the last pass's.
     propagation_settled: bool = True
+    #: Is a fraction loss that jumps at zero flow written as the plain blend of
+    #: its two directions, not through C++ loss_reversal? The same solutions,
+    #: other steps (``NetworkSolver._solve_either_turn``).
+    plain_loss_turn: bool = False
     # Post-solve reporting overlay (empty during residual/Jacobian evals)
     report_T: dict[str, float] = field(default_factory=dict)
     #: A converged root's choked-bounded junctions (#788): node id -> the

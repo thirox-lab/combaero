@@ -704,6 +704,17 @@ PressureLossResult pressure_loss_compose(const PressureLossModel& model,
                                          const PressureLossInputs& inputs);
 ```
 
+`loss_reversal` is the zero-flow turn of a loss that holds at any flow (#1578):
+the curve `ratio = tanh(m / (2 width))`, ratio the drop over the full loss, as a
+function of `drop_ratio + mdot / step`. `step` moves no root. A row
+`drop_ratio - loss_reversal(drop_ratio, mdot, width, step).ratio = 0` has the curve's
+roots and slopes in both unknowns on both sides of the turn.
+
+```cpp
+struct LossReversal { double ratio, dratio, dmdot; };  // -, d/d drop_ratio, d/d mdot
+LossReversal loss_reversal(double drop_ratio, double mdot, double width, double step);  // width, step [kg/s] > 0
+```
+
 ---
 
 ## Chemical Equilibrium (equilibrium.h)
