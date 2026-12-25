@@ -5911,9 +5911,10 @@ class NetworkSolver:
 
     def _film_discharges(self) -> dict[str, list[str]]:
         """{node: film providers discharging into it} for the walls' films
-        whose node only mixes (a plenum or momentum chamber, #694). A
-        combustor's or a boundary's state is not its inflows mixed, so no
-        undiluted gas is taken there: the film reads the side's own state. A
+        whose node only mixes (a plenum or momentum chamber, #694, or a
+        MassFlowBoundary, with its own supply as one of the streams, #1533). A
+        combustor's or a pressure boundary's state is not its inflows mixed, so
+        no undiluted gas is taken there: the film reads the side's own state. A
         provider whose sources discharge into different nodes (a liner with a
         gas node per station, #695) has none either."""
         out: dict[str, list[str]] = {}
@@ -5922,7 +5923,9 @@ class NetworkSolver:
                 continue
             to_node = film_discharge_node(self.network.film_provider(wall.film))
             node = self.network.nodes.get(to_node) if to_node is not None else None
-            if isinstance(node, PlenumNode | MomentumChamberNode):
+            if isinstance(node, PlenumNode | MomentumChamberNode) or (
+                isinstance(node, MassFlowBoundary) and not isinstance(node, FuelBoundary)
+            ):
                 pids = out.setdefault(to_node, [])
                 if wall.film not in pids:
                     pids.append(wall.film)
