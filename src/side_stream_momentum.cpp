@@ -15,9 +15,78 @@
 namespace combaero {
 
 namespace {
-// Floor on the impulse quadratic's discriminant, relative to Pi^2, so a
-// choked face stays finite and differentiable (flagged, not hidden).
-constexpr double MERGE_DISCRIMINANT_FLOOR = 1e-8;
+// The impulse P + rho u^2 of a mass flux has its least value over P at Mach 1,
+// so the face pressure leaves it as a square root and its slopes have no bound
+// there (those of Pt have one). They are held at what they are where the
+// impulse's slope in P is this, about Mach 1 - 1e-4: a Newton step stays
+// finite, and the state itself is exact up to Mach 1. Any value from
+// 1e-2 to 1e-6 does: 577 of 1100 random merge networks solve at 1e-2, 1e-3,
+// 1e-4 and 1e-6, and all of 432 whose main inlet may run backwards.
+constexpr double MERGE_IMPULSE_SLOPE_MIN = 1e-4;
+
+// Below this impulse, in units of G sqrt(R Tt), a face may be past Mach 1: its
+// value there is sqrt(2 (1 + gamma) / gamma) at a constant gamma, 1.79 to 2.
+constexpr double MERGE_IMPULSE_NEAR_SONIC = 2.2;
+
+// The sonic state of stagnation temperature Tt: static P over the impulse
+// P + rho u^2, 1 / (1 + gamma*); the speed a*, which is rho u^2 over the mass
+// flux; and Pt / P. Partials by Tt and by the mole fractions.
+struct SonicFace {
+  double T, part, a, ratio;
+  double dpart_dTt, da_dTt, dratio_dTt;
+  std::vector<double> dpart_dX, da_dX, dratio_dX;
+};
+
+SonicFace sonic_face(double Tt, const std::vector<double>& X) {
+  const SonicStaticState son = sonic_static_state(Tt, 1.0, X);
+  const double T = son.T;
+  const double R = specific_gas_constant(X);
+  const double MW = mwmix(X) / 1000.0;  // kg/mol
+  const double Ru = R * MW;
+  const double c = cp_mass(T, X);
+  const double cv = c - R;
+  const double gamma = c / cv;
+  const double dgamma_dT = -R * dcp_dT(T, X) / MW / (cv * cv);
+  SonicFace out;
+  out.T = T;
+  out.part = 1.0 / (1.0 + gamma);
+  out.a = std::sqrt(gamma * R * T);
+  const std::size_t n = X.size();
+  double dH = 0.0;  // h(Tt) - h(T*) [J/kg]
+  double lnr = 0.0; // (s(Tt) - s(T*)) / R
+  for (std::size_t j = 0; j < n; ++j) {
+    dH += X[j] * (h_species(j, Tt) - h_species(j, T)) / MW;
+    lnr += X[j] * (s_species(j, Tt) - s_species(j, T)) / Ru;
+  }
+  out.ratio = std::exp(lnr);
+  // The chain from (gamma, T*, R) to the three.
+  auto dpart = [&](double dg) { return -out.part * out.part * dg; };
+  auto da = [&](double dg, double dT, double dlnR) {
+    return 0.5 * out.a * (dg / gamma + dT / T + dlnR);
+  };
+  const double dg_dTt = dgamma_dT * son.dT_dTt;
+  out.dpart_dTt = dpart(dg_dTt);
+  out.da_dTt = da(dg_dTt, son.dT_dTt, 0.0);
+  out.dratio_dTt = out.ratio * (cp_mass(Tt, X) / Tt - c / T * son.dT_dTt) / R;
+  // T* from h(Tt) - h(T*) = gamma R T* / 2 (sonic_static_state).
+  const double F_T = -c - 0.5 * R * (gamma + T * dgamma_dT);
+  out.dpart_dX.resize(n);
+  out.da_dX.resize(n);
+  out.dratio_dX.resize(n);
+  for (std::size_t j = 0; j < n; ++j) {
+    const double W = species_molar_mass(j) / 1000.0;
+    const double dg_X = -Ru * cp_species(j, T) / (cv * cv * MW * MW);
+    const double F_X = (h_species(j, Tt) - h_species(j, T) - dH * W) / MW -
+                       0.5 * T * R * (dg_X - gamma * W / MW);
+    const double dT = -F_X / F_T;
+    const double dg = dg_X + dgamma_dT * dT;
+    out.dpart_dX[j] = dpart(dg);
+    out.da_dX[j] = da(dg, dT, -W / MW);
+    out.dratio_dX[j] =
+        out.ratio * ((s_species(j, Tt) - s_species(j, T)) / Ru - c / (R * T) * dT);
+  }
+  return out;
+}
 
 // d(dP)/dY_k of a drop dP ~ 1/rho at fixed (P, T) (#1146): rho = P MW /
 // (R_u T), so d(dP)/dX_j = -dP W_j / MW, mapped onto the mass fractions.
@@ -188,105 +257,105 @@ MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
   // stagnation Tt_main (#578; T_main was read as static before):
   //   F1 = P_f + c T_f / P_f - Pi = 0,   c = m_main^2 R_m / A^2
   //   F2 = T_f - Ts(Tt_main, P_f, |m_main| / A) = 0
-  // Fixed point from T_f = Tt_main: the quadratic in P_f on its subsonic
-  // root, then the static T at that pressure. Contracts on the subsonic
-  // branch (the face Mach is well below 1 wherever the quadratic has a root).
+  // Along F2 the impulse P_f + c T_f / P_f falls with P_f down to Mach 1 and
+  // rises again below, so a Pi above its value there has one subsonic root.
+  // Newton from P_f = Pi, right of the root on a convex branch, falls onto it;
+  // the sonic pressure bounds a step. (A fixed point in T_f on the quadratic
+  // F1, used until #1581, folds where gamma M^2 = 1: it did not converge from
+  // Mach 0.8 and called a face between Mach 0.85 and 1 choked.)
   const double Rm = specific_gas_constant(X_main);
   const double c = m_main * m_main * Rm / (A * A);
   const double Gm = std::abs(m_main) / A;
-  double T_f = Tt_main;
+  // Only a face that may be near Mach 1 needs the sonic state.
+  const bool near = Pi <= MERGE_IMPULSE_NEAR_SONIC * Gm * std::sqrt(Rm * Tt_main);
+  const SonicFace sonic = near ? sonic_face(Tt_main, X_main) : SonicFace{};
+  // At Mach 1 rho u^2 = G a* and P = G a* part / (1 - part).
+  const double Pi_sonic = near ? Gm * sonic.a / (1.0 - sonic.part) : 0.0;
+  const bool choked = near && !(Pi > Pi_sonic);
   double P_f = Pi;
-  bool choked = false;
   ChamberStaticState fs{};
-  for (int it = 0;; ++it) {
-    const double D_raw = Pi * Pi - 4.0 * c * T_f;
-    const double D_min = MERGE_DISCRIMINANT_FLOOR * Pi * Pi;
-    choked = D_raw < D_min;
-    P_f = 0.5 * (Pi + std::sqrt(std::max(D_raw, D_min)));
-    fs = chamber_static_state(Tt_main, P_f, Gm, X_main);
-    const double dT = fs.T - T_f;
-    T_f = fs.T;
-    if (std::abs(dT) <= 1e-12 * Tt_main) {
-      break;
-    }
-    if (it + 1 == inner_solve::kMergeFaceMaxIter) {
-      if (inner_solve::cap_exit_is_root(dT, Tt_main)) {
+  double F1_Pf = 1.0;  // dF1/dP_f along F2
+  if (choked) {
+    // No subsonic root. P_f stays the part of the impulse it is at Mach 1.
+    // Pt_f goes on along its own slope there: taken from the supersonic state
+    // at P_f it rises again as the impulse falls, and the second Pi of a Pt
+    // was a root that solves ended on.
+    P_f = sonic.part * Pi;
+  } else {
+    double lo = sonic.part * Pi_sonic;
+    for (int it = 0;; ++it) {
+      fs = chamber_static_state(Tt_main, P_f, Gm, X_main);
+      const double F1 = P_f + c * fs.T / P_f - Pi;
+      F1_Pf = 1.0 + c / P_f * (fs.dT_dP - fs.T / P_f);
+      double next = P_f - F1 / F1_Pf;
+      if (!(F1_Pf > 0.0 && next > lo)) {
+        next = 0.5 * (lo + P_f);
+      }
+      const double step = next - P_f;
+      // It falls onto the root, so a step up is rounding: next to Mach 1 that
+      // of the balance over a slope of almost 0.
+      if (step >= 0.0) {
         break;
       }
-      // A fixed point that has not contracted: (P_f, T_f) is not the face
-      // state, and the implicit derivatives below would describe a non-root.
-      inner_solve::throw_no_convergence("merge face state (side_stream_momentum)",
-                                        inner_solve::kMergeFaceMaxIter, "T step [K]", dT);
+      P_f = next;
+      if (step >= -1e-14 * Pi) {
+        break;
+      }
+      if (it + 1 == inner_solve::kMergeFaceMaxIter) {
+        if (inner_solve::cap_exit_is_root(step, Pi)) {
+          break;
+        }
+        inner_solve::throw_no_convergence("merge face state (side_stream_momentum)",
+                                          inner_solve::kMergeFaceMaxIter, "P step [Pa]", step);
+      }
     }
+    fs = chamber_static_state(Tt_main, P_f, Gm, X_main);
+    F1_Pf = std::max(1.0 + c / P_f * (fs.dT_dP - fs.T / P_f), MERGE_IMPULSE_SLOPE_MIN);
   }
+  const double T_f = choked ? sonic.T : fs.T;
   MergeFaceState out;
   out.P_face = P_f;
   out.choked = choked;
-  const double a_f = speed_of_sound(T_f, X_main);
-  const double u_f = Gm * Rm * T_f / P_f;
-  out.M_face = a_f > 0.0 ? u_f / a_f : 0.0;
+  const double u_f = choked ? sonic.a : Gm * Rm * T_f / P_f;
+  out.M_face = choked ? Pi_sonic / Pi : u_f / speed_of_sound(T_f, X_main);
   // Pt_f = P_f exp((s(Tt_main) - s(T_f)) / R_m), consistent with the main
   // stream's own stagnation state; the entropy difference is the integrated
   // one from the static-state solve (no cancellation, #579).
-  const double Pt_f = P_f * std::exp(fs.lnPtP);
+  const double ratio = choked ? sonic.ratio : std::exp(fs.lnPtP);
+  const double Pt_f = choked ? ratio * (Pi - Gm * sonic.a) : P_f * ratio;
   out.Pt_face = Pt_f;
 
-  // Sensitivities of (P_f, T_f) by the implicit function theorem on
-  // (F1, F2); with the discriminant floored, P_f follows Pi alone.
-  // M = [[F1_Pf, F1_Tf], [F2_Pf, 1]].
-  double dPf_dPi, dPf_dc, dPf_dTtm, dPf_dGm;
-  if (choked) {
-    dPf_dPi = 0.5 * (1.0 + std::sqrt(MERGE_DISCRIMINANT_FLOOR));
-    dPf_dc = dPf_dTtm = dPf_dGm = 0.0;
-  } else {
-    const double F1_Pf = 1.0 - c * T_f / (P_f * P_f);
-    const double F1_Tf = c / P_f;
-    const double F2_Pf = -fs.dT_dP;
-    const double det = F1_Pf - F1_Tf * F2_Pf;
-    // d(P_f) = -(F1_x - F1_Tf * F2_x) / det for an input x with partials
-    // (F1_x, F2_x); F2 has unit T_f coefficient.
-    auto dPf = [&](double F1_x, double F2_x) { return -(F1_x - F1_Tf * F2_x) / det; };
-    dPf_dPi = dPf(-1.0, 0.0);
-    dPf_dc = dPf(T_f / P_f, 0.0);
-    dPf_dTtm = dPf(0.0, -fs.dT_dTt);
-    dPf_dGm = dPf(0.0, -fs.dT_dG);
-  }
-  // T_f = Ts(Tt_main, P_f, Gm): its total derivative per input follows P_f.
-  const double dTf_dPf = fs.dT_dP;
-  const double cp_f = cp_mass(T_f, X_main);
-  const double cp_0 = cp_mass(Tt_main, X_main);
-  // dPt_f = (Pt_f / P_f) dP_f + Pt_f dL, dL = -cp_f/(R T_f) dT_f + cp_0/(R Tt_main) dTt_main.
-  auto dPt = [&](double dPf_dx, double dTf_dx, double dTtm_dx) {
-    return (Pt_f / P_f) * dPf_dx +
-           Pt_f * (-cp_f / (Rm * T_f) * dTf_dx + cp_0 / (Rm * Tt_main) * dTtm_dx);
-  };
-
+  // Sensitivities of P_f by the implicit function theorem on F1 along F2.
+  // Those of Pt_f need no slope of the impulse: with T ds = dh - dP / rho along
+  // the adiabat, d ln Pt_f = (dPi - u_f dGm) / P_f at fixed Tt_main and gas.
+  // So they are finite at Mach 1, where the choked bound goes on along them.
+  const double dPf_dPi = choked ? sonic.part : 1.0 / F1_Pf;
+  const double dPt_dPi = ratio;
+  // m_main: through c and through the face mass flux Gm.
   const double sgn_m = m_main >= 0.0 ? 1.0 : -1.0;
-  const double dc_dmm = 2.0 * m_main * Rm / (A * A);
-  const double dGm_dmm = sgn_m / A;
+  if (!choked) {
+    const double dc_dmm = 2.0 * m_main * Rm / (A * A);
+    out.dPf_dm_main = -(T_f * dc_dmm + c * fs.dT_dG * sgn_m / A) / P_f / F1_Pf;
+  }
+  out.dPtf_dm_main = -ratio * u_f * sgn_m / A;
+  if (choked) {
+    out.dPf_dT_main = sonic.dpart_dTt * Pi;
+    out.dPtf_dT_main =
+        sonic.dratio_dTt * (Pi - Gm * sonic.a) - ratio * Gm * sonic.da_dTt;
+  } else {
+    out.dPf_dT_main = -c / P_f * fs.dT_dTt / F1_Pf;
+    out.dPtf_dT_main = Pt_f * cp_mass(Tt_main, X_main) / Rm * (1.0 / Tt_main - 1.0 / T_f);
+  }
 
   // Inputs that reach the face only through Pi.
   auto through_Pi = [&](double dPi_dx, double& dPf_out, double& dPt_out) {
     dPf_out = dPf_dPi * dPi_dx;
-    dPt_out = dPt(dPf_out, dTf_dPf * dPf_out, 0.0);
+    dPt_out = dPt_dPi * dPi_dx;
   };
   through_Pi(dPi_dP, out.dPf_dP, out.dPtf_dP);
   through_Pi(dPi_dmout, out.dPf_dm_out, out.dPtf_dm_out);
   through_Pi(dPi_dJ, out.dPf_dJ, out.dPtf_dJ);
   through_Pi(dPi_dTt, out.dPf_dT, out.dPtf_dT);
-
-  // m_main: through c and through the face mass flux Gm.
-  out.dPf_dm_main = dPf_dc * dc_dmm + dPf_dGm * dGm_dmm;
-  {
-    const double dTf = dTf_dPf * out.dPf_dm_main + fs.dT_dG * dGm_dmm;
-    out.dPtf_dm_main = dPt(out.dPf_dm_main, dTf, 0.0);
-  }
-  // Tt_main: through T_f (F2) and through s(Tt_main) in Pt_f.
-  out.dPf_dT_main = dPf_dTtm;
-  {
-    const double dTf = dTf_dPf * dPf_dTtm + fs.dT_dTt;
-    out.dPtf_dT_main = dPt(dPf_dTtm, dTf, 1.0);
-  }
 
   // Composition (#743). Outlet gas X: through Pi (R and the outlet static T
   // in q). Main X: through c = m_main^2 R_m / A^2 (F1), the face static T
@@ -295,27 +364,30 @@ MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
     const std::size_t n = X.size();
     const double MW = mwmix(X) / 1000.0;
     const double MWm = mwmix(X_main) / 1000.0;
+    const double Ru = Rm * MWm;
     const ChamberStaticStateDX cx = chamber_static_state_dX(Tt, P, std::abs(m_out) / A, X);
-    const ChamberStaticStateDX fx = chamber_static_state_dX(Tt_main, P_f, Gm, X_main);
     std::vector<double> gPf(n), gPt(n), gPfm(n), gPtm(n);
     for (std::size_t j = 0; j < n; ++j) {
-      const double W = species_molar_mass(j) / 1000.0;
-      through_Pi(q * (-W / MW + cx.dT_dX[j] / cs.T), gPf[j], gPt[j]);
-      const double dc = -c * W / MWm;
-      double dPf_x = 0.0;
-      if (!choked) {
-        const double F1_Pf = 1.0 - c * T_f / (P_f * P_f);
-        const double F1_Tf = c / P_f;
-        const double det = F1_Pf - F1_Tf * (-fs.dT_dP);
-        // F1_x = (T_f / P_f) dc, F2_x = -dTs/dX at fixed P_f.
-        dPf_x = -((T_f / P_f) * dc - F1_Tf * (-fx.dT_dX[j])) / det;
+      through_Pi(q * (-species_molar_mass(j) / 1000.0 / MW + cx.dT_dX[j] / cs.T), gPf[j], gPt[j]);
+    }
+    if (choked) {
+      for (std::size_t j = 0; j < n; ++j) {
+        gPfm[j] = sonic.dpart_dX[j] * Pi;
+        gPtm[j] = sonic.dratio_dX[j] * (Pi - Gm * sonic.a) - ratio * Gm * sonic.da_dX[j];
       }
-      const double dTf = dTf_dPf * dPf_x + fx.dT_dX[j];
-      gPfm[j] = dPf_x;
-      // ln(P0/P) at the face moves with X directly and through T_f.
-      const double dL = fx.dlnPtP_dX[j] - fx.dT_dX[j] * (-cp_f / (Rm * T_f)) +
-                        (-cp_f / (Rm * T_f)) * dTf;
-      gPtm[j] = (Pt_f / P_f) * dPf_x + Pt_f * dL;
+    } else {
+      const ChamberStaticStateDX fx = chamber_static_state_dX(Tt_main, P_f, Gm, X_main);
+      double dH = 0.0;  // h(Tt_main) - h(T_f) [J/kg]
+      for (std::size_t j = 0; j < n; ++j) {
+        dH += X_main[j] * (h_species(j, Tt_main) - h_species(j, T_f)) / MWm;
+      }
+      for (std::size_t j = 0; j < n; ++j) {
+        const double W = species_molar_mass(j) / 1000.0;
+        gPfm[j] = -(-T_f * c * W / MWm + c * fx.dT_dX[j]) / P_f / F1_Pf;
+        const double dh = (h_species(j, Tt_main) - h_species(j, T_f) - dH * W) / MWm;
+        const double ds = (s_species(j, Tt_main) - s_species(j, T_f)) / Ru;
+        gPtm[j] = Pt_f * (ds - dh / (Rm * T_f));
+      }
     }
     out.dPf_dY = mole_gradient_to_mass(X, gPf);
     out.dPtf_dY = mole_gradient_to_mass(X, gPt);

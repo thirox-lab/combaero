@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -15,7 +16,11 @@
 #include "thermo.h"
 
 using combaero::chamber_merge_face_state;
+using combaero::chamber_static_state;
+using combaero::density;
+using combaero::h_mass;
 using combaero::jet_impulse;
+using combaero::speed_of_sound;
 
 namespace {
 std::vector<double> air() {
@@ -167,12 +172,134 @@ TEST(ChamberMergeFaceIncompressible, DerivativesMatchCentralDifferences) {
 TEST(ChamberMergeFace, AnImpulseThatCannotBeCarriedSubsonicallyIsFlagged) {
   const auto X = air();
   // Side jets pushing harder than the main stream's impulse can absorb: the
-  // quadratic P_f^2 - Pi P_f + c has no real root (Pi = 0.84e5 against
-  // 2 sqrt(c) = 1.17e5 here), so the face would have to choke.
+  // impulse left for it is 0.84e5 Pa, its flow has 1.3e5 at Mach 1, the least.
   const auto r = chamber_merge_face_state(1.0, 1200.0, X, 1.0, 1.0e5, 1200.0, X, 500.0, 0.01);
   EXPECT_TRUE(r.choked);
   EXPECT_TRUE(std::isfinite(r.P_face));
   EXPECT_TRUE(std::isfinite(r.Pt_face));
+}
+
+namespace {
+// A main stream of this Mach number at 1 bar, as the impulse it brings.
+struct Face {
+  double G, T, Pi;
+};
+Face face_at(double M, double Tt, const std::vector<double>& X) {
+  double lo = 0.5 * Tt, hi = Tt;
+  for (int i = 0; i < 200; ++i) {
+    const double T = 0.5 * (lo + hi);
+    const double u = M * speed_of_sound(T, X);
+    (h_mass(Tt, X) - h_mass(T, X) > 0.5 * u * u ? lo : hi) = T;
+  }
+  const double rho = density(lo, 1.0e5, X);
+  const double u = M * speed_of_sound(lo, X);
+  return {rho * u, lo, 1.0e5 + rho * u * u};
+}
+}  // namespace
+
+TEST(ChamberMergeFace, HasItsRootUpToMachOne) {
+  // It did not converge from Mach 0.80 and called 0.85 to 1 choked, with a
+  // pressure up to 19 % too high (#1581).
+  const auto X = air();
+  for (double Tt : {300.0, 1200.0}) {
+    for (double M : {0.01, 0.3, 0.7, 0.8, 0.83, 0.845, 0.85, 0.9, 0.95, 0.99, 0.999}) {
+      const Face f = face_at(M, Tt, X);
+      const auto r =
+          chamber_merge_face_state(f.G * 0.01, Tt, X, 0.0, f.Pi, Tt, X, 0.0, 0.01);
+      EXPECT_FALSE(r.choked) << M;
+      EXPECT_NEAR(r.P_face, 1.0e5, 1.0e5 * 1e-11 / (1.001 - M)) << M;
+      EXPECT_NEAR(r.M_face, M, 1e-9 / (1.001 - M)) << M;
+    }
+  }
+}
+
+TEST(ChamberMergeFace, MeetsItsChokedBoundAtMachOne) {
+  const auto X = air();
+  const Face f = face_at(1.0, 600.0, X);
+  auto at = [&](double Pi) {
+    return chamber_merge_face_state(f.G * 0.01, 600.0, X, 0.0, Pi, 600.0, X, 0.0, 0.01);
+  };
+  const auto below = at(f.Pi * (1.0 - 1e-9));
+  const auto above = at(f.Pi * (1.0 + 1e-9));
+  EXPECT_TRUE(below.choked);
+  EXPECT_FALSE(above.choked);
+  EXPECT_NEAR(below.P_face, 1.0e5, 1.0);
+  EXPECT_NEAR(above.P_face, 1.0e5, 10.0);  // it leaves Mach 1 as a square root
+  // Its slope has no bound there; the one it gives has.
+  EXPECT_LE(at(f.Pi * (1.0 + 1e-13)).dPf_dP, 1.0e4 * (1.0 + 1e-12));
+  // That of Pt has one, Pt / P, on both sides.
+  EXPECT_NEAR(above.dPtf_dP, above.Pt_face / above.P_face, 1e-12);
+  EXPECT_NEAR(below.dPtf_dP, above.dPtf_dP, 1e-3);
+  EXPECT_NEAR(below.Pt_face, above.Pt_face, 1.0);
+}
+
+TEST(ChamberMergeFace, AnswersNextToMachOneAndAtNoFlowAtAll) {
+  // Rounding over an impulse that is flat there kept the Newton going, some
+  // calls to its cap.
+  std::vector<double> X(combaero::num_species(), 0.0);
+  X[combaero::species_index_from_name("CH4")] = 0.95;
+  X[combaero::species_index_from_name("C2H6")] = 0.03;
+  X[combaero::species_index_from_name("N2")] = 0.02;
+  for (int i = -2000; i < 2000; ++i) {
+    const double Pi = 168800.2912368319 * (1.0 + 1e-13 * i);
+    const auto r = chamber_merge_face_state(1.0, 1500.0, X, 0.0, Pi, 1500.0, X, 0.0, 0.01);
+    EXPECT_NEAR(r.M_face, 1.0, 1e-4) << i;
+  }
+  const auto r = chamber_merge_face_state(0.0, 600.0, air(), 0.0, 1.0e5, 600.0, air(), 1000.0, 0.01);
+  EXPECT_EQ(r.P_face, 0.0);
+  EXPECT_EQ(r.Pt_face, 0.0);
+}
+
+TEST(ChamberMergeFace, OneTotalPressureHasOneImpulse) {
+  // Taken from the supersonic state at the bound's P_face, Pt rose again as
+  // the impulse fell, and solves ended on the second impulse of a Pt.
+  const auto X = air();
+  const Face f = face_at(1.0, 600.0, X);
+  double last = 1e300;
+  for (double part : {3.0, 1.5, 1.1, 1.01, 1.0 + 1e-6, 1.0 - 1e-6, 0.99, 0.9, 0.5, 0.1, -0.5}) {
+    const auto r = chamber_merge_face_state(f.G * 0.01, 600.0, X, 0.0, 1.0, 600.0, X,
+                                            -(f.Pi * part - 1.0) * 0.01, 0.01);
+    EXPECT_LT(r.Pt_face, last) << part;
+    EXPECT_EQ(r.choked, part < 1.0) << part;
+    last = r.Pt_face;
+  }
+}
+
+TEST(ChamberMergeFace, DerivativesMatchCentralDifferencesNearSonicAndChoked) {
+  const std::vector<double> X = air();
+  const double Tt = 700.0;
+  for (double M : {0.82, 0.9, 0.97, -1.0}) {
+    const Face f = face_at(std::abs(M), Tt, X);
+    const double Pi = M < 0.0 ? 0.9 * f.Pi : f.Pi;
+    std::array<double, 6> x = {f.G * 0.01, 0.4, 10.0, 0.0, Tt, 500.0};
+    // The outlet pressure that leaves the face this impulse.
+    auto of = [&](const std::array<double, 6>& v) {
+      return chamber_merge_face_state(v[0], v[4], X, v[1], v[3], v[5], X, v[2], 0.01);
+    };
+    x[3] = Pi + x[2] / 0.01;
+    for (int i = 0; i < 50; ++i) {
+      const double rho = density(chamber_static_state(x[5], x[3], x[1] / 0.01, X).T, x[3], X);
+      x[3] = Pi + x[2] / 0.01 - x[1] * x[1] / (rho * 1e-4);
+    }
+    const auto r = of(x);
+    EXPECT_EQ(r.choked, M < 0.0) << M;
+    const std::array<double, 6> dP = {r.dPf_dm_main, r.dPf_dm_out, r.dPf_dJ,
+                                      r.dPf_dP,      r.dPf_dT_main, r.dPf_dT};
+    const std::array<double, 6> dPt = {r.dPtf_dm_main, r.dPtf_dm_out, r.dPtf_dJ,
+                                       r.dPtf_dP,      r.dPtf_dT_main, r.dPtf_dT};
+    for (std::size_t k = 0; k < 6; ++k) {
+      const double h = 1e-6 * x[k];
+      auto up = x, dn = x;
+      up[k] += h;
+      dn[k] -= h;
+      const auto a = of(up), b = of(dn);
+      const double scale = 1e5 / x[k];
+      EXPECT_NEAR(dP[k] / scale, (a.P_face - b.P_face) / (2 * h) / scale,
+                  1e-5 + 3e-6 * std::abs(dP[k] / scale)) << M << " " << k;
+      EXPECT_NEAR(dPt[k] / scale, (a.Pt_face - b.Pt_face) / (2 * h) / scale,
+                  1e-5 + 3e-6 * std::abs(dPt[k] / scale)) << M << " " << k;
+    }
+  }
 }
 
 // ---- jet impulse -------------------------------------------------------------

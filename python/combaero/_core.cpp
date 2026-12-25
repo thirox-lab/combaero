@@ -1131,7 +1131,7 @@ PYBIND11_MODULE(_core, m) {
         py::arg("area"), py::arg("incompressible") = false,
         "Main-inlet face of a merge chamber from the exact (compressible)\n"
         "impulse balance over a constant-area control volume: face static P\n"
-        "on the subsonic root of the ideal-gas quadratic, face Pt from the\n"
+        "on the subsonic root, up to Mach 1; face Pt from the\n"
         "same entropy-based stagnation closure as the chamber. P: the\n"
         "chamber (outlet) static pressure; Tt, Tt_main: the STAGNATION\n"
         "temperatures of the chamber and of the main stream (the face and\n"

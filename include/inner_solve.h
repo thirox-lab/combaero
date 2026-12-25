@@ -23,7 +23,7 @@ constexpr double kCapAcceptRel = 1e-10;
 // Values unchanged from the literals they replace.
 constexpr int kStaticStateMaxIter = 100;          // chamber_ / sonic_static_state
 constexpr int kDuctStaticStateMaxIter = 100;      // duct_static_state, Newton in ln P
-constexpr int kMergeFaceMaxIter = 100;            // side-stream merge face fixed point
+constexpr int kMergeFaceMaxIter = 100;            // side-stream merge face, Newton in P
 constexpr int kCrossflowCdMaxIter = 100;          // crossflow Cd, falling branch
 constexpr int kAreaChangeMaxIter = 200;           // area_change Mach / flux solves
 constexpr int kJobsonExpansibilityMaxIter = 200;  // Jobson expansibility, rtsafe (#957)

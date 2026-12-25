@@ -181,9 +181,10 @@ def test_the_jacobian_is_analytic(make, dp: float) -> None:
 def test_the_jacobian_is_analytic_across_the_switch(make, offset: float) -> None:
     # The supply moved onto the chamber static, either side of it inside
     # the 0.1 Pa logistic blend, at a state, not a root. The central
-    # pressure step is |offset| / 400: m ~ sqrt(dp) there, so a step sized
+    # pressure step is |offset| / 100: m ~ sqrt(dp) there, so a step sized
     # on |P| or on the blend width is truncation (the error falls 4x per
-    # halving, second order: the analytic column is right). Exactly AT the
+    # halving, second order: the analytic column is right), and at / 400 the
+    # last bit of 4.8 bar is 1e-5 of the column already. Exactly AT the
     # static dm/dp of the sqrt law is unbounded and the kernels report 0, a
     # measure-zero point the film holes of #1122 share.
     s, r = _solve(_band_net(make(), dp=-0.01))
@@ -192,7 +193,7 @@ def test_the_jacobian_is_analytic_across_the_switch(make, offset: float) -> None
     J = s._residuals_and_jacobian(x, compute_jacobian=True)[1].toarray()
     fd = np.zeros_like(J)
     for j, name in enumerate(s.unknown_names):
-        h = abs(offset) / 400.0 if name.endswith((".P", ".Pt")) else 1e-6 * max(abs(x[j]), 1e-6)
+        h = abs(offset) / 100.0 if name.endswith((".P", ".Pt")) else 1e-6 * max(abs(x[j]), 1e-6)
         e = np.zeros_like(x)
         e[j] = h
         fd[:, j] = (np.asarray(s._residuals(x + e)) - np.asarray(s._residuals(x - e))) / (2 * h)
