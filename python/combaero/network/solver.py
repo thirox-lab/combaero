@@ -1966,6 +1966,20 @@ class NetworkSolver:
             k = e._seed_resistance(rho, P_ref, m_ref)
             if k is None or not math.isfinite(k) or k < 0.0:
                 return None
+            node = net.nodes[e.to_node]
+            if (
+                isinstance(node, MomentumChamberNode)
+                and node.main_inlet == e.id
+                and node.area > 0.0
+                and len(net.get_upstream_elements(e.to_node)) > 1
+            ):
+                # The main stream makes up the side streams' momentum in a
+                # merge chamber, about a dynamic head at its area. Without
+                # it a chamber narrower than its pipes started at two to four
+                # times its flow, past sonic, and stalled there (#1581): 552
+                # of 1100 random merge networks solve without it, 578 with
+                # half a head, 577 with one.
+                k += 1.0 / (2.0 * rho * node.area**2)
             K_list.append(k)
         # The loose machines go last, with no resistance of their own.
         els = els + loose
@@ -5664,6 +5678,18 @@ class NetworkSolver:
         P, Pt, dP, dPt = node_out.main_face_state(state_out, m_main=float(state_out.m_dot))
         state_out.P, state_out.Pt = P, Pt
         return {P_name: dP, Pt_name: dPt}
+
+    def _main_face_choked(self, nid: str, node: Any, x: np.ndarray, ctx: EvalContext) -> bool:
+        """Is ``nid`` a merge chamber whose main face is at its choked bound?"""
+        main = self.network.elements.get(getattr(node, "main_inlet", None) or "")
+        if main is None or node.regime == "incompressible":
+            return False
+        state = self._get_node_state(node, x, ctx)
+        if not node.has_side_streams(state):
+            return False
+        indices = self._unknown_indices.get(main.id)
+        m_main = float(main.flow_at_node(nid, x, indices)) if indices else float(state.m_dot)
+        return bool(node.main_face_choked(state, m_main))
 
     @staticmethod
     def _chain_chamber_face(elem_jac: dict, face: dict[str, dict[str, float]]) -> None:
@@ -9896,6 +9922,7 @@ class NetworkSolver:
         # area discharges into it and nothing reads its static pressure; it is
         # accepted and reported as such. Anything else is refused.
         _supersonic: list[str] = []
+        _choked_faces: list[str] = []
         _supersonic_notes: list[str] = []
         _choked_bounded: list[str] = []
         if success:
@@ -9917,6 +9944,25 @@ class NetworkSolver:
                         continue
                     _supersonic.append(nid)
                     _supersonic_notes.append(f"'{nid}' ({why})")
+            # A merge chamber's main face has a sonic limit of its own (#1563).
+            _choked_faces = [
+                nid
+                for nid, node in self.network.nodes.items()
+                if nid not in ctx_check.T_no_gas
+                and nid not in _supersonic
+                and self._main_face_choked(nid, node, final_x, ctx_check)
+            ]
+            if _choked_faces and not _supersonic:
+                success = False
+                consistent = False
+                outcome = SolveOutcome.INCONSISTENT
+                message = (
+                    f"Converged with the main inlet's face of merge chamber(s) {_choked_faces} "
+                    "choked: the outlet's impulse less the side streams' is below the least "
+                    "any flow of the main stream's mass flux has in the chamber's area, so "
+                    "the state there is a bound, not a solution. The chamber's area may be "
+                    "too small for the flow, or the side streams too strong."
+                )
             if _supersonic:
                 success = False
                 consistent = False
@@ -10644,7 +10690,7 @@ class NetworkSolver:
         sol_dict["__heat_undetermined__"] = list(_target_stagnant)
         sol_dict["__wall_undetermined__"] = _wall_undetermined
         sol_dict["__wall_above_limit__"] = _wall_above_limit
-        sol_dict["__supersonic_chambers__"] = list(_supersonic)
+        sol_dict["__supersonic_chambers__"] = _supersonic + _choked_faces
         sol_dict["__choked_bounded_junctions__"] = list(_choked_bounded)
         sol_dict["__impossible__"] = _impossible
         sol_dict["__outcome__"] = outcome

@@ -4595,6 +4595,11 @@ class MomentumChamberNode(NetworkNode):
         P, _, dP, _ = self.main_face_state(state, m_out=0.0 if reversed_outlet else None)
         return P, dP
 
+    def main_face_choked(self, state: NetworkMixtureState, m_main: float) -> bool:
+        """Does the impulse balance leave the main stream no subsonic state at
+        its face? ``main_face_state`` is a bound then, not a solution (#1563)."""
+        return bool(self._main_face(state, m_main)[0].choked)
+
     def main_face_state(
         self,
         state: NetworkMixtureState,
@@ -4618,6 +4623,39 @@ class MomentumChamberNode(NetworkNode):
         main's exit pressure as its flow crossed zero. ``m_out``: the outlet
         flow in place of the state's own throughflow (``side_static``).
         """
+        r, chain = self._main_face(state, m_main, m_out)
+        return (
+            float(r.P_face),
+            float(r.Pt_face),
+            chain(
+                r.dPf_dm_main,
+                r.dPf_dm_out,
+                r.dPf_dJ,
+                r.dPf_dP,
+                r.dPf_dT,
+                r.dPf_dT_main,
+                r.dPf_dY,
+                r.dPf_dY_main,
+            ),
+            chain(
+                r.dPtf_dm_main,
+                r.dPtf_dm_out,
+                r.dPtf_dJ,
+                r.dPtf_dP,
+                r.dPtf_dT,
+                r.dPtf_dT_main,
+                r.dPtf_dY,
+                r.dPtf_dY_main,
+            ),
+        )
+
+    def _main_face(
+        self,
+        state: NetworkMixtureState,
+        m_main: float | None = None,
+        m_out: float | None = None,
+    ) -> tuple[Any, Callable[..., dict[str, float]]]:
+        """The face's C++ state, and the map of its partials onto the unknowns."""
         elems = {e.id: e for e in self.upstream_elements}
         P_out = self.outlet_P(state)
         # The jets' impulse is reckoned to the chamber's own P, whichever
@@ -4699,30 +4737,7 @@ class MomentumChamberNode(NetworkNode):
                         add(f"{main_Y_node}.Y[{k}]", v)
             return out
 
-        return (
-            float(r.P_face),
-            float(r.Pt_face),
-            chain(
-                r.dPf_dm_main,
-                r.dPf_dm_out,
-                r.dPf_dJ,
-                r.dPf_dP,
-                r.dPf_dT,
-                r.dPf_dT_main,
-                r.dPf_dY,
-                r.dPf_dY_main,
-            ),
-            chain(
-                r.dPtf_dm_main,
-                r.dPtf_dm_out,
-                r.dPtf_dJ,
-                r.dPtf_dP,
-                r.dPtf_dT,
-                r.dPtf_dT_main,
-                r.dPtf_dY,
-                r.dPtf_dY_main,
-            ),
-        )
+        return r, chain
 
     def mach(self, state: NetworkMixtureState) -> float:
         """Computes Mach number using internal total mass flow and area."""

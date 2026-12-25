@@ -130,8 +130,8 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
 //   P_f + m_main^2 R T_f / (P_f A^2) = P + m_out^2 / (rho A^2) - J / A
 //   h(Tt_main) = h(T_f) + u_f^2 / 2,   u_f = m_main R T_f / (P_f A)
 //
-// by fixed point (the impulse quadratic on its SUBSONIC root, then the energy
-// solve), with analytic sensitivities from the implicit function theorem.
+// for P_f on its SUBSONIC root, up to Mach 1 (#1581), with analytic
+// sensitivities from the implicit function theorem.
 // Pt_face = P_f exp((s(Tt_main) - s(T_f)) / R), the same entropy-based closure
 // as the chamber itself (#357). No
 // loss coefficient: the stagnation-pressure loss of mixing follows from
@@ -139,12 +139,18 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
 // (m_out = m_main, J = 0, Tt = Tt_main) the face IS the chamber.
 //
 // When the impulse cannot be carried subsonically (the main stream would
-// have to choke at the face) the discriminant is held at a floor and
-// `choked` is set: the result is then a bound, not a solution.
+// have to choke at the face) `choked` is set and the result is a bound that
+// goes on from the state at Mach 1, not a solution: P_f stays the part of the
+// impulse it is there, 1 / (1 + gamma*), and Pt_f falls on along its slope
+// there, Pt* / P*, so one Pt never has two impulses. The solver refuses a
+// converged one (#1563).
+//
+// Pt_f is as smooth as the impulse: d ln Pt_f = (dPi - u_f dG) / P_f at fixed
+// Tt_main and gas, Pi the impulse per area. P_f leaves Mach 1 as a square root.
 struct MergeFaceState {
   double P_face = 0.0;   // [Pa]
   double Pt_face = 0.0;  // [Pa]
-  double M_face = 0.0;   // [-]
+  double M_face = 0.0;   // [-]; choked: the least impulse at Mach 1 over the one there is
   bool choked = false;
   // d/d(m_main, m_out, J, P, Tt, Tt_main), all analytic; the dT/dT_main
   // field suffixes name the stagnation temperatures Tt and Tt_main (implicit function
