@@ -18,11 +18,16 @@ from fastapi.staticfiles import StaticFiles
 import combaero as cb
 
 from . import second_law_view, validity_view
-from .graph_builder import build_network_from_schema
-from .messages import humanize
-from .resolve_preview import resolve_preview
+from .graph_builder import build_network_for_preview, build_network_from_schema
+from .messages import (
+    extract_solve_advice,
+    humanize,
+    zero_flow_reason,
+)
+from .resolve_preview import preview_option_refusals, resolve_preview
 from .runner import NetworkResult, _build_result_objects, _schema_maps
 from .schemas import (
+    AdviceItem,
     NetworkGraphSchema,
     SolveResponse,
 )
@@ -220,7 +225,9 @@ def _timeout_detail(what: str, timeout: float | None) -> str:
 #: Data keys that change how the canvas looks, not what it solves (#783): the
 #: cache key leaves them out, so an export after relabelling, moving or
 #: re-solving a node still finds the displayed result.
-_DISPLAY_KEYS = frozenset({"result", "label", "rotation", "label_offset", "selected"})
+_DISPLAY_KEYS = frozenset(
+    {"result", "label", "display_index", "rotation", "label_offset", "selected"}
+)
 #: Solves kept for /export, most recent last (#783).
 _SOLVE_CACHE: OrderedDict[str, tuple] = OrderedDict()
 _SOLVE_CACHE_SIZE = 4
@@ -356,12 +363,15 @@ async def solve(schema: NetworkGraphSchema):
         _remember_solve(schema, (result, node_results, element_results, edge_results, net, diag))
 
         gui_ids = {n.id for n in schema.nodes}
+        advice = [AdviceItem(**item) for item in extract_solve_advice(result, net, schema)]
         return SolveResponse(
             success=result.get("__success__", False),
             converged=bool(result.get("__converged__", False)),
             consistent=result.get("__consistent__"),
             outcome=str(result.get("__outcome__", "")),
             message=humanize(result.get("__message__", "Solve completed"), schema),
+            advice=advice,
+            zero_flow_reason=zero_flow_reason(result, net),
             final_norm=result.get("__final_norm__"),
             node_results=node_results,
             element_results=element_results,
@@ -395,8 +405,9 @@ def _json_number(v: object) -> object:
 
 
 def _resolve_preview_sync(schema: NetworkGraphSchema) -> dict:
-    net = build_network_from_schema(schema)
+    net, skipped = build_network_for_preview(schema)
     report = resolve_preview(net)
+    option_refusals = preview_option_refusals(schema)
     gui_ids = {n.id for n in schema.nodes}
     items: dict[str, dict] = {}
     for item_id, res in report.items():
@@ -404,14 +415,43 @@ def _resolve_preview_sync(schema: NetworkGraphSchema) -> dict:
             continue  # synthetic builder items (auto-links, tee steps) are not drawn
         items[item_id] = {
             "status": res.status,
-            "reason": res.reason,
-            "warning": res.warning,
-            "refusal": res.refusal,
+            "reason": humanize(res.reason, schema) if res.reason else "",
+            "warning": humanize(res.warning, schema, with_hints=False) if res.warning else "",
+            "refusal": humanize(res.refusal, schema) if res.refusal else "",
             "fields": {
-                k: {"value": _json_number(fr.value), "source": fr.source}
+                k: {
+                    "value": _json_number(fr.value),
+                    "source": humanize(fr.source, schema, with_hints=False) if fr.source else "",
+                }
                 for k, fr in res.fields.items()
             },
+            **(
+                {"disabled_options": option_refusals[item_id]} if item_id in option_refusals else {}
+            ),
         }
+    for item_id, reason in skipped.items():
+        if item_id not in gui_ids or item_id in items:
+            continue
+        items[item_id] = {
+            "status": "unresolved",
+            "reason": humanize(reason, schema),
+            "warning": "",
+            "refusal": "",
+            "fields": {},
+            **(
+                {"disabled_options": option_refusals[item_id]} if item_id in option_refusals else {}
+            ),
+        }
+    for item_id, disabled in option_refusals.items():
+        if item_id in gui_ids and item_id not in items:
+            items[item_id] = {
+                "status": "resolved",
+                "reason": "",
+                "warning": "",
+                "refusal": "",
+                "fields": {},
+                "disabled_options": disabled,
+            }
     return {"items": items}
 
 

@@ -266,19 +266,23 @@ def _checked_edges(schema: NetworkGraphSchema) -> NetworkGraphSchema:
     # Probes are display-only; a heat source's one edge names the node it
     # heats (_heat_source_links), not a flow path.
     dropped = {n.id for n in schema.nodes if n.type in ("probe", HEAT_SOURCE_KIND)}
-    if not dropped:
-        return schema
     edges = [e for e in schema.edges if e.source not in dropped and e.target not in dropped]
+    if len(edges) == len(schema.edges):
+        return schema
     return schema.model_copy(update={"edges": edges})
 
 
-def _heat_source_links(schema: NetworkGraphSchema) -> dict[str, str]:
+def _heat_source_links(
+    schema: NetworkGraphSchema, *, skipped: dict[str, str] | None = None
+) -> dict[str, str]:
     """{heat source id: the canvas node it heats} (#792).
 
     A heat source is wired by exactly ONE edge, to a plenum, momentum chamber
     or combustor. Anything else is refused by name: an unwired source would
     solve the network without its heat, an element has no energy balance of
     its own to take it, and two nodes would leave its heat split by nothing.
+    When ``skipped`` is given (preview only), an unwired heat source is
+    recorded in ``skipped`` instead of failing the rest of the canvas.
     """
     kinds = {n.id: n.type for n in schema.nodes}
     links: dict[str, str] = {}
@@ -293,10 +297,14 @@ def _heat_source_links(schema: NetworkGraphSchema) -> dict[str, str]:
             }
         )
         if not ends:
-            raise ValueError(
+            msg = (
                 f"Heat source '{n.id}' is not wired: connect it by one edge to the "
                 "plenum, momentum chamber or combustor it heats."
             )
+            if skipped is not None:
+                skipped[n.id] = msg
+                continue
+            raise ValueError(msg)
         if len(ends) > 1:
             raise ValueError(
                 f"Heat source '{n.id}' is wired to {len(ends)} nodes ({', '.join(ends)}): "
@@ -708,6 +716,10 @@ def _port_from_handle(handle: str | None) -> str | None:
     return None
 
 
+class _UnconnectedPortError(ValueError):
+    """Raised by ``_find_junction_port`` when a junction port is not yet wired."""
+
+
 def _find_junction_port(
     edges: list,
     junction_id: str,
@@ -750,7 +762,7 @@ def _find_junction_port(
             "not a physical node (plenum or boundary). All junction ports must "
             "connect directly to plena or boundaries."
         )
-    raise ValueError(
+    raise _UnconnectedPortError(
         f"Junction '{junction_id}' port '{port}' is not connected. All ports "
         f"({', '.join(all_ports)}) must be wired to a node."
     )
@@ -778,8 +790,28 @@ def _wetted_area_from_wall(
 
 
 def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
+    """Build a complete FlowNetwork from a GUI schema, refusing any loose item."""
+    net, _ = _build_network(schema, partial=False)
+    return net
+
+
+def build_network_for_preview(schema: NetworkGraphSchema) -> tuple[FlowNetwork, dict[str, str]]:
+    """Build the connected subgraph for ``/resolve_preview`` while drawing.
+
+    Unlike ``build_network_from_schema`` (used by ``/solve`` and ``/export``),
+    loose or partially wired elements, unwired heat sources, and unlinked fuel
+    boundaries are skipped and returned in ``skipped`` ({node_id: reason})
+    instead of failing the entire canvas preview.
+    """
+    return _build_network(schema, partial=True)
+
+
+def _build_network(
+    schema: NetworkGraphSchema, *, partial: bool = False
+) -> tuple[FlowNetwork, dict[str, str]]:
+    skipped: dict[str, str] = {}
     checked = _checked_edges(schema)  # refuses an edge to a missing node first
-    heat_links = _heat_source_links(schema)
+    heat_links = _heat_source_links(schema, skipped=skipped if partial else None)
     schema = checked
     net = FlowNetwork()
     nodes_map = {}  # ID -> Physical Node
@@ -791,7 +823,6 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         node_id = node_schema.id
         node_data = node_schema.data
         node_type = node_schema.type
-
         if node_type == "plenum":
             data = _parse(PlenumData, node_data, node_id)
             node = PlenumNode(node_id)
@@ -813,10 +844,14 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         elif node_type == "fuel_boundary":
             data = _parse(FuelBoundaryData, node_data, node_id)
             if not data.combustor_id:
-                raise ValueError(
+                msg = (
                     f"Fuel boundary '{node_id}': no combustor to control. Connect it to "
                     "one, or drag its link handle onto the combustor it sets."
                 )
+                if partial:
+                    skipped[node_id] = msg
+                    continue
+                raise ValueError(msg)
             Y = resolve_composition(data.composition, data.Tt, 101325.0, schema.solver_settings)
             node = FuelBoundary(
                 node_id,
@@ -1132,16 +1167,26 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 F_branch_explicit=_md.F_branch,
                 psi_fallback=_md.psi,
             )
-
-            _common = _find_junction_port(
-                schema.edges, elem_id, "common", nodes_map, tee_port_node_map, _wall_edge_remap
-            )
-            _straight = _find_junction_port(
-                schema.edges, elem_id, "straight", nodes_map, tee_port_node_map, _wall_edge_remap
-            )
-            _branch = _find_junction_port(
-                schema.edges, elem_id, "branch", nodes_map, tee_port_node_map, _wall_edge_remap
-            )
+            try:
+                _common = _find_junction_port(
+                    schema.edges, elem_id, "common", nodes_map, tee_port_node_map, _wall_edge_remap
+                )
+                _straight = _find_junction_port(
+                    schema.edges,
+                    elem_id,
+                    "straight",
+                    nodes_map,
+                    tee_port_node_map,
+                    _wall_edge_remap,
+                )
+                _branch = _find_junction_port(
+                    schema.edges, elem_id, "branch", nodes_map, tee_port_node_map, _wall_edge_remap
+                )
+            except _UnconnectedPortError as exc:
+                if not partial:
+                    raise
+                skipped[elem_id] = str(exc)
+                continue
 
             # Branch (separating): single inlet at common, two outlets.
             # Merge (joining): two inlets at straight+branch, single outlet at common.
@@ -1272,33 +1317,39 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         if elem_type == "ejector":
             _ed = _parse(EjectorData, elem_data, elem_id)
             _ports = ("primary", "secondary", "outlet")
-            _primary = _find_junction_port(
-                schema.edges,
-                elem_id,
-                "primary",
-                nodes_map,
-                tee_port_node_map,
-                _wall_edge_remap,
-                all_ports=_ports,
-            )
-            _secondary = _find_junction_port(
-                schema.edges,
-                elem_id,
-                "secondary",
-                nodes_map,
-                tee_port_node_map,
-                _wall_edge_remap,
-                all_ports=_ports,
-            )
-            _outlet = _find_junction_port(
-                schema.edges,
-                elem_id,
-                "outlet",
-                nodes_map,
-                tee_port_node_map,
-                _wall_edge_remap,
-                all_ports=_ports,
-            )
+            try:
+                _primary = _find_junction_port(
+                    schema.edges,
+                    elem_id,
+                    "primary",
+                    nodes_map,
+                    tee_port_node_map,
+                    _wall_edge_remap,
+                    all_ports=_ports,
+                )
+                _secondary = _find_junction_port(
+                    schema.edges,
+                    elem_id,
+                    "secondary",
+                    nodes_map,
+                    tee_port_node_map,
+                    _wall_edge_remap,
+                    all_ports=_ports,
+                )
+                _outlet = _find_junction_port(
+                    schema.edges,
+                    elem_id,
+                    "outlet",
+                    nodes_map,
+                    tee_port_node_map,
+                    _wall_edge_remap,
+                    all_ports=_ports,
+                )
+            except _UnconnectedPortError as exc:
+                if not partial:
+                    raise
+                skipped[elem_id] = str(exc)
+                continue
             _ejector = EjectorElement(
                 id=elem_id,
                 primary_node=_primary,
@@ -1331,18 +1382,24 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         if elem_type == "effusion_liner":
             _ld = _parse(EffusionLinerData, elem_data, elem_id)
             _lports = ("coolantin", "coolantout", "discharge")
-            _ends = [
-                _find_junction_port(
-                    schema.edges,
-                    elem_id,
-                    port,
-                    nodes_map,
-                    tee_port_node_map,
-                    _wall_edge_remap,
-                    all_ports=_lports,
-                )
-                for port in _lports
-            ]
+            try:
+                _ends = [
+                    _find_junction_port(
+                        schema.edges,
+                        elem_id,
+                        port,
+                        nodes_map,
+                        tee_port_node_map,
+                        _wall_edge_remap,
+                        all_ports=_lports,
+                    )
+                    for port in _lports
+                ]
+            except _UnconnectedPortError as exc:
+                if not partial:
+                    raise
+                skipped[elem_id] = str(exc)
+                continue
             liner = EffusionLiner(
                 elem_id,
                 n_segments=_ld.n_segments,
@@ -1376,18 +1433,24 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
             _sd = _parse(FlowSplitterData, elem_data, elem_id)
             _n = len(_sd.fractions)
             _sports = ("in", *(f"out{i}" for i in range(_n)))
-            _ends = [
-                _find_junction_port(
-                    schema.edges,
-                    elem_id,
-                    port,
-                    nodes_map,
-                    tee_port_node_map,
-                    _wall_edge_remap,
-                    all_ports=_sports,
-                )
-                for port in _sports
-            ]
+            try:
+                _ends = [
+                    _find_junction_port(
+                        schema.edges,
+                        elem_id,
+                        port,
+                        nodes_map,
+                        tee_port_node_map,
+                        _wall_edge_remap,
+                        all_ports=_sports,
+                    )
+                    for port in _sports
+                ]
+            except _UnconnectedPortError as exc:
+                if not partial:
+                    raise
+                skipped[elem_id] = str(exc)
+                continue
             _inlet, _outs = _ends[0], _ends[1:]
             _dup = sorted({o for o in _outs if _outs.count(o) > 1})
             if _dup:
@@ -1457,7 +1520,11 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                     target_id = edge_junction_map.get((elem_id, edge.target))
 
         if not source_id or not target_id:
-            raise ValueError(f"Element '{elem_id}' is not fully connected.")
+            _msg = f"Element '{elem_id}' is not fully connected."
+            if partial:
+                skipped[elem_id] = _msg
+                continue
+            raise ValueError(_msg)
 
         if elem_type == "channel":
             data = _parse(ChannelData, elem_data, elem_id)
@@ -1758,6 +1825,8 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         if node_schema.type != "momentum_chamber":
             continue
         nid = node_schema.id
+        if nid not in nodes_map:
+            continue
         inflows = [
             e
             for e in schema.edges
@@ -1768,14 +1837,22 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
             continue
         main = [e for e in inflows if e.targetHandle != "side-target"]
         if len(main) != 1:
-            raise ValueError(
+            _msg = (
                 f"Momentum chamber '{nid}' has side streams and {len(main)} main "
                 "inlets; it needs exactly one main inlet on its flow handle."
             )
+            if partial:
+                skipped[nid] = _msg
+                continue
+            raise ValueError(_msg)
         src = main[0].source
         if src in splitter_ids:
+            if partial and src not in gui_arrays:
+                continue
             # a splitter outlet wired straight to the chamber (#903)
             nodes_map[nid].main_inlet = f"{src}__{nid}"
+            continue
+        if partial and src not in net.elements and src not in nodes_map:
             continue
         nodes_map[nid].main_inlet = src if src in net.elements else f"__auto_link__{src}__{nid}"
 
@@ -1783,6 +1860,19 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
     for edge in schema.edges:
         if edge.data and edge.data.get("type") == "thermal":
             if edge.source in plenum_node_ids or edge.target in plenum_node_ids:
+                continue
+            if partial and (
+                (
+                    edge.source not in net.nodes
+                    and edge.source not in net.elements
+                    and edge.source not in gui_arrays
+                )
+                or (
+                    edge.target not in net.nodes
+                    and edge.target not in net.elements
+                    and edge.target not in gui_arrays
+                )
+            ):
                 continue
             wall_id = edge.id
             data = _parse(ThermalWallData, edge.data, wall_id, what="Thermal wall")
@@ -1793,7 +1883,9 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
                 # New multi-layer format
                 layers = [
                     WallLayer(
-                        thickness=L.thickness, conductivity=L.conductivity, material=L.material
+                        thickness=L.thickness,
+                        conductivity=L.conductivity,
+                        material=L.material,
                     )
                     for L in data.layers
                 ]
@@ -1860,4 +1952,4 @@ def build_network_from_schema(schema: NetworkGraphSchema) -> FlowNetwork:
         if isinstance(node, MomentumChamberNode):
             node.regime = schema.solver_settings.global_regime
 
-    return net
+    return net, skipped

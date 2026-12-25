@@ -83,11 +83,11 @@ SOLVER_PREFIX = "solver:"
 _STATUS = ("success", "converged", "consistent", "outcome", "final_norm")
 # Columns of the long export that describe a row rather than a quantity.
 _LONG_META = frozenset(
-    {"type", "kind", "is_boundary", "combustion_method", "id", "label", "parent", *_STATUS}
+    {"type", "kind", "is_boundary", "combustion_method", "id", "name", "label", "parent", *_STATUS}
 )
-# Node/edge data keys that are not inputs: names, and the initial guess
-# (recorded in attrs instead).
-_NOT_INPUT = frozenset({"id", "label", "initial_guess"})
+# Node/edge data keys that are not inputs: names, display numbering, and the
+# initial guess (recorded in attrs instead).
+_NOT_INPUT = frozenset({"id", "label", "display_index", "initial_guess"})
 # Solver settings that do not define the physical case: how it is solved, and
 # the report-only incompressible-validity threshold.
 _SOLVER_OPTIONS = (

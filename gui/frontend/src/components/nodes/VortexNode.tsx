@@ -3,10 +3,13 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { formatGeneric } from "../../utils/quantities";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
-const VortexNode = ({ data, selected }: NodeProps) => {
+const VortexNode = ({ id, data, selected }: NodeProps) => {
 	const hasResult = hasCardResult(data.result);
 	const hasLocalRpm = data.shaft_speed_rpm != null;
+	const displayName = useNodeDisplayName(id, "vortex", data);
 
 	return (
 		<div
@@ -18,9 +21,10 @@ const VortexNode = ({ data, selected }: NodeProps) => {
 			</div>
 
 			<div className="flex flex-col items-start flex-1 min-w-0 overflow-hidden">
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Vortex"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div className="text-[9px] font-mono text-violet-500 whitespace-nowrap truncate max-w-full">
 					{hasLocalRpm
 						? `${typeof data.shaft_speed_rpm === "number" ? formatGeneric(data.shaft_speed_rpm) : data.shaft_speed_rpm} rpm`

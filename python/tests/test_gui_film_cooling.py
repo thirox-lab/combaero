@@ -165,7 +165,7 @@ def test_the_refused_hole_angle_term_reaches_the_user_as_a_readable_400() -> Non
         r = request(app, "POST", "/solve", json_body=_schema(FILM, holes))
     assert r.status_code == 400, r.text[:300]
     detail = r.json()["detail"]
-    assert "'film' [" in detail, detail
+    assert "Film Cooling Holes 1" in detail, detail
     assert "does not compose with correlation='fixed'" in detail, detail
     assert "Hint: the Hole Cd section's Hole Angle Term" in detail, detail
 

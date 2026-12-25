@@ -4,8 +4,38 @@ import { useState } from "react";
 import useStore from "../store/useStore";
 import { summary } from "../utils/incompressible";
 import { balanceIsOpen, type Ledger } from "../utils/secondLaw";
+import { buildFailureBanner, tokenizeNodeNames } from "../utils/solveBanner";
 import BalanceModal from "./BalanceModal";
 import ConvergenceChart from "./ConvergenceChart";
+
+/** Renders text with any referenced node display name as a clickable link that selects that node. */
+const ClickableText: React.FC<{
+	text: string;
+	hintNodeIds?: readonly string[];
+}> = ({ text, hintNodeIds }) => {
+	const nodes = useStore((s) => s.nodes);
+	const selectNode = useStore((s) => s.selectNode);
+	const segments = tokenizeNodeNames(text, nodes, hintNodeIds);
+	return (
+		<>
+			{segments.map((seg, idx) =>
+				seg.kind === "node" ? (
+					<button
+						key={`${seg.nodeId}-${idx}`}
+						type="button"
+						onClick={() => selectNode(seg.nodeId)}
+						title={`Select ${seg.text}`}
+						className="font-semibold underline decoration-dotted hover:decoration-solid text-red-900 hover:text-blue-700 cursor-pointer"
+					>
+						{seg.text}
+					</button>
+				) : (
+					<span key={idx}>{seg.text}</span>
+				),
+			)}
+		</>
+	);
+};
 
 /** One line on the second law and the balance (#545). A failing element or an open balance also fails the solve (#598, #552). */
 const BalanceLine: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
@@ -44,6 +74,10 @@ const SolverStatusBadge: React.FC = () => {
 	const message =
 		solveResults.message ||
 		(isSuccess ? "Solve completed" : "Failed to converge");
+	const zeroFlowReason = solveResults.zero_flow_reason as
+		| string
+		| null
+		| undefined;
 	const finalNorm = solveResults.final_norm;
 	const hasHistory = (solveResults.convergence_history?.length ?? 0) > 0;
 	// The solver may auto-upgrade "default" (e.g. to analytical_pt_prop on
@@ -59,8 +93,8 @@ const SolverStatusBadge: React.FC = () => {
 	if (isSuccess) {
 		return (
 			<>
-				<div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded shadow-md border bg-green-50 border-green-200 text-green-800">
-					<div className="flex items-center gap-2">
+				<div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded shadow-md border bg-green-50 border-green-200 text-green-800 max-w-[90vw]">
+					<div className="flex items-center gap-2 shrink-0">
 						<CheckCircle size={20} />
 						<span className="font-semibold text-sm">Solver: Success</span>
 					</div>
@@ -75,7 +109,25 @@ const SolverStatusBadge: React.FC = () => {
 								{initLabel}
 							</span>
 						)}
-						<span className="text-xs opacity-80">{message}</span>
+						{zeroFlowReason ? (
+							<>
+								<span className="text-xs font-medium text-amber-800 mt-0.5">
+									{zeroFlowReason}
+								</span>
+								{message && (
+									<details className="mt-0.5 text-[10px] opacity-80">
+										<summary className="cursor-pointer select-none underline">
+											Solver details
+										</summary>
+										<pre className="mt-1 font-mono whitespace-pre-wrap break-words max-h-32 overflow-y-auto">
+											{message}
+										</pre>
+									</details>
+								)}
+							</>
+						) : (
+							<span className="text-xs opacity-80">{message}</span>
+						)}
 						{hasHistory && (
 							<button
 								type="button"
@@ -98,7 +150,7 @@ const SolverStatusBadge: React.FC = () => {
 					<button
 						type="button"
 						onClick={dismissSolveStatus}
-						className="ml-2 hover:bg-black/5 p-1 rounded-full transition-colors"
+						className="ml-2 hover:bg-black/5 p-1 rounded-full transition-colors shrink-0"
 						aria-label="Dismiss"
 					>
 						<X size={16} />
@@ -123,12 +175,14 @@ const SolverStatusBadge: React.FC = () => {
 		);
 	}
 
+	const banner = buildFailureBanner(solveResults);
+
 	return (
 		<>
-			<div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 w-[480px] max-w-[90vw] rounded shadow-lg border bg-red-50 border-red-200 text-red-800">
+			<div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 w-[520px] max-w-[90vw] rounded shadow-lg border bg-red-50 border-red-200 text-red-800">
 				<div className="flex items-center gap-2 px-4 py-2 border-b border-red-200">
 					<XCircle size={20} className="shrink-0" />
-					<span className="font-semibold text-sm flex-1">Solver: Failed</span>
+					<span className="font-semibold text-sm flex-1">{banner.title}</span>
 					{finalNorm !== undefined && finalNorm !== null && (
 						<span className="text-xs font-mono opacity-70 mr-2">
 							||F|| = {finalNorm.toExponential(3)}
@@ -143,15 +197,36 @@ const SolverStatusBadge: React.FC = () => {
 						<X size={16} />
 					</button>
 				</div>
-				<div className="px-4 py-2 max-h-40 overflow-y-auto">
+				<div className="px-4 py-2 flex flex-col gap-1.5">
 					{initLabel && (
-						<div className="text-[10px] font-mono opacity-70 pb-1">
-							{initLabel}
-						</div>
+						<div className="text-[10px] font-mono opacity-70">{initLabel}</div>
 					)}
-					<pre className="text-xs font-mono whitespace-pre-wrap break-words">
-						{message}
-					</pre>
+					{banner.advice.length === 1 ? (
+						<p className="text-xs leading-snug whitespace-pre-wrap break-words">
+							<ClickableText
+								text={banner.advice[0].text}
+								hintNodeIds={banner.advice[0].node_ids}
+							/>
+						</p>
+					) : (
+						<ul className="list-disc pl-4 flex flex-col gap-1 text-xs leading-snug">
+							{banner.advice.map((item, i) => (
+								<li key={i} className="break-words">
+									<ClickableText text={item.text} hintNodeIds={item.node_ids} />
+								</li>
+							))}
+						</ul>
+					)}
+					{banner.details && (
+						<details className="mt-1 border-t border-red-200/70 pt-1.5">
+							<summary className="text-[11px] font-medium text-red-700 cursor-pointer select-none hover:text-red-900">
+								Solver details
+							</summary>
+							<pre className="mt-1 text-[11px] font-mono whitespace-pre-wrap break-words max-h-40 overflow-y-auto bg-white/60 rounded p-2 border border-red-100">
+								{banner.details}
+							</pre>
+						</details>
+					)}
 				</div>
 				{hasHistory && (
 					<div className="px-4 pb-2">

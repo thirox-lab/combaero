@@ -50,12 +50,12 @@ describe("second law (#545)", () => {
 		expect(balanceIsOpen(ledger(-2e-6, 0))).toBe(true);
 		expect(balanceIsOpen(undefined)).toBe(false);
 	});
-	it("names a node by its label, else its kind and the end of its id", () => {
+	it("names a node by its label, else its type and stable number", () => {
 		const nodes = [
 			{ id: "node_1791967900397", type: "mass_boundary", data: {} },
 			{ id: "node_2", type: "plenum", data: { label: "Supply" } },
 		];
-		expect(displayName("node_1791967900397", nodes)).toBe("mass boundary 0397");
+		expect(displayName("node_1791967900397", nodes)).toBe("Mass Boundary 1");
 		expect(displayName("node_2", nodes)).toBe("Supply");
 		expect(displayName("gone", nodes)).toBe("gone");
 	});

@@ -43,7 +43,7 @@ def test_tee_port_id_becomes_the_node_label_and_port_letter() -> None:
     assert "__tee_jct__" not in out
     assert "port 'T1 (Tee) port branch (b)'" in out
     assert "'node_1788936276012' [T1 (Tee)]" in out
-    assert "'node_mttqgstk_0' [Channel]" in out
+    assert "Channel 1" in out
     assert "flow direction (merge / branch)" in out
 
 
@@ -98,7 +98,7 @@ def test_solve_route_reports_a_miswired_tee_in_canvas_terms() -> None:
         asyncio.run(solve(NetworkGraphSchema.model_validate(raw)))
     detail = str(exc.value.detail)
     assert "__tee_jct__" not in detail, detail
-    assert "Tee port branch (b)" in detail, detail
+    assert "Tee 1 port branch (b)" in detail, detail
     assert "flow direction (merge / branch)" in detail, detail
 
 

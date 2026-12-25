@@ -8,11 +8,14 @@ import {
 import useStore from "../../store/useStore";
 import { cardBorderClass, isCardFailed } from "../../utils/cardStatus";
 import { FIELD_DEFAULTS } from "../../utils/fieldDefaults";
+import { nodeDisplayName } from "../../utils/nodeNames";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { FUEL_LINK_COLOR } from "../../utils/probeLink";
 import { formatGeneric, formatMassFlow } from "../../utils/quantities";
 import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 /**
  * A fuel controller (#892): supplies the fuel flow that puts the combustor
@@ -24,11 +27,12 @@ const FuelBoundaryNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
-	const combustor = useStore((s) =>
-		data.combustor_id
-			? s.nodes.find((n) => n.id === data.combustor_id)
-			: undefined,
-	);
+	const displayName = useNodeDisplayName(id, "fuel_boundary", data);
+	const combustorName = useStore((s) => {
+		if (!data.combustor_id) return null;
+		const comb = s.nodes.find((n) => n.id === data.combustor_id);
+		return comb ? nodeDisplayName(comb, s.nodes) : null;
+	});
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
 	useEffect(() => {
@@ -59,9 +63,7 @@ const FuelBoundaryNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start min-w-0"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-xs font-bold whitespace-nowrap">
-					{data.label ? data.label : "Fuel"}
-				</div>
+				<CardName name={displayName} className="text-xs" />
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap">
 					{`${typeof ttTarget === "number" ? formatGeneric(ttTarget) : ttTarget} K ${branch}`}
 				</div>
@@ -70,14 +72,14 @@ const FuelBoundaryNode = ({ id, data, selected }: NodeProps) => {
 						failed ? "text-red-600/90" : "text-gray-500"
 					}`}
 				>
-					{combustor ? (
+					{combustorName ? (
 						typeof m === "number" ? (
 							<>
 								<CardStatusTag result={data.result} />
 								{`${formatMassFlow(m)} kg/s`}
 							</>
 						) : (
-							`sets ${combustor.data?.label || combustor.id}`
+							`sets ${combustorName}`
 						)
 					) : (
 						"no combustor"

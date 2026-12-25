@@ -11,7 +11,7 @@ import Sidebar from "./components/Sidebar";
 import useStore from "./store/useStore";
 import { readAutosave, startAutosave } from "./utils/autosave";
 import { solveErrorMessage } from "./utils/solveError";
-import { validateNetwork } from "./utils/validation";
+import { validateNetworkIssues } from "./utils/validation";
 
 const App = () => {
 	const reactFlowWrapper = useRef<HTMLDivElement>(null);
@@ -79,11 +79,17 @@ const App = () => {
 		} = useStore.getState();
 		if (currentNodes.length === 0) return;
 
-		const errors = validateNetwork(currentNodes);
-		if (errors.length > 0) {
-			alert(
-				`Please fix the following errors before solving:\n\n${errors.join("\n")}`,
-			);
+		const issues = validateNetworkIssues(currentNodes);
+		if (issues.length > 0) {
+			setSolveResults({
+				success: false,
+				isValidationError: true,
+				message: issues.map((i) => i.message).join("\n"),
+				advice: issues.map((i) => ({
+					text: i.message,
+					node_ids: i.nodeId ? [i.nodeId] : [],
+				})),
+			});
 			return;
 		}
 

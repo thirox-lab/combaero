@@ -18,6 +18,8 @@ import {
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 /**
  * A heat source/sink (#792): an EnergyBoundary on the plenum, chamber or
@@ -28,6 +30,7 @@ const HeatSourceNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "heat_source", data);
 	const result = data.result;
 	const hasResult = hasCardResult(result);
 	const failed = isCardFailed(result);
@@ -56,9 +59,10 @@ const HeatSourceNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start min-w-0"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<span className="text-[10px] font-bold text-gray-600 uppercase whitespace-nowrap truncate max-w-full">
-					{data.label || "Heat Source"}
-				</span>
+				<CardName
+					name={displayName}
+					className="text-[10px] text-gray-600 uppercase"
+				/>
 				<span className="text-[10px] text-stone-500 font-mono whitespace-nowrap truncate max-w-full">
 					{heatSourceSummary(data)}
 				</span>

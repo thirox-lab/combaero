@@ -1,11 +1,12 @@
 import type React from "react";
 import {
-	autoInletCrossflow,
 	correlationLabel,
+	disabledCorrelationReason,
 	exitCrossflowLabel,
 	fixedCdDefault,
 	HOLE_CD_RULES,
 	inclinationLabel,
+	inletCrossflowActive,
 	inletCrossflowLabel,
 	resolvedCorrelation,
 	resolvedExitCrossflow,
@@ -43,6 +44,9 @@ interface HoleCdEditorProps {
 	// Shown under the exit-crossflow select while Rowbury et al. is chosen:
 	// the term's geometry, which is the node's (region, orientation).
 	rowburyFields?: React.ReactNode;
+	// Backend-evaluated correlation refusals from /resolve_preview (e.g.
+	// Lichtarowicz l/d bound from C++), keyed by correlation value.
+	disabledCorrelations?: Record<string, string>;
 }
 
 const FAR_EDGE_OPTIONS: readonly SelectOption<HoleCdFarEdge>[] = [
@@ -62,6 +66,7 @@ const HoleCdEditor: React.FC<HoleCdEditorProps> = ({
 	onChange,
 	geom = {},
 	rowburyFields,
+	disabledCorrelations,
 }) => {
 	const hc: HoleCdData = value ?? {};
 	const rules = HOLE_CD_RULES[type];
@@ -73,20 +78,44 @@ const HoleCdEditor: React.FC<HoleCdEditorProps> = ({
 	// The liner's duct-fed panels need McGreehan-Schotsch's crossflow term;
 	// another correlation is refused unless the duct is taken as a plenum.
 	const ductRefused =
-		rules.inletCrossflow.length > 0 &&
-		correlation !== "McGreehanSchotsch" &&
-		(inlet === "mcgreehan_schotsch" ||
-			(inlet === "auto" && autoInletCrossflow(type) === "mcgreehan_schotsch"));
+		inletCrossflowActive(type, hc) && correlation !== "McGreehanSchotsch";
+
+	const selectedDisabledReason = disabledCorrelationReason(
+		type,
+		correlation,
+		hc,
+		disabledCorrelations,
+	);
+	const defaultDisabledReason = disabledCorrelationReason(
+		type,
+		rules.defaultCorrelation,
+		hc,
+		disabledCorrelations,
+	);
 
 	const correlationOptions: SelectOption[] = [
 		{
 			value: "",
-			label: `Default: ${correlationLabel(type, rules.defaultCorrelation)}`,
+			label: defaultDisabledReason
+				? `Default: ${correlationLabel(type, rules.defaultCorrelation)} — ${defaultDisabledReason}`
+				: `Default: ${correlationLabel(type, rules.defaultCorrelation)}`,
+			disabled: Boolean(defaultDisabledReason) && (hc.correlation ?? "") !== "",
 		},
-		...rules.correlations.map((c) => ({
-			value: c,
-			label: correlationLabel(type, c),
-		})),
+		...rules.correlations.map((c) => {
+			const reason = disabledCorrelationReason(
+				type,
+				c,
+				hc,
+				disabledCorrelations,
+			);
+			return {
+				value: c,
+				label: reason
+					? `${correlationLabel(type, c)} — ${reason}`
+					: correlationLabel(type, c),
+				disabled: Boolean(reason) && hc.correlation !== c,
+			};
+		}),
 	];
 
 	return (
@@ -109,6 +138,13 @@ const HoleCdEditor: React.FC<HoleCdEditorProps> = ({
 						),
 					);
 				}}
+				hint={
+					selectedDisabledReason && !ductRefused ? (
+						<p className="text-[9px] text-amber-700">
+							{selectedDisabledReason}
+						</p>
+					) : undefined
+				}
 			/>
 			{correlation === "fixed" && (
 				<NumericField

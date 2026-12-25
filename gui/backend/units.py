@@ -683,6 +683,7 @@ _ASCII_UNITS = str.maketrans({"\u00b2": "^2", "\u00b3": "^3", "\u00b7": "*"})
 _META_COLUMNS: frozenset[str] = frozenset(
     {
         "id",
+        "name",
         "label",
         "parent",
         "type",

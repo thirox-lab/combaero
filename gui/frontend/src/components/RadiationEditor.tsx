@@ -42,6 +42,8 @@ interface RadiationEditorProps {
 	onChange: (next: RadiationData) => void;
 	// A plate's hot face sees the gas only; a wall side may see a casing.
 	allowCasing?: boolean;
+	disabled?: boolean;
+	disabledReason?: string;
 }
 
 const labelCls = "text-xs font-bold text-gray-500 uppercase";
@@ -53,6 +55,8 @@ const RadiationEditor: React.FC<RadiationEditorProps> = ({
 	value,
 	onChange,
 	allowCasing = false,
+	disabled = false,
+	disabledReason,
 }) => {
 	const v: RadiationData = value ?? {};
 	const kind: RadiationKind = v.kind ?? "none";
@@ -105,7 +109,9 @@ const RadiationEditor: React.FC<RadiationEditorProps> = ({
 			<select
 				id={`${id}_kind`}
 				aria-label={label}
-				className="p-2 border rounded bg-white text-xs border-stone-200"
+				disabled={disabled}
+				title={disabled ? disabledReason : undefined}
+				className="p-2 border rounded bg-white text-xs border-stone-200 disabled:bg-stone-100 disabled:text-stone-400 disabled:cursor-not-allowed"
 				value={kind}
 				onChange={(e) => {
 					const next = e.target.value as RadiationKind;
@@ -124,7 +130,10 @@ const RadiationEditor: React.FC<RadiationEditorProps> = ({
 					<option value="casing">Wall to casing (Lefebvre Eq. 8.17)</option>
 				)}
 			</select>
-			{kind === "gas" && (
+			{disabled && disabledReason && (
+				<p className="text-[9px] text-stone-400">{disabledReason}</p>
+			)}
+			{!disabled && kind === "gas" && (
 				<>
 					<LengthInput
 						id={`${id}_beam_length`}
@@ -180,7 +189,7 @@ const RadiationEditor: React.FC<RadiationEditorProps> = ({
 					</p>
 				</>
 			)}
-			{kind === "casing" && (
+			{!disabled && kind === "casing" && (
 				<>
 					{num(
 						"area_ratio",

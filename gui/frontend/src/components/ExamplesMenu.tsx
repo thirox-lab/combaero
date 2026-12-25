@@ -44,7 +44,7 @@ const ExamplesMenu = () => {
 		}
 		setOpen(false);
 		try {
-			loadNetwork(await fetchExample(ex.id));
+			loadNetwork(await fetchExample(ex.id), ex.id);
 		} catch {
 			alert(`Could not load the example "${ex.title}".`);
 		}

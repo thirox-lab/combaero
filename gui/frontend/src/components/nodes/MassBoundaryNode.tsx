@@ -8,11 +8,14 @@ import {
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { formatMassFlow } from "../../utils/quantities";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const MassBoundaryNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "mass_boundary", data);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
 	useEffect(() => {
@@ -34,12 +37,10 @@ const MassBoundaryNode = ({ id, data, selected }: NodeProps) => {
 			<NodeIcon type="mass_boundary" size={20} className="shrink-0" />
 
 			<div
-				className="flex flex-col items-start"
+				className="flex flex-col items-start min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-xs font-bold whitespace-nowrap">
-					{data.label ? data.label : "Mass Flow"}
-				</div>
+				<CardName name={displayName} className="text-xs" />
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full">
 					{typeof data.m_dot === "number"
 						? formatMassFlow(data.m_dot)

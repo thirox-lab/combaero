@@ -119,13 +119,24 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 						Mode
 					</label>
 					<select
-						className="p-1 text-sm border rounded bg-white"
+						className="p-1 text-sm border rounded bg-white disabled:bg-stone-100 disabled:text-stone-400 disabled:cursor-not-allowed"
 						value={localComp.mode}
+						disabled={localComp.source !== "custom"}
+						title={
+							localComp.source === "custom"
+								? undefined
+								: "Applies to Custom composition only"
+						}
 						onChange={(e) => updateComp({ mode: e.target.value })}
 					>
 						<option value="mole">Mole Fractions</option>
 						<option value="mass">Mass Fractions</option>
 					</select>
+					{localComp.source !== "custom" && (
+						<span className="text-[9px] text-stone-400">
+							Custom source only
+						</span>
+					)}
 				</div>
 			</div>
 

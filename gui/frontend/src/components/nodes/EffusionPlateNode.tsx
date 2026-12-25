@@ -9,7 +9,9 @@ import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
 import { FilmHandle } from "./FilmHandle";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 // Effusion / film plate (#471): plenum-fed, owns its wall. The node it
 // discharges into decides the gas side, so it has no thermal handles. Its
@@ -19,6 +21,7 @@ const EffusionPlateNode = ({ id, data, selected }: NodeProps) => {
 	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "effusion_plate", data);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rotation triggers handle re-measurement
 	useEffect(() => {
@@ -43,9 +46,10 @@ const EffusionPlateNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Effusion"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
 					T wall:{" "}
 					{data.result?.T_wall_hot != null

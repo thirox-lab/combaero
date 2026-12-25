@@ -16,6 +16,8 @@ import {
 } from "../../utils/splitter";
 import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
+import CardName from "./CardName";
+import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const OUTLET = "#22c55e";
 
@@ -32,6 +34,7 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
+	const displayName = useNodeDisplayName(id, "flow_splitter", data);
 	const fractions = splitterFractions(data);
 	const n = fractions.length;
 	const shown = resolvedFractions(fractions);
@@ -64,9 +67,10 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 				className="flex flex-col items-start flex-1 min-w-0 overflow-hidden"
 				style={{ transform: `rotate(${textRotation}deg)` }}
 			>
-				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
-					{data.label ? data.label : "Splitter"}
-				</div>
+				<CardName
+					name={displayName}
+					className="text-[10px] uppercase leading-none"
+				/>
 				<div
 					className={`text-[9px] font-mono whitespace-nowrap truncate max-w-full ${
 						failed ? "text-red-600/90" : "text-gray-500"

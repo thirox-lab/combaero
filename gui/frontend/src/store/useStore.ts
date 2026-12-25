@@ -12,6 +12,7 @@ import {
 } from "reactflow";
 import { create } from "zustand";
 import { exportResults, isBackendReachable, resolvePreview } from "../api";
+import { filenameFromLoaded } from "../utils/controlState";
 import { discoverFields, REFUSED_ROOT_KEY } from "../utils/diagnostics";
 import { repairEdgeHandles } from "../utils/edgeHandles";
 import { type ExampleInfo, parseExampleInfo } from "../utils/exampleInfo";
@@ -19,6 +20,7 @@ import { HEAT_SOURCE_HANDLE, heatSourceEdgeProps } from "../utils/heatSource";
 import { preReleaseHoleCdKeys } from "../utils/holeCd";
 import type { PreviewItems } from "../utils/inheritance";
 import { migrateNodeData, migrateSolverSettings } from "../utils/legacyKeys";
+import { ensureDisplayIndices } from "../utils/nodeNames";
 import {
 	migrateNodePositions,
 	NETWORK_FILE_VERSION,
@@ -75,6 +77,11 @@ export interface RFState {
 	selectedProbeLinks: string[];
 	setNodes: (nodes: Node[]) => void;
 	setEdges: (edges: Edge[]) => void;
+	/** Select a single node by id (deselecting all other nodes and edges). */
+	selectNode: (nodeId: string) => void;
+	/** Editable project filename (without `.json`); updated when loading a file or example. */
+	filename: string;
+	setFilename: (name: string) => void;
 	updateNodeData: (
 		nodeId: string,
 		data: any,
@@ -136,7 +143,7 @@ export interface RFState {
 	setAreaUnit: (unit: "m²" | "mm²") => void;
 	setRotSpeedUnit: (unit: "rpm" | "Hz") => void;
 	saveNetwork: (filename?: string) => void | Promise<void>;
-	loadNetwork: (data: any) => void;
+	loadNetwork: (data: any, loadedFilename?: string) => void;
 	// Monotonic counter bumped on every successful loadNetwork() so the canvas
 	// fits the view after a file/example/autosave load without re-centering a
 	// newly dropped node on an empty canvas.
@@ -171,6 +178,7 @@ const useStore = create<RFState>((set, get) => ({
 	previewItems: {},
 	selectedProbeLinks: [],
 	loadVersion: 0,
+	filename: "network",
 
 	refreshPreview: async () => {
 		const { nodes, edges, solverSettings } = get();
@@ -358,6 +366,18 @@ const useStore = create<RFState>((set, get) => ({
 
 	setEdges: (edges: Edge[]) => {
 		set({ edges });
+	},
+
+	selectNode: (nodeId: string) => {
+		set({
+			nodes: get().nodes.map((n) => ({ ...n, selected: n.id === nodeId })),
+			edges: get().edges.map((e) => ({ ...e, selected: false })),
+			selectedProbeLinks: [],
+		});
+	},
+
+	setFilename: (name: string) => {
+		set({ filename: name });
 	},
 
 	updateNodeData: (nodeId: string, data: any, preserveResults = false) => {
@@ -627,7 +647,7 @@ const useStore = create<RFState>((set, get) => ({
 		URL.revokeObjectURL(url);
 	},
 
-	loadNetwork: (data: any) => {
+	loadNetwork: (data: any, loadedFilename?: string) => {
 		if (data.nodes && data.edges) {
 			// An overflowing literal (1e999) parses as Infinity; carried into
 			// the canvas it would be saved as null and refused (#1038). The
@@ -687,10 +707,12 @@ const useStore = create<RFState>((set, get) => ({
 			].filter((m): m is string => m !== null);
 			set({
 				// Up to file version 1.1 positions were top-left corners (#865).
-				nodes: migrateNodePositions(data.nodes, data.version).map((n: any) => ({
-					...n,
-					data: { ...migrateNodeData(n.data, n.type), result: undefined },
-				})),
+				nodes: ensureDisplayIndices(
+					migrateNodePositions(data.nodes, data.version).map((n: any) => ({
+						...n,
+						data: { ...migrateNodeData(n.data, n.type), result: undefined },
+					})),
+				),
 				edges: keptEdges.map((e: any) => ({
 					...e,
 					data: e.data ? { ...e.data, result: undefined } : e.data,
@@ -702,6 +724,9 @@ const useStore = create<RFState>((set, get) => ({
 				exampleInfo: parseExampleInfo(data.example),
 				loadNotice: notices.length > 0 ? notices.join(" ") : null,
 				loadVersion: get().loadVersion + 1,
+				...(loadedFilename !== undefined
+					? { filename: filenameFromLoaded(loadedFilename) }
+					: {}),
 			});
 		}
 	},
@@ -731,6 +756,7 @@ const useStore = create<RFState>((set, get) => ({
 			restoredAt: null,
 			loadNotice: null,
 			exampleInfo: null,
+			filename: "network",
 		});
 	},
 
