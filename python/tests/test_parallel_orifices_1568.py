@@ -77,9 +77,11 @@ def test_a_split_hole_passes_what_the_whole_one_does(
     whole = _flow(_solve(_net([area], before, behind, regime)))
     for parts in ([0.5, 0.5], [0.25] * 4, [0.7, 0.2, 0.1]):
         r = _solve(_net([area * p for p in parts], before, behind, regime, flip=True))
-        assert _flow(r) == pytest.approx(whole, rel=1e-7), parts
+        # Equal to the solver's stop (2e-7 kg/s): their parts follow the flows
+        # (#1574). Newton steps from there meet within 2e-9.
+        assert _flow(r) == pytest.approx(whole, rel=5e-6), parts
         for i, p in enumerate(parts):
-            assert abs(r[f"x{i}.m_dot"]) == pytest.approx(p * whole, rel=1e-7)
+            assert abs(r[f"x{i}.m_dot"]) == pytest.approx(p * whole, rel=5e-6)
 
 
 def test_a_thick_plate_loses_the_grids_entrance_loss() -> None:

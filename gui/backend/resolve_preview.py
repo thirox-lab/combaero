@@ -153,8 +153,8 @@ def _extract(item: Any) -> dict[str, FieldResolution]:
         # approaches through the to-node's pipes (#554). E comes from the
         # C++ factor the kernels use, never re-derived in the frontend.
         ratio = "derived from bore / pipe D"
-        if item._plate_section < 1.0:
-            ratio = "derived from the total area of the orifices in parallel / the pipe's"
+        if any(side is not None and side.section < 1.0 for side in item._approach_sides):
+            ratio = "derived from the total Cd A of the orifices in parallel / the pipe's area"
         beta = _f(item, "beta") or 0.0
         beta_rev = _f(item, "beta_reverse") or 0.0
         return {
