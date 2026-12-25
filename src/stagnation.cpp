@@ -594,16 +594,59 @@ DuctStaticState duct_static_state(double Tt, double Pt, double G,
   return out;
 }
 
+namespace {
+
+// The sonic (largest) flux from (Tt, Pt) and its slopes. It is the largest
+// rho v over the static pressure P, so they are those at fixed P:
+//   dlnG = drho/rho + dv/v,  v^2 / 2 = h(Tt) - h(T),  rho = P MW / (R_u T),
+// T on the isentrope: (cp/T) dT = cp(Tt)/Tt dTt + d(s(Tt) - s(T))|_X.
+struct SonicFlux {
+  double G = 0.0;             // [kg/(s m^2)], proportional to Pt
+  double dG_dTt = 0.0;        // [kg/(s m^2 K)]
+  std::vector<double> dG_dX;  // mole fractions unnormalised
+};
+
+SonicFlux sonic_flux_and_slopes(double Tt, double Pt, const std::vector<double> &X,
+                                bool with_dX) {
+  SonicFlux out;
+  const double P = critical_pressure_ratio(Tt, Pt, X) * Pt;
+  out.G = mass_flux_isentropic(Tt, Pt, P, X);
+  const double T = calc_T_from_s_mass(s_mass(Tt, X, Pt), P, X, Tt);
+  const double v = out.G * specific_gas_constant(X) * T / P;
+  const double cp_Tt = cp_mass(Tt, X);
+  out.dG_dTt = out.G * cp_Tt * ((1.0 - T / Tt) / (v * v) - 1.0 / (cp_mass(T, X) * Tt));
+  if (!with_dX) {
+    return out;
+  }
+  const std::size_t n = X.size();
+  const double MW = mwmix(X) / 1000.0;  // kg/mol
+  std::vector<double> dh_j(n);
+  double dH = 0.0;
+  for (std::size_t j = 0; j < n; ++j) {
+    dh_j[j] = h_species(j, Tt) - h_species(j, T);
+    dH += X[j] * dh_j[j];
+  }
+  dH /= MW;
+  const double cp_molar = cp(T, X);
+  out.dG_dX.resize(n);
+  for (std::size_t j = 0; j < n; ++j) {
+    const double W = species_molar_mass(j) / 1000.0;
+    const double dlnT = (s_species(j, Tt) - s_species(j, T)) / cp_molar;
+    const double v_dv = (dh_j[j] - dH * W - cp_molar * T * dlnT) / MW;
+    out.dG_dX[j] = out.G * (W / MW - dlnT + v_dv / (v * v));
+  }
+  return out;
+}
+
+}  // namespace
+
 DuctStaticState duct_htc_static_state(double Tt, double Pt, double G,
                                       const std::vector<double> &X) {
   G = std::abs(G);
   if (!(Tt > thermo::T_FLOOR) || !(Pt > thermo::P_FLOOR)) {
     return duct_static_state(Tt, Pt, G, X);
   }
-  auto sonic_flux = [&](double T, double P) {
-    return mass_flux_isentropic(T, P, critical_pressure_ratio(T, P, X) * P, X);
-  };
-  const double Gs = sonic_flux(Tt, Pt);
+  const double Gs = mass_flux_isentropic(Tt, Pt, critical_pressure_ratio(Tt, Pt, X) * Pt, X);
   const double w = kDuctHtcSonicMargin;
   const double a = 1.0 - 2.0 * w;
   const double g = G / Gs;
@@ -619,11 +662,8 @@ DuctStaticState duct_htc_static_state(double Tt, double Pt, double G,
     dge = 1.0 - (g - a) / (2.0 * w);
   }
   DuctStaticState s = duct_static_state(Tt, Pt, ge * Gs, X);
-  // G_eff = Gs(Tt, Pt) ge(G / Gs): d/dG = dge, d/dGs = ge - g dge. The sonic
-  // flux is proportional to Pt at fixed Tt (ideal gas: P*/Pt depends on Tt
-  // only); its Tt slope is differenced (smooth, step 1e-6).
-  const double hT = 1e-6 * Tt;
-  const double dGs_dT0 = (sonic_flux(Tt + hT, Pt) - sonic_flux(Tt - hT, Pt)) / (2.0 * hT);
+  // G_eff = Gs(Tt, Pt) ge(G / Gs): d/dG = dge, d/dGs = ge - g dge.
+  const double dGs_dT0 = sonic_flux_and_slopes(Tt, Pt, X, false).dG_dTt;
   const double dGs_dP0 = Gs / Pt;
   const double dGe_dGs = ge - g * dge;
   s.G_eff = ge * Gs;
@@ -661,9 +701,6 @@ DuctStaticStateDY duct_htc_static_state_dY(double Tt, double Pt, double G,
   const DuctStaticState &s = state;
   const bool bent = s.G_eff != G;
   const DuctStaticState raw = bent ? duct_static_state(Tt, Pt, s.G_eff, X) : s;
-  auto sonic_flux = [&](const std::vector<double> &Xv) {
-    return mass_flux_isentropic(Tt, Pt, critical_pressure_ratio(Tt, Pt, Xv) * Pt, Xv);
-  };
   const double w = kDuctHtcSonicMargin;
   const double a = 1.0 - 2.0 * w;
   const double T = s.T;
@@ -701,7 +738,8 @@ DuctStaticStateDY duct_htc_static_state_dY(double Tt, double Pt, double G,
   // The bent flux near choke: G_eff = ge G* with G*(Tt, Pt, X).
   std::vector<double> dGe_dX(n, 0.0);
   if (bent) {
-    const double Gs = sonic_flux(X);
+    const SonicFlux sonic = sonic_flux_and_slopes(Tt, Pt, X, true);
+    const double Gs = sonic.G;
     const double g = G / Gs;
     double ge = 1.0 - w;
     double dge = 0.0;
@@ -711,18 +749,7 @@ DuctStaticStateDY duct_htc_static_state_dY(double Tt, double Pt, double G,
     }
     const double dGe_dGs = ge - g * dge;
     for (std::size_t j = 0; j < n; ++j) {
-      // One-sided off an absent species, as it enters.
-      const double hX = 1e-6;
-      std::vector<double> Xp = X, Xm = X;
-      Xp[j] += hX;
-      double dGs = 0.0;
-      if (X[j] > hX) {
-        Xm[j] -= hX;
-        dGs = (sonic_flux(Xp) - sonic_flux(Xm)) / (2.0 * hX);
-      } else {
-        dGs = (sonic_flux(Xp) - Gs) / hX;
-      }
-      dGe_dX[j] = dGe_dGs * dGs;
+      dGe_dX[j] = dGe_dGs * sonic.dG_dX[j];
       dT_dX[j] += raw.dT_dG * dGe_dX[j];
       du_dX[j] += raw.dP_dG / P * dGe_dX[j];
     }

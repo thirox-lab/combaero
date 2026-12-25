@@ -153,11 +153,14 @@ NuAndDerivative nusselt_gnielinski_with_derivative(double Re, double Pr,
   const double q = f8 / denom;
   const double ddenom_df = coeff_prandtl_factor * pr_term / (16.0 * sqrt_f8);
   const double dq_df = (denom / 8.0 - f8 * ddenom_df) / (denom * denom);
+  // d(q Pr)/dPr; the correlation is linear in q Pr at a given Re.
+  const double ddenom_dPr = coeff_prandtl_factor * sqrt_f8 * (2.0 / 3.0) * (pr_term + 1.0) / Pr;
+  const double dqPr_dPr = q * (1.0 - Pr * ddenom_dPr / denom);
 
   if (Re >= blend_re_turbulent) {
     const double nu = q * (Re - coeff_re_offset) * Pr;
     const double dnu = q * Pr + (Re - coeff_re_offset) * Pr * dq_df * df_dRe;
-    return {nu, dnu};
+    return {nu, dnu, (Re - coeff_re_offset) * dqPr_dPr};
   }
   // C1 Hermite blend to laminar, as in nusselt_gnielinski; the turbulent
   // anchors depend on f, so a Re-dependent f moves them too.
@@ -178,7 +181,9 @@ NuAndDerivative nusselt_gnielinski_with_derivative(double Re, double Pr,
                         (3.0 * t2 - 2.0 * t) * h * dnu1;
   const double dnu = dnu_dt / h +
                      (h01 * dnu1_df + h11 * h * ddnu1_df) * df_dRe;
-  return {nu, dnu};
+  const double dnu_dPr =
+      (h01 * (blend_re_turbulent - coeff_re_offset) + h11 * h) * dqPr_dPr;
+  return {nu, dnu, dnu_dPr};
 }
 
 NuAndDerivative nusselt_gnielinski_smooth_with_derivative(double Re,
@@ -261,7 +266,7 @@ NuAndDerivative nusselt_channel_gnielinski_and_derivative(
     return turb;
   }
   return {w.w * turb.Nu + (1.0 - w.w) * Nu_laminar,
-          w.dw * (turb.Nu - Nu_laminar) + w.w * turb.dNu_dRe};
+          w.dw * (turb.Nu - Nu_laminar) + w.w * turb.dNu_dRe, w.w * turb.dNu_dPr};
 }
 
 double nusselt_sieder_tate(double Re, double Pr, double mu_ratio,
@@ -324,10 +329,24 @@ double nusselt_petukhov(double Re, double Pr, double f,
     *status = extrapolated ? combaero::CorrelationStatus::Extrapolated
                            : combaero::CorrelationStatus::Valid;
   }
-  double f8 = f / 8.0;
-  double sqrt_f8 = std::sqrt(f8);
-  double Pr_23 = std::pow(Pr, 2.0 / 3.0);
-  return f8 * Re * Pr / (petukhov_ht::coeff_offset + petukhov_ht::coeff_prandtl_factor * sqrt_f8 * (Pr_23 - 1.0));
+  return nusselt_petukhov_with_partials(Re, Pr, f).Nu;
+}
+
+NuPetukhovPartials nusselt_petukhov_with_partials(double Re, double Pr, double f) {
+  const double f8 = f / 8.0;
+  const double sqrt_f8 = std::sqrt(f8);
+  const double Pr_23 = std::pow(Pr, 2.0 / 3.0);
+  const double b = petukhov_ht::coeff_prandtl_factor;
+  const double denom = petukhov_ht::coeff_offset + b * sqrt_f8 * (Pr_23 - 1.0);
+  const double dNu_dRe = f8 * Pr / denom;  // Nu is linear in Re at fixed f
+  NuPetukhovPartials out;
+  out.Nu = f8 * Re * Pr / denom;
+  out.dNu_dRe = dNu_dRe;
+  const double ddenom_dPr = b * sqrt_f8 * (2.0 / 3.0) * Pr_23 / Pr;
+  out.dNu_dPr = Re * dNu_dRe * (1.0 / Pr - ddenom_dPr / denom);
+  const double ddenom_df = b * (Pr_23 - 1.0) / (16.0 * sqrt_f8);
+  out.dNu_df = Re * dNu_dRe * (1.0 / f - ddenom_df / denom);
+  return out;
 }
 
 double nusselt_petukhov(double Re, double Pr,
@@ -981,20 +1000,11 @@ channel_smooth(double T, double P, const std::vector<double> &X,
         return {v, 0.8 * v / Re_t, v / (3.0 * Pr)};
       }
       // Petukhov with the channel friction it sees (f_multiplier included).
-      auto f_at = [&](double R) { return friction_channel_and_derivative(R, e_D).f * f_multiplier; };
-      const double v = nusselt_petukhov(Re_t, Pr, f_at(Re_t));
-      // The stencil straddles 1e4 at the band edge: a status pointer keeps
-      // its sub-range point from warning (the value above still does).
-      CorrelationStatus quiet{};
-      const double eps = std::max(1.0, Re_t * 1e-6);
-      const double dRe = (nusselt_petukhov(Re_t + eps, Pr, f_at(Re_t + eps), &quiet) -
-                          nusselt_petukhov(Re_t - eps, Pr, f_at(Re_t - eps), &quiet)) /
-                         (2.0 * eps);
-      const double eps_Pr = std::max(1e-6, Pr * 1e-6);
-      const double dPr = (nusselt_petukhov(Re_t, Pr + eps_Pr, f_at(Re_t), &quiet) -
-                          nusselt_petukhov(Re_t, Pr - eps_Pr, f_at(Re_t), &quiet)) /
-                         (2.0 * eps_Pr);
-      return {v, dRe, dPr};
+      const FrictionAndDerivative fc = friction_channel_and_derivative(Re_t, e_D);
+      const double f_t = fc.f * f_multiplier;
+      const double v = nusselt_petukhov(Re_t, Pr, f_t);  // warns out of range
+      const NuPetukhovPartials p = nusselt_petukhov_with_partials(Re_t, Pr, f_t);
+      return {v, p.dNu_dRe + p.dNu_df * fc.df_dRe * f_multiplier, p.dNu_dPr};
     };
     if (Re < vdi_transition::re_laminar) {
       Nu = Nu_lam;
@@ -1046,15 +1056,11 @@ channel_smooth(double T, double P, const std::vector<double> &X,
                          : M_PI / 4.0 * diameter * diameter;
     double mdot = rho * velocity * A_cross;
 
-    // Thermal conductivity and Prandtl derivatives via central FD
-    const double eps_T_props = 1e-3;
-    double k_plus = thermal_conductivity(T + eps_T_props, P, X);
-    double k_minus = thermal_conductivity(T - eps_T_props, P, X);
-    double dk_dT = (k_plus - k_minus) / (2.0 * eps_T_props);
-
-    double Pr_plus = prandtl(T + eps_T_props, P, X);
-    double Pr_minus = prandtl(T - eps_T_props, P, X);
-    double dPr_dT = (Pr_plus - Pr_minus) / (2.0 * eps_T_props);
+    // k(T), and Pr = cp mu / k
+    const TransportDerivatives tr = transport_and_dT(T, P, X);
+    const double dk_dT = tr.dk_dT;
+    const double dlncp_dT = dcp_dT(T, X) / cp(T, X);
+    const double dPr_dT = Pr * (dlncp_dT + tr.dmu_dT / tr.mu - tr.dk_dT / tr.k);
 
     // Chain rule: dRe/dmdot and dRe/dT
     // Re = rho * v * D / mu = mdot * D / (A_cross * mu)
@@ -1077,16 +1083,7 @@ channel_smooth(double T, double P, const std::vector<double> &X,
       // friction chain (previously a central difference whose stencil used
       // the unclamped Petukhov friction).
       dNu_dRe = nu_gn.dNu_dRe * Nu_multiplier;
-
-      // dNu/dPr via central FD at fixed Re and turbulent friction
-      double eps_Pr = std::max(1e-6, Pr * 1e-6);
-      double Nu_Pr_plus = nusselt_channel_gnielinski_and_derivative(
-                              Re, Pr + eps_Pr, f_turb.f, f_turb.df_dRe, Nu_lam)
-                              .Nu;
-      double Nu_Pr_minus = nusselt_channel_gnielinski_and_derivative(
-                               Re, Pr - eps_Pr, f_turb.f, f_turb.df_dRe, Nu_lam)
-                               .Nu;
-      dNu_dPr = (Nu_Pr_plus - Nu_Pr_minus) / (2.0 * eps_Pr) * Nu_multiplier;
+      dNu_dPr = nu_gn.dNu_dPr * Nu_multiplier;
     } else {
       // Turbulent-only correlations: partials from the value section (the
       // VDI transition's are exact; laminar's are zero).
@@ -1126,15 +1123,9 @@ channel_smooth(double T, double P, const std::vector<double> &X,
     // dT_aw/dmdot = r * v / (cp * rho * A)
     result.dT_aw_dmdot = r * velocity / (cp_mass_val * rho * A_cross);
 
-    // dT_aw/dT at constant mdot via central FD
-    const double eps_T_aw = 0.5;
-    double rho_plus = density(T + eps_T_aw, P, X);
-    double rho_minus = density(T - eps_T_aw, P, X);
-    double v_plus = mdot / (rho_plus * A_cross);
-    double v_minus = mdot / (rho_minus * A_cross);
-    double T_aw_plus = T_adiabatic_wall(T + eps_T_aw, v_plus, T + eps_T_aw, P, X, turbulent_flow);
-    double T_aw_minus = T_adiabatic_wall(T - eps_T_aw, v_minus, T - eps_T_aw, P, X, turbulent_flow);
-    result.dT_aw_dT = (T_aw_plus - T_aw_minus) / (2.0 * eps_T_aw);
+    // At fixed mdot v ~ 1/rho, so T_aw - T ~ Pr^(1/3) / (rho^2 cp).
+    result.dT_aw_dT =
+        1.0 + (T_aw - T) * (dPr_dT / (3.0 * Pr) - 2.0 * drho_dT / rho - dlncp_dT);
     // At fixed mdot, v ~ 1/rho ~ 1/P (ideal gas): T_aw - T ~ 1/P^2 (#496).
     result.dT_aw_dP = (P > 0.0) ? -2.0 * (T_aw - T) / P : 0.0;
 

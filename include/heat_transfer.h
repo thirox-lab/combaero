@@ -90,7 +90,7 @@ double nusselt_gnielinski(double Re, double Pr, double f,
 double nusselt_gnielinski(double Re, double Pr,
                           CorrelationStatus *status = nullptr);
 
-// Gnielinski's value and its EXACT Re-derivative, for solver Jacobians. Pure
+// Gnielinski's value and its EXACT Re- and Pr-derivatives, for solver Jacobians. Pure
 // arithmetic -- no warnings, no status. `df_dRe` is the slope of the friction
 // passed in: 0 for a fixed f (the three-argument form), the clamped-Petukhov
 // slope for the smooth-pipe form. Re <= blend_re_laminar returns the laminar
@@ -98,6 +98,7 @@ double nusselt_gnielinski(double Re, double Pr,
 struct NuAndDerivative {
   double Nu = 0.0;
   double dNu_dRe = 0.0;
+  double dNu_dPr = 0.0;  // at fixed Re and f
 };
 NuAndDerivative nusselt_gnielinski_with_derivative(double Re, double Pr,
                                                    double f,
@@ -202,6 +203,16 @@ constexpr double coeff_prandtl_factor = 12.7; // same Prandtl correction as Gnie
 //            validated range; no warning is emitted in that case
 double nusselt_petukhov(double Re, double Pr, double f,
                         CorrelationStatus *status = nullptr);
+
+// Petukhov's value and its exact partials, each at the others held, for solver
+// Jacobians. Pure arithmetic -- no warnings, no status; f > 0.
+struct NuPetukhovPartials {
+  double Nu = 0.0;
+  double dNu_dRe = 0.0;
+  double dNu_dPr = 0.0;
+  double dNu_df = 0.0;
+};
+NuPetukhovPartials nusselt_petukhov_with_partials(double Re, double Pr, double f);
 
 // Petukhov with automatic friction factor (smooth pipe)
 double nusselt_petukhov(double Re, double Pr,
