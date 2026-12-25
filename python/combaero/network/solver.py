@@ -9878,9 +9878,12 @@ class NetworkSolver:
         # 0 K (the gas is ideal down to it): the residuals can close on the
         # continuation while the state is not a gas. Not admissible, and
         # reported, not silently accepted (#481 C4; ``__T_clamped__`` keeps its
-        # name). A stagnant node carries no enthalpy anywhere -- its heat is
-        # reported as Q_withheld -- so only a node with inflow counts. Until
-        # this, a [200, 5000] K clamp discarded the energy instead; a node
+        # name). A node with no inflow carries no enthalpy anywhere -- its heat
+        # is reported as Q_withheld -- and one whose inflow vanishes takes up
+        # none, so its T stays its gas's. In between any inflow counts: below
+        # the mixer's flow floor a pipe beside a node below 0 K passed next to
+        # nothing under a drive of bars, and the rows closed on that (#1590).
+        # Until #481 a [200, 5000] K clamp discarded the energy instead; a node
         # heated past 5000 K is now simply hot (the thermo's tails carry it),
         # energy conserved.
         _T_clamped: list[str] = []
@@ -9894,8 +9897,7 @@ class NetworkSolver:
                 nid
                 for nid in ctx_check.nodes
                 if nid in ctx_check.T_no_gas
-                and sum(m for m, _, _ in self._node_inflows(nid, ctx=ctx_check))
-                >= cb.MIXER_HEAT_MDOT_FLOOR
+                and sum(m for m, _, _ in self._node_inflows(nid, ctx=ctx_check)) > 0.0
             ]
             if _T_clamped:
                 success = False
