@@ -1,0 +1,1 @@
+- **README rewritten**: what the library is for and what not, a first network with its output, the GUI in a picture, and how far to trust it, with the numbers of the three worked examples. A test runs its code and compares what it prints.
