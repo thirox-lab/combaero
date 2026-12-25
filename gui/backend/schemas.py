@@ -1177,7 +1177,7 @@ class NodeResult(BaseModel):
 
 class ElementResult(BaseModel):
     model_config = ConfigDict(extra="allow")
-    m_dot: float = 0.0
+    m_dot: float = math.nan
     success: bool = True
 
 

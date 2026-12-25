@@ -5,7 +5,10 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, isCardFailed } from "../../utils/cardStatus";
+import { FIELD_DEFAULTS } from "../../utils/fieldDefaults";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
+import { CardStatusTag } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 /**
@@ -27,17 +30,15 @@ const TurbomachineNode = ({ id, type, data, selected }: NodeProps) => {
 	}, [id, rotation, updateNodeInternals]);
 
 	const power = data.result?.power;
-	const eta = data.efficiency ?? (kind === "turbine" ? 0.9 : 0.88);
+	const failed = isCardFailed(data.result);
+	const defaults =
+		kind === "turbine" ? FIELD_DEFAULTS.turbine : FIELD_DEFAULTS.compressor;
+	const pr = data.pressure_ratio ?? defaults.pressure_ratio;
+	const eta = data.efficiency ?? defaults.efficiency;
 	const etaName = data.efficiency_type === "isentropic" ? "ηs" : "ηp";
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: data.result
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 56,
@@ -60,13 +61,22 @@ const TurbomachineNode = ({ id, type, data, selected }: NodeProps) => {
 							: "Compressor"}
 				</div>
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
-					{`PR ${Number(data.pressure_ratio ?? 4).toPrecision(3)} ${etaName} ${Number(eta).toFixed(3)}`}
+					{`PR ${Number(pr).toPrecision(3)} ${etaName} ${Number(eta).toFixed(3)}`}
 				</div>
-				{typeof power === "number" && (
-					<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
+				{typeof power === "number" ? (
+					<div
+						className={`text-[9px] font-mono whitespace-nowrap truncate max-w-full ${
+							failed ? "text-red-600/90" : "text-gray-500"
+						}`}
+					>
+						<CardStatusTag result={data.result} />
 						{`${(power / 1000).toPrecision(4)} kW`}
 					</div>
-				)}
+				) : failed ? (
+					<div className="text-[9px] leading-none">
+						<CardStatusTag result={data.result} />
+					</div>
+				) : null}
 			</div>
 			<Handle
 				type="target"

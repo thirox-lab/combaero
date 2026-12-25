@@ -5,13 +5,14 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const DiscreteLossNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -30,13 +31,7 @@ const DiscreteLossNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-white border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-white border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 144,
 				height: 58,
@@ -55,7 +50,7 @@ const DiscreteLossNode = ({ id, data, selected }: NodeProps) => {
 				<div className="text-[10px] font-bold uppercase leading-none whitespace-nowrap truncate max-w-full">
 					{data.label ? data.label : "Discrete Loss"}
 				</div>
-				{isSolved ? (
+				{hasResult ? (
 					<NodeDiagRows kind="discrete_loss" result={data.result} maxRows={2} />
 				) : (
 					<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">

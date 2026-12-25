@@ -1,6 +1,6 @@
 import axios from "axios";
 import { Download, Play, Zap } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ReactFlowProvider } from "reactflow";
 import { isBackendReachable, solveNetwork } from "./api";
 import ExamplePanel from "./components/ExamplePanel";
@@ -18,7 +18,6 @@ const App = () => {
 	const {
 		nodes,
 		edges,
-		solverSettings,
 		setSolveResults,
 		isExporting,
 		exportNetworkResults,
@@ -32,6 +31,7 @@ const App = () => {
 		setRestoredAt,
 	} = useStore();
 	const [isSolving, setIsSolving] = useState(false);
+	const solvingRef = useRef(false);
 
 	// Restore the last session once, then keep it saved. Only into an empty
 	// canvas: StrictMode runs this twice in development, and a restore must
@@ -70,8 +70,16 @@ const App = () => {
 		return () => clearTimeout(t);
 	}, [nodes, edges, refreshPreview]);
 
-	const handleSolve = async () => {
-		const errors = validateNetwork(nodes);
+	const handleSolve = useCallback(async () => {
+		if (solvingRef.current) return;
+		const {
+			nodes: currentNodes,
+			edges: currentEdges,
+			solverSettings: currentSettings,
+		} = useStore.getState();
+		if (currentNodes.length === 0) return;
+
+		const errors = validateNetwork(currentNodes);
 		if (errors.length > 0) {
 			alert(
 				`Please fix the following errors before solving:\n\n${errors.join("\n")}`,
@@ -79,13 +87,14 @@ const App = () => {
 			return;
 		}
 
+		solvingRef.current = true;
 		setSolveResults(null);
 		setIsSolving(true);
 		try {
 			const results = await solveNetwork({
-				nodes,
-				edges,
-				solver_settings: solverSettings,
+				nodes: currentNodes,
+				edges: currentEdges,
+				solver_settings: currentSettings,
 			});
 			setSolveResults(results);
 		} catch (err) {
@@ -100,14 +109,29 @@ const App = () => {
 				...solveErrorMessage(err, backendReachable),
 			});
 		} finally {
+			solvingRef.current = false;
 			setIsSolving(false);
 		}
-	};
+	}, [setSolveResults]);
+
+	// Ctrl+Enter / Cmd+Enter solves the network from anywhere in the window
+	// (NumericInput commits valid edits first and blocks invalid ones).
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.defaultPrevented) return;
+			if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+			if (solvingRef.current || useStore.getState().nodes.length === 0) return;
+			e.preventDefault();
+			void handleSolve();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [handleSolve]);
 
 	return (
 		<div className="flex flex-col h-screen w-screen overflow-hidden text-slate-900">
 			{/* Header */}
-			<header className="relative h-14 border-b bg-white flex items-center justify-between px-6 shadow-sm z-10">
+			<header className="shrink-0 relative h-14 border-b bg-white flex items-center justify-between px-6 shadow-sm z-10">
 				<div className="flex items-center gap-2">
 					<Zap className="text-orange-500 fill-orange-500" size={24} />
 					<h1 className="text-xl font-bold tracking-tight">
@@ -153,6 +177,7 @@ const App = () => {
 						type="button"
 						onClick={handleSolve}
 						disabled={isSolving || nodes.length === 0}
+						title="Solve network (Ctrl/Cmd+Enter)"
 						className="flex items-center gap-2 px-6 py-1.5 bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors shadow-sm text-sm font-bold disabled:opacity-60 disabled:cursor-not-allowed"
 					>
 						{isSolving ? (
@@ -226,7 +251,7 @@ const App = () => {
 			</div>
 
 			{/* Footer / Status Bar */}
-			<footer className="h-8 border-t bg-stone-100 flex items-center px-4 text-[10px] text-stone-500 uppercase tracking-widest font-bold">
+			<footer className="shrink-0 h-8 border-t bg-stone-100 flex items-center px-4 text-[10px] text-stone-500 uppercase tracking-widest font-bold">
 				{isSolving
 					? "Engine Solver Status: Running…"
 					: isExporting

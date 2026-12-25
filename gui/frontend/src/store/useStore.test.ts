@@ -280,4 +280,19 @@ describe("the restore note (#596) goes with the restored canvas", () => {
 		expect(s.edges).toEqual([]);
 		expect(s.solveResults).toBeNull();
 	});
+
+	it("bumps loadVersion on loadNetwork but not on dropping/adding a node", () => {
+		const before = useStore.getState().loadVersion;
+		useStore
+			.getState()
+			.setNodes([
+				{ id: "n1", type: "channel", position: { x: 120, y: 80 }, data: {} },
+			]);
+		expect(useStore.getState().loadVersion).toBe(before);
+
+		useStore
+			.getState()
+			.loadNetwork({ nodes: [nodeWithResult("n1")], edges: [] });
+		expect(useStore.getState().loadVersion).toBe(before + 1);
+	});
 });

@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -16,7 +17,7 @@ import { FilmHandle } from "./FilmHandle";
 // wall's label box sets it (NetworkCanvas); it never makes an edge.
 const FilmCoolingNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 	const nHoles = (data.n_rows ?? 1) * (data.holes_per_row ?? 20);
@@ -28,13 +29,7 @@ const FilmCoolingNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 48,
@@ -56,7 +51,7 @@ const FilmCoolingNode = ({ id, data, selected }: NodeProps) => {
 				<div className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
 					{nHoles} {data.hole_type === "cylindrical" ? "cyl." : "shaped"}
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="film_cooling" result={data.result} maxRows={1} />
 				)}
 			</div>

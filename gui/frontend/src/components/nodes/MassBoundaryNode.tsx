@@ -6,6 +6,7 @@ import {
 	useUpdateNodeInternals,
 } from "reactflow";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
+import { formatMassFlow } from "../../utils/quantities";
 import NodeIcon from "../NodeIcon";
 
 const MassBoundaryNode = ({ id, data, selected }: NodeProps) => {
@@ -40,7 +41,10 @@ const MassBoundaryNode = ({ id, data, selected }: NodeProps) => {
 					{data.label ? data.label : "Mass Flow"}
 				</div>
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full">
-					{data.m_dot} kg/s
+					{typeof data.m_dot === "number"
+						? formatMassFlow(data.m_dot)
+						: data.m_dot}{" "}
+					kg/s
 				</div>
 			</div>
 

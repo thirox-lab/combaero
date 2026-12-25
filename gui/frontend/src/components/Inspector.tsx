@@ -7,6 +7,10 @@ import {
 	unacceptedNote,
 	unacceptedResult,
 } from "../utils/diagnostics";
+import {
+	CONDITIONAL_FIELD_DEFAULTS,
+	FIELD_DEFAULTS,
+} from "../utils/fieldDefaults";
 import { defaultFilmSide } from "../utils/filmLink";
 import { solvedFlowAsMref } from "../utils/fractionLoss";
 import {
@@ -204,9 +208,18 @@ const Inspector = () => {
 
 	const validationErrors = validateNetwork(nodes);
 
-	// Get selected node
-	const selectedNode = nodes.find((n) => n.selected);
-	const selectedEdge = edges.find((e) => e.selected);
+	// Get selected nodes and edges (editing the first when several are selected)
+	const selectedNodes = nodes.filter((n) => n.selected);
+	const selectedNode = selectedNodes[0];
+	const selectedEdges = edges.filter((e) => e.selected);
+	const selectedEdge = selectedEdges[0];
+
+	const multiSelectNotice =
+		selectedNodes.length > 1
+			? `${selectedNodes.length} selected, editing ${selectedNode.data?.label || nodeTypeLabel(selectedNode.type) || selectedNode.id}`
+			: !selectedNode && selectedEdges.length > 1
+				? `${selectedEdges.length} selected, editing ${selectedEdge.data?.label || selectedEdge.id}`
+				: null;
 
 	if (!selectedNode && !selectedEdge) {
 		return (
@@ -285,6 +298,11 @@ const Inspector = () => {
 				key={selectedNode.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
+				{multiSelectNotice && (
+					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
+						{multiSelectNotice}
+					</div>
+				)}
 				<h2 className="text-lg font-bold border-b pb-2 flex items-center gap-2 text-blue-600">
 					<Crosshair size={18} />
 					<span>Probe</span>
@@ -405,6 +423,11 @@ const Inspector = () => {
 				key={selectedNode.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
+				{multiSelectNotice && (
+					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
+						{multiSelectNotice}
+					</div>
+				)}
 				{validationErrors.length > 0 && (
 					<div className="bg-amber-50 border border-amber-200 p-2 rounded text-[10px] text-amber-800 flex flex-col gap-1">
 						<div className="font-bold uppercase">Network Warnings</div>
@@ -990,6 +1013,9 @@ const Inspector = () => {
 						// #893: a fixed total-to-total pressure ratio.
 						const d = selectedNode.data;
 						const isTurbine = selectedNode.type === "turbine";
+						const tmDefaults = isTurbine
+							? FIELD_DEFAULTS.turbine
+							: FIELD_DEFAULTS.compressor;
 						const res = d.result;
 						return (
 							<div className="flex flex-col gap-3">
@@ -1002,7 +1028,7 @@ const Inspector = () => {
 								<NumericField
 									id={`tm_pr_${selectedNode.id}`}
 									label="Pressure ratio (-)"
-									value={d.pressure_ratio ?? (isTurbine ? 3.8 : 4)}
+									value={d.pressure_ratio ?? tmDefaults.pressure_ratio}
 									onChange={(pressure_ratio) =>
 										updateNodeData(selectedNode.id, { pressure_ratio })
 									}
@@ -1016,7 +1042,7 @@ const Inspector = () => {
 									</label>
 									<select
 										id={`tm_et_${selectedNode.id}`}
-										value={d.efficiency_type ?? "polytropic"}
+										value={d.efficiency_type ?? tmDefaults.efficiency_type}
 										onChange={(e) =>
 											updateNodeData(selectedNode.id, {
 												efficiency_type: e.target.value,
@@ -1029,7 +1055,7 @@ const Inspector = () => {
 									</select>
 									<NumericInput
 										id={`tm_eta_${selectedNode.id}`}
-										value={d.efficiency ?? (isTurbine ? 0.9 : 0.88)}
+										value={d.efficiency ?? tmDefaults.efficiency}
 										onChange={(val) =>
 											updateNodeData(selectedNode.id, { efficiency: val })
 										}
@@ -1957,7 +1983,10 @@ const Inspector = () => {
 											val === "flat_plate"
 												? {
 														gas_baseline: "flat_plate",
-														gas_start_length: d.gas_start_length ?? 0.0,
+														gas_start_length:
+															d.gas_start_length ??
+															CONDITIONAL_FIELD_DEFAULTS.effusion_plate
+																.gas_start_length,
 													}
 												: { gas_baseline: "chamber" },
 										)
@@ -1967,7 +1996,10 @@ const Inspector = () => {
 									<LengthInput
 										id={`gas_start_length_${selectedNode.id}`}
 										label="BL Start Upstream of Panel (bleed, lip, step)"
-										value={d.gas_start_length ?? 0.0}
+										value={
+											d.gas_start_length ??
+											CONDITIONAL_FIELD_DEFAULTS.effusion_plate.gas_start_length
+										}
 										onChange={(gas_start_length) => set({ gas_start_length })}
 									/>
 								)}
@@ -2108,15 +2140,28 @@ const Inspector = () => {
 								<NumericField
 									id={`n_rows_${selectedNode.id}`}
 									label="Rows"
-									value={d.n_rows ?? 1}
+									value={d.n_rows ?? FIELD_DEFAULTS.film_cooling.n_rows}
 									placeholder="1"
-									onChange={(n_rows) => set({ n_rows })}
+									onChange={(n_rows) =>
+										set(
+											n_rows > 1 && d.row_pitch == null
+												? {
+														n_rows,
+														row_pitch:
+															CONDITIONAL_FIELD_DEFAULTS.film_cooling.row_pitch,
+													}
+												: { n_rows },
+										)
+									}
 								/>
-								{(d.n_rows ?? 1) > 1 && (
+								{(d.n_rows ?? FIELD_DEFAULTS.film_cooling.n_rows) > 1 && (
 									<LengthInput
 										id={`row_pitch_${selectedNode.id}`}
 										label="Row Pitch"
-										value={d.row_pitch ?? 0.01}
+										value={
+											d.row_pitch ??
+											CONDITIONAL_FIELD_DEFAULTS.film_cooling.row_pitch
+										}
 										onChange={(row_pitch) => set({ row_pitch })}
 									/>
 								)}
@@ -2439,10 +2484,23 @@ const Inspector = () => {
 							<>
 								<SelectField
 									label="Model Type"
-									value={selectedNode.data.model_type || "sharp"}
+									value={
+										selectedNode.data.model_type ||
+										FIELD_DEFAULTS.area_change.model_type
+									}
 									options={AREA_CHANGE_MODEL_OPTIONS}
 									onChange={(model_type) =>
-										updateNodeData(selectedNode.id, { model_type })
+										updateNodeData(
+											selectedNode.id,
+											model_type === "conical" &&
+												selectedNode.data.length == null
+												? {
+														model_type,
+														length:
+															CONDITIONAL_FIELD_DEFAULTS.area_change.length,
+													}
+												: { model_type },
+										)
 									}
 								/>
 
@@ -2536,7 +2594,10 @@ const Inspector = () => {
 									<LengthInput
 										id={`length_${selectedNode.id}`}
 										label="Axial Length"
-										value={selectedNode.data.length ?? 0.1}
+										value={
+											selectedNode.data.length ??
+											CONDITIONAL_FIELD_DEFAULTS.area_change.length
+										}
 										onChange={(val) =>
 											updateNodeData(selectedNode.id, { length: val })
 										}
@@ -3110,10 +3171,10 @@ const Inspector = () => {
 							<label className="text-xs font-bold text-gray-500 uppercase">
 								Rotational Speed
 							</label>
-							<div className="flex items-center gap-1">
+							<div className="flex flex-wrap items-center gap-1">
 								<NumericInput
 									id={`shaft_speed_rpm_${selectedNode.id}`}
-									className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1"
+									className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 									value={
 										selectedNode.data.shaft_speed_rpm != null
 											? selectedNode.data.shaft_speed_rpm *
@@ -4093,6 +4154,11 @@ const Inspector = () => {
 				key={selectedEdge.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
+				{multiSelectNotice && (
+					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
+						{multiSelectNotice}
+					</div>
+				)}
 				<h2 className="text-lg font-bold border-b pb-2 uppercase text-orange-600">
 					Thermal Wall
 				</h2>
@@ -4612,6 +4678,11 @@ const Inspector = () => {
 				key={selectedEdge.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
+				{multiSelectNotice && (
+					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
+						{multiSelectNotice}
+					</div>
+				)}
 				<h2 className="text-lg font-bold border-b pb-2 uppercase text-slate-600">
 					Connection
 				</h2>
@@ -4752,7 +4823,10 @@ const InitialGuessEditor = ({ node }: { node: any }) => {
 			</h3>
 			<div className="flex flex-col gap-2">
 				{guessFields.map(({ key, unit }) => (
-					<div key={key} className="flex items-center justify-between gap-2">
+					<div
+						key={key}
+						className="flex flex-wrap items-center justify-between gap-2"
+					>
 						<span className="text-[10px] font-mono text-gray-500">
 							{key}{" "}
 							<span className="text-[9px] text-gray-400 font-normal">

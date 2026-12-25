@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -14,7 +15,7 @@ const portColor = (isInput: boolean) => (isInput ? "#3b82f6" : "#22c55e");
 
 const MPCETeeNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 	const isMerge = (data.flow_direction ?? "branch") === "merge";
@@ -35,13 +36,7 @@ const MPCETeeNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 56,
@@ -72,7 +67,7 @@ const MPCETeeNode = ({ id, data, selected }: NodeProps) => {
 					{isMerge ? "merge" : "branch"}{" "}
 					{Math.round(Math.abs(data.theta_deg ?? 90))}&deg;
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="mpce_tee" result={data.result} maxRows={1} />
 				)}
 			</div>

@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { ExampleListing } from "./utils/exampleInfo";
+import { prepareGraphForSend } from "./utils/fieldDefaults";
 import type { IncompressibleFlag } from "./utils/incompressible";
 import type { Ledger, SecondLawFlag } from "./utils/secondLaw";
 
@@ -52,7 +53,10 @@ export interface SolveResponse {
 export const solveNetwork = async (
 	graph: NetworkGraph,
 ): Promise<SolveResponse> => {
-	const response = await axios.post(`${API_BASE_URL}/solve`, graph);
+	const response = await axios.post(
+		`${API_BASE_URL}/solve`,
+		prepareGraphForSend(graph),
+	);
 	return response.data;
 };
 
@@ -83,7 +87,10 @@ export interface ResolvePreviewResponse {
 export const resolvePreview = async (
 	graph: NetworkGraph,
 ): Promise<ResolvePreviewResponse> => {
-	const response = await axios.post(`${API_BASE_URL}/resolve_preview`, graph);
+	const response = await axios.post(
+		`${API_BASE_URL}/resolve_preview`,
+		prepareGraphForSend(graph),
+	);
 	return response.data;
 };
 
@@ -102,9 +109,13 @@ export const exportResults = async (
 	graph: NetworkGraph,
 ): Promise<ExportResponse> => {
 	try {
-		const response = await axios.post(`${API_BASE_URL}/export`, graph, {
-			responseType: "blob",
-		});
+		const response = await axios.post(
+			`${API_BASE_URL}/export`,
+			prepareGraphForSend(graph),
+			{
+				responseType: "blob",
+			},
+		);
 		return {
 			blob: response.data,
 			success: response.headers["x-combaero-success"] !== "false",

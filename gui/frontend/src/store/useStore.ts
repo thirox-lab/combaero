@@ -137,6 +137,10 @@ export interface RFState {
 	setRotSpeedUnit: (unit: "rpm" | "Hz") => void;
 	saveNetwork: (filename?: string) => void | Promise<void>;
 	loadNetwork: (data: any) => void;
+	// Monotonic counter bumped on every successful loadNetwork() so the canvas
+	// fits the view after a file/example/autosave load without re-centering a
+	// newly dropped node on an empty canvas.
+	loadVersion: number;
 	// What a load had to change in the file, shown once above the canvas;
 	// also why a load or a save was refused (#1038).
 	loadNotice: string | null;
@@ -166,6 +170,7 @@ const useStore = create<RFState>((set, get) => ({
 	isExporting: false,
 	previewItems: {},
 	selectedProbeLinks: [],
+	loadVersion: 0,
 
 	refreshPreview: async () => {
 		const { nodes, edges, solverSettings } = get();
@@ -696,6 +701,7 @@ const useStore = create<RFState>((set, get) => ({
 				restoredAt: null,
 				exampleInfo: parseExampleInfo(data.example),
 				loadNotice: notices.length > 0 ? notices.join(" ") : null,
+				loadVersion: get().loadVersion + 1,
 			});
 		}
 	},

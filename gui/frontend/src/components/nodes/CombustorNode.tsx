@@ -5,13 +5,14 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const CombustorNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -22,13 +23,15 @@ const CombustorNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-md rounded border-2 bg-white flex items-center gap-2 px-3 py-2 ${
-				selected
-					? "border-red-500 shadow-red-100"
-					: isSolved
-						? "border-red-500"
-						: "border-red-300"
-			}`}
+			className={`shadow-md rounded border-2 bg-white flex items-center gap-2 px-3 py-2 ${cardBorderClass(
+				selected,
+				data.result,
+				{
+					selected: "border-red-500 shadow-red-100",
+					solved: "border-red-500",
+					idle: "border-red-300",
+				},
+			)}`}
 			style={{
 				width: 160,
 				height: 72,
@@ -47,7 +50,7 @@ const CombustorNode = ({ id, data, selected }: NodeProps) => {
 				<div className="text-xs font-bold whitespace-nowrap">
 					{data.label ? data.label : "Combustor"}
 				</div>
-				{isSolved && <NodeDiagRows kind="combustor" result={data.result} />}
+				{hasResult && <NodeDiagRows kind="combustor" result={data.result} />}
 			</div>
 
 			<div

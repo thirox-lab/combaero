@@ -5,6 +5,7 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
@@ -15,7 +16,7 @@ import { FilmHandle } from "./FilmHandle";
 // film can also cover a wall downstream (#386): the "f" handle.
 const EffusionPlateNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 
@@ -26,13 +27,7 @@ const EffusionPlateNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-sm rounded bg-stone-50 border-2 flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 48,
@@ -57,7 +52,7 @@ const EffusionPlateNode = ({ id, data, selected }: NodeProps) => {
 						? `${data.result.T_wall_hot.toFixed(0)} K`
 						: "—"}
 				</div>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows
 						kind="effusion_plate"
 						result={data.result}

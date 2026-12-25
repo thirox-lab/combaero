@@ -7,7 +7,7 @@ import ReactFlow, {
 	useReactFlow,
 } from "reactflow";
 import "reactflow/dist/style.css";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useCopyPaste } from "../hooks/useCopyPaste";
 import useStore, { stripResults } from "../store/useStore";
 import { defaultFilmSide, FILM_HANDLE } from "../utils/filmLink";
@@ -34,6 +34,7 @@ const NetworkCanvas = () => {
 		updateEdgeData,
 		setProbeTarget,
 		selectedProbeLinks,
+		loadVersion,
 	} = useStore();
 	useCopyPaste();
 	// Each probe's dotted link to its target (#856), derived from target_id:
@@ -42,7 +43,23 @@ const NetworkCanvas = () => {
 		() => [...edges, ...probeLinkEdges(nodes, edges, selectedProbeLinks)],
 		[nodes, edges, selectedProbeLinks],
 	);
-	const { screenToFlowPosition } = useReactFlow();
+	const { screenToFlowPosition, fitView } = useReactFlow();
+
+	// Fit the view after a load. Not by React Flow's `fitView` prop, which also
+	// moves the first item dropped on an empty canvas. fitView does nothing and
+	// returns false until every new card has been measured, some frames later.
+	useEffect(() => {
+		if (loadVersion === 0) return;
+		let frame = 0;
+		const fit = (tries: number) => {
+			frame = requestAnimationFrame(() => {
+				if (!fitView({ padding: 0.2, maxZoom: 1.0 }) && tries > 0)
+					fit(tries - 1);
+			});
+		};
+		fit(60);
+		return () => cancelAnimationFrame(frame);
+	}, [loadVersion, fitView]);
 
 	const onDragOver = useCallback((event: React.DragEvent) => {
 		event.preventDefault();
@@ -386,7 +403,7 @@ const NetworkCanvas = () => {
 				nodeOrigin={NODE_ORIGIN}
 				snapToGrid
 				snapGrid={SNAP_GRID}
-				fitView
+				deleteKeyCode={["Backspace", "Delete"]}
 				fitViewOptions={{ padding: 0.5, maxZoom: 1.0 }}
 			>
 				<Background />

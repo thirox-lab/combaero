@@ -6,14 +6,16 @@ import {
 	useUpdateNodeInternals,
 } from "reactflow";
 import useStore from "../../store/useStore";
+import { cardBorderClass, hasCardResult } from "../../utils/cardStatus";
 import { inheritedField } from "../../utils/inheritance";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
+import { formatGeneric } from "../../utils/quantities";
 import { NodeDiagRows } from "../NodeDiagRows";
 import NodeIcon from "../NodeIcon";
 
 const ChannelNode = ({ id, data, selected }: NodeProps) => {
 	const rotation = data.rotation || 0;
-	const isSolved = !!data.result;
+	const hasResult = hasCardResult(data.result);
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
 	// An unset D is inherited: show the solver's value greyed (#559), or
@@ -31,13 +33,7 @@ const ChannelNode = ({ id, data, selected }: NodeProps) => {
 
 	return (
 		<div
-			className={`shadow-md rounded border-2 bg-white flex items-center gap-2 px-3 py-1 ${
-				selected
-					? "border-blue-500 shadow-blue-100"
-					: isSolved
-						? "border-green-400"
-						: "border-stone-300"
-			}`}
+			className={`shadow-md rounded border-2 bg-white flex items-center gap-2 px-3 py-1 ${cardBorderClass(selected, data.result)}`}
 			style={{
 				width: 140,
 				height: 56,
@@ -57,9 +53,13 @@ const ChannelNode = ({ id, data, selected }: NodeProps) => {
 					{data.label ? data.label : "Channel"}
 				</span>
 				<span className="text-[9px] font-mono text-gray-500 whitespace-nowrap truncate max-w-full">
-					L:{data.L} D:
+					L:{typeof data.L === "number" ? formatGeneric(data.L) : data.L} D:
 					{data.D != null ? (
-						data.D
+						typeof data.D === "number" ? (
+							formatGeneric(data.D)
+						) : (
+							data.D
+						)
 					) : inheritedD != null ? (
 						<span className={isDefaultD ? "text-amber-600" : "text-gray-400"}>
 							{Number(inheritedD.toPrecision(3))}
@@ -68,7 +68,7 @@ const ChannelNode = ({ id, data, selected }: NodeProps) => {
 						<span className="text-amber-600">?</span>
 					)}
 				</span>
-				{isSolved && (
+				{hasResult && (
 					<NodeDiagRows kind="channel" result={data.result} maxRows={1} />
 				)}
 			</div>

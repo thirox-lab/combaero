@@ -11,8 +11,26 @@
 import { useMemo } from "react";
 import useStore from "../store/useStore";
 import { type CardKind, cardRowKeys } from "../utils/cardRows";
+import {
+	cardStatusLabel,
+	cardStatusTitle,
+	isCardFailed,
+} from "../utils/cardStatus";
 import { resolveKey } from "../utils/diagnostics";
 import { quantityMeta } from "../utils/quantities";
+
+export function CardStatusTag({ result }: { result: unknown }) {
+	const label = cardStatusLabel(result);
+	if (!label) return null;
+	return (
+		<span
+			className="text-[8px] font-sans font-bold uppercase text-red-600 mr-1"
+			title={cardStatusTitle(result)}
+		>
+			[{label}]
+		</span>
+	);
+}
 
 interface Props {
 	kind: CardKind;
@@ -22,6 +40,7 @@ interface Props {
 
 export function NodeDiagRows({ kind, result, maxRows = 3 }: Props) {
 	const cardRows = useStore((s) => s.cardRows);
+	const failed = isCardFailed(result);
 
 	const rows = useMemo(() => {
 		if (!result) return [];
@@ -46,17 +65,28 @@ export function NodeDiagRows({ kind, result, maxRows = 3 }: Props) {
 		}[];
 	}, [kind, result, cardRows, maxRows]);
 
-	if (rows.length === 0) return null;
+	if (rows.length === 0) {
+		return failed ? (
+			<div className="text-[9px] leading-none">
+				<CardStatusTag result={result} />
+			</div>
+		) : null;
+	}
 
 	return (
 		<>
-			{rows.map((row) => (
+			{rows.map((row, i) => (
 				<div
 					key={row.key}
-					className="text-[9px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full"
+					className={`text-[9px] font-mono whitespace-nowrap truncate max-w-full ${
+						failed ? "text-red-600/90" : "text-gray-500"
+					}`}
 				>
+					{i === 0 && <CardStatusTag result={result} />}
 					{row.label}: {row.formatted}{" "}
-					<span className="text-gray-400">{row.unit}</span>
+					<span className={failed ? "text-red-400" : "text-gray-400"}>
+						{row.unit}
+					</span>
 				</div>
 			))}
 		</>
