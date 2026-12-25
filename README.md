@@ -121,6 +121,12 @@ The version is below 1.0: a minor release may change defaults and results, and t
 
 Found something wrong or missing? [Open an issue](https://github.com/thirox-lab/combaero/issues), best with the network's JSON file or a short script.
 
+## Credits
+
+CombAero, the library and the GUI, is designed and written by [Claude](https://claude.com/claude-code) (Anthropic), with some contributions by Gemini (Google). The maintainer, [thiemom](https://github.com/thiemom), sets the direction, decides on physics and defaults, and approves every change.
+
+The physics belongs to the authors of the papers and handbooks it is taken from. Each model names its source, and the [source register](https://github.com/thirox-lab/combaero/blob/main/validation/sources.yaml) lists them all with what each was used for.
+
 ## License
 
 [MIT](https://github.com/thirox-lab/combaero/blob/main/LICENSE)

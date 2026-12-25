@@ -44,3 +44,7 @@ To build, modify, or solve networks from Python without driving the browser UI, 
 
 - **[combaero](https://pypi.org/project/combaero/)** — the C++ physics core and Python API powering this GUI.
 - **[Source & docs](https://github.com/thirox-lab/combaero)** — monorepo with full API reference and technical documentation.
+
+## Credits
+
+Designed and written by [Claude](https://claude.com/claude-code) (Anthropic), with some contributions by Gemini (Google), under the direction of [thiemom](https://github.com/thiemom). See the [main README](https://github.com/thirox-lab/combaero#credits).
