@@ -5,6 +5,8 @@ export interface ConvergencePoint {
 	eval: number;
 	t: number;
 	norm: number;
+	/** The least norm so far; absent in results saved before it was kept. */
+	best?: number | null;
 }
 
 export interface WorstResidual {
@@ -43,6 +45,7 @@ const ConvergenceChart: React.FC<Props> = ({
 	const logRange = logMax - logMin || 1;
 
 	const tMax = history[history.length - 1].t || 1;
+	const timeDigits = tMax >= 4 ? 1 : tMax >= 0.4 ? 2 : 3;
 	const lmT =
 		lmStartedAt != null
 			? (history.find((p) => p.eval >= lmStartedAt)?.t ?? null)
@@ -52,11 +55,17 @@ const ConvergenceChart: React.FC<Props> = ({
 	const py = (norm: number) =>
 		PAD.top + CHART_H - ((toLog(norm) - logMin) / logRange) * CHART_H;
 
+	// The line is the best so far. A root finder also evaluates points that it
+	// rejects, or that are better only by the scaled norm it minimises, and the
+	// LM fallback starts with far-off ones: in the line they read as progress
+	// lost.
+	const reached = (p: ConvergencePoint) => p.best ?? p.norm;
 	const makePolyline = (pts: ConvergencePoint[]) =>
 		pts
-			.filter((p) => p.norm > 0)
-			.map((p) => `${px(p.t).toFixed(1)},${py(p.norm).toFixed(1)}`)
+			.filter((p) => reached(p) > 0)
+			.map((p) => `${px(p.t).toFixed(1)},${py(reached(p)).toFixed(1)}`)
 			.join(" ");
+	const tried = history.filter((p) => p.norm > 0 && p.norm > reached(p));
 
 	const hybrPts = lmT != null ? history.filter((p) => p.t <= lmT) : history;
 	const lmPts = lmT != null ? history.filter((p) => p.t >= lmT) : [];
@@ -86,9 +95,9 @@ const ConvergenceChart: React.FC<Props> = ({
 								// CSV with the same columns the backend emits.
 								// Worst residuals (if any) appended as a comment block
 								// at the end so the file remains a valid single-table CSV.
-								const lines: string[] = ["eval,t_s,norm"];
+								const lines: string[] = ["eval,t_s,norm,best"];
 								for (const p of history) {
-									lines.push(`${p.eval},${p.t},${p.norm}`);
+									lines.push(`${p.eval},${p.t},${p.norm},${p.best ?? ""}`);
 								}
 								if ((worstResiduals?.length ?? 0) > 0) {
 									lines.push("");
@@ -175,6 +184,17 @@ const ConvergenceChart: React.FC<Props> = ({
 						/>
 					)}
 
+					{tried.map((p) => (
+						<circle
+							key={p.eval}
+							cx={px(p.t)}
+							cy={py(p.norm)}
+							r={1.2}
+							fill="#9ca3af"
+							fillOpacity={0.5}
+						/>
+					))}
+
 					{hybrPts.length > 1 && (
 						<polyline
 							points={makePolyline(hybrPts)}
@@ -212,7 +232,7 @@ const ConvergenceChart: React.FC<Props> = ({
 							fontSize={9}
 							fill="#9ca3af"
 						>
-							{(f * tMax).toFixed(f === 0 ? 0 : 1)}
+							{f === 0 ? "0" : (f * tMax).toFixed(timeDigits)}
 						</text>
 					))}
 
@@ -251,6 +271,20 @@ const ConvergenceChart: React.FC<Props> = ({
 								}}
 							/>
 							LM fallback
+						</span>
+					)}
+					{tried.length > 0 && (
+						<span className="flex items-center gap-1">
+							<span
+								style={{
+									display: "inline-block",
+									width: 4,
+									height: 4,
+									borderRadius: 2,
+									background: "#9ca3af",
+								}}
+							/>
+							other points tried
 						</span>
 					)}
 					<span className="ml-auto text-gray-400">

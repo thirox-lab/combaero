@@ -1,0 +1,1 @@
+- **The convergence chart draws the best residual reached so far**, and the other points it tried as dots. As the LM fallback takes over it first tries far-off points, or starts afresh with an `MPCE` junction, and the curve jumped as if progress were lost. `__convergence_history__` entries have a `best`.

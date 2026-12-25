@@ -1185,6 +1185,7 @@ class ConvergencePoint(BaseModel):
     eval: int
     t: float
     norm: float
+    best: float | None = None  # the least so far
 
 
 class WorstResidual(BaseModel):

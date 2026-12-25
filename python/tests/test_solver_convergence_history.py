@@ -46,7 +46,7 @@ def test_history_entries_have_expected_keys() -> None:
     # Solve should generate at least one entry (the initial residual call).
     assert len(hist) >= 1
     for entry in hist:
-        assert set(entry.keys()) == {"eval", "t", "norm"}
+        assert set(entry.keys()) == {"eval", "t", "norm", "best"}
         assert isinstance(entry["eval"], int)
         assert isinstance(entry["t"], float)
         assert isinstance(entry["norm"], float)
@@ -93,3 +93,11 @@ def test_history_capped_at_1000_points() -> None:
     net = _simple_network()
     sol = NetworkSolver(net).solve()
     assert len(sol["__convergence_history__"]) <= 1000
+
+
+def test_history_best_never_rises() -> None:
+    """What the GUI's chart draws as the line; the other points lie above it."""
+    sol = NetworkSolver(_simple_network()).solve()
+    best = [e["best"] for e in sol["__convergence_history__"]]
+    assert best == sorted(best, reverse=True)
+    assert all(e["best"] <= e["norm"] for e in sol["__convergence_history__"])

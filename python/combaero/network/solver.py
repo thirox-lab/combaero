@@ -9129,7 +9129,18 @@ class NetworkSolver:
                 if (_improved or _t - _last_record_t[0] >= _RECORD_INTERVAL) and len(
                     _history
                 ) < 1000:
-                    _history.append({"eval": _eval_count[0], "t": round(_t, 3), "norm": res_norm})
+                    # The point evaluated and the best so far: a root finder
+                    # also tries points that it rejects, and LM restarts a
+                    # network with an MPCE junction from x0 (see there), so
+                    # the norm alone reads as progress lost.
+                    _history.append(
+                        {
+                            "eval": _eval_count[0],
+                            "t": round(_t, 3),
+                            "norm": res_norm,
+                            "best": float(best_res_norm),
+                        }
+                    )
                     _last_record_t[0] = _t
                 _eval_count[0] += 1
 
@@ -9692,6 +9703,9 @@ class NetworkSolver:
                 _lm_started_at_eval[0] = _eval_count[0]
                 _lm_watch.t0 = time.perf_counter() - start_time
                 _timeout_eff[0] = timeout
+                # (Measured again 2026-12 on 900 stress networks with one: the
+                # best iterate first and x0 after it solves the same 731, the
+                # solvable ones 17 % slower; the best iterate alone loses one.)
                 # For MPCE networks the impulse + sum-mass residual structure
                 # leaves hybr near-singular at low Mach; its "best iterate" is
                 # often a worse LM starting point than the original x0. Restart
