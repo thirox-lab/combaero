@@ -417,6 +417,13 @@ export const QUANTITY_CATALOGUE: Record<
 	// state (T_in/T_out were the total temperature until 0.7, #782).
 	P_in: { label: "Pi", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
 	P_out: { label: "Po", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
+	// What a merge chamber's side streams meet, with inclined jets (#1562).
+	P_side: {
+		label: "P at the side streams",
+		cardLabel: "Ps",
+		unit: "bar",
+		format: (v) => (v / 1e5).toFixed(3),
+	},
 	T_in: { label: "Ti (static)", unit: "K", format: (v) => v.toFixed(2) },
 	T_out: { label: "To (static)", unit: "K", format: (v) => v.toFixed(2) },
 	// Element-specific diagnostics (Total)

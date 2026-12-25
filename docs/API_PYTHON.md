@@ -2474,8 +2474,10 @@ panel = EffusionPlateElement("eff", "coolant", "liner", hole_diameter=0.8e-3,
   entropy-based closure as the chamber. With no side streams the face is the
   chamber, so declaring a single-inlet chamber's main inlet changes nothing.
 - **Jets are compressible too.** A side stream's impulse is `cb.jet_impulse`:
-  the isentropic velocity from its supply (Pt, Tt) to the chamber pressure,
-  or, choked, the sonic momentum plus its pressure thrust.
+  the isentropic velocity from its supply (Pt, Tt) to the static it enters at
+  (the main face's, below), or, choked, the sonic momentum plus its pressure
+  thrust. That static contains the impulse: with an inclined jet on it the
+  chamber has it as an unknown of its own, `<id>.P_side` (#1562).
 - **No loss coefficient.** The stagnation-pressure loss of mixing follows
   from momentum; transverse momentum is reacted by the walls and its kinetic
   energy dissipated. Normal injection costs the main stream its mixing loss;
@@ -2510,9 +2512,11 @@ panel = EffusionPlateElement("eff", "coolant", "liner", hole_diameter=0.8e-3,
   outlet flow, what the side streams bring less what leaves through the main.
   The side streams meet the junction's core, `P + rho u^2` of either end; with
   the outlet reversed instead, the outlet's own `P`, where its gas enters.
-  (For normal jets. Inclined ones lower both by their axial impulse over the
-  area, which keeps the switch between them continuous; a mirrored network's
-  side flow then differs by up to some 9 %.)
+  The axial impulse of inclined jets lowers that static by the part of the side
+  streams that leaves through the outlet: all of it with the main flowing in,
+  none with the outlet reversed. A chamber declared the other way round then
+  has the same side flow, within 0.5 %, as long as every side stream flows in
+  (#1562).
   A side stream that runs backwards leaves the rest its total pressure: a
   split without loss along the main.
 - **Directions live only inside the junction.** Edges carry scalars and a

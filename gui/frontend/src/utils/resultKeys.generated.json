@@ -625,6 +625,7 @@
 			"state.Dh",
 			"state.Nu",
 			"state.P",
+			"state.P_side",
 			"state.Pr",
 			"state.Pt",
 			"state.Re",
@@ -646,6 +647,7 @@
 			"state.nu",
 			"state.rho",
 			"state.s",
+			"state.sigma_norm",
 			"state.u",
 			"state.velocity"
 		],
@@ -1062,7 +1064,8 @@
 			"palette"
 		],
 		"momentum_chamber": [
-			"palette"
+			"palette",
+			"merge, inclined jets"
 		],
 		"mpce_tee": [
 			"palette",
@@ -1171,6 +1174,7 @@
 		"P_in": "Pa",
 		"P_jct": "Pa",
 		"P_out": "Pa",
+		"P_side": "Pa",
 		"P_swirl_in": "Pa",
 		"P_swirl_out": "Pa",
 		"Pr": "-",

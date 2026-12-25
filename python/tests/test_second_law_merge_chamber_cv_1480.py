@@ -2,7 +2,7 @@
 
 No element's own volume holds a merge chamber: side streams are booked out at
 the chamber static, the main at the main face (#471, #1477), the outlet from
-the mixed state. With weak side jets the impulse balance puts the face above
+the mixed state. With weak side jets the impulse balance put the face above
 the jets' supply, and the chamber raised the total pressure of the flow
 through it unrefused. Reproducer: side jets from 120,100 Pa through 4 x 43 mm
 holes at 30 deg into a chamber between a gas duct from 120,090 Pa and a tail
@@ -11,7 +11,9 @@ static, lifts the chamber's total pressure; sigma_norm -4.8e-4. The chamber is n
 holes' own losses included).
 
 The first reproducer (#1478 review) had the holes at 90 deg and the duct
-reversed; its gain, -1.8e-4, was #1559's error, and it is a solution now.
+reversed; its gain, -1.8e-4, was #1559's error, and it is a solution now. The
+one above was #1562's, the impulse at the wrong static, and solves as well: the
+test brings that error back, to see it caught.
 """
 
 from __future__ import annotations
@@ -71,8 +73,9 @@ def _solve(g: FlowNetwork) -> dict:
         return NetworkSolver(g).solve(timeout=60.0)
 
 
-def test_a_chamber_raising_total_pressure_is_refused() -> None:
+def test_a_chamber_raising_total_pressure_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refused at the chamber, every element passing its own volume."""
+    monkeypatch.setattr(MomentumChamberNode, "_has_inclined_jets", lambda _: False)
     r = _solve(_weak_jets(0.043, 30.0, 120_090.0, 119_500.0))
     assert not r["__success__"]
     assert "ch" in r["__second_law_failures__"]
