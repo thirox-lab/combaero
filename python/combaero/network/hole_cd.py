@@ -2094,8 +2094,8 @@ class _HoleCdChain:
         metering_cd_in_range at the pipe Reynolds number (ISO 5167-2:2003
         5.3.1 for Reader-Harris/Gallagher, below whose lower Re_D bound the
         Cd is held (#873) and this reads False). A plenum-fed metering plate
-        reads False, as it has no pipe, and so does one of several holes in
-        parallel (#1568): the norm's plate has one.
+        reads False, as it has no pipe, and so does one of several holes at
+        the pipe (#1568, #1574): the norm's plate has one.
         """
         el = self._el
         metering = _METERING_SELECTORS.get(el.correlation)
@@ -2104,7 +2104,9 @@ class _HoleCdChain:
             mu = cb.transport_state(src.Tt, src.P, src.X).mu
             m = abs(float(src.m_dot))
             Re_D = 4.0 * m / (math.pi * D_up * mu) if (mu > 0.0 and D_up > 0.0) else 0.0
-            one = in_pipe and el._plate_section == 1.0
+            side = el._approach_side(not reverse)
+            alone = el._plate_section == 1.0 and not (side is not None and side.neighbours)
+            one = in_pipe and alone
             return one and bool(cb.metering_cd_in_range(metering, geom, Re_D))
         selector = self.discharge_selector(reverse)
         if selector is None or geom is None:

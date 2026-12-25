@@ -9,6 +9,7 @@ three orifices had two solutions, one 90 % above the other.
 from __future__ import annotations
 
 import copy
+import math
 import pickle
 import warnings
 
@@ -25,6 +26,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
+from combaero.network.orifice_approach import BETA_LIMIT
 
 Y_AIR = list(cb.species.dry_air_mass())
 BORE, PIPE = 0.027, 0.03
@@ -90,15 +92,17 @@ def test_the_share_is_the_pipes_part_of_what_enters(n: int) -> None:
     r = _solve(_node(1.995e5, n, 0.03, bore=0.015))
     part = r["t.m_dot"] / (r["t.m_dot"] + r["f.m_dot"])
     assert 0.1 < part < 0.95
+    # The hole's own part of the pipe's section is an nth (#1574), up to the limit.
+    beta = min(0.015 / PIPE * math.sqrt(n), BETA_LIMIT)
     for i in range(n):
-        assert r[f"x{i}.beta_flow"] == pytest.approx(part**0.75 * 0.015 / PIPE, rel=1e-6)
+        assert r[f"x{i}.beta_flow"] == pytest.approx(part**0.75 * beta, rel=1e-6)
 
 
 def test_a_pipe_alone_brings_each_of_them_its_whole_velocity() -> None:
-    """What the others draw is none of an orifice's business."""
+    """The one they all draw (#1574)."""
     for n in (1, 2, 4):
         r = _solve(_node(1.97e5, n, 0.0, bore=0.012))
-        assert r["x0.beta_flow"] == pytest.approx(0.012 / PIPE, rel=1e-9)
+        assert r["x0.beta_flow"] == pytest.approx(0.012 / PIPE * math.sqrt(n), rel=1e-9)
 
 
 def test_a_reservoir_is_at_rest() -> None:

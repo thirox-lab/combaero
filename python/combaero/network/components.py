@@ -32,6 +32,7 @@ from .orifice_approach import (
     ApproachSide,
     ApproachState,
     JetBehind,
+    Neighbour,
     Stream,
 )
 from .pressure_loss import PressureLossContext
@@ -5913,7 +5914,8 @@ class OrificeElement(NetworkElement):
     own flows bring, however they are drawn (#1530, orifice_approach.py):
     d / D of a pipe in line with the orifice; at a node other elements share,
     beta_eff^4 = sum s_i^3 beta_i^4 with s_i pipe i's part of all that
-    enters the node.
+    enters the node. Orifices that share a pipe divide its section by their
+    flows and Cd A, as the holes of one plate (#1568, #1574).
 
     The row charges the jet's PERMANENT loss, not the tapping differential:
     its expansion from the vena contracta into the pipes that carry it away,
@@ -6762,6 +6764,7 @@ class OrificeElement(NetworkElement):
                 if isinstance(node, MassFlowBoundary) and not isinstance(node, FuelBoundary)
                 else None,
                 section=section,
+                neighbours=self._neighbours(graph, node_id),
             )
 
         self._approach_sides = (
@@ -6797,26 +6800,46 @@ class OrificeElement(NetworkElement):
         if self.use_correlation:
             self._orifice_geom, self._orifice_geom_reverse = map(self._cd_geometry, cd_pipes)
 
-    def _part_of_plate(self, graph: "FlowNetwork") -> float:
-        """This bore's part of the open area of all the orifices in parallel
-        with it, drawn either way: together they are one plate (#1568)."""
-        ends = {self.from_node, self.to_node}
-        at_node = (
-            graph.get_upstream_elements(self.to_node),
-            graph.get_downstream_elements(self.to_node),
-        )
+    @property
+    def _nominal_Aeff(self) -> float:
+        """Cd A [m^2], a correlation's Cd as the start guess takes it."""
         # One that is resolved later has not taken its default bore yet.
-        default = math.pi * DEFAULT_ORIFICE_BORE**2 / 4.0
-        others = {
-            e.id: default if e.area is None else e.area
-            for e in (*at_node[0], *at_node[1])
-            if isinstance(e, OrificeElement)
-            and e._meets_pipes
-            and e.in_pipe
-            and e.id != self.id
-            and {e.from_node, e.to_node} == ends
+        area = math.pi * DEFAULT_ORIFICE_BORE**2 / 4.0 if self.area is None else self.area
+        return self._seed_Cd * area
+
+    def _orifices_at(self, graph: "FlowNetwork", node_id: str) -> "dict[str, OrificeElement]":
+        """The other orifices in a pipe at this node."""
+        return {
+            e.id: e
+            for e in (
+                *graph.get_upstream_elements(node_id),
+                *graph.get_downstream_elements(node_id),
+            )
+            if isinstance(e, OrificeElement) and e._meets_pipes and e.in_pipe and e.id != self.id
         }
-        return self.area / (self.area + sum(others.values()))
+
+    def _in_parallel(self, e: "OrificeElement") -> bool:
+        """Between the same two nodes, drawn either way?"""
+        return {e.from_node, e.to_node} == {self.from_node, self.to_node}
+
+    def _part_of_plate(self, graph: "FlowNetwork") -> float:
+        """This bore's part of the Aeff of all the orifices in parallel with
+        it: together they are one plate (#1568)."""
+        at_node = self._orifices_at(graph, self.to_node).values()
+        others = sum(e._nominal_Aeff for e in at_node if self._in_parallel(e))
+        return self._nominal_Aeff / (self._nominal_Aeff + others)
+
+    def _neighbours(self, graph: "FlowNetwork", node_id: str) -> list[Neighbour]:
+        """The orifices it shares the pipes at this node with (#1574)."""
+        return [
+            Neighbour(
+                e.id,
+                1.0 if e.to_node == node_id else -1.0,
+                e._nominal_Aeff / self._nominal_Aeff,
+            )
+            for e in self._orifices_at(graph, node_id).values()
+            if not self._is_dead_end(graph, node_id, e)
+        ]
 
     def _pipes_at(self, graph: "FlowNetwork", node_id: str) -> "_PipesAtNode":
         """The channels this orifice meets at ``node_id``, none where it is

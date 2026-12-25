@@ -20,10 +20,10 @@ brings starts from rest:
     KE1 = sum_i s_i (s_i m / A_i)^2 / (2 rho),  beta_eff^4 = sum_i s_i^3 beta_i^4,
 
 the kinetic-energy (Coriolis) correction of an uneven approach. The velocity
-is that of the orifice's own share in the pipe, a choice: where others draw
-from it too the stream is faster, and none of that is credited. beta_eff takes
-beta's place everywhere: E, the approach's static pressure, the in-pipe Cd
-and the recovery.
+is that of the orifice's own share in its part of the pipe's section, which
+the other orifices there leave it (below); what a pipe or a tee draws from the
+node is not credited. beta_eff takes beta's place everywhere: E, the
+approach's static pressure, the in-pipe Cd and the recovery.
 
 What enters a node mixes there, so every element that draws from it draws of
 each pipe the part it has of everything that enters (#1552),
@@ -49,11 +49,25 @@ bore wider than the pipe the gas still goes into the pipe: its loss there, on
 the pipe's head, falls on as the bore grows, and with no limit a bore of Cd 1
 would have none at all.
 
-Holes in parallel between the same two nodes are one plate (#1568). Idelchik's
-grids take the holes' total area over the pipe's (1966, diagrams 3-17, 3-18),
-so each hole has the part of every pipe's section it has of the plate's open
-area (``section``), and D_i is the diameter of that part. Their split does not
-move the flow then.
+Holes that draw from a node, or feed it, together are one plate to the pipes
+there. Idelchik's grids take the holes' total area over the pipe's (1966,
+diagrams 3-17, 3-18). In one approach velocity V hole k would have the part of
+every pipe's section that its flow has of all theirs,
+
+    1 / sigma_k = 1 + sum_j (Aeff_j / Aeff_k) (q_j / q_k),  q = m / Aeff,
+
+Aeff = Cd A. Its limit is singular: where hole k runs dry the pipe's stream
+passes the hole's own. So the flow ratio x = q_j / q_k counts as
+
+    w(x) = 2 x^2 / (1 + x^2),
+
+1 with slope 1 at x = 1, so holes of about equal drops have the parts of V and
+a Cd that is only about right does no harm; at most 2; and 0 with no slope at
+x = 0, where a neighbour turns round to flow against the hole (#1574).
+``section`` is the part a hole has by its geometry: Aeff_k over that of the
+holes in parallel with it, between the same two nodes, whose flows always run
+together (#1568). D_i is the diameter of that part; what the flows change is
+``_crowd``.
 
 At a solution what enters a node leaves it. At an iterate where it does not,
 the larger of the two divides, joined so that no solution lies on a corner
@@ -117,13 +131,28 @@ class Stream:
 class ApproachPipe:
     """A pipe at the orifice's node: ``sign`` turns its flow into one INTO the
     node, ``beta`` is the ratio it counts with: the bore over its diameter
-    ``D``, that of the hole's own part of it, at a shared node up to
-    BETA_LIMIT."""
+    ``D``, that of the hole's own part of it in its plate, at a shared node up
+    to BETA_LIMIT."""
 
     id: str
     D: float
     beta: float
     sign: float
+
+    def shared(self, bore: float, x: float) -> tuple[float, float]:
+        """(b, db/dx), b = beta^2 where the hole has 1 / x of that part."""
+        b = (bore / self.D) ** 2
+        return (b * x, b) if b * x < BETA_LIMIT**2 else (BETA_LIMIT**2, 0.0)
+
+
+@dataclass(frozen=True)
+class Neighbour:
+    """Another orifice at the node: ``sign`` turns its flow into one INTO the
+    node, ``ratio`` is its Aeff over this orifice's."""
+
+    id: str
+    sign: float
+    ratio: float
 
 
 @dataclass(frozen=True)
@@ -134,7 +163,8 @@ class ApproachState:
     beta: float = 0.0
     D: float | None = None
     #: sum of s_i^3, each pipe's weight in beta_eff^4, over the pipes beyond
-    #: the side's ``beta_max``.
+    #: the side's ``beta_max``. One that only the neighbours' flows take there
+    #: counts in part, all of it at BETA_LIMIT.
     beyond: float = 0.0
     dbeta: Mapping[str, float] = field(default_factory=dict)
     dbeyond: Mapping[str, float] = field(default_factory=dict)
@@ -185,7 +215,8 @@ class ApproachSide:
     It is what the others leave to balance. ``reservoir``: a node held at its pressure,
     where gas is at rest and a jet's head lost, whatever pipes meet there.
     ``section``: the hole's part of the pipes' sections, below 1 for one of
-    several in a plate."""
+    several in a plate. ``neighbours``: the other orifices there, each
+    among ``others`` too."""
 
     def __init__(
         self,
@@ -200,6 +231,7 @@ class ApproachSide:
         reservoir: bool = False,
         supply: Any | None = None,
         section: float = 1.0,
+        neighbours: Sequence[Neighbour] = (),
     ) -> None:
         self.orifice_id = orifice_id
         self.node_id = node_id
@@ -210,6 +242,8 @@ class ApproachSide:
         self.unlisted = unlisted
         self.reservoir = reservoir
         self.supply = supply
+        self.section = section
+        self.neighbours = tuple(neighbours)
         self._no_jet = JET_RE_MIN * _JET_MU * 0.25 * math.pi * bore
         self.pipes = []
         for e in pipes:
@@ -301,6 +335,25 @@ class ApproachSide:
 
         return _Part(f, w, by_name)
 
+    def _crowd(self, flows: Mapping[str, float], way: float) -> tuple[float, dict[str, float]]:
+        """(x, d x / d name): the hole has 1 / x of its plate's part of the
+        pipes' sections, for a flow it draws from the node (``way`` 1) or
+        feeds it with (-1). Flows with no jet (``JET_RE_MIN``) do not count."""
+        own = float(flows[self.orifice_id])
+        rest = own**2 + self._no_jet**2
+        x, by_name, d_own = self.section, {}, 0.0
+        for n in self.neighbours:
+            y = -way * n.sign * float(flows[n.id]) / n.ratio
+            if not y > 0.0:
+                continue
+            c, total = self.section * n.ratio, y**2 + rest
+            x += c * 2.0 * y**2 / total
+            by_name[f"{n.id}.m_dot"] = -way * n.sign / n.ratio * c * 4.0 * y * rest / total**2
+            d_own -= c * 4.0 * y**2 * own / total**2
+        if by_name:
+            by_name[OWN_FLOW_AT_ITERATE] = d_own
+        return x, by_name
+
     @property
     def fixed(self) -> bool:
         """Is its approach, and its jet, the same at any flow?"""
@@ -317,15 +370,25 @@ class ApproachSide:
         if part is None:
             return JET_LOST
         r = [x * part.w for x in part.f]
-        b = [p.beta**2 for p in self.pipes]  # b_i / r_i
+        crowd, dcrowd = self._crowd(flows, -1.0)
+        # b_i / r_i and its slope in the neighbours' flows
+        b, db = zip(*(p.shared(self.bore, crowd) for p in self.pipes), strict=True)
         # All that leaves at once may sum to a last bit above 1.
         return JetBehind(
             min(sum(r), 1.0),
             sum(c * x**2 for c, x in zip(b, r, strict=True)),
             sum(c**2 * x**3 for c, x in zip(b, r, strict=True)),
             part.by_name([1.0] * len(r)),
-            part.by_name([2.0 * c * x for c, x in zip(b, r, strict=True)]),
-            part.by_name([3.0 * c**2 * x**2 for c, x in zip(b, r, strict=True)]),
+            _sum(
+                part.by_name([2.0 * c * x for c, x in zip(b, r, strict=True)]),
+                sum(dc * x**2 for dc, x in zip(db, r, strict=True)),
+                dcrowd,
+            ),
+            _sum(
+                part.by_name([3.0 * c**2 * x**2 for c, x in zip(b, r, strict=True)]),
+                sum(2.0 * c * dc * x**3 for c, dc, x in zip(b, db, r, strict=True)),
+                dcrowd,
+            ),
         )
 
     def at(self, flows: Mapping[str, float] | None) -> ApproachState:
@@ -338,20 +401,48 @@ class ApproachSide:
         if part is None:
             return NO_APPROACH
         shares = [x * part.w for x in part.f]
-        b4 = sum(s**3 * p.beta**4 for p, s in zip(self.pipes, shares, strict=True))
+        crowd, dcrowd = self._crowd(flows, 1.0)
+        b, db = zip(*(p.shared(self.bore, crowd) for p in self.pipes), strict=True)
+        b4 = sum(s**3 * c**2 for c, s in zip(b, shares, strict=True))
         if not b4 > 0.0:
             return NO_APPROACH
         beta = b4**0.25
         # d(beta)/d(s_i) = 3 s_i^2 beta_i^4 / (4 beta^3).
-        g = [0.75 * s * s * p.beta**4 / beta**3 for p, s in zip(self.pipes, shares, strict=True)]
-        wide = [
-            3.0 * s * s if p.beta > self.beta_max else 0.0
-            for p, s in zip(self.pipes, shares, strict=True)
-        ]
+        g = [0.75 * s * s * c**2 / beta**3 for c, s in zip(b, shares, strict=True)]
+        g_crowd = sum(0.5 * s**3 * c * dc for c, dc, s in zip(b, db, shares, strict=True))
+        wide = [self._beyond(p, c, dc) for p, c, dc in zip(self.pipes, b, db, strict=True)]
+        any_wide = any(v for v, _ in wide)
         return ApproachState(
             beta,
             self.bore / beta,
-            beyond=sum(c * s for c, s in zip(wide, shares, strict=True)) / 3.0,
-            dbeta=part.by_name(g),
-            dbeyond=part.by_name(wide) if any(wide) else {},
+            beyond=sum(v * s**3 for (v, _), s in zip(wide, shares, strict=True)),
+            dbeta=_sum(part.by_name(g), g_crowd / beta**3, dcrowd),
+            dbeyond=_sum(
+                part.by_name([3.0 * v * s * s for (v, _), s in zip(wide, shares, strict=True)]),
+                sum(dv * s**3 for (_, dv), s in zip(wide, shares, strict=True)),
+                dcrowd,
+            )
+            if any_wide
+            else {},
         )
+
+    def _beyond(self, p: ApproachPipe, b: float, db: float) -> tuple[float, float]:
+        """(v, dv/dx): does the pipe, at beta^2 = ``b``, count beyond
+        ``beta_max``? By the geometry alone it does or does not; what the
+        neighbours' flows add takes it there with no step."""
+        if p.beta > self.beta_max:
+            return 1.0, 0.0
+        beta = math.sqrt(b)
+        if beta <= self.beta_max:
+            return 0.0, 0.0
+        width = BETA_LIMIT - self.beta_max
+        t = (beta - self.beta_max) / width
+        return t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t) / width * db / (2.0 * beta)
+
+
+def _sum(a: dict[str, float], c: float, b: Mapping[str, float]) -> dict[str, float]:
+    """a + c b, by name."""
+    if c != 0.0:
+        for name, v in b.items():
+            a[name] = a.get(name, 0.0) + c * v
+    return a
