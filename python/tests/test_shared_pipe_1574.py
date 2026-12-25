@@ -6,6 +6,7 @@ four holes of 0.75 of its area passed 20 % less into four outlets than into one.
 
 from __future__ import annotations
 
+import copy
 import math
 import warnings
 
@@ -141,11 +142,6 @@ def test_a_hole_that_feeds_the_node_takes_no_part_of_the_section() -> None:
         assert max(abs(c) for _, dx in at for c in dx.values()) < 5e-3
 
 
-class _Hole:
-    def __init__(self, i: str) -> None:
-        self.id, self._pass_through = i, False
-
-
 class _P:
     def __init__(self, i: str, diameter: float, to: str) -> None:
         self.id, self.diameter, self.to_node = i, diameter, to
@@ -161,7 +157,7 @@ def _side(d: float = 0.02, beta_max: float = 0.75) -> ApproachSide:
         False,
         beta_max,
         others=[Stream("n", -1.0, {"n.m_dot": 1.0}), Stream("f", 1.0, {"f.m_dot": 1.0})],
-        neighbours=[Neighbour(_Hole("n"), -1.0, 1.7), Neighbour(_Hole("f"), 1.0, 0.6)],
+        neighbours=[Neighbour("n", -1.0, 1.7), Neighbour("f", 1.0, 0.6)],
         section=0.9,
     )
 
@@ -284,6 +280,42 @@ def test_a_bore_as_wide_as_its_pipe_is_that_pipe(last: bool) -> None:
         return g
 
     assert _solve(net(True))["x0.m_dot"] == pytest.approx(_solve(net(False))["x0.m_dot"], rel=1e-7)
+
+
+def test_a_bore_as_wide_as_its_chamber_is_no_part_of_a_plate() -> None:
+    """x0 as wide as the merge chamber behind it, s0 beside it in parallel."""
+    g = FlowNetwork()
+    for n, P in (("a", 1.1e5), ("o", 1e5)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=Y_AIR))
+    area = 0.4 * math.pi * D * D / 4.0
+    g.add_node(PlenumNode("q"))
+    g.add_node(MomentumChamberNode("c", main_inlet="x0", area=area))
+    g.add_element(ChannelElement("e", "a", "q", length=0.05, diameter=D))
+    g.add_element(
+        OrificeElement("s0", "q", "c", Cd=0.6, diameter=D * 0.3**0.5, correlation="fixed")
+    )
+    g.add_element(OrificeElement("x0", "q", "c", Cd=0.6, area=area, correlation="fixed"))
+    g.add_element(ChannelElement("t", "c", "o", length=0.2, diameter=D))
+    g.resolve_all_topology()
+    assert g.elements["s0"].beta == pytest.approx(0.3**0.5, rel=1e-12)
+
+
+def test_a_long_chain_can_be_copied() -> None:
+    """No orifice holds another: a copy would walk the whole network."""
+    g = FlowNetwork()
+    n = 100
+    for i in range(n + 1):
+        g.add_node(
+            PlenumNode(f"n{i}")
+            if 0 < i < n
+            else PressureBoundary(f"n{i}", Pt=1e5 * (1 + (i == 0)), Tt=300.0, Y=Y_AIR)
+        )
+    for i in range(n):
+        ends = (f"n{i}", f"n{i + 1}")
+        g.add_element(OrificeElement(f"x{i}", *ends, Cd=0.6, diameter=0.02, correlation="fixed"))
+        g.add_element(ChannelElement(f"c{i}", *ends, length=0.05, diameter=0.01))
+    g.resolve_all_topology()
+    assert len(copy.deepcopy(g).elements) == 2 * n
 
 
 def test_a_side_stream_takes_no_part_of_the_pipe_behind_a_merge_chamber() -> None:

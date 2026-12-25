@@ -2105,7 +2105,7 @@ class _HoleCdChain:
             m = abs(float(src.m_dot))
             Re_D = 4.0 * m / (math.pi * D_up * mu) if (mu > 0.0 and D_up > 0.0) else 0.0
             side = el._approach_side(not reverse)
-            one = in_pipe and not (side is not None and side.shares)
+            one = in_pipe and not (side is not None and side.neighbours)
             return one and bool(cb.metering_cd_in_range(metering, geom, Re_D))
         selector = self.discharge_selector(reverse)
         if selector is None or geom is None:

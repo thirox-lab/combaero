@@ -153,20 +153,9 @@ class Neighbour:
     """Another orifice at the node: ``sign`` turns its flow into one INTO the
     node, ``ratio`` is its Aeff over this orifice's."""
 
-    element: Any
+    id: str
     sign: float
     ratio: float
-
-    @property
-    def id(self) -> str:
-        return self.element.id
-
-    @property
-    def is_hole(self) -> bool:
-        """One as wide as its own pipe or chamber is no orifice (#788), but
-        that pipe's end, and takes no part. Asked when it is read: the element
-        may be resolved after this one."""
-        return not self.element._pass_through
 
 
 @dataclass(frozen=True)
@@ -350,11 +339,6 @@ class ApproachSide:
 
         return _Part(f, w, by_name)
 
-    @property
-    def shares(self) -> bool:
-        """Do other holes meet the pipes here?"""
-        return any(n.is_hole for n in self.neighbours)
-
     def _crowd(self, flows: Mapping[str, float], way: float) -> tuple[float, dict[str, float]]:
         """(x, d x / d name): the hole has 1 / x of its plate's part of the
         pipes' sections, for a flow it draws from the node (``way`` 1) or
@@ -364,7 +348,7 @@ class ApproachSide:
         x, by_name, d_own = self.section, {}, 0.0
         for n in self.neighbours:
             y = -way * n.sign * float(flows[n.id]) / n.ratio
-            if not (y > 0.0 and n.is_hole):
+            if not y > 0.0:
                 continue
             c, total = self.section * n.ratio, y**2 + rest
             x += c * 2.0 * y**2 / total

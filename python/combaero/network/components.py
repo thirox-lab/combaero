@@ -6806,9 +6806,12 @@ class OrificeElement(NetworkElement):
         return self._seed_Cd * area
 
     def _orifices_at(self, graph: "FlowNetwork", node_id: str) -> "dict[str, OrificeElement]":
-        """The other orifices in a pipe at this node, side streams of a merge
-        chamber aside: their jets lose their head at its side static (#1544),
-        and join the main stream behind the face it is met at."""
+        """The other orifices in a pipe at this node, but for the side streams
+        of a merge chamber, whose jets lose their head at its side static
+        (#1544) and join the main stream behind the face it is met at, and
+        for a bore as wide as its own pipe or chamber, which is that one's end
+        (#788). The passes repeat until no such flag changes
+        (FlowNetwork._pass_until_settled)."""
         node = graph.nodes.get(node_id)
         return {
             e.id: e
@@ -6821,6 +6824,7 @@ class OrificeElement(NetworkElement):
             and e.in_pipe
             and e.id != self.id
             and e._nominal_Aeff > 0.0
+            and not e._pass_through
             and not is_side_stream(node, e)
         }
 
@@ -6843,7 +6847,7 @@ class OrificeElement(NetworkElement):
             return []
         return [
             Neighbour(
-                e,
+                e.id,
                 1.0 if e.to_node == node_id else -1.0,
                 e._nominal_Aeff / self._nominal_Aeff,
             )
