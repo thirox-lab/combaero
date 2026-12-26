@@ -4712,7 +4712,9 @@ channel segment whose end nodes are side-stream STATIONS. Over a station, with
 the side stream's axial velocity `kappa * u_arriving` (m_a, m_b the signed
 flows on the station's from- and to-side):
 
-    dP_static = (m_b^2 - m_a^2 + kappa (m_a - m_b) (max(m_a, 0) - max(-m_b, 0))) / (rho A^2)
+    dP_static = (m_b^2 - m_a^2 + kappa m_leaving (max(m_a, 0) - max(-m_b, 0))) / (rho A^2)
+
+`m_leaving` is the sum of the side streams that LEAVE.
 
 `max(m_a, 0) - max(-m_b, 0)` is the arriving streams' mass-weighted mean
 signed velocity times rho A (#1178): `m_a` forward, `m_b` reversed,
@@ -4720,12 +4722,14 @@ signed velocity times rho A (#1178): `m_a` forward, `m_b` reversed,
 dividing-flow data), 0 where nothing arrives. The drop is mirror symmetric
 for every `kappa` and continuous across each sign change (its slope is not).
 
-`kappa` belongs to a side stream that LEAVES (m_a > m_b). One that enters
+`kappa` belongs to the side streams that leave. One that enters
 brings none of the channel's axial momentum, whatever the station's `kappa`
 (#1184), so a hole that turns round is treated as what it then does. Give
-every station with holes in its wall 0.75. The side stream is the station's
-net one: with a jet and a bleed at one node only their difference counts
-(#1609).
+every station with holes in its wall 0.75. With several holes at a node each
+counts by its own flow (#1609): a jet and a bleed of 12 % of the duct's flow
+each cost 1000 Pa at a dynamic head of 5.7 kPa, which their net flow hides. The
+bleed draws from the arriving flow, as if it lay ahead of the jet.
+`ImpingementArray` rows drained through the target are still refused (#468).
 
 | side stream | `kappa` | source |
 |---|---|---|

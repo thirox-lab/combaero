@@ -1894,19 +1894,24 @@ ImpingementEtaR impingement_eta_r(double Gc_Gj, double xn_d, double yn_d,
 // One side-stream station, half at a time (#465, #471). m_a, m_b: the signed
 // channel flows on its from- and to-side; the side stream's axial velocity is
 // kappa times the arriving streams' mass-weighted mean velocity (#1178):
-//   dP = (m_b^2 - m_a^2 + kappa (m_a - m_b) s) / (rho A^2),  s = max(m_a,0) - max(-m_b,0)
+//   dP = (m_b^2 - m_a^2 + kappa m_leaving s) / (rho A^2),  s = max(m_a,0) - max(-m_b,0)
+//   m_leaving = max(m_a - m_b, 0) + min(m_in, m_out): the side flows that LEAVE.
+// m_in, m_out: the sums that enter and that leave (>= 0), where a station has
+// both (#1609); 0 with one kind.
 // (m^2: any flow direction, #815; s = m_a forward, m_b reversed, m_a + m_b
 // where the flows meet, 0 when nothing arrives; C0 at each sign change)
-// kappa is a LEAVING side stream's (m_a > m_b): 0.75 for a bleed, Bassett et
+// kappa is a LEAVING side stream's: 0.75 for a bleed, Bassett et
 // al. (2001) K2/K5 Eq. 15 exactly. One that enters brings none, whatever the
 // kappa (merge, Florschuetz; #1184). A segment carries half of the
 // station at each end, each at its node's density.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 // d_dY: d/d(mass fractions) of the gas at fixed (P, T), one per species (#1146).
-struct StationHalfDrop { double dP, d_dm_a, d_dm_b, d_dP, d_dT; std::vector<double> d_dY; };
+struct StationHalfDrop { double dP, d_dm_a, d_dm_b, d_dP, d_dT, d_dm_in, d_dm_out;
+                         std::vector<double> d_dY; };
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
-                                  const std::vector<double>& X, double area, double kappa);
+                                  const std::vector<double>& X, double area, double kappa,
+                                  double m_in = 0.0, double m_out = 0.0);
 // Area change over a segment between two static ends (#812), Bernoulli, even in m:
 //   m^2 / (2 rho) (1/A_to^2 - 1/A_from^2); zero for equal areas.
 StationHalfDrop segment_area_change_drop(double m, double P, double T,
