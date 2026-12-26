@@ -14089,6 +14089,7 @@ class CrossflowSegmentElement(ChannelElement):
         self._next = graph.elements.get(self.next_seg) if self.next_seg else None
         self._elements = graph.elements
         self._station_error = self._station_node_error(graph)
+        self._neighbour_error = self._named_neighbour_error()
         self._register_stations(graph)
 
     def _register_stations(self, graph: "FlowNetwork") -> None:
@@ -14134,6 +14135,30 @@ class CrossflowSegmentElement(ChannelElement):
         ):
             register(self.to_node, self, nxt, float(self.area_to))
 
+    def _named_neighbour_error(self) -> str | None:
+        """Why a named neighbour does not continue the chain, or None.
+
+        The station reads the neighbour's flow along the channel, with the
+        sign it is declared in: ``prev_seg`` must end at ``from_node`` and
+        ``next_seg`` start at ``to_node``. Two segments declared towards each
+        other read a through-flow as two flows that meet: 5 to 9 % off, and
+        no error unless each named the other. A name that is no element left
+        the station out (#1611)."""
+        for attr, name, nb, node, end in (
+            ("prev_seg", self.prev_seg, self._prev, self.from_node, "to_node"),
+            ("next_seg", self.next_seg, self._next, self.to_node, "from_node"),
+        ):
+            if name and nb is None:
+                return f"its {attr} {name!r} is no element of the network."
+            if nb is not None and getattr(nb, end, node) != node:
+                return (
+                    f"its {attr} {name!r} runs {nb.from_node!r} -> {nb.to_node!r}; the "
+                    f"segments of a chain are declared one way, so its {end} must be "
+                    f"{node!r}. Swap the nodes of one of the two (a negative m_dot is a "
+                    "reversed flow)."
+                )
+        return None
+
     def _station_node_error(self, graph: "FlowNetwork") -> str | None:
         """Why a station node of this segment is not a PlenumNode, or None.
 
@@ -14166,6 +14191,8 @@ class CrossflowSegmentElement(ChannelElement):
         super().validate()
         if getattr(self, "_station_error", None):
             raise ValueError(f"{type(self).__name__} {self.id!r}: {self._station_error}")
+        if getattr(self, "_neighbour_error", None):
+            raise ValueError(f"{type(self).__name__} {self.id!r}: {self._neighbour_error}")
         if getattr(self, "_station_conflict", None):
             raise ValueError(f"{type(self).__name__} {self.id!r}: {self._station_conflict}")
 

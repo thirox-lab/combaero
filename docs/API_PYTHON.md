@@ -4755,7 +4755,8 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 - **Centred.** A segment carries half of the station at each end, each at its
   node's own density, so every node holds its station's mid static pressure.
   Station nodes must be `PlenumNode`s (Pt = P).
-- **Ends are explicit.** `prev_seg`/`next_seg` name the neighbour segments;
+- **Ends are explicit.** `prev_seg`/`next_seg` name the neighbour segments,
+  declared in the same direction as this one: anything else is refused (#1611);
   `entry_K` makes `from_node` a reservoir; a segment into a plenum with no
   `to_kappa` dumps its dynamic head (static continuity). A reversed flow
   through an `entry_K` end is such an exit too: the entry term applies to
