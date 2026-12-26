@@ -891,6 +891,21 @@ Interpolated darcy_friction(double Re, double e_over_d) {
 }
 
 
+// What a straight bore behind a beveled or rounded inlet leaves of its tau
+// (orifice::idelchik, "A beveled or rounded inlet and a long hole"): 1 for no
+// bore, 4-18a's own fall for a sharp inlet beyond.
+double bore_tau_share(double bore_over_d) {
+    namespace I = orifice::idelchik;
+    const double tau = pchip(I::thick_l_over_d, I::thick_zeta, I::thick_n, bore_over_d).value
+                     - I::pipe_thick_wall_offset;
+    return tau / (I::zeta_sharp - I::pipe_thick_wall_offset);
+}
+
+// The hole's depth behind its edge treatment.
+double bore_over_d(const DischargeHoleGeometry& hole, double edge_over_d) {
+    return std::max(hole.L_over_d() - edge_over_d, 0.0);
+}
+
 // Idelchik (1966) wall-orifice correlations, one class per edge type.
 //
 // zeta is referenced to the hole velocity and carries the full permanent
@@ -966,11 +981,24 @@ protected:
         return {r.value, r.derivative / Re};
     }
 
-    static Interpolated friction_term(const DischargeHoleGeometry& hole, double Re) {
+    static Interpolated friction_term(double l_over_d, double Re) {
         const Interpolated lam =
             darcy_friction(Re, orifice::idelchik::default_roughness_over_d);
-        const double ld = hole.L_over_d();
-        return {lam.value * ld, lam.derivative * ld};
+        return {lam.value * l_over_d, lam.derivative * l_over_d};
+    }
+
+    // A beveled or rounded inlet followed by a straight bore (see
+    // orifice::idelchik::bore_tau_share). Without a bore it is the diagram's
+    // own zeta. That states no Re dependence, so only the friction has one.
+    static Interpolated edge_and_bore(double zeta_edge, double bore_over_d,
+                                      const DischargeHoleState& flow) {
+        if (bore_over_d <= 0.0) {
+            return {zeta_edge, 0.0};
+        }
+        const double s = std::sqrt(zeta_edge) - 1.0;
+        const Interpolated fr = friction_term(bore_over_d, clamped_re(flow.Re));
+        return {1.0 + s * s + 2.0 * s * bore_tau_share(bore_over_d) + fr.value,
+                fr.derivative};
     }
 
 private:
@@ -1038,7 +1066,7 @@ protected:
         if (hole.is_inclined()) {
             zp.value += discharge_inclination_dzeta(hole.inclination_deg);
         }
-        const Interpolated fr = friction_term(hole, re);
+        const Interpolated fr = friction_term(hole.L_over_d(), re);
 
         // One expression over the whole range, for the same reason as the
         // sharp branch. With k = 1/zeta_sharp this reduces EXACTLY to item
@@ -1074,11 +1102,10 @@ protected:
         // Returned as such it gave a Cd constant in Re a dCd/dRe of 0.83,
         // and the self-consistent row (m - m*, #582) a denominator 1 - K
         // dCd/dm of order -1e5: every column but the flow's ~0 (#964).
-        (void)flow;
-        return {pchip(orifice::idelchik::beveled_l_over_d,
-                      orifice::idelchik::beveled_zeta,
-                      orifice::idelchik::beveled_n, hole.bevel_over_d()).value,
-                0.0};
+        return edge_and_bore(pchip(orifice::idelchik::beveled_l_over_d,
+                                   orifice::idelchik::beveled_zeta,
+                                   orifice::idelchik::beveled_n, hole.bevel_over_d()).value,
+                             bore_over_d(hole, hole.bevel_over_d()), flow);
     }
 };
 
@@ -1094,11 +1121,10 @@ protected:
                       const DischargeHoleState& flow) const override {
         // No Re dependence: the interpolant's derivative is d/d(r/Dh), a
         // geometry slope, not dzeta/dRe (see the beveled class, #964).
-        (void)flow;
-        return {pchip(orifice::idelchik::rounded_r_over_d,
-                      orifice::idelchik::rounded_zeta,
-                      orifice::idelchik::rounded_n, hole.r_over_d()).value,
-                0.0};
+        return edge_and_bore(pchip(orifice::idelchik::rounded_r_over_d,
+                                   orifice::idelchik::rounded_zeta,
+                                   orifice::idelchik::rounded_n, hole.r_over_d()).value,
+                             bore_over_d(hole, hole.r_over_d()), flow);
     }
 };
 
@@ -1363,10 +1389,12 @@ DischargeCdEnvelope discharge_cd_envelope(DischargeCdCorrelation id,
         case DischargeCdCorrelation::Idelchik1966Beveled:
             env.re = !idelchik_re;
             env.edge = hole.bevel_over_d() > I::beveled_l_over_d[I::beveled_n - 1];
+            env.l_over_d = bore_over_d(hole, hole.bevel_over_d()) > thick_ld_max;
             break;
         case DischargeCdCorrelation::Idelchik1966Rounded:
             env.re = !idelchik_re;
             env.edge = hole.r_over_d() > I::rounded_r_over_d[I::rounded_n - 1];
+            env.l_over_d = bore_over_d(hole, hole.r_over_d()) > thick_ld_max;
             break;
         case DischargeCdCorrelation::Lichtarowicz1965:
             env.re = re < L::re_validated_min || re > L::re_data_max;
@@ -1422,10 +1450,12 @@ T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const
     }
     const T m = 1.0 - n;
     const T e = 1.0 - b;
-    const auto edge = [m, e](double zeta_wall) {
+    // zeta' = s^2 and tau = 2 s, the bore's share of it left (bore_tau_share):
+    // (e + s sqrt(m))^2 without a bore.
+    const auto edge = [m, e](double zeta_wall, double bore = 0.0) {
         const double s = std::sqrt(zeta_wall) - 1.0;
-        const T a = e + s * xsqrt(m);
-        return a * a;
+        const double tau = 2.0 * s * bore_tau_share(bore);
+        return e * e + tau * xsqrt(m) * e + s * s * m + I::pipe_thick_lambda * bore;
     };
     switch (id) {
         case DischargeCdCorrelation::Idelchik1966Sharp:
@@ -1433,11 +1463,13 @@ T pipe_zeta0(DischargeCdCorrelation id, const DischargeHoleGeometry& hole, const
         case DischargeCdCorrelation::Idelchik1966Beveled:
             return edge(pchip(I::beveled_l_over_d, I::beveled_zeta, I::beveled_n,
                               hole.bevel_over_d())
-                            .value);
+                            .value,
+                        bore_over_d(hole, hole.bevel_over_d()));
         case DischargeCdCorrelation::Idelchik1966Rounded:
             return edge(pchip(I::rounded_r_over_d, I::rounded_zeta, I::rounded_n,
                               hole.r_over_d())
-                            .value);
+                            .value,
+                        bore_over_d(hole, hole.r_over_d()));
         case DischargeCdCorrelation::Idelchik1966Thick:
         case DischargeCdCorrelation::Lichtarowicz1965:
         case DischargeCdCorrelation::McGreehanSchotsch1988: {

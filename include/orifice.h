@@ -486,6 +486,18 @@ constexpr double rounded_r_over_d[rounded_n] = {
 constexpr double rounded_zeta[rounded_n] = {
     2.85, 2.72, 2.56, 2.40, 2.27, 2.06, 1.88, 1.60, 1.38, 1.37};
 
+// A beveled or rounded inlet and a long hole (#1537). Diagrams 4-18b and c are
+// thin walls. Eq. (4-20), F1 = F2 = infinity, is zeta = zeta' + 1 + tau +
+// zeta_fr, with zeta' of the inlet edge and tau "allowing for the influence of
+// wall thickness, the inlet edge shape" (item 18): 2 sqrt(zeta') for a thin
+// beveled or rounded edge, diagram 4-11's fall with l/Dh for a sharp one. A
+// hole with both takes the product, tau = 2 sqrt(zeta') tau(l) / tau(0): OUR
+// composition, exact at the source's two limits (4-18b, c without a bore;
+// 4-18a, within 1 % of Cd, for a vanishing edge). l is the bore behind the
+// edge. Against McGreehan-Schotsch's independent radius and length functions
+// (r/d 0 to 0.2, l/d 0 to 4, Re 1e6) Cd is within 5 %, where the thin-wall
+// value alone was up to a quarter below.
+
 // Wall roughness used for the thick-hole friction term lam, which Idelchik
 // takes from diagrams 2-2..2-5 as a function of Re and Delta/Dh. Those
 // diagrams ARE the Colebrook/Nikuradse family, so friction.h's Haaland

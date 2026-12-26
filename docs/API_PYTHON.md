@@ -2737,15 +2737,14 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
   alike on both sides, with one Cd both ways. A sharp-edged hole is the same
   either way. The network cannot tell which edge a hole has: it is an input.
   - It acts with the correlations that read an edge. `McGreehanSchotsch` is
-    evaluated at r = 0; `IdelchikRounded` and `IdelchikBeveled`, whose
-    diagrams carry no wall thickness, become `IdelchikThick` at the element's
+    evaluated at r = 0; `IdelchikRounded` and `IdelchikBeveled` become
+    `IdelchikThick` at the element's
     `plate_thickness` (at 0, a thin plate). Give the thickness: at l/d 2 the
     sharp hole's Cd is a third above the thin plate's.
-  - On a long hole the forward Cd of `IdelchikRounded` and `IdelchikBeveled`
-    is the weak one of the two, since their diagrams are for a thin wall: at
-    l/d 2 a small rounding (r/d 0.05) reads 0.68 forward and 0.83 reversed.
-    Use `McGreehanSchotsch` there, which carries both the edge and the length
-    (#1537).
+  - `IdelchikRounded` and `IdelchikBeveled` read a `plate_thickness` too: what
+    lies beyond the edge is a straight bore, composed by Idelchik's Eq. 4-20
+    (#1537). At l/d 2 a small rounding (r/d 0.05) reads 0.88 forward and 0.80
+    reversed at Re 1e6. Without a thickness they are the diagrams' thin wall.
   - Within about 1 Pa of equal pressures the two sides' Cd blend. Where they
     are far apart (a rounded inlet, a deep hole and a reversed Re below 25)
     the reversed flow can rise a little as the drive falls.

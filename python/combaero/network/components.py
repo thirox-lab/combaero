@@ -5992,9 +5992,10 @@ class OrificeElement(NetworkElement):
       - 'IdelchikThick': Deep hole in a wall, Idelchik diagram 4-18a
         (requires plate_thickness). Valid Re 25 to 1e6.
       - 'IdelchikBeveled': Beveled-edge hole, diagram 4-18b
-        (requires bevel_depth).
+        (requires bevel_depth). A plate_thickness beyond the bevel is a
+        straight bore behind it (Eq. 4-20).
       - 'IdelchikRounded': Rounded-edge hole, diagram 4-18c
-        (requires edge_radius).
+        (requires edge_radius); a plate_thickness beyond the radius likewise.
       - 'McGreehanSchotsch': Long cooling hole (1988). Plenum-fed here, so
         its inlet-crossflow term sees U1/Vi = 0; only EffusionPlateElement's
         duct-fed panels feed it a crossflow.

@@ -2729,6 +2729,13 @@ PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(  // R, d_dbeta, d_dmomentum
 For the Idelchik members `zeta` is referenced to the hole velocity and carries
 the full permanent loss, so `Cd = 1/sqrt(zeta)` exactly.
 
+**A beveled or rounded inlet and a long hole (#1537).** Diagrams 4-18b and c are
+thin walls. With `L` beyond the bevel or radius the rest is a straight bore, by
+Eq. 4-20: `zeta = zeta' + 1 + 2 sqrt(zeta') tau(l)/tau(0) + lambda l/d`, `zeta'`
+from the edge's table and `tau(l)` from 4-18a. The product is our composition,
+exact without a bore and within 1 % of 4-18a's Cd for a vanishing edge; Cd is
+within 5 % of McGreehan-Schotsch over r/d 0 to 0.2 and l/d 0 to 4 at Re 1e6.
+
 **Inclined holes, opt-in.** By default a hole's angle enters only through
 its length `L = t/sin(angle)`. `inclination_deg < 90` adds diagram 3-2's
 inclined-inlet loss to `Idelchik1966Thick`'s inlet coefficient zeta' (Eq.
