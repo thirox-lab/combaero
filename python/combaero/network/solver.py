@@ -2032,7 +2032,15 @@ class NetworkSolver:
         K[K == 0.0] = SEED_LOSSLESS_FRACTION * (K[sized] if sized else K[K > 0.0]).min()
 
         free = [nid for nid in net.nodes if nid not in fixed and nid not in walls]
-        if not free and not machines:
+        # With every pressure given, the propagated start does, and is kept,
+        # but for a fraction loss with a design flow m_ref: above m_ref its
+        # row does not move with its flow, and a start there stays there
+        # (#1554). Its K, xi Pt / m_ref^2, starts it below.
+        flat_above = any(
+            isinstance(e, PressureLossElement) and (e._seed_fraction() or (0.0, None))[1]
+            for e in els
+        )
+        if not free and not machines and not flat_above:
             return None
         idx = {nid: i for i, nid in enumerate(free)}
         inj = np.zeros(len(free))
@@ -2498,12 +2506,12 @@ class NetworkSolver:
     def _fuel_only_nodes(self, fnode: "FuelBoundary", ctx: EvalContext) -> set[str]:
         """The fuel boundary, unless something flows into it (#1263), and the
         nodes whose every positive inflow at x comes from one of them: the
-        nodes holding fuel alone, up to (not including) the combustor. Decided from the streams at x, not from the
-        topology: a node one element feeds can still take two sources (a
-        merging tee, an ejector), an injection (an inline MassFlowBoundary)
-        or air through a reversed element, and two fuel branches can rejoin
-        (#1456 review round 2). Only the nodes downstream of the boundary are
-        candidates."""
+        nodes holding fuel alone, up to (not including) the combustor. Decided
+        from the streams at x, not from the topology: a node one element feeds
+        can still take two sources (a merging tee, an ejector), an injection
+        (an inline MassFlowBoundary) or air through a reversed element, and
+        two fuel branches can rejoin (#1456 review round 2). Only the nodes
+        downstream of the boundary are candidates."""
         g = self.network
         cand: list[str] = []
         seen = {fnode.id}
@@ -2525,16 +2533,26 @@ class NetworkSolver:
             inflow_src[nid] = [src for m, src in pos if m > cut]
         if any(src is not None for src in inflow_src[fnode.id]):
             return set()
-        fuel = {fnode.id}
+        # Out with every node that something else flows into, until none is
+        # left: a loop of nodes that feed each other (compressed fuel spilling
+        # back round its compressor) stays in, where growing the set from the
+        # boundary never let it in (#1531).
+        fuel = {fnode.id, *(nid for nid in cand if inflow_src[nid])}
         changed = True
         while changed:
-            changed = False
-            for nid in cand:
-                srcs = inflow_src[nid]
-                if nid not in fuel and srcs and all(s is not None and s in fuel for s in srcs):
-                    fuel.add(nid)
-                    changed = True
-        return fuel
+            mixed = {nid for nid in fuel for src in inflow_src[nid] if src not in fuel}
+            mixed.discard(fnode.id)
+            fuel -= mixed
+            changed = bool(mixed)
+        # Of those, the ones the boundary feeds: a loop turning by itself
+        # holds whatever was in it.
+        fed = {fnode.id}
+        changed = True
+        while changed:
+            more = {nid for nid in fuel - fed if any(src in fed for src in inflow_src[nid])}
+            fed |= more
+            changed = bool(more)
+        return fed
 
     @staticmethod
     def _as_stream(m: float, T: float, Y: list[float]) -> Any:
