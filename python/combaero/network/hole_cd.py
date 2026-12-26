@@ -375,10 +375,8 @@ class HoleCd:
         is a sharp one in reverse: McGreehan-Schotsch's own at r = 0, and
         Idelchik's 4-18a in a wall of the element's plate_thickness for his
         rounded and beveled holes. "same": both edges alike, one Cd both
-        ways between equal pipes. No difference on a sharp-edged hole, with
-        a correlation that reads no edge, or under a crossflow term (U1/Vi,
-        Rowbury, a jet law), which keeps the declared inlet's base Cd both
-        ways (#1535; Cd_entry_reversed reads 0 there). The
+        ways between equal pipes. No difference on a sharp-edged hole or with
+        a correlation that reads no edge. The
         shape of the edge the flow LEAVES by is not modelled in either
         direction: the inlet separation sets a short hole's Cd (Hay &
         Lampard 1996), and a flared exit recovers 0.2 to 0.3 of the jet's
@@ -387,7 +385,7 @@ class HoleCd:
     Cd_reverse : float | None
         The 'fixed' correlation's value with the flow reversed; None: Cd
         both ways. Positive, with 'fixed' only, and refused under a
-        crossflow term. The two values blend within 3 Pa of equal pressures;
+        crossflow term. The two directions blend within 3 Pa of equal pressures;
         more than about 4 apart they make the flow non-monotone in there, so
         this is no check valve.
     """
@@ -840,13 +838,15 @@ class _Context:
     q: float = 0.0  # mainstream momentum flux
     dq: dict[str, float] = field(default_factory=dict)
     exit_density: Any = None
-    # The supply total the exit density expands from, by name: the supply
-    # node's Pt, or a duct-fed hole's drive (#1087).
-    dpt_up: dict[str, float] | None = None
+    # The pressures the exit density expands between, by name: from the total
+    # of the side the flow enters from (or a duct-fed hole's drive, #1087) to
+    # the static it leaves against.
+    dpt_up: dict[str, float] = field(default_factory=dict)
+    dp_back: dict[str, float] = field(default_factory=dict)
     a_exit: float = 0.0
     jet: _JetContext | None = None
     # The gas the base Cd's Reynolds number reads, and its node: the side the
-    # flow enters from (see _HoleCdChain.entry_weight).
+    # flow enters from (see _HoleCdChain.flow_weight).
     src: Any = None
     src_id: str = ""
     # metering: the approach pipe's D by name, where it moves (#1530)
@@ -1170,9 +1170,9 @@ class _HoleCdChain:
     ) -> "_DrivePair | None":
         """The pressures the hole's flow runs between (_DrivePair), or None
         where they are the supply node's Pt and the discharge node's Pt --
-        every hole that is not duct-fed with a moved drive and does not
-        discharge into a flowing chamber, which then evaluates exactly as
-        before."""
+        every hole that is not duct-fed with a moved drive or a U1/Vi
+        term and does not discharge into a flowing chamber, which then
+        evaluates exactly as before."""
         el = self._el
         if self.duct_fed and not self.drive_resolved:
             # Whether the station holds the duct's static decides the drive;
@@ -1212,7 +1212,7 @@ class _HoleCdChain:
             elif self.supply_recovery < 1.0 and self.station_node is not None:
                 conv, t_ref = self._recovery_conversion(state_in, state_out, flows, p_up, dp_up)
                 p_rev, dp_rev = self._recovered_drive(state_in, p_up, dp_up)
-        if not (supply or self.exit_static or conv is not None):
+        if not (supply or self.exit_static or conv is not None or self.supply_duct):
             return None
         if self.exit_static:
             p_dn, dp_dn = float(state_out.P), {f"{el.to_node}.P": 1.0}
@@ -1274,61 +1274,76 @@ class _HoleCdChain:
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
+        reverse: bool = False,
     ) -> float:
-        """The element's Cd: the hole's (hole_cd), under the impingement
-        crossflow law where one acts. Of the side the flow enters from
-        (entry_weight), blended through zero drive as the flow is."""
-        w, _ = self.entry_weight(state_in, state_out, flows)
-        cd = 0.0
-        if w > 0.0:
-            cd = w * float(self._evaluate(state_in, state_out, flows, jet=True)[0].Cd)
-        if w < 1.0:
-            r, _ = self._evaluate(state_in, state_out, flows, jet=True, reverse=True)
-            cd += (1.0 - w) * float(r.Cd)
-        return cd
+        """The element's Cd for flow in the declared direction, or against it
+        (``reverse``): the hole's (hole_cd), under the impingement crossflow
+        law where one acts. The row blends the two directions' flows, not
+        their Cd (OrificeElement.residuals)."""
+        return float(self._evaluate(state_in, state_out, flows, jet=True, reverse=reverse)[0].Cd)
+
+    def flow_weight(
+        self,
+        state_in: "NetworkMixtureState",
+        state_out: "NetworkMixtureState",
+        flows: dict[str, float] | None = None,
+    ) -> tuple[float, dict[str, float]]:
+        """(w, dw/d(name)): the weight of the declared direction, 1 forward
+        and 0 reversed. THE direction of the hole: its kernel, its Cd and
+        every crossflow term follow it.
+
+        Between a drive pair both directions' flows are zero at equal
+        pressures, so it switches there: continuous and monotone whatever the
+        two Cd. Between the nodes' Pt a flowing node's dynamic head still
+        drives a flow at the switch, and the weight blends over ~3 Pa. A blend
+        between a pair leaks, as the kernel past its own zero runs on with the
+        other sign: a duct-fed hole (Cd 0 forward at no drive, 0.8 reversed)
+        blew 20 times harder at 0.05 Pa than at 5 Pa.
+
+        1 into a dead end (no flow boundary beyond, a WallNode included),
+        where every root has zero flow, and where the to-node has no physical
+        state to be a source."""
+        from .components import _pressure_blend
+
+        el = self._el
+        if getattr(el, "_to_side_closed", False) or not (
+            float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0
+        ):
+            return 1.0, {}
+        pair = self.drive_pair(state_in, state_out, flows)
+        if pair is not None:
+            return (1.0 if pair.p_rev >= pair.p_dn else 0.0), {}
+        w, dw = _pressure_blend(float(state_in.Pt) - float(state_out.Pt))
+        if dw == 0.0:
+            return w, {}
+        return w, {f"{el.from_node}.Pt": dw, f"{el.to_node}.Pt": -dw}
 
     def entry_weight(
         self,
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
-    ) -> tuple[float, dict[str, float]]:
-        """(w, dw/d(name)): the weight of the from-side as the side the flow
-        enters the hole from, 1 forward and 0 reversed, by the same rule and
-        blend as the element's flow (``_flow_and_partials``).
+    ) -> float:
+        """The weight of the from-side as the side the reported Cd is
+        evaluated from: flow_weight, and 1 where the Cd has no entry side
+        ('fixed' alone, no crossflow term, no Cd_reverse).
 
         A correlation's Cd reads the pipe the flow approaches in, that gas's
-        viscosity and the edge the flow enters by (HoleCd.far_edge), so it
-        follows the flow as the kernel's pressures, density and beta do
-        (#554). A fixed Cd does where Cd_reverse is given. It read the declared inlet's both ways: a
-        Reader-Harris/Gallagher plate between a 15 mm and a 40 mm pipe took
-        its reversed Cd at the 15 mm pipe's beta, 0.6243 for 0.6084.
-
-        1 where the Cd has no entry side of its own ('fixed' alone) and under a
-        crossflow term (U1/Vi, Rowbury's exit term, a jet law), whose own
-        direction rule the base Cd then keeps to."""
-        from .components import _pressure_blend
-
+        viscosity and the edge the flow enters by (HoleCd.far_edge), as the
+        kernel's pressures, density and beta do (#554): read at the declared
+        inlet both ways, a Reader-Harris/Gallagher plate between a 15 mm and a
+        40 mm pipe took its reversed Cd at the 15 mm pipe's beta, 0.6243 for
+        0.6084. The crossflow terms follow too (#1535): U1/Vi is the forward
+        flow's alone, Rowbury's term reads the density of the gas in the hole,
+        a jet law takes its injecting or suction branch."""
         el = self._el
         if (
-            (el._orifice_geom is None if el.use_correlation else el.hole_cd.Cd_reverse is None)
-            or self.supply_duct
-            or self.exit_xf is not None
-            or self.jet_crossflow != "none"
-            or getattr(el, "_to_side_closed", False)
-            or not (float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0)
+            self.jet_crossflow == "none"
+            and self.exit_xf is None
+            and (el._orifice_geom is None if el.use_correlation else el.hole_cd.Cd_reverse is None)
         ):
-            return 1.0, {}
-        pair = self.drive_pair(state_in, state_out, flows)
-        if pair is None:
-            w, dw = _pressure_blend(float(state_in.Pt) - float(state_out.Pt))
-            d = {f"{el.from_node}.Pt": 1.0, f"{el.to_node}.Pt": -1.0}
-        else:
-            w, dw = _pressure_blend(pair.p_rev - pair.p_dn)
-            d = dict(pair.dp_rev)
-            for name, c in pair.dp_dn.items():
-                d[name] = d.get(name, 0.0) - c
-        return w, ({name: dw * c for name, c in d.items()} if dw != 0.0 else {})
+            return 1.0
+        return self.flow_weight(state_in, state_out, flows)[0]
 
     def dcd(
         self,
@@ -1336,37 +1351,22 @@ class _HoleCdChain:
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
         continue_re_floor: bool = False,
+        reverse: bool = False,
     ) -> dict[str, float]:
-        """d(cd)/d(unknown) by name: the crossflow law's own partials where
-        it acts (its Cd replaces the hole's), plus the hole's scaled by the
-        law's dCd/dCd0 inside Rogers & Hersh's cap band (#1248), and the
-        hole's otherwise. The
-        own-flow column through the discharge chamber rides under
-        _DCD_DM_VIA_CHAMBER (see there)."""
-        w, dw = self.entry_weight(state_in, state_out, flows)
-
-        def side(reverse: bool) -> tuple[float, dict[str, float]]:
-            r, ctx = self._evaluate(
-                state_in,
-                state_out,
-                flows,
-                jet=True,
-                continue_re_floor=continue_re_floor,
-                reverse=reverse,
-            )
-            return float(r.Cd), self._dcd_by_name(r, ctx)
-
-        if w == 1.0:
-            return side(False)[1]
-        if w == 0.0:
-            return side(True)[1]
-        (cd_f, d_f), (cd_r, d_r) = side(False), side(True)
-        out: dict[str, float] = {}
-        for name in dict.fromkeys([*d_f, *d_r]):
-            out[name] = w * d_f.get(name, 0.0) + (1.0 - w) * d_r.get(name, 0.0)
-        for name, c in dw.items():
-            out[name] = out.get(name, 0.0) + (cd_f - cd_r) * c
-        return out
+        """d(cd)/d(unknown) by name in one direction: the crossflow law's own
+        partials where it acts (its Cd replaces the hole's), plus the hole's
+        scaled by the law's dCd/dCd0 inside Rogers & Hersh's cap band (#1248),
+        and the hole's otherwise. The own-flow column through the discharge
+        chamber rides under _DCD_DM_VIA_CHAMBER (see there)."""
+        r, ctx = self._evaluate(
+            state_in,
+            state_out,
+            flows,
+            jet=True,
+            continue_re_floor=continue_re_floor,
+            reverse=reverse,
+        )
+        return self._dcd_by_name(r, ctx)
 
     # --- one evaluation of the chain (C++ hole_cd_compose) --------------------
 
@@ -1385,7 +1385,7 @@ class _HoleCdChain:
         context the partials' mapping onto unknown names needs (each input's
         own derivatives by name). ``jet=False``: the hole's own Cd, no
         jet-crossflow law. ``reverse=True``: the base Cd of the flow entering
-        from the to-node's side (entry_weight)."""
+        from the to-node's side (flow_weight)."""
         el = self._el
         geom, src, src_id, dD = self._entry_side(state_in, state_out, reverse, flows)
         model = cb.HoleCdModel()
@@ -1434,7 +1434,12 @@ class _HoleCdChain:
                 model.discharge = self.discharge_selector(reverse)
                 model.continue_re_floor = continue_re_floor
                 hole = self.discharge_hole(reverse)
-                inp.U1_over_Vi, ctx.du = self.supply_crossflow(state_in, state_out, flows)
+                # The duct's flow turns into a hole that it feeds. Reversed, the
+                # gas enters from the other side and the duct crosses its exit:
+                # kept, U1/Vi of a drive that is none took Cd to 0, and no gas
+                # was ingested however far above the duct its pressure was.
+                if not reverse:
+                    inp.U1_over_Vi, ctx.du = self.supply_crossflow(state_in, state_out, flows)
                 inp.Re = ctx.Re = el._hole_reynolds(src)
                 ctx.base = "discharge"
             else:
@@ -1453,9 +1458,9 @@ class _HoleCdChain:
             model.exit_set = spec.coefficient_set
             model.exit_theta_deg = spec.theta_deg
             model.exit_alpha_deg = spec.alpha_deg
-            self._exit_inputs(spec, state_in, state_out, inp, ctx, flows)
+            self._exit_inputs(spec, state_in, state_out, inp, ctx, flows, reverse)
         if jet and self.jet_crossflow != "none" and not self.jet_crossflow_suspended:
-            self._jet_inputs(state_in, state_out, flows, model, inp, ctx)
+            self._jet_inputs(state_in, state_out, flows, model, inp, ctx, reverse)
         return cb.hole_cd_compose(model, hole, orifice, inp), ctx
 
     def _entry_side(
@@ -1490,7 +1495,8 @@ class _HoleCdChain:
         state_out: "NetworkMixtureState",
         inp: Any,
         ctx: "_Context",
-        flows: dict[str, float] | None = None,
+        flows: dict[str, float] | None,
+        reverse: bool,
     ) -> None:
         """The exit-crossflow term's inputs (#1074, rowbury_2001_* in
         crossflow_cd.h): k_perp = G_h^2 f / (rho_h rho_m u_m^2), f = u_perp /
@@ -1511,19 +1517,33 @@ class _HoleCdChain:
         No mainstream momentum: the term is off, Cd = Cd0. Eq. 8's own limit
         there is -C; the offset fades beyond the fitted k range, so Cd -> Cd0
         continuously as u_m -> 0 (include/crossflow_cd.h). Reverse
-        (ingesting) flow takes the same Cd at |m|: the source covers
-        injection only."""
+        (ingesting) flow takes the same loss at |m|, rho_h the entering gas's,
+        between the pressures the reversed kernel runs on (#1535): the source
+        covers injection only."""
         q, ctx.dq = self.mainstream_momentum_flux(state_out)
         ctx.q = q
         if not q > 0.0:
             return
-        pt_up = state_in.Pt
-        pair = self.drive_pair(state_in, state_out, flows) if self.duct_fed else None
-        if pair is not None and pair.supply:
-            pt_up, ctx.dpt_up = pair.p_up, pair.dp_up
-        ex = cb.rowbury_2001_exit_density(pt_up, state_in.Tt, state_out.P, state_in.X)
+        el = self._el
+        if reverse:
+            pair = self.drive_pair(state_in, state_out, flows)
+            src = state_out
+            if pair is None:
+                pt_up, ctx.dpt_up = state_out.Pt, {f"{el.to_node}.Pt": 1.0}
+                p_back, ctx.dp_back = state_in.P, {f"{el.from_node}.P": 1.0}
+            else:
+                pt_up, ctx.dpt_up = pair.p_dn, pair.dp_dn
+                p_back, ctx.dp_back = pair.p_rev, pair.dp_rev
+        else:
+            pair = self.drive_pair(state_in, state_out, flows) if self.duct_fed else None
+            src = state_in
+            pt_up, ctx.dpt_up = state_in.Pt, {f"{el.from_node}.Pt": 1.0}
+            p_back, ctx.dp_back = state_out.P, {f"{el.to_node}.P": 1.0}
+            if pair is not None and pair.supply:
+                pt_up, ctx.dpt_up = pair.p_up, pair.dp_up
+        ex = cb.rowbury_2001_exit_density(pt_up, src.Tt, p_back, src.X)
         ctx.exit_density = ex
-        ctx.a_exit = self._el.area * spec.exit_area_ratio
+        ctx.a_exit = el.area * spec.exit_area_ratio
         inp.G_h = abs(float(state_in.m_dot)) / ctx.a_exit
         inp.rho_h = float(ex.rho)
         inp.rho_m_u_m2 = q
@@ -1536,6 +1556,7 @@ class _HoleCdChain:
         model: Any,
         inp: Any,
         ctx: "_Context",
+        reverse: bool,
     ) -> None:
         """The impingement crossflow law's inputs (#800). G_ideal = sqrt(2 rho
         dP) along the flow: supply -> channel injecting, channel -> supply
@@ -1543,7 +1564,7 @@ class _HoleCdChain:
         static density. G_c = |m_c| / channel_area, m_c every crossflow
         source's flow into ``to_node``."""
         el = self._el
-        jc = self._jet_drive(state_in, state_out, flows)
+        jc = self._jet_drive(state_in, state_out, flows, reverse)
         if self.jet_crossflow == "rogers_hersh_1976":
             model.jet = cb.HoleCdJetCrossflow.RogersHersh1976
         else:
@@ -1559,6 +1580,7 @@ class _HoleCdChain:
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None,
+        reverse: bool = False,
     ) -> "_JetContext":
         """The jet law's drive: direction, dP, upstream density, G_ideal and
         the approaching crossflow m_c (_JetContext).
@@ -1575,14 +1597,16 @@ class _HoleCdChain:
         applies), so the law, its cap and the conversion read one state;
         reversed from the channel's Pt (p_dn, the reverse kernel's source)
         to p_rev, rho at the channel's (Tt, P).
-        The direction is the sign of p_rev - P_channel, the plenum-fed rule
-        with p_rev in the supply's place. The conversion onto the duct total
+        The direction is the flow's (flow_weight, #1535), so dP is the drive
+        the flow kernel runs on. It was the sign of the supply's pressure
+        against the channel's STATIC: a supply between the channel's static
+        and total gave the reversed flow the injecting jet's Cd. The conversion onto the duct total
         then multiplies the law's Cd (term 4 of the module docstring)."""
         el = self._el
         m_c = float(sum((flows or {}).get(eid, 0.0) for eid in el._crossflow_sources))
         pair = self.drive_pair(state_in, state_out, flows) if self.duct_fed else None
+        forward = not reverse
         if pair is None:
-            forward = state_in.Pt >= state_out.P
             up, down = (state_in, state_out) if forward else (state_out, state_in)
             dP = float(up.Pt) - float(down.P)
             p_rho = float(up.P)
@@ -1590,7 +1614,6 @@ class _HoleCdChain:
             d_dP = d_prho = d_trho = None
         else:
             P2 = float(state_out.P)
-            forward = pair.p_rev >= P2
             up = state_in if forward else state_out
             if forward:
                 dP = pair.p_rev - P2
@@ -1914,16 +1937,14 @@ class _HoleCdChain:
             )
         ex = ctx.exit_density
         c_rho = float(r.dCd_drho_h)
-        if ctx.dpt_up is None:
-            terms = [(f"{el.from_node}.Pt", float(ex.drho_dPt))]
-        else:
-            terms = [(k, float(ex.drho_dPt) * v) for k, v in ctx.dpt_up.items()]
-        terms += [(f"{el.from_node}.Tt", ex.drho_dTt), (f"{el.to_node}.P", ex.drho_dP)]
+        terms = [(k, float(ex.drho_dPt) * v) for k, v in ctx.dpt_up.items()]
+        terms.append((f"{ctx.src_id}.Tt", ex.drho_dTt))
+        terms += [(k, float(ex.drho_dP) * v) for k, v in ctx.dp_back.items()]
         for key, d in terms:
             out[key] = out.get(key, 0.0) + c_rho * float(d)
         for k, d in enumerate(ex.drho_dY):
             if d != 0.0:
-                key = f"{el.from_node}.Y[{k}]"
+                key = f"{ctx.src_id}.Y[{k}]"
                 out[key] = out.get(key, 0.0) + c_rho * float(d)
         c_q = float(r.dCd_drho_m_u_m2)
         for name, d in ctx.dq.items():
@@ -2168,7 +2189,8 @@ class _HoleCdChain:
           inclination Cd_inclination_model / _applied / _dzeta;
           inlet       Cd_inlet_crossflow_model / _applied / _U1_over_Vi (a
                       duct-fed hole's U1/Vi, reported where the term is off;
-                      0 plenum-fed) / _beyond_8pct / _degraded (the
+                      0 plenum-fed or with the flow reversed) /
+                      _beyond_8pct / _degraded (the
                       Rohde-scored bounds, 0 where the term is off) /
                       _ignored (a supply crossflow the Cd does not read);
           exit        Cd_exit_crossflow_model / _applied / _ratio (Cd /
@@ -2177,7 +2199,7 @@ class _HoleCdChain:
                       & Hersh envelope flags (0 where the law does not act).
         """
         el = self._el
-        w, _ = self.entry_weight(state_in, state_out, flows)
+        w = self.entry_weight(state_in, state_out, flows)
         reverse = w < 0.5
         r, ctx = self._evaluate(state_in, state_out, flows, jet=True, reverse=reverse)
         cd, cd_base = float(r.Cd), float(r.cd_base)
@@ -2198,11 +2220,11 @@ class _HoleCdChain:
         pair = self.drive_pair(state_in, state_out, flows) if self.duct_fed else None
         if pair is not None and pair.conv is not None and pair.p_rev > pair.p_dn:
             drive_ratio = pair.conv[0]
-        # 2. inlet (supply) crossflow, McGreehan-Schotsch.
+        # 2. inlet (supply) crossflow, McGreehan-Schotsch: the forward flow's.
         u1_vi, beyond, degraded = 0.0, 0.0, 0.0
-        if self.duct_fed:
+        on = self.supply_duct and not reverse
+        if self.duct_fed and not reverse:
             u1_vi, _ = self.supply_crossflow(state_in, state_out, flows, measure=True)
-            on = self.supply_duct
             beyond = float(on and u1_vi > 0.2)
             degraded = float(on and u1_vi > 0.35)
         # 3. exit crossflow: Rowbury et al. (2001), or an impingement row's
@@ -2232,7 +2254,7 @@ class _HoleCdChain:
             "Cd_inclination_applied": float(self.inclination(reverse)[0] < 90.0),
             "Cd_inclination_dzeta": self.inclination_dzeta(reverse),
             "Cd_inlet_crossflow_model": "mcgreehan_schotsch" if self.supply_duct else "none",
-            "Cd_inlet_crossflow_applied": float(self.supply_duct),
+            "Cd_inlet_crossflow_applied": float(on),
             "Cd_inlet_crossflow_U1_over_Vi": float(u1_vi),
             "Cd_inlet_crossflow_beyond_8pct": beyond,
             "Cd_inlet_crossflow_degraded": degraded,
@@ -2259,7 +2281,7 @@ class _HoleCdChain:
             # range: the whole fitted range is then held (info).
             "Cd_exit_crossflow_floor_above_fit": float(r.exit_floor_above_fit),
             "Cd_exit_crossflow_in_range": float(r.exit_in_range) if rowbury else 1.0,
-            **self.jet_crossflow_envelope(state_in, state_out, flows, float(r.cd_hole)),
+            **self.jet_crossflow_envelope(state_out, r, ctx),
         }
         return out
 
@@ -2333,47 +2355,31 @@ class _HoleCdChain:
         return {k: group[HOLE_CD_DIAGNOSTIC_ALIASES[k]] for k in keys}
 
     def jet_crossflow_envelope(
-        self,
-        state_in: "NetworkMixtureState",
-        state_out: "NetworkMixtureState",
-        flows: dict[str, float] | None,
-        base_cd: float,
+        self, state_out: "NetworkMixtureState", r: Any, ctx: "_Context"
     ) -> dict[str, float]:
-        """Where Rogers & Hersh's law ACTS (not capped), which of its inputs
-        lie outside CR-2681's envelope, by variable (C++
-        rogers_hersh_1976_envelope): the velocity ratio Vi/V_inf = Cd q (the
-        law's equal-density reading), the hole's L/D against the branch's own
-        band (a reversed jet is the suction branch, whose L/D effect CR-2681
-        calls considerable), and the grazing velocity G_c / rho of the
-        channel. INFORMATION stated in the results, never a
-        warning. 0.0 everywhere for another law, or where the hole's own Cd
-        holds."""
+        """Where Rogers & Hersh's law ACTS in the evaluation (r, ctx) (not
+        capped), which of its inputs lie outside CR-2681's envelope, by
+        variable (C++ rogers_hersh_1976_envelope): the velocity ratio Vi/V_inf
+        = Cd q (the law's equal-density reading), the hole's L/D against the
+        branch's own band (a reversed jet is the suction branch, whose L/D
+        effect CR-2681 calls considerable), and the grazing velocity G_c / rho
+        of the channel. INFORMATION stated in the results, never a warning.
+        0.0 everywhere for another law, or where the hole's own Cd holds."""
         out = {
             "Cd_exit_crossflow_extrapolated_velocity_ratio": 0.0,
             "Cd_exit_crossflow_extrapolated_l_d": 0.0,
             "Cd_exit_crossflow_extrapolated_grazing_velocity": 0.0,
         }
-        if self.jet_crossflow != "rogers_hersh_1976" or self.jet_crossflow_suspended:
+        jc = ctx.jet
+        if self.jet_crossflow != "rogers_hersh_1976" or jc is None or not r.jet_acts:
             return out
         el = self._el
-        if self.duct_fed:
-            # The kernel's drive pair (C2), as _jet_inputs takes it.
-            jc = self._jet_drive(state_in, state_out, flows)
-            forward, G_i, m_c = jc.forward, jc.G_i, jc.m_c
-        else:
-            forward = state_in.Pt >= state_out.P
-            up, down = (state_in, state_out) if forward else (state_out, state_in)
-            dP = float(up.Pt) - float(down.P)
-            rho = float(cb.density(float(up.Tt), float(up.P), list(up.X)))
-            G_i = math.sqrt(2.0 * rho * dP) if dP > 0.0 else 0.0
-            m_c = float(sum((flows or {}).get(eid, 0.0) for eid in el._crossflow_sources))
-        G_c = abs(m_c) / el.channel_area
-        r = cb.rogers_hersh_1976_cd(base_cd, G_i, G_c, not forward)
-        if r.capped or not (G_i > 0.0 and G_c > 0.0):
+        G_c = abs(jc.m_c) / el.channel_area
+        if not (jc.G_i > 0.0 and G_c > 0.0):
             return out
         rho_c = float(cb.density(float(state_out.T), float(state_out.P), list(state_out.X)))
         env = cb.rogers_hersh_1976_envelope(
-            float(r.Cd) * G_i / G_c, el.plate_thickness / el.d_jet, G_c / rho_c, not forward
+            float(r.Cd) * jc.G_i / G_c, el.plate_thickness / el.d_jet, G_c / rho_c, not jc.forward
         )
         out["Cd_exit_crossflow_extrapolated_velocity_ratio"] = float(env.velocity_ratio)
         out["Cd_exit_crossflow_extrapolated_l_d"] = float(env.l_over_d)

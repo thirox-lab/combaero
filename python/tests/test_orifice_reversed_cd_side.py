@@ -103,7 +103,8 @@ def test_the_cds_partials_are_exact_through_the_reversal(
     correlation: str, kw: dict, dpt: float
 ) -> None:
     """Hot CO2 on one side, air on the other, different pipes: the two sides'
-    Cd differ, and the blend between them has a slope in both Pt."""
+    Cd differ. Each direction's Cd has exact partials, and so has the row
+    that blends the two directions' flows."""
     x = _resolved(correlation, kw, "compressible")
     m = 2e-3 if dpt > 0.0 else -2e-3
 
@@ -114,8 +115,14 @@ def test_the_cds_partials_are_exact_through_the_reversal(
 
     v0 = {"u.Pt": 1e5 + dpt, "d.Pt": 1e5, "u.P": 1e5 + dpt, "d.P": 1e5}
     v0 |= {"u.Tt": 300.0, "d.Tt": 900.0, "x.m_dot": m}
-    d = x._dCd_dnames(*states(v0))  # noqa: SLF001
-    cd = x._effective_Cd(*states(v0))  # noqa: SLF001
+    rev = dpt < 0.0
+    d = x._dCd_dnames(*states(v0), reverse=rev)  # noqa: SLF001
+    cd = x._effective_Cd(*states(v0), reverse=rev)  # noqa: SLF001
+
+    def cd_at(v: dict[str, float]) -> float:
+        return x._effective_Cd(*states(v), reverse=rev)  # noqa: SLF001
+
+    row = x.residuals(*states(v0))[1][0]
     for key, step in (
         ("u.Pt", 1e-4),
         ("d.Pt", 1e-4),
@@ -126,10 +133,16 @@ def test_the_cds_partials_are_exact_through_the_reversal(
         hi, lo = copy.copy(v0), copy.copy(v0)
         hi[key] += step
         lo[key] -= step
-        fd = (x._effective_Cd(*states(hi)) - x._effective_Cd(*states(lo))) / (2.0 * step)  # noqa: SLF001
+        fd = (cd_at(hi) - cd_at(lo)) / (2.0 * step)
         # Compared as the change of Cd over 0.1 Pa, 1 K or the whole flow.
         size = {"u.Pt": 0.1, "d.Pt": 0.1, "u.Tt": 1.0, "d.Tt": 1.0, "x.m_dot": abs(m)}[key]
         assert abs(d.get(key, 0.0) - fd) * size < 1e-7 * cd, (key, d.get(key), fd)
+        if key.endswith("Pt"):
+            step, size = 1e-3 * abs(dpt), abs(dpt)  # m ~ sqrt(dPt)
+            hi, lo = v0 | {key: v0[key] + step}, v0 | {key: v0[key] - step}
+        f_hi, f_lo = (x.residuals(*states(v))[0][0] for v in (hi, lo))
+        fd = (f_hi - f_lo) / (2.0 * step)
+        assert abs(row.get(key, 0.0) - fd) * size < 1e-5 * abs(m), (key, row.get(key), fd)
 
 
 def test_the_two_sides_differ_here() -> None:
@@ -138,9 +151,7 @@ def test_the_two_sides_differ_here() -> None:
     a = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=2e-3, Y=_AIR)
     b = NetworkMixtureState(P=9.9e4, Pt=9.9e4, Tt=900.0, m_dot=2e-3, Y=_CO2)
     forward = x._effective_Cd(a, b)  # noqa: SLF001
-    a.P = a.Pt = 9.8e4
-    a.m_dot = -2e-3
-    assert abs(x._effective_Cd(a, b) - forward) > 5e-3  # noqa: SLF001
+    assert abs(x._effective_Cd(a, b, reverse=True) - forward) > 5e-3  # noqa: SLF001
 
 
 def test_a_pipe_taken_away_leaves_no_beta_behind() -> None:
@@ -195,14 +206,18 @@ def test_the_range_flag_is_the_entry_pipes() -> None:
 def test_the_reported_cd_is_the_rows_through_the_reversal(
     correlation: str, kw: dict, dpt: float
 ) -> None:
-    """Inside the band the row's Cd is a blend; reported from one side alone
+    """Inside the band the row blends the two directions' flows, each at its
+    own Cd: the reported one is theirs by the same weight. From one side alone
     it was 2.6 to 19 % off and jumped at zero drive."""
     x = _resolved(correlation, kw, "compressible")
     m = 1e-4 if dpt > 0.0 else -1e-4
     a = NetworkMixtureState(P=1e5 + dpt, Pt=1e5 + dpt, Tt=300.0, m_dot=m, Y=_AIR)
     b = NetworkMixtureState(P=1e5, Pt=1e5, Tt=900.0, m_dot=m, Y=_CO2)
     group = x._hole_cd.diagnostics(a, b, None)  # noqa: SLF001
-    assert group["Cd"] == pytest.approx(x._effective_Cd(a, b), rel=1e-12)  # noqa: SLF001
+    w = x._hole_cd.flow_weight(a, b)[0]  # noqa: SLF001
+    assert 0.0 < w < 1.0
+    cd_f, cd_r = (x._effective_Cd(a, b, reverse=rev) for rev in (False, True))  # noqa: SLF001
+    assert group["Cd"] == pytest.approx(w * cd_f + (1.0 - w) * cd_r, rel=1e-12)
     assert group["Cd_base"] == pytest.approx(group["Cd"], rel=1e-12)
 
 

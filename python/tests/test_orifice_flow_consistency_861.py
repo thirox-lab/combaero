@@ -111,9 +111,9 @@ def test_the_row_is_m_minus_a_root(model: str) -> None:
     seen = []
     orig = components.OrificeElement._flow_consistent_residuals
 
-    def spy(self, si, so, flows, cd):
-        res, jac = orig(self, si, so, flows, cd)
-        seen.append((copy.copy(si), copy.copy(so), flows, cd, res[0]))
+    def spy(self, si, so, flows, cd, reverse):
+        res, jac = orig(self, si, so, flows, cd, reverse)
+        seen.append((copy.copy(si), copy.copy(so), flows, cd, reverse, res[0]))
         return res, jac
 
     components.OrificeElement._flow_consistent_residuals = spy
@@ -121,10 +121,10 @@ def test_the_row_is_m_minus_a_root(model: str) -> None:
         s._residuals_and_jacobian(x)
     finally:
         components.OrificeElement._flow_consistent_residuals = orig
-    si, so, flows, cd, res = seen[-1]
+    si, so, flows, cd, reverse, res = seen[-1]
     m_star = float(si.m_dot) - res
     si.m_dot = so.m_dot = m_star
-    m_calc = el._flow_and_partials(si, so, cd, flows)[0]
+    m_calc = el._flow_and_partials(si, so, cd, flows, reverse)[0]
     assert m_calc == pytest.approx(m_star, rel=1e-9)
 
 

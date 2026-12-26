@@ -123,18 +123,19 @@ def test_a_fast_hybr_that_recovers_is_not_cut(monkeypatch: pytest.MonkeyPatch) -
 def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Machine independence. effusion 19's LM fallback sits flat at |F| =
-    1.75 from its first evaluation. Before #1515 only the 5 s window ended
-    it: after 590 evaluations on the machine the scan ran on, and with the
-    clock frozen (a machine of unbounded speed) after 3,629, the solve taking
-    3,648 residual evaluations and 31 s. With the count rule it ends after N
-    on every machine; the warm-start retry then converges to the same root."""
-    r, fired, counts = _solve_stress("effusion", 19, monkeypatch, frozen=True)
+    """Machine independence. bleed_station 26's LM fallback sits at |F| = 0.20
+    from its 20th evaluation. With the clock frozen (a machine of unbounded
+    speed) and no count rule the solve takes 1,253 residual evaluations.
+    With the rule the phase ends about N evaluations on, on every machine; the
+    warm-start retry then converges to the same root. (effusion 19, flat at
+    1.75 for 3,629 evaluations, was the draw here until #1535: it no longer
+    stalls.)"""
+    r, fired, counts = _solve_stress("bleed_station", 26, monkeypatch, frozen=True)
     assert r["__outcome__"] == "converged"
-    assert fired and fired[0] <= _STALL_COUNT_EVALS + solver_mod._STALL_CHECK_EVERY
-    assert counts["F"] < 2 * _STALL_COUNT_EVALS, counts  # 263 measured
+    assert fired and fired[0] <= 1.25 * _STALL_COUNT_EVALS  # 228 measured
+    assert counts["F"] < 2 * _STALL_COUNT_EVALS, counts  # 281 measured
     monkeypatch.undo()
-    real, _, _ = _solve_stress("effusion", 19, monkeypatch, frozen=False)
+    real, _, _ = _solve_stress("bleed_station", 26, monkeypatch, frozen=False)
     assert real["__outcome__"] == "converged"
     x, x_real = r["__x_solution__"], real["__x_solution__"]
     assert len(x) == len(x_real)

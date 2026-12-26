@@ -54,26 +54,22 @@ _EXIT_REL = 1e-13
 # --- the oracle: the Python composition before the port --------------------------
 
 
-def _entry(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
+def _entry(ch, state_in, state_out, flows, reverse):  # noqa: ANN001, ANN202
     """(gas, node, Cd geometry) of the side the flow enters from, which a
-    correlation's Cd reads where no supply or crossflow term is on: the higher
-    of the two pressures the flow runs between."""
+    correlation's Cd reads (under a crossflow term too since #1535)."""
     el = ch._el
-    plain = ch.exit_xf is None and ch.jet_crossflow == "none" and not ch.supply_duct
-    p_from, p_to = ch.drive_pressures(state_in, state_out, flows)
-    if not plain or p_from >= p_to:
+    if not reverse:
         return state_in, el.from_node, el._orifice_geom
-    assert p_to - p_from > 3.0  # outside the blend through zero drive
     src = copy.copy(state_out)
     src.m_dot = state_in.m_dot
     return src, el.to_node, el._orifice_geom_reverse or el._orifice_geom
 
 
-def _oracle_base_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
+def _oracle_base_cd(ch, state_in, state_out, flows, reverse):  # noqa: ANN001, ANN202
     el = ch._el
     if not el.use_correlation or el._orifice_geom is None:
         return max(1e-4, min(el._seed_Cd, 1.0))
-    src, _, geom = _entry(ch, state_in, state_out, flows)
+    src, _, geom = _entry(ch, state_in, state_out, flows, reverse)
     D_up = geom.D
     if D_up > 0.0:
         ts = cb.transport_state(src.Tt, src.P, src.X)
@@ -86,7 +82,8 @@ def _oracle_base_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
     metering = _METERING_SELECTORS.get(el.correlation)
     if metering is not None:
         return float(cb.metering_cd_and_dRe(metering, geom, Re_D)[0])
-    u1_vi, _ = ch.supply_crossflow(state_in, state_out, flows)
+    # U1/Vi is the flow's that the duct feeds (#1535).
+    u1_vi = 0.0 if reverse else ch.supply_crossflow(state_in, state_out, flows)[0]
     return float(
         cb.discharge_cd(
             _DISCHARGE_SELECTORS[el.correlation],
@@ -115,15 +112,15 @@ def _oracle_metering_dcd(ch, src, nid, geom):  # noqa: ANN001, ANN202
     return out
 
 
-def _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa: ANN001, ANN202
+def _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse):  # noqa: ANN001, ANN202
     el = ch._el
     if el._orifice_geom is None or not el.use_correlation:
         return {}
-    src, nid, geom = _entry(ch, state_in, state_out, flows)
+    src, nid, geom = _entry(ch, state_in, state_out, flows, reverse)
     selector = _DISCHARGE_SELECTORS.get(el.correlation)
     if selector is None:
         return _oracle_metering_dcd(ch, src, nid, geom)
-    u1_vi, du = ch.supply_crossflow(state_in, state_out, flows)
+    u1_vi, du = (0.0, {}) if reverse else ch.supply_crossflow(state_in, state_out, flows)
     Re = el._hole_reynolds(src)
     _, dCd_dRe, dCd_dU = cb.discharge_cd_and_derivatives(
         selector, ch.discharge_hole(), cb.DischargeHoleState(Re=Re, U1_over_Vi=u1_vi)
@@ -142,13 +139,21 @@ def _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa
     return out
 
 
-def _oracle_exit_crossflow(ch, cd0, state_in, state_out):  # noqa: ANN001, ANN202
+def _oracle_exit_crossflow(ch, cd0, state_in, state_out, flows, reverse):  # noqa: ANN001, ANN202
     el = ch._el
     spec = ch.exit_xf
     q, dq = ch.mainstream_momentum_flux(state_out)
     if spec is None or not q > 0.0:
         return cd0, None, {}
-    ex = cb.rowbury_2001_exit_density(state_in.Pt, state_in.Tt, state_out.P, state_in.X)
+    # The gas in the hole: the coolant from its total to the chamber's static,
+    # or reversed the chamber's gas to the pressure behind the hole (#1535).
+    src, up, back = state_in, el.from_node, f"{el.to_node}.P"
+    p_up, p_back, up_p = state_in.Pt, state_out.P, f"{el.from_node}.Pt"
+    p_from, p_to = ch.drive_pressures(state_in, state_out, flows)
+    if reverse:
+        src, up, back = state_out, el.to_node, f"{el.from_node}.Pt"
+        p_up, p_back, up_p = p_to, p_from, f"{el.to_node}.P"  # a flowing chamber's static
+    ex = cb.rowbury_2001_exit_density(p_up, src.Tt, p_back, src.X)
     rho_h = float(ex.rho)
     m = float(state_in.m_dot)
     a_exit = el.area * spec.exit_area_ratio
@@ -161,33 +166,33 @@ def _oracle_exit_crossflow(ch, cd0, state_in, state_out):  # noqa: ANN001, ANN20
         dk[f"{el.id}.m_dot"] = kp.dk_dG * (1.0 if m > 0.0 else -1.0) / a_exit
     dk_drho = float(kp.dk_drho_h)
     for key, d in (
-        (f"{el.from_node}.Pt", ex.drho_dPt),
-        (f"{el.from_node}.Tt", ex.drho_dTt),
-        (f"{el.to_node}.P", ex.drho_dP),
+        (up_p, ex.drho_dPt),
+        (f"{up}.Tt", ex.drho_dTt),
+        (back, ex.drho_dP),
     ):
         dk[key] = dk.get(key, 0.0) + dk_drho * float(d)
     for k, d in enumerate(ex.drho_dY):
         if d != 0.0:
-            key = f"{el.from_node}.Y[{k}]"
+            key = f"{up}.Y[{k}]"
             dk[key] = dk.get(key, 0.0) + dk_drho * float(d)
     for name, d in dq.items():
         dk[name] = dk.get(name, 0.0) + float(kp.dk_dq_m) * d
     return float(r.Cd), r, dk
 
 
-def _oracle_hole_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
-    cd0 = _oracle_base_cd(ch, state_in, state_out, flows)
+def _oracle_hole_cd(ch, state_in, state_out, flows, reverse):  # noqa: ANN001, ANN202
+    cd0 = _oracle_base_cd(ch, state_in, state_out, flows, reverse)
     if ch.exit_xf is None or ch._el._orifice_geom is None:
         return cd0
-    return _oracle_exit_crossflow(ch, cd0, state_in, state_out)[0]
+    return _oracle_exit_crossflow(ch, cd0, state_in, state_out, flows, reverse)[0]
 
 
-def _oracle_hole_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa: ANN001, ANN202
-    d0 = _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor)
+def _oracle_hole_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse):  # noqa: ANN001, ANN202
+    d0 = _oracle_base_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse)
     if ch.exit_xf is None or ch._el._orifice_geom is None:
         return d0
-    cd0 = _oracle_base_cd(ch, state_in, state_out, flows)
-    _, r, dk = _oracle_exit_crossflow(ch, cd0, state_in, state_out)
+    cd0 = _oracle_base_cd(ch, state_in, state_out, flows, reverse)
+    _, r, dk = _oracle_exit_crossflow(ch, cd0, state_in, state_out, flows, reverse)
     if r is None:
         return d0
     out = {name: float(r.dCd_dCd0) * v for name, v in d0.items()}
@@ -197,11 +202,11 @@ def _oracle_hole_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa
     return out
 
 
-def _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, base_cd):  # noqa: ANN001, ANN202
+def _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, reverse, base_cd):  # noqa: ANN001, ANN202
     if ch.jet_crossflow == "none" or ch.jet_crossflow_suspended:
         return base_cd, None
     el = ch._el
-    forward = state_in.Pt >= state_out.P
+    forward = not reverse  # the flow's direction (#1535), not Pt against the static
     up, down = (state_in, state_out) if forward else (state_out, state_in)
     up_id, down_id = (el.from_node, el.to_node) if forward else (el.to_node, el.from_node)
     dP = float(up.Pt) - float(down.P)
@@ -247,20 +252,20 @@ def _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, base_cd):  # noqa: 
     return float(r.Cd), out
 
 
-def _oracle_cd(ch, state_in, state_out, flows):  # noqa: ANN001, ANN202
-    base = _oracle_hole_cd(ch, state_in, state_out, flows)
+def _oracle_cd(ch, state_in, state_out, flows, reverse):  # noqa: ANN001, ANN202
+    base = _oracle_hole_cd(ch, state_in, state_out, flows, reverse)
     if ch.jet_crossflow == "none":
         return base
-    return _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, base)[0]
+    return _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, reverse, base)[0]
 
 
-def _oracle_dcd(ch, state_in, state_out, flows, continue_re_floor):  # noqa: ANN001, ANN202
+def _oracle_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse):  # noqa: ANN001, ANN202
     if ch.jet_crossflow != "none" and not ch.jet_crossflow_suspended:
-        base = _oracle_hole_cd(ch, state_in, state_out, flows)
-        _, d = _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, base)
+        base = _oracle_hole_cd(ch, state_in, state_out, flows, reverse)
+        _, d = _oracle_jet_crossflow_cd(ch, state_in, state_out, flows, reverse, base)
         if d is not None:
             return d
-    return _oracle_hole_dcd(ch, state_in, state_out, flows, continue_re_floor)
+    return _oracle_hole_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse)
 
 
 # --- the grid ------------------------------------------------------------------------
@@ -344,14 +349,14 @@ def test_the_composed_cd_and_partials_are_the_python_compositions(
     calls: list[tuple] = []
     new_cd, new_dcd = _HoleCdChain.cd, _HoleCdChain.dcd
 
-    def cd(self, state_in, state_out, flows=None):  # noqa: ANN001, ANN202
-        v = new_cd(self, state_in, state_out, flows)
-        calls.append(("cd", self, v, _oracle_cd(self, state_in, state_out, flows)))
+    def cd(self, state_in, state_out, flows=None, reverse=False):  # noqa: ANN001, ANN202
+        v = new_cd(self, state_in, state_out, flows, reverse)
+        calls.append(("cd", self, v, _oracle_cd(self, state_in, state_out, flows, reverse)))
         return v
 
-    def dcd(self, state_in, state_out, flows=None, continue_re_floor=False):  # noqa: ANN001, ANN202
-        v = new_dcd(self, state_in, state_out, flows, continue_re_floor)
-        ref = _oracle_dcd(self, state_in, state_out, flows, continue_re_floor)
+    def dcd(self, state_in, state_out, flows=None, continue_re_floor=False, reverse=False):  # noqa: ANN001, ANN202
+        v = new_dcd(self, state_in, state_out, flows, continue_re_floor, reverse)
+        ref = _oracle_dcd(self, state_in, state_out, flows, continue_re_floor, reverse)
         calls.append(("dcd", self, v, ref))
         return v
 

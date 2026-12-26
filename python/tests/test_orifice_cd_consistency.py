@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _hole_flow import hole_flow
 from test_effusion_wall import _pb, _plate
 
 from combaero.network import FlowNetwork, NetworkSolver
@@ -51,8 +52,7 @@ def test_the_flow_it_returns_is_self_consistent() -> None:
     st_in = s._get_node_state(g.nodes["cool"], np.array([m_star]), ctx)
     st_out = s._get_node_state(g.nodes["ch"], np.array([m_star]), ctx)
     st_in.m_dot = m_star
-    cd = el._effective_Cd(st_in, st_out)
-    m_calc = el._flow_and_partials(st_in, st_out, cd)[0]
+    m_calc = hole_flow(el, st_in, st_out)
     assert m_calc == pytest.approx(m_star, rel=1e-10)
 
 

@@ -37,6 +37,7 @@ import warnings
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian, scaled_error
+from _hole_flow import hole_flow
 
 import combaero as cb
 from combaero.network import (
@@ -248,7 +249,7 @@ def test_a_hole_whose_station_static_is_below_the_exit_blows() -> None:
 
 def test_static_on_a_station_reads_it_as_before() -> None:
     # supply_drive="static" on a PlenumNode station is the pre-0.12 wiring:
-    # no drive pair, the original evaluation path, bit for bit.
+    # the flow runs between the two nodes' own Pt, no closure in the drive.
     g = _duct_net(HoleCd(correlation="McGreehanSchotsch", supply_drive="static"))
     g.resolve_all_topology()
     s = NetworkSolver(g)
@@ -261,7 +262,9 @@ def test_static_on_a_station_reads_it_as_before() -> None:
     assert el._hole_cd.supply_drive == "static"
     si = s._get_node_state(g.nodes["n1"], x0, ctx)
     so = s._get_node_state(g.nodes["gas"], x0, ctx)
-    assert el._hole_cd.drive_pair(si, so, {"s0": 0.3, "s1": 0.2}) is None
+    pair = el._hole_cd.drive_pair(si, so, {"s0": 0.3, "s1": 0.2})
+    assert (pair.p_up, pair.p_rev, pair.p_dn) == (si.Pt, si.Pt, so.Pt)
+    assert pair.dp_up == pair.dp_rev == {"n1.Pt": 1.0} and pair.conv is None
 
 
 @pytest.mark.parametrize("make", ["plate", "film", "orifice", "slot"])
@@ -375,7 +378,7 @@ def test_a_hole_fed_from_a_flowing_chamber_passes_zero_continuously(area: float)
         # The chamber static dp below the supply's total, at fixed states.
         st = copy.copy(so)
         st.P = float(si.Pt) - dp
-        m = el._flow_and_partials(si, st, el._effective_Cd(si, st, flows), flows)[0]
+        m = hole_flow(el, si, st, flows)
         return m, el._hole_cd.drive_pressures(si, st, flows)[0] - st.P
 
     m_ref = m_at(2e4)[0]
@@ -486,11 +489,10 @@ def test_a_hole_between_the_chambers_static_and_total_blows(make) -> None:
     si = s._get_node_state(s.network.nodes["cool"], x, s._last_solve_ctx)
     so = s._get_node_state(s.network.nodes["ch"], x, s._last_solve_ctx)
     si.m_dot = so.m_dot = r["eff.m_dot"]
-    cd = el._effective_Cd(si, so)
-    assert el._flow_and_partials(si, so, cd)[0] > 0.0
+    assert hole_flow(el, si, so) > 0.0
     el._hole_cd.exit_static = False
     try:
-        assert el._flow_and_partials(si, so, cd)[0] < 0.0
+        assert hole_flow(el, si, so) < 0.0
     finally:
         el._hole_cd.exit_static = True
 
@@ -516,7 +518,7 @@ def test_the_flow_passes_zero_where_the_coolant_meets_the_static() -> None:
     def m_at(pt: float) -> float:
         st = copy.copy(si)
         st.P = st.Pt = pt
-        return el._flow_and_partials(st, so, 0.7)[0]
+        return hole_flow(el, st, so, cd=0.7)
 
     P_m = float(so.P)
     m_ref = abs(m_at(P_m + 2e3))
