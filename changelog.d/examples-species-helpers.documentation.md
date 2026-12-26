@@ -1,0 +1,1 @@
+- The examples and the API reference build compositions with `cb.species` (`pure_species`, `dry_air_mass`) instead of filling a zero vector by index.

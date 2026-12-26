@@ -26,9 +26,8 @@ def build_and_solve_network(
     X_air = cb.species.humid_air(288.16, P_ref, 0.6)
     Y_air = cb.mole_to_mass(X_air)
 
-    Y_fuel = [0.0] * cb.num_species()
-    Y_fuel[cb.species_index_from_name("H2")] = 1.0
-    X_fuel = cb.mass_to_mole(Y_fuel)
+    X_fuel = cb.species.pure_species("H2")
+    Y_fuel = cb.species.to_mass(X_fuel)
 
     air_stream = cb.Stream()
     air_stream.set_T(T_air).set_P(P_ref).set_X(X_air).set_mdot(m_dot_air)

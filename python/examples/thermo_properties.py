@@ -59,8 +59,7 @@ def main() -> None:
     print("3. Fuel: Pure CH4")
     print("=" * 65)
 
-    X_ch4 = cb.species.empty()
-    X_ch4[cb.species.indices["CH4"]] = 1.0
+    X_ch4 = cb.species.pure_species("CH4")
 
     print(f"\n  LHV (mass basis)  : {cb.fuel_lhv_mass(X_ch4) / 1e6:.3f} MJ/kg")
     print(
