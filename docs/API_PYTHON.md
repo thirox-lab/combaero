@@ -2938,13 +2938,13 @@ stay where they were.
 | `Cd_base` | the base Cd: the correlation with its inclination and inlet-crossflow terms, or the fixed value; before any exit-crossflow term | equals `Cd` |
 | `Cd_in_range` | 1 inside the base correlation's stated range | 1 for `"fixed"` |
 | `Cd_extrapolated_Re` / `_l_d` / `_edge` | 1 per base input outside its source's range (info) | 0 |
-| `Cd_entry_reversed` | 1 where the Cd reads the to-node's side (its pipe, gas and edge): a reversed flow | 0 forward, for `"fixed"` without `Cd_reverse`, and under a crossflow term |
+| `Cd_entry_reversed` | 1 where the Cd reads the to-node's side (its pipe, gas and edge): a reversed flow | 0 forward, and for `"fixed"` without `Cd_reverse` or a crossflow term |
 | `Cd_inclination_model` (text) | `"idelchik_3_2"` or `"none"`, `"auto"` resolved | `"none"` |
 | `Cd_inclination_applied` | 1 where the inclined-inlet term enters the Cd | 0 |
 | `Cd_inclination_dzeta` | its increment on zeta' | 0 |
 | `Cd_inlet_crossflow_model` (text) | `"mcgreehan_schotsch"` or `"none"` | `"none"` |
 | `Cd_inlet_crossflow_applied` | 1 where the Cd reads a supply-duct U1/Vi | 0 |
-| `Cd_inlet_crossflow_U1_over_Vi` | a duct-fed hole's U1/Vi, reported even with the term off (information) | 0 plenum-fed |
+| `Cd_inlet_crossflow_U1_over_Vi` | a duct-fed hole's U1/Vi, reported even with the term off (information) | 0 plenum-fed, and with the flow reversed |
 | `Cd_inlet_crossflow_beyond_8pct` / `_degraded` | the Rohde-scored bounds U1/Vi > 0.2 / > 0.35, where the term is on | 0 |
 | `Cd_inlet_crossflow_ignored` | 1 where a supply crossflow is not in the Cd (a channel through a plenum-fed panel's supply node, or `inlet_crossflow="none"` on a duct-fed panel) | 0 |
 | `Cd_supply_drive_model` (text) | `"recovery"` (the `"auto"` drive: the upstream total, at a duct-fed hole with the base Cd referenced to P1 + f q1; f is `Cd_supply_recovery_fraction`) or `"static"` | `"recovery"` (not duct-fed) |

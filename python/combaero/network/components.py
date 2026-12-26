@@ -8945,6 +8945,18 @@ class EffusionPlateElement(OrificeElement):
             self.turbulence_intensity,
         )
 
+    @staticmethod
+    def _through_flow(
+        state_in: NetworkMixtureState, state_out: NetworkMixtureState
+    ) -> NetworkMixtureState:
+        """The gas in the holes: the supply's, or the discharge node's where
+        the plate ingests, at the plate's own flow."""
+        if not float(state_in.m_dot) < 0.0:
+            return state_in
+        through = copy.copy(state_out)
+        through.m_dot = state_in.m_dot
+        return through
+
     def wall_heat_transfer(
         self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
     ) -> dict[str, float]:
@@ -8997,6 +9009,13 @@ class EffusionPlateElement(OrificeElement):
         wall_radiation_sides (the surface temperatures solved with the T^4
         term, no outer iteration).
 
+        INGESTING (the flow reversed) the holes carry the discharge node's
+        gas, not the coolant: the coolant side is that gas's, at its
+        temperature, with no film and no blowing. The duct's coolant behind
+        the plate is not credited (no coefficient for it here), so the wall
+        reads the gas temperature: the safe side. Read as coolant, 1500 K gas
+        drawn through a liner reported a wall at 874 K (#1535).
+
         WITHOUT COOLANT FLOW the keys stay. On a gas-side chamber the plate is
         then adiabatic (no coolant takes heat): q = 0, both faces at the gas
         side's adiabatic wall temperature, no film. On a plenum, or a chamber
@@ -9008,6 +9027,8 @@ class EffusionPlateElement(OrificeElement):
         is 1 when the hotter face is above it, 0 when not, NaN when the wall
         temperature is undefined.
         """
+        ingesting = float(state_in.m_dot) < 0.0
+        state_in = self._through_flow(state_in, state_out)
         internal = self.internal_heat_transfer(state_in)
         no_coolant = not internal
         h_i = math.nan if no_coolant else internal["h_plate_area"]
@@ -9082,10 +9103,11 @@ class EffusionPlateElement(OrificeElement):
         rho_c, _ = _safe_rho(cb.density(T_c, state_out.P, state_in.X))
         U_g, rho_g, T_g = gas["U_gas"], gas["rho_gas"], gas["T_gas"]
         hole_area = math.pi * self.hole_diameter**2 / 4.0
-        G_jet = abs(state_in.m_dot) / (self.n_holes * hole_area)
+        G_jet = 0.0 if ingesting else abs(state_in.m_dot) / (self.n_holes * hole_area)
         blowing = G_jet / (rho_g * U_g) if U_g > 0.0 else math.inf
         eta_film, film_extrapolated = 0.0, False
-        if self.gas_film == "baldauf_sellers" and math.isfinite(blowing) and not no_coolant:
+        blows = not (no_coolant or ingesting)
+        if self.gas_film == "baldauf_sellers" and math.isfinite(blowing) and blows:
             film = cb.effusion_panel_film_effectiveness(
                 max(1, round(self.panel_length / self.pitch_x)),
                 self.pitch_x / self.hole_diameter,
@@ -9140,7 +9162,9 @@ class EffusionPlateElement(OrificeElement):
                 "Q_wall": float(q * A),
                 "T_wall_hot": float(t_hot),
                 "T_wall_cold": float(t_cold),
-                "eta_overall": float((T_g - t_hot) / (T_g - T_c)) if T_g != T_c else 0.0,
+                "eta_overall": (
+                    float((T_g - t_hot) / (T_g - T_c)) if T_g != T_c and not ingesting else 0.0
+                ),
                 "U_gas": float(U_g),
                 "blowing_ratio": float(blowing),
                 "density_ratio": float(rho_c / rho_g),
@@ -9235,7 +9259,10 @@ class EffusionPlateElement(OrificeElement):
         }
         # Coolant-side heat transfer, when there is flow to carry it, and the
         # plate's own wall with the gas side its discharge node decides.
-        out.update(self.internal_heat_transfer(state_in) or self._internal_without_flow())
+        out.update(
+            self.internal_heat_transfer(self._through_flow(state_in, state_out))
+            or self._internal_without_flow()
+        )
         out.update(self.wall_heat_transfer(state_in, state_out))
         out.update(base)
         return out

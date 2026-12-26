@@ -19,18 +19,22 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CrossflowSegmentElement,
+    EffusionPlateElement,
     FilmCoolingElement,
     FlowNetwork,
     HoleCd,
     ImpingementArray,
     MomentumChamberNode,
     NetworkSolver,
+    PlenumNode,
     PressureBoundary,
 )
 
 sys.path.insert(0, str(Path(__file__).parent))
 import test_effusion_liner as liner  # noqa: E402
 import test_hole_supply_drive as supply  # noqa: E402
+import test_impingement_moving_supply as moving  # noqa: E402
 from _fd_jacobian import fd_jacobian, scaled_error  # noqa: E402
 from test_impingement_cap_band_1248 import _row_inputs  # noqa: E402
 
@@ -222,3 +226,176 @@ def test_the_jet_law_takes_the_flows_direction_exactly(law: str, correlation: st
             for key, attr in (("velocity_ratio", "velocity_ratio"), ("l_d", "l_over_d")):
                 assert flags[f"Cd_exit_crossflow_extrapolated_{key}"] == getattr(env, attr)
     assert seen[0] == 1.0 and seen[-1] == 0.0 and 0.0 < seen[4] < seen[3] < 1.0
+
+
+def _moving_point(offset: float, drive: float) -> tuple[NetworkSolver, np.ndarray, int]:
+    """The duct-fed impingement rows of test_impingement_moving_supply under a
+    strong bypass, row 2's channel at 1 bar with its total ``offset`` above
+    its static, and row 2's supply ``drive`` above that total."""
+    s = NetworkSolver(moving._channel_net(bypass_P=1.2e5))
+    r = s.solve(timeout=30.0)
+    x = np.array(r["__x_solution__"])
+    ix = s._name_to_index
+    x[ix["c2.P"]] = 1.0e5
+    x[ix["c2.Pt"]] = 1.0e5 + offset
+    x[ix["s2.P"]] = x[ix["s2.Pt"]] = 1.0e5 + offset + drive
+    return s, x, ix["p2.m_dot"]
+
+
+@pytest.mark.parametrize("offset", [0.0, 30.0, 300.0])
+def test_a_duct_fed_row_does_not_jump_where_its_channels_total_is_met(offset: float) -> None:
+    """A plenum's P and Pt are one at a root only. The direction switched at
+    its Pt with the forward flow running to its P: a full jet, 1.3e-3 kg/s at
+    300 Pa, appeared within 2e-3 Pa."""
+    m = []
+    for drive in (-1e-3, 1e-3):
+        s, x, i = _moving_point(offset, drive)
+        m.append(x[i] - s._residuals(x)[i])
+    assert abs(m[1] - m[0]) < 1e-6
+
+
+@pytest.mark.parametrize("law", ["rogers_hersh_1976", "florschuetz_metzger_su_1982"])
+@pytest.mark.parametrize("drive", [-800.0, -50.0, 50.0])
+def test_a_duct_fed_rows_jet_law_has_exact_slopes_both_ways(drive: float, law: str) -> None:
+    s, x, i = _moving_point(0.0, drive)
+    el = s.network.elements["p2"]
+    el._hole_cd.jet_crossflow = law
+    x[i] = 1e-4 if drive > 0.0 else -1e-4
+    si, so, flows = _row_inputs(s, el, x)
+    r, ctx = el._hole_cd._evaluate(si, so, flows, jet=True, reverse=drive < 0.0)
+    assert r.jet_acts and ctx.jet.forward == (drive > 0.0)
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    row = next(k for k, (n, _) in enumerate(s._row_kinds(x)) if "'p2'" in n)
+    assert scaled_error(J, fd_jacobian(s, x), x)[row] < 1e-6
+
+
+def _two_panels() -> FlowNetwork:
+    """Station 1 of a duct takes 1700 K CO2 in, station 2 blows it out."""
+    area, kappa = 3e-4, cb.STATION_KAPPA_BLEED_BASSETT
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=1.3e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("out", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("g1", Pt=1.6e5, Tt=1700.0, Y=_CO2))
+    g.add_node(PressureBoundary("g2", Pt=1.15e5, Tt=1700.0, Y=_CO2))
+    g.add_node(PlenumNode("n1"))
+    g.add_node(PlenumNode("n2"))
+    kw = {"length": 0.03, "area": area}
+    chain = (
+        ("s0", "in", "n1", {"entry_K": 0.0, "to_kappa": kappa, "next_seg": "s1"}),
+        (
+            "s1",
+            "n1",
+            "n2",
+            {"from_kappa": kappa, "prev_seg": "s0", "to_kappa": kappa, "next_seg": "s2"},
+        ),
+        ("s2", "n2", "out", {"from_kappa": kappa, "prev_seg": "s1"}),
+    )
+    for eid, a, b, ends in chain:
+        g.add_element(CrossflowSegmentElement(eid, a, b, **kw, **ends))
+    for i in (1, 2):
+        g.add_element(
+            EffusionPlateElement(
+                f"h{i}",
+                f"n{i}",
+                f"g{i}",
+                hole_diameter=2e-3,
+                wall_thickness=6e-3,
+                pitch_x=0.01,
+                pitch_y=0.01,
+                panel_length=0.06,
+                panel_width=0.06,
+                angle_deg=30.0,
+                hole_cd=HoleCd(correlation="McGreehanSchotsch"),
+                crossflow_segments=(f"s{i - 1}", f"s{i}"),
+                crossflow_area=area,
+            )
+        )
+    return g
+
+
+def test_the_velocity_ratios_slopes_carry_the_ducts_composition() -> None:
+    """Behind an ingesting panel the duct's gas moves with the flows. U1/Vi's
+    own composition slopes were missing: h2's row was 6.3 % off in h1's flow."""
+    s, r, x = _solved(_two_panels())
+    assert r["__success__"], r["__message__"]
+    assert r["h1.m_dot"] < 0.0 < r["h2.m_dot"]
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+
+
+def test_the_velocity_ratios_composition_partials() -> None:
+    Y = 0.7 * np.array(_AIR) + 0.3 * np.array(_CO2)
+
+    def ratio(y: np.ndarray) -> object:
+        X = cb.mass_to_mole(list(y))
+        return cb.crossflow_velocity_ratio(0.05, 0.04, 1.2e5, 600.0, X, 1.1e5, 3e-4)
+
+    d = ratio(Y).d_dY
+    a, b = (next(k for k, v in enumerate(y) if v == max(y)) for y in (_AIR, _CO2))
+    h = 1e-5
+    step = np.zeros_like(Y)
+    step[a], step[b] = h, -h  # along sum(Y) = 1
+    fd = (ratio(Y + step).U1_over_Vi - ratio(Y - step).U1_over_Vi) / (2.0 * h)
+    assert d[a] - d[b] == pytest.approx(fd, rel=1e-6)
+    assert abs(fd) > 0.1
+
+
+def test_an_ingesting_liners_wall_reads_the_gas_not_the_coolant() -> None:
+    """1500 K gas drawn through the holes: the wall cannot be cooled by it.
+    Read as coolant at the duct's temperature it stood at 661 K."""
+    g = liner._net(liner._liner(4), p_in=1.5e5, p_out=1.1e5)
+    g.nodes["gas"].Pt = 1.6e5
+    _, r, _ = _solved(g)
+    T_gas = g.nodes["gas"].Tt
+    assert r["__success__"], r["__message__"]
+    for i in range(1, 5):
+        d = r["__element_diag__"][f"ln__p{i}"]
+        assert d["is_ingesting"] == 1.0
+        assert d["T_wall_hot"] == pytest.approx(T_gas, abs=1e-6)
+
+
+def test_an_ingesting_panel_into_a_chamber_claims_no_cooling() -> None:
+    d = 1.5e-3
+    plate = EffusionPlateElement(
+        "h",
+        "sup",
+        "ch",
+        hole_diameter=d,
+        wall_thickness=3 * d,
+        pitch_x=6 * d,
+        pitch_y=6 * d,
+        panel_length=0.05,
+        panel_width=0.05,
+        gas_film="baldauf_sellers",
+        hole_cd=HoleCd(correlation="IdelchikThick"),
+    )
+    for Pt_supply, cools in ((1.06e5, True), (0.98e5, False)):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("sup", Pt=Pt_supply, Tt=500.0, Y=_AIR))
+        g.add_node(PressureBoundary("gas", Pt=1.04e5, Tt=1700.0, Y=_CO2))
+        g.add_node(PressureBoundary("out", Pt=1.0244e5, Tt=300.0, Y=_AIR))
+        g.add_node(MomentumChamberNode("ch", main_inlet="m"))
+        g.add_element(ChannelElement("m", "gas", "ch", length=0.05, diameter=0.03))
+        g.add_element(ChannelElement("o", "ch", "out", length=0.05, diameter=0.03))
+        g.add_element(copy.deepcopy(plate))
+        _, r, _ = _solved(g)
+        q = r["__element_diag__"]["h"]
+        assert (r["h.m_dot"] > 0.0) == cools
+        if cools:
+            assert q["eta_overall"] > 0.1 and q["eta_film"] > 0.0 and q["blowing_ratio"] > 0.0
+        else:
+            assert q["eta_overall"] == q["eta_film"] == q["blowing_ratio"] == 0.0
+            assert q["T_wall_hot"] == pytest.approx(q["T_gas"], abs=30.0)
+
+
+def test_a_reversed_fixed_hole_reports_no_velocity_ratio() -> None:
+    """U1/Vi is reported with the term off too; reversed it read 1093."""
+    g = liner._net(
+        liner._liner(2, hole_cd=HoleCd(correlation="fixed", Cd=0.7, inlet_crossflow="none")),
+        p_in=1.5e5,
+        p_out=1.1e5,
+    )
+    g.nodes["gas"].Pt = 1.6e5
+    _, r, _ = _solved(g)
+    assert r["ln__p1.m_dot"] < 0.0
+    assert r["ln__p1.Cd_inlet_crossflow_U1_over_Vi"] == 0.0

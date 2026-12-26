@@ -1214,10 +1214,11 @@ class _HoleCdChain:
                 p_rev, dp_rev = self._recovered_drive(state_in, p_up, dp_up)
         if not (supply or self.exit_static or conv is not None or self.supply_duct):
             return None
-        if self.exit_static:
-            p_dn, dp_dn = float(state_out.P), {f"{el.to_node}.P": 1.0}
-        else:
-            p_dn, dp_dn = float(state_out.Pt), {f"{el.to_node}.Pt": 1.0}
+        # The static the forward kernel and the recovery conversion run to, at
+        # every discharge node: at a plenum Pt = P holds at a root only, and
+        # taken at its Pt the direction switched where the forward flow was
+        # still a full jet.
+        p_dn, dp_dn = float(state_out.P), {f"{el.to_node}.P": 1.0}
         return _DrivePair(
             p_up, dp_up, p_dn, dp_dn, supply, self.exit_static, q, p_rev, dp_rev, conv, t_ref
         )
@@ -1868,6 +1869,10 @@ class _HoleCdChain:
         for k, dT_dY in st.dY.items():
             key = f"{el.from_node}.Y[{k}]"
             d[key] = d.get(key, 0.0) + r.d_dT * dT_dY
+        for k, v in enumerate(r.d_dY):
+            if v != 0.0:
+                key = f"{el.from_node}.Y[{k}]"
+                d[key] = d.get(key, 0.0) + v
         return float(r.U1_over_Vi), d
 
     def pipe_cd_ratio(
@@ -1905,8 +1910,8 @@ class _HoleCdChain:
             if on:
                 off = ", ".join(f"{field_name}='none'" for field_name in on)
                 raise ValueError(
-                    f"{type(el).__name__} {el.id!r}: HoleCd(Cd_reverse=...) under a crossflow "
-                    f"term, which keeps one base Cd in both directions. Switch the term off "
+                    f"{type(el).__name__} {el.id!r}: HoleCd(Cd_reverse=...) cannot be combined "
+                    f"with a crossflow term. Switch the term off "
                     f"({off}) or drop Cd_reverse."
                 )
         if el.correlation == "Lichtarowicz" and el._orifice_geom is not None:
@@ -2222,8 +2227,9 @@ class _HoleCdChain:
             drive_ratio = pair.conv[0]
         # 2. inlet (supply) crossflow, McGreehan-Schotsch: the forward flow's.
         u1_vi, beyond, degraded = 0.0, 0.0, 0.0
-        on = self.supply_duct and not reverse
-        if self.duct_fed and not reverse:
+        forward = self.flow_weight(state_in, state_out, flows)[0] >= 0.5
+        on = self.supply_duct and forward
+        if self.duct_fed and forward:
             u1_vi, _ = self.supply_crossflow(state_in, state_out, flows, measure=True)
             beyond = float(on and u1_vi > 0.2)
             degraded = float(on and u1_vi > 0.35)
