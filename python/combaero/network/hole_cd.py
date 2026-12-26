@@ -1287,6 +1287,7 @@ class _HoleCdChain:
     def _flow_weight_on(
         self, si: Any, so: Any, pair: "_DrivePair | None"
     ) -> tuple[float, dict[str, float]]:
+        """flow_weight between a drive pair the caller has."""
         from .components import _pressure_blend
 
         el = self._el
@@ -1384,7 +1385,9 @@ class _HoleCdChain:
         reverse: bool,
         pair: Any,
     ) -> tuple[Any, Any, Any, Any, "_Context", float]:
-        """Build the C++ hole_cd_compose inputs and partial context once."""
+        """(model, hole, orifice, inputs, context, mu) for hole_cd_compose at
+        one state: what _evaluate describes, with ``pair`` the row's drive
+        pair. mu is the hole Reynolds number's, 0 where it reads none."""
         el = self._el
         geom, src, src_id, dD = self._entry_side(state_in, state_out, reverse, flows)
         model = cb.HoleCdModel()
@@ -1468,6 +1471,7 @@ class _HoleCdChain:
     def _evaluate_on(
         self, si: Any, so: Any, flows: dict[str, float] | None, reverse: bool, pair: Any
     ) -> tuple[Any, "_Context"]:
+        """_evaluate for a row that has its drive pair."""
         model, hole, orifice, inp, ctx, _ = self._setup(si, so, flows, True, False, reverse, pair)
         return cb.hole_cd_compose(model, hole, orifice, inp), ctx
 
@@ -1497,8 +1501,10 @@ class _HoleCdChain:
     def _for_own_flow(
         self, si: Any, so: Any, flows: dict[str, float] | None, reverse: bool, pair: Any
     ) -> tuple[Any, "_Context", Callable[[float, bool], tuple[Any, float]]]:
-        """Prepare the Cd chain once for an own-flow solve: returns
-        ``(r_iter, ctx, eval_at)`` reusing the m_dot-invariant inputs."""
+        """The chain for a row that solves its own flow: (result at the
+        iterate, context, eval_at). ``eval_at(m_dot, continued)`` gives the
+        result and dCd/dm_dot at another flow of the hole, all else kept. The
+        context follows its last call: read _dcd_by_name after the last."""
         el = self._el
         model, hole, orifice, inp, ctx, mu = self._setup(si, so, flows, True, False, reverse, pair)
         if ctx.src is si:
@@ -1636,6 +1642,7 @@ class _HoleCdChain:
         flows: dict[str, float] | None,
         reverse: bool = False,
     ) -> "_JetContext":
+        """_jet_drive_on with the hole's own drive pair."""
         pair = self.drive_pair(state_in, state_out, flows) if self.duct_fed else None
         return self._jet_drive_on(state_in, state_out, flows, reverse, pair)
 
@@ -1718,6 +1725,7 @@ class _HoleCdChain:
 
     @staticmethod
     def _hole_moves(r: Any) -> bool:
+        """Whether the hole's own inputs still move the Cd under a jet law."""
         return any(
             (r.dCd_dRe, r.dCd_dU1_over_Vi, r.dCd_dRe_D, r.dCd_dG_h, r.dCd_drho_h, r.dCd_drho_m_u_m2)
         )

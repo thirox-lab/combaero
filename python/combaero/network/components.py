@@ -7062,10 +7062,12 @@ class OrificeElement(NetworkElement):
         given_now(self, "diameter", "area", "_area_source")
 
     def _hole_viscosity(self, state_in: "NetworkMixtureState") -> float:
+        """The viscosity the hole Reynolds number reads."""
         mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
         return 1.8e-5 if mu <= 0.0 else mu
 
     def _hole_reynolds_at(self, m_dot: float, mu: float) -> float:
+        """_hole_reynolds at a flow and a viscosity already known."""
         d = self._orifice_geom.d if self._orifice_geom is not None else 0.0
         if d <= 0.0:
             return 1.0e5
@@ -7579,6 +7581,7 @@ class OrificeElement(NetworkElement):
     def _flow_with_pair(
         self, si: Any, so: Any, cd: float, pair: Any, flows: dict[str, float] | None, reverse: bool
     ) -> tuple[float, dict[str, float]]:
+        """_flow_and_partials for a row that has its drive pair."""
         if pair is not None:
             return self._flow_on_drive_pair(si, so, cd, pair, flows, reverse)
         if not reverse:
