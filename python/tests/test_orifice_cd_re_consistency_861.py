@@ -60,9 +60,9 @@ def _states() -> tuple[OrificeElement, object, object]:
     seen = []
     orig = components.OrificeElement._self_consistent_residuals
 
-    def spy(self, si, so, flows, cd, reverse):
+    def spy(self, si, so, flows, cd, reverse, *args, **kwargs):
         seen.append((copy.copy(si), copy.copy(so)))
-        return orig(self, si, so, flows, cd, reverse)
+        return orig(self, si, so, flows, cd, reverse, *args, **kwargs)
 
     components.OrificeElement._self_consistent_residuals = spy
     try:

@@ -19,6 +19,7 @@ from ._eval_context import EvalContext, NodeDerived, _DerivedStateReturn
 from ._found_geometry import Size, given_now, given_size
 from .hole_cd import (
     _METERING_SELECTORS,
+    _UNSET,
     HoleCd,
     _hole_cd_spec,
     _HoleCdChain,
@@ -7182,18 +7183,20 @@ class OrificeElement(NetworkElement):
                 self._pass_through_exit_head_spec(False),
             )
 
-        w, dw = self._hole_cd.flow_weight(state_in, state_out, flows)
+        w, dw, pair = self._hole_cd.flow_weight_and_pair(state_in, state_out, flows)
         if w == 1.0:
-            return self._one_way_residuals(state_in, state_out, flows, reverse=False)
+            return self._one_way_residuals(state_in, state_out, flows, reverse=False, pair=pair)
         if w == 0.0:
-            return self._one_way_residuals(state_in, state_out, flows, reverse=True)
+            return self._one_way_residuals(state_in, state_out, flows, reverse=True, pair=pair)
         # Between the nodes' Pt, within ~3 Pa of equal: the two directions'
         # rows, each solved with its own Cd, weighted. Blending the Cd and then
         # the kernels gave each direction part of the other's Cd (#1535). The
         # direction comes from the pressures, so m_calc does not jump as m
         # crosses zero (#554).
-        (f_f,), jac_f = self._one_way_residuals(state_in, state_out, flows, reverse=False)
-        (f_r,), jac_r = self._one_way_residuals(state_in, state_out, flows, reverse=True)
+        (f_f,), jac_f = self._one_way_residuals(
+            state_in, state_out, flows, reverse=False, pair=pair
+        )
+        (f_r,), jac_r = self._one_way_residuals(state_in, state_out, flows, reverse=True, pair=pair)
         d_f, d_r = jac_f[0], jac_r[0]
         # dict.fromkeys, not a set union: a set of str iterates in hash order,
         # randomised per process, and the key order sets how assemble() sums
@@ -7212,10 +7215,12 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None,
         reverse: bool,
+        *,
+        pair: Any = _UNSET,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """The row for flow in the declared direction, or against it."""
         m_dot = state_in.m_dot
-        effective_cd = self._effective_Cd(state_in, state_out, flows, reverse)
+        own_cd = self._cd_follows_own_flow()
 
         # A discharge-hole Cd rises with the hole Reynolds number, which is
         # linear in the flow. Evaluated at the solver's iterate, the row
@@ -7230,24 +7235,46 @@ class OrificeElement(NetworkElement):
         # ran BACKWARDS wherever 0 < Pt - p2 < q_pipe: the row's slope in Pt
         # flipped and Newton walked away from the root. Solved out the same
         # way, m* = m_calc(m*, x) has the sign of the stagnation drive.
-        if self._approach_reads_flow():
-            return self._flow_consistent_residuals(
-                state_in, state_out, flows, effective_cd, reverse
-            )
-        if self._cd_follows_own_flow():
-            if self._flow_nonlinear_in_cd():
-                # _self_consistent_residuals takes m = Cd K (#582); Jobson's
-                # flow is not linear in Cd, so solve m* = m_calc(m*) on the
-                # kernel's own d(m)/d(Cd) instead (#854).
+        if self._approach_reads_flow() or (own_cd and self._flow_nonlinear_in_cd()):
+            if own_cd:
                 return self._flow_consistent_residuals(
-                    state_in, state_out, flows, effective_cd, reverse
+                    state_in, state_out, flows, 0.0, reverse, pair=pair
                 )
+            r_iter, ctx_iter = self._hole_cd._evaluate(
+                state_in, state_out, flows, jet=True, reverse=reverse, pair=pair
+            )
+            return self._flow_consistent_residuals(
+                state_in,
+                state_out,
+                flows,
+                float(r_iter.Cd),
+                reverse,
+                pair=pair,
+                cd_eval=(r_iter, ctx_iter),
+            )
+        if own_cd:
+            cd_base = self._hole_cd._prepare_eval(
+                state_in, state_out, flows, jet=True, reverse=reverse, pair=pair
+            )
+            r_iter, _ = self._hole_cd._evaluate(
+                state_in, state_out, flows, jet=True, reverse=reverse, pair=pair, base=cd_base
+            )
             return self._self_consistent_residuals(
-                state_in, state_out, flows, effective_cd, reverse
+                state_in,
+                state_out,
+                flows,
+                float(r_iter.Cd),
+                reverse,
+                pair=pair,
+                cd_base=cd_base,
             )
 
+        r_iter, ctx_iter = self._hole_cd._evaluate(
+            state_in, state_out, flows, jet=True, reverse=reverse, pair=pair
+        )
+        effective_cd = float(r_iter.Cd)
         m_calc, partials = self._flow_and_partials(
-            state_in, state_out, effective_cd, flows, reverse
+            state_in, state_out, effective_cd, flows, reverse, pair=pair
         )
         dm_dcd = partials.pop(_DM_DCD, 0.0)
         res = [m_dot - m_calc]
@@ -7261,7 +7288,7 @@ class OrificeElement(NetworkElement):
         # (U1/Vi): d(m_calc)/d(x) += d(m_calc)/d(Cd) dCd/dx. That is m_calc/Cd
         # where m_calc is linear in Cd; into a pipe k(beta, C) adds to it.
         if effective_cd > 0.0:
-            for name, dcd in self._dCd_dnames(state_in, state_out, flows, reverse=reverse).items():
+            for name, dcd in self._hole_cd._dcd_by_name(r_iter, ctx_iter).items():
                 name = _own_flow_key(name, self.id)
                 jac[0][name] = jac[0].get(name, 0.0) - dm_dcd * dcd
 
@@ -7567,6 +7594,8 @@ class OrificeElement(NetworkElement):
         cd: float,
         flows: dict[str, float] | None = None,
         reverse: bool = False,
+        *,
+        pair: Any = _UNSET,
     ) -> tuple[float, dict[str, float]]:
         """Signed m_calc (positive from -> to) and its partials, for flow in
         the declared direction or against it (``reverse``).
@@ -7585,7 +7614,8 @@ class OrificeElement(NetworkElement):
         _discharges_to_exit_static) runs between that pair instead
         (_flow_on_drive_pair); every other orifice evaluates as before.
         """
-        pair = self._hole_cd.drive_pair(state_in, state_out, flows)
+        if pair is _UNSET:
+            pair = self._hole_cd.drive_pair(state_in, state_out, flows)
         if pair is not None:
             return self._flow_on_drive_pair(state_in, state_out, cd, pair, flows, reverse)
         if not reverse:
@@ -7673,6 +7703,9 @@ class OrificeElement(NetworkElement):
         flows: dict[str, float] | None,
         cd_iterate: float,
         reverse: bool,
+        *,
+        pair: Any = _UNSET,
+        cd_base: Any = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """Row m - m*(x), with m* = Cd(Re(m*)) K(x) solved here (#582).
 
@@ -7683,27 +7716,46 @@ class OrificeElement(NetworkElement):
           dm*/dx = (dm_calc/dx|_Cd + K dCd/dx) / (1 - K dCd/dm).
         """
         m_dot = float(state_in.m_dot)
+        if pair is _UNSET:
+            pair = self._hole_cd.drive_pair(state_in, state_out, flows)
+        if cd_base is None:
+            cd_base = self._hole_cd._prepare_eval(
+                state_in, state_out, flows, jet=True, reverse=reverse, pair=pair
+            )
         cd0 = max(cd_iterate, 1e-4)
-        K = self._flow_and_partials(state_in, state_out, cd0, flows, reverse)[0] / cd0
+        K = self._flow_and_partials(state_in, state_out, cd0, flows, reverse, pair=pair)[0] / cd0
         sgn = 1.0 if K >= 0.0 else -1.0
         aK = abs(K)
         probe = copy.copy(state_in)
         m_key = f"{self.id}.m_dot"
 
-        def cd_and_slope(a: float, continued: bool = True) -> tuple[float, float]:
-            probe.m_dot = a
-            cd = self._effective_Cd(probe, state_out, flows, reverse)
-            if not a > 0:
-                return cd, 0.0
-            d = self._dCd_dnames(probe, state_out, flows, continued, reverse)
-            return cd, d.get(m_key, 0.0)
+        def eval_cd(a_val: float, continued: bool = True) -> tuple[float, float, Any, Any]:
+            probe.m_dot = a_val
+            r, ctx = self._hole_cd._evaluate(
+                probe,
+                state_out,
+                flows,
+                jet=True,
+                continue_re_floor=continued,
+                reverse=reverse,
+                pair=pair,
+                base=cd_base,
+            )
+            cd = float(r.Cd)
+            slope = self._hole_cd._dcd_own_flow(r, ctx) if a_val > 0 else 0.0
+            return cd, slope, r, ctx
 
         a = aK * cd0
         lo: float | None = None  # an a with g(a) < 0
         hi: float | None = None  # an a with g(a) > 0
         done = False
+        a_last = math.nan
+        cd_last = slope_last = 0.0
+        r_last: Any = None
+        ctx_last: Any = None
         for _ in range(50):
-            cd, slope = cd_and_slope(a)
+            cd, slope, r_last, ctx_last = eval_cd(a)
+            a_last, cd_last, slope_last = a, cd, slope
             g = a - cd * aK
             if g < 0.0:
                 lo = a
@@ -7724,7 +7776,7 @@ class OrificeElement(NetworkElement):
             # 50 steps end up to 1.7% short of the root (#861). g(0) < 0 and,
             # with Cd <= 1, g(|K|) >= 0, so the root is bracketed.
             a = _root_on_bracket(
-                lambda t: t - cd_and_slope(t)[0] * aK,
+                lambda t: t - eval_cd(t)[0] * aK,
                 a,
                 lo,
                 hi,
@@ -7732,9 +7784,14 @@ class OrificeElement(NetworkElement):
             )
         # The search above may lean on C++'s slope continued below the Re
         # floor; the sensitivities below are of the HELD value (#760).
-        cd_star, cd_m = cd_and_slope(a, continued=False)
+        if done and a == a_last and not r_last.re_held:
+            cd_star, cd_m, r_star, ctx_star = cd_last, slope_last, r_last, ctx_last
+        else:
+            cd_star, cd_m, r_star, ctx_star = eval_cd(a, continued=False)
         probe.m_dot = sgn * a
-        m_star, partial = self._flow_and_partials(probe, state_out, cd_star, flows, reverse)
+        m_star, partial = self._flow_and_partials(
+            probe, state_out, cd_star, flows, reverse, pair=pair
+        )
         # Linear in Cd here: with a pipe on either side the row solves its
         # flow on the kernel (_flow_consistent_residuals), so K above is exact
         # and d(m)/d(Cd) = K.
@@ -7743,7 +7800,7 @@ class OrificeElement(NetworkElement):
         # Cd's other dependencies (a duct-fed hole's U1/Vi), at m*.
         # The exit-crossflow term's chamber through-flow reads the ITERATE's
         # own m_dot, not m*: an ordinary column here (_DCD_DM_VIA_CHAMBER).
-        for name, dcd in self._dCd_dnames(probe, state_out, flows, reverse=reverse).items():
+        for name, dcd in self._hole_cd._dcd_by_name(r_star, ctx_star).items():
             if name != m_key:
                 name = _own_flow_key(name, self.id)
                 partial[name] = partial.get(name, 0.0) + K * dcd
@@ -7765,6 +7822,10 @@ class OrificeElement(NetworkElement):
         flows: dict[str, float] | None,
         cd_iterate: float,
         reverse: bool,
+        *,
+        pair: Any = _UNSET,
+        cd_base: Any = None,
+        cd_eval: tuple[Any, Any] | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """Row m - m*(x), with m* = m_calc(m*, x) solved here (#651).
 
@@ -7783,32 +7844,53 @@ class OrificeElement(NetworkElement):
         """
         m_key = f"{self.id}.m_dot"
         own_cd = self._cd_follows_own_flow()
+        if pair is _UNSET:
+            pair = self._hole_cd.drive_pair(state_in, state_out, flows)
+        if own_cd and cd_base is None:
+            cd_base = self._hole_cd._prepare_eval(
+                state_in, state_out, flows, jet=True, reverse=reverse, pair=pair
+            )
         p_in, p_out = copy.copy(state_in), copy.copy(state_out)
 
         def evaluate(
-            a: float,
+            a_val: float,
             continued: bool = True,
-        ) -> tuple[float, float, dict[str, float], float, dict[str, float]]:
-            p_in.m_dot = a
-            p_out.m_dot = a
-            cd = self._effective_Cd(p_in, p_out, flows, reverse) if own_cd else cd_iterate
-            m, part = self._flow_and_partials(p_in, p_out, cd, flows, reverse)
+        ) -> tuple[float, float, dict[str, float], float, float, Any, Any]:
+            p_in.m_dot = a_val
+            p_out.m_dot = a_val
+            if own_cd:
+                r_cd, ctx_cd = self._hole_cd._evaluate(
+                    p_in,
+                    p_out,
+                    flows,
+                    jet=True,
+                    continue_re_floor=continued,
+                    reverse=reverse,
+                    pair=pair,
+                    base=cd_base,
+                )
+                cd = float(r_cd.Cd)
+                dcd_m = self._hole_cd._dcd_own_flow(r_cd, ctx_cd) if cd > 0.0 else 0.0
+            else:
+                r_cd = ctx_cd = None
+                cd = cd_iterate
+                dcd_m = 0.0
+            m, part = self._flow_and_partials(p_in, p_out, cd, flows, reverse, pair=pair)
             dm_dcd = part.pop(_DM_DCD, 0.0)
-            dcd = (
-                self._dCd_dnames(p_in, p_out, flows, continued, reverse)
-                if (own_cd and cd > 0.0)
-                else {}
-            )
-            slope = part.get(m_key, 0.0) + dm_dcd * dcd.get(m_key, 0.0)
-            return m, slope, part, dm_dcd, dcd
+            slope = part.get(m_key, 0.0) + dm_dcd * dcd_m
+            return m, slope, part, dm_dcd, cd, r_cd, ctx_cd
 
         a = evaluate(float(state_in.m_dot))[0]
         # The signs of h(a) = a - m_calc(a) seen on the way bracket the root.
         lo: float | None = None  # an a with h(a) < 0
         hi: float | None = None  # an a with h(a) > 0
         done = False
+        a_last = math.nan
+        last_eval: tuple[float, float, dict[str, float], float, float, Any, Any] | None = None
         for _ in range(60):
-            m, slope, _, _, _ = evaluate(a)
+            ev = evaluate(a)
+            m, slope = ev[0], ev[1]
+            a_last, last_eval = a, ev
             h = a - m
             if h < 0.0:
                 lo = a
@@ -7840,21 +7922,32 @@ class OrificeElement(NetworkElement):
 
             a = _root_on_bracket(h_of, a, lo, hi, probes)
         # Sensitivities of the HELD Cd below its Re floor (#760).
-        m_star, slope, part, dm_dcd, dcd = evaluate(a, continued=False)
+        if (
+            done
+            and last_eval is not None
+            and a == a_last
+            and (not own_cd or not last_eval[5].re_held)
+        ):
+            m_star, slope, part, dm_dcd, cd_star, r_star, ctx_star = last_eval
+        else:
+            m_star, slope, part, dm_dcd, cd_star, r_star, ctx_star = evaluate(a, continued=False)
         hp = 1.0 - slope
         part.pop(m_key, None)
         if own_cd:
+            dcd = self._hole_cd._dcd_by_name(r_star, ctx_star) if cd_star > 0.0 else {}
             cd_cols: dict[str, float] = {}
             for k, v in dcd.items():
                 if k != m_key:
                     k = _own_flow_key(k, self.id)
                     cd_cols[k] = cd_cols.get(k, 0.0) + v
-        else:
+        elif cd_iterate > 0.0:
             cd_cols = (
-                self._dCd_dnames(state_in, state_out, flows, reverse=reverse)
-                if cd_iterate > 0.0
-                else {}
+                self._hole_cd._dcd_by_name(*cd_eval)
+                if cd_eval is not None
+                else self._dCd_dnames(state_in, state_out, flows, reverse=reverse)
             )
+        else:
+            cd_cols = {}
         row: dict[str, float] = {m_key: 1.0}
         for name, d in part.items():
             name = _own_flow_key(name, self.id)

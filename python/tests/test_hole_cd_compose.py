@@ -347,21 +347,44 @@ def test_the_composed_cd_and_partials_are_the_python_compositions(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple] = []
-    new_cd, new_dcd = _HoleCdChain.cd, _HoleCdChain.dcd
+    orig_eval = _HoleCdChain._evaluate
 
-    def cd(self, state_in, state_out, flows=None, reverse=False):  # noqa: ANN001, ANN202
-        v = new_cd(self, state_in, state_out, flows, reverse)
-        calls.append(("cd", self, v, _oracle_cd(self, state_in, state_out, flows, reverse)))
-        return v
+    def evaluate(  # noqa: ANN001, ANN202
+        self,
+        state_in,
+        state_out,
+        flows=None,
+        *,
+        jet,
+        continue_re_floor=False,
+        reverse=False,
+        **kwargs,
+    ):
+        r, ctx = orig_eval(
+            self,
+            state_in,
+            state_out,
+            flows,
+            jet=jet,
+            continue_re_floor=continue_re_floor,
+            reverse=reverse,
+            **kwargs,
+        )
+        if jet:
+            calls.append(
+                ("cd", self, float(r.Cd), _oracle_cd(self, state_in, state_out, flows, reverse))
+            )
+            calls.append(
+                (
+                    "dcd",
+                    self,
+                    self._dcd_by_name(r, ctx),
+                    _oracle_dcd(self, state_in, state_out, flows, continue_re_floor, reverse),
+                )
+            )
+        return r, ctx
 
-    def dcd(self, state_in, state_out, flows=None, continue_re_floor=False, reverse=False):  # noqa: ANN001, ANN202
-        v = new_dcd(self, state_in, state_out, flows, continue_re_floor, reverse)
-        ref = _oracle_dcd(self, state_in, state_out, flows, continue_re_floor, reverse)
-        calls.append(("dcd", self, v, ref))
-        return v
-
-    monkeypatch.setattr(_HoleCdChain, "cd", cd)
-    monkeypatch.setattr(_HoleCdChain, "dcd", dcd)
+    monkeypatch.setattr(_HoleCdChain, "_evaluate", evaluate)
     g = _NETS[name]
     g.resolve_all_topology()
     s = NetworkSolver(g)

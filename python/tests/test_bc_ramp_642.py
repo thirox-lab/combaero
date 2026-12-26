@@ -38,16 +38,18 @@ Y_AIR = list(cb.mole_to_mass(cb.species.dry_air()))
 
 @pytest.mark.slow
 def test_a_draw_the_homotopy_left_is_rescued_by_the_ramp() -> None:
-    """Stress random 321: the cold solve, its retries and the homotopy all
+    """Stress random 324: the cold solve, its retries and the homotopy all
     fail; the ramp solves it. (Random 34 was the draw until the
     cold start learnt its compressible elements' kernels (#971), random 35
     until it seeded a fraction loss as its own ratio (#989), random 19
     until #1002 replaced its loop-closing fraction loss with a head loss,
     random 111 until #1128 routed static-discharge and unanchored fraction
-    losses through the LM fallback, and random 48 until #1578 gave a fraction
-    loss a slope before its flow turns round: all five now converge before
-    the ramp.)"""
-    net, _ = FAMILIES["random"](321)
+    losses through the LM fallback, random 48 until #1578 gave a fraction
+    loss a slope before its flow turns round, and random 321 until #1565
+    sped up orifice evaluation enough for its homotopy to finish inside
+    NEWTON_HOMOTOPY_BUDGET_BEFORE_RAMP: all six now converge before the
+    ramp.)"""
+    net, _ = FAMILIES["random"](324)
     s = NetworkSolver(net)
     s.homotopy_retry = True
     s.bc_ramp_retry = True
