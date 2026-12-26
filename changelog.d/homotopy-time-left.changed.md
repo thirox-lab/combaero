@@ -1,0 +1,1 @@
+- **The Newton homotopy runs again with the time the boundary ramp leaves.** With both retries on, as in the GUI, the homotopy had 3 s, and a solve that both gave up on ended with the rest of its time unused. Of 55 failed stress networks where that applies 4 solve now, within 20 s.
