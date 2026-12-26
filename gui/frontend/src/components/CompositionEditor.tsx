@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import useStore from "../store/useStore";
 import NumericInput from "./NumericInput";
 import UnitInput from "./UnitInput";
@@ -27,10 +27,7 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 		updateNodeData,
 		solverSettings,
 	} = useStore();
-	const [localComp, setLocalComp] = useState(() => ({
-		...DEFAULT_COMPOSITION,
-		...(data.composition || {}),
-	}));
+	const localComp = { ...DEFAULT_COMPOSITION, ...(data.composition || {}) };
 
 	useEffect(() => {
 		if (!speciesMetadata) {
@@ -39,9 +36,12 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 	}, [speciesMetadata, fetchSpeciesMetadata]);
 
 	const updateComp = (updates: any) => {
-		const newComp = { ...localComp, ...updates };
-		setLocalComp(newComp);
-		updateNodeData(nodeId, { composition: newComp });
+		// The store's composition, not the one last drawn: a field can commit
+		// its edit while it goes away.
+		const now = useStore.getState().nodes.find((n) => n.id === nodeId)?.data;
+		updateNodeData(nodeId, {
+			composition: { ...DEFAULT_COMPOSITION, ...now?.composition, ...updates },
+		});
 	};
 
 	const handleFractionChange = (species: string, val: number) => {

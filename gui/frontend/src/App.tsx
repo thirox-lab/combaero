@@ -1,5 +1,5 @@
 import axios from "axios";
-import { Download, Play, Zap } from "lucide-react";
+import { Download, Play, Redo2, Undo2, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ReactFlowProvider } from "reactflow";
 import { isBackendReachable, solveNetwork } from "./api";
@@ -10,6 +10,7 @@ import NetworkCanvas from "./components/NetworkCanvas";
 import Sidebar from "./components/Sidebar";
 import useStore from "./store/useStore";
 import { readAutosave, startAutosave } from "./utils/autosave";
+import { historyKey, startHistory, useHistory } from "./utils/history";
 import { solveErrorMessage } from "./utils/solveError";
 import { validateNetworkIssues } from "./utils/validation";
 
@@ -30,6 +31,7 @@ const App = () => {
 		restoredAt,
 		setRestoredAt,
 	} = useStore();
+	const { canUndo, canRedo, undo, redo } = useHistory();
 	const [isSolving, setIsSolving] = useState(false);
 	const solvingRef = useRef(false);
 
@@ -53,7 +55,27 @@ const App = () => {
 				);
 			}
 		}
-		return startAutosave(useStore);
+		const stopAutosave = startAutosave(useStore);
+		// After the restore, which is not an edit to undo.
+		const stopHistory = startHistory(useStore);
+		return () => {
+			stopHistory();
+			stopAutosave();
+		};
+	}, []);
+
+	// Ctrl/Cmd+Z undoes, with Shift (or Ctrl+Y) redoes.
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			const step = e.defaultPrevented ? null : historyKey(e);
+			if (step === null) return;
+			e.preventDefault();
+			// A focused number field shows its own text until it is left.
+			(document.activeElement as HTMLElement | null)?.blur?.();
+			useHistory.getState()[step]();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
 	}, []);
 
 	// Keep the geometry-inheritance preview (#559) fresh as the graph changes,
@@ -147,6 +169,28 @@ const App = () => {
 				</div>
 
 				<div className="flex items-center gap-3">
+					<div className="flex items-center">
+						<button
+							type="button"
+							onClick={undo}
+							disabled={!canUndo}
+							aria-label="Undo"
+							title="Undo (Ctrl/Cmd+Z)"
+							className="p-1.5 rounded-md hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"
+						>
+							<Undo2 size={16} />
+						</button>
+						<button
+							type="button"
+							onClick={redo}
+							disabled={!canRedo}
+							aria-label="Redo"
+							title="Redo (Shift+Ctrl/Cmd+Z)"
+							className="p-1.5 rounded-md hover:bg-slate-100 disabled:opacity-30 disabled:cursor-not-allowed"
+						>
+							<Redo2 size={16} />
+						</button>
+					</div>
 					<ExamplesMenu />
 					<button
 						type="button"

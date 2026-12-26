@@ -1,0 +1,1 @@
+- GUI: undo and redo, with header buttons and Ctrl/Cmd+Z (redo: Shift+Ctrl/Cmd+Z or Ctrl+Y). A step covers any edit to the network, a Clear or a Load included, and brings back the solution that belonged to it. The last 100 steps are kept until the page is closed.

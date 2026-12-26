@@ -26,6 +26,7 @@ Open http://127.0.0.1:8000 in your browser.
 
 - **Build**: Drag nodes (Plenums, Boundaries) and elements (Orifices, Channels) from the sidebar.
 - **Connect**: Click and drag from node handles to element ports.
+- **Undo**: The arrows in the header (or `Ctrl+Z` / `Cmd+Z`, redo with `Shift`) step through the edits, a Clear or a Load included, and bring back the solution that belonged to each network.
 - **Solve**: Click **Solve Network** in the header (or press `Ctrl+Enter` / `Cmd+Enter`). Successful solves turn element borders green; failed or refused solves are marked dashed red with the solver message in the status badge.
 - **Save / Load**: Use **Save** and **Load** in the left sidebar's Project section to write or open network JSON files.
 - **Inspect**: Click on any node or element to view real-time diagnostics in the Inspector sidebar.
