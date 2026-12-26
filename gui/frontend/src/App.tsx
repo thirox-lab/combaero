@@ -1,27 +1,25 @@
-import axios from "axios";
 import { Download, LineChart, Play, Redo2, Undo2, Zap } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ReactFlowProvider } from "reactflow";
-import { isBackendReachable, solveNetwork } from "./api";
 import ExamplePanel from "./components/ExamplePanel";
 import ExamplesMenu from "./components/ExamplesMenu";
 import Inspector from "./components/Inspector";
 import NetworkCanvas from "./components/NetworkCanvas";
 import Sidebar from "./components/Sidebar";
+import SolvingTime from "./components/SolvingTime";
 import SweepModal from "./components/SweepModal";
 import useStore from "./store/useStore";
 import { readAutosave, startAutosave } from "./utils/autosave";
 import { historyKey, startHistory, useHistory } from "./utils/history";
-import { solveErrorMessage } from "./utils/solveError";
 import { startUnitPreferences } from "./utils/unitPreferences";
-import { validateNetworkIssues } from "./utils/validation";
 
 const App = () => {
 	const reactFlowWrapper = useRef<HTMLDivElement>(null);
 	const {
 		nodes,
 		edges,
-		setSolveResults,
+		solve,
+		isSolving,
 		isExporting,
 		exportNetworkResults,
 		refreshPreview,
@@ -34,8 +32,6 @@ const App = () => {
 		setRestoredAt,
 	} = useStore();
 	const { canUndo, canRedo, undo, redo } = useHistory();
-	const [isSolving, setIsSolving] = useState(false);
-	const solvingRef = useRef(false);
 	const [sweepOpen, setSweepOpen] = useState(false);
 
 	// Restore the last session once, then keep it saved. Only into an empty
@@ -97,69 +93,19 @@ const App = () => {
 		return () => clearTimeout(t);
 	}, [nodes, edges, refreshPreview]);
 
-	const handleSolve = useCallback(async () => {
-		if (solvingRef.current) return;
-		const {
-			nodes: currentNodes,
-			edges: currentEdges,
-			solverSettings: currentSettings,
-		} = useStore.getState();
-		if (currentNodes.length === 0) return;
-
-		const issues = validateNetworkIssues(currentNodes);
-		if (issues.length > 0) {
-			setSolveResults({
-				success: false,
-				isValidationError: true,
-				message: issues.map((i) => i.message).join("\n"),
-				advice: issues.map((i) => ({
-					text: i.message,
-					node_ids: i.nodeId ? [i.nodeId] : [],
-				})),
-			});
-			return;
-		}
-
-		solvingRef.current = true;
-		setSolveResults(null);
-		setIsSolving(true);
-		try {
-			const results = await solveNetwork({
-				nodes: currentNodes,
-				edges: currentEdges,
-				solver_settings: currentSettings,
-			});
-			setSolveResults(results);
-		} catch (err) {
-			console.error("Solve failed:", err);
-			// A request error may mean the backend is down rather than the solve
-			// failing; a /health probe tells the two apart.
-			const backendReachable = axios.isAxiosError(err)
-				? await isBackendReachable()
-				: true;
-			setSolveResults({
-				success: false,
-				...solveErrorMessage(err, backendReachable),
-			});
-		} finally {
-			solvingRef.current = false;
-			setIsSolving(false);
-		}
-	}, [setSolveResults]);
-
 	// Ctrl+Enter / Cmd+Enter solves the network from anywhere in the window
 	// (NumericInput commits valid edits first and blocks invalid ones).
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.defaultPrevented) return;
 			if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
-			if (solvingRef.current || useStore.getState().nodes.length === 0) return;
+			if (useStore.getState().nodes.length === 0) return;
 			e.preventDefault();
-			void handleSolve();
+			void solve();
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [handleSolve]);
+	}, [solve]);
 
 	return (
 		<div className="flex flex-col h-screen w-screen overflow-hidden text-slate-900">
@@ -239,7 +185,7 @@ const App = () => {
 					</button>
 					<button
 						type="button"
-						onClick={handleSolve}
+						onClick={() => void solve()}
 						disabled={isSolving || nodes.length === 0}
 						title="Solve network (Ctrl/Cmd+Enter)"
 						className="flex items-center gap-2 px-6 py-1.5 bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors shadow-sm text-sm font-bold disabled:opacity-60 disabled:cursor-not-allowed"
@@ -261,7 +207,7 @@ const App = () => {
 									<circle cx="12" cy="12" r="10" strokeOpacity={0.25} />
 									<path d="M12 2a10 10 0 0 1 10 10" />
 								</svg>
-								Solving…
+								<SolvingTime />
 							</>
 						) : (
 							<>

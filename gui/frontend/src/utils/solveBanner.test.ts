@@ -1,6 +1,10 @@
 import type { Node } from "reactflow";
 import { describe, expect, it } from "vitest";
-import { buildFailureBanner, tokenizeNodeNames } from "./solveBanner";
+import {
+	buildFailureBanner,
+	splitSuccessMessage,
+	tokenizeNodeNames,
+} from "./solveBanner";
 
 const node = (
 	id: string,
@@ -83,5 +87,22 @@ describe("tokenizeNodeNames", () => {
 			{ kind: "node", nodeId: "p2", text: "Inlet" },
 			{ kind: "text", text: "." },
 		]);
+	});
+});
+
+describe("splitSuccessMessage", () => {
+	it("keeps the route the solver took apart", () => {
+		expect(splitSuccessMessage("The solution converged.")).toEqual({
+			text: "The solution converged.",
+			how: null,
+		});
+		expect(
+			splitSuccessMessage(
+				"The solution converged. [solved from another start: a; the usual solve: b [c]]",
+			),
+		).toEqual({
+			text: "The solution converged.",
+			how: "Solved from another start: a; the usual solve: b [c]",
+		});
 	});
 });

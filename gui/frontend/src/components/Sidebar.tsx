@@ -598,8 +598,8 @@ const Sidebar = () => {
 						placeholder="No limit"
 					/>
 					<span className="text-[9px] text-stone-400">
-						The solve, its retries and the last homotopy retry all run within
-						this. A network that cannot be solved reports after it runs out.
+						Most networks solve in about a second. For a hard one, this is how
+						long to keep trying other ways to solve it.
 					</span>
 				</div>
 

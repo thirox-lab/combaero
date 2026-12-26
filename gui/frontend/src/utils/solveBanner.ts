@@ -147,3 +147,20 @@ export function buildFailureBanner(solveResults: {
 		details: null,
 	};
 }
+
+/** A successful solve's message: what to show, and the route the solver took
+ *  (it adds that in brackets when the usual way did not work). */
+export function splitSuccessMessage(message: string): {
+	text: string;
+	how: string | null;
+} {
+	const at = message.indexOf(" [");
+	if (at < 0) return { text: message, how: null };
+	return {
+		text: message.slice(0, at),
+		how: message
+			.slice(at + 2)
+			.replace(/\]$/, "")
+			.replace(/^./, (c) => c.toUpperCase()),
+	};
+}

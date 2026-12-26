@@ -1,0 +1,1 @@
+- GUI: a solve that the time limit stopped with something left to try offers to go on with a longer limit, in one click. While a solve runs, the button shows the time and the limit.

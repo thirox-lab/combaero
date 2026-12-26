@@ -7,9 +7,9 @@
  * only what the edit replaced, and it carries the results that belonged to
  * that document: undoing an edit brings its solution back too.
  */
-import type { Edge, Node } from "reactflow";
 import { create } from "zustand";
 import type { RFState } from "../store/useStore";
+import { sameDocument } from "./document";
 
 /** Changes closer together than this are one step (typing a label). */
 export const HISTORY_QUIET_MS = 400;
@@ -33,41 +33,6 @@ const pick = (s: RFState): HistorySnapshot => ({
 	filename: s.filename,
 	exampleInfo: s.exampleInfo,
 });
-
-const withoutResult = (data: any): string => {
-	const { result: _result, ...rest } = data ?? {};
-	return JSON.stringify(rest);
-};
-const sameData = (a: any, b: any): boolean =>
-	a === b || withoutResult(a) === withoutResult(b);
-
-const sameNode = (a: Node, b: Node): boolean =>
-	a === b ||
-	(a.id === b.id &&
-		a.type === b.type &&
-		a.position.x === b.position.x &&
-		a.position.y === b.position.y &&
-		sameData(a.data, b.data));
-
-const sameEdge = (a: Edge, b: Edge): boolean =>
-	a === b ||
-	(a.id === b.id &&
-		a.type === b.type &&
-		a.source === b.source &&
-		a.target === b.target &&
-		(a.sourceHandle ?? null) === (b.sourceHandle ?? null) &&
-		(a.targetHandle ?? null) === (b.targetHandle ?? null) &&
-		sameData(a.data, b.data));
-
-const sameList = <T>(a: T[], b: T[], same: (x: T, y: T) => boolean): boolean =>
-	a === b || (a.length === b.length && a.every((x, i) => same(x, b[i])));
-
-/** The same network, whatever is selected, measured or solved. */
-export const sameDocument = (a: HistorySnapshot, b: HistorySnapshot): boolean =>
-	sameList(a.nodes, b.nodes, sameNode) &&
-	sameList(a.edges, b.edges, sameEdge) &&
-	(a.solverSettings === b.solverSettings ||
-		JSON.stringify(a.solverSettings) === JSON.stringify(b.solverSettings));
 
 interface HistoryState {
 	canUndo: boolean;
