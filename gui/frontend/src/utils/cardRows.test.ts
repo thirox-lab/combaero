@@ -98,7 +98,7 @@ describe("card rows fit the card (#775)", () => {
 		const tooLong: string[] = [];
 		for (const [kind, keys] of Object.entries(CARD_ROW_DEFAULTS)) {
 			for (const key of keys) {
-				const meta = quantityMeta(key);
+				const meta = quantityMeta(key, "bar");
 				const unit = meta.unit === "—" ? "" : meta.unit;
 				const text =
 					`${meta.cardLabel ?? meta.label}: ${meta.format(1.2345)} ${unit}`.trim();

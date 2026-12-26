@@ -1,4 +1,6 @@
 import { Activity, Crosshair, RotateCw } from "lucide-react";
+import { useEditSelected } from "../hooks/useEditSelected";
+import { useQuantityMeta } from "../hooks/useQuantityMeta";
 import useStore from "../store/useStore";
 import { isCardKind } from "../utils/cardRows";
 import {
@@ -41,12 +43,8 @@ import {
 	nodeTypeTitle,
 } from "../utils/nodeNames";
 import { withPortArm } from "../utils/portArms";
-import {
-	formatSignificant,
-	QUANTITY_CATALOGUE,
-	quantityMeta,
-	THERMAL_WALL_KIND,
-} from "../utils/quantities";
+import { formatPressure, fromPa, toPa } from "../utils/pressure";
+import { formatSignificant, THERMAL_WALL_KIND } from "../utils/quantities";
 import { describeElement, failuresFor } from "../utils/secondLaw";
 import {
 	resolvedFractions,
@@ -78,9 +76,11 @@ import {
 	type SelectOption,
 } from "./InspectorFields";
 import LengthInput from "./LengthInput";
+import MultiSelectNotice from "./MultiSelectNotice";
 import NumericInput from "./NumericInput";
 import PlateMaterialSelect from "./PlateMaterialSelect";
 import RadiationEditor from "./RadiationEditor";
+import ResultSummary from "./ResultSummary";
 import SurfaceEnhancementInspector from "./SurfaceEnhancementInspector";
 import UnitInput from "./UnitInput";
 import WallLayersEditor from "./WallLayersEditor";
@@ -206,7 +206,6 @@ const Inspector = () => {
 		edges,
 		selectNode,
 		updateNodeData,
-		updateEdgeData,
 		speciesMetadata,
 		unitPreferences,
 		setRotSpeedUnit,
@@ -218,20 +217,29 @@ const Inspector = () => {
 		previewItems,
 	} = useStore();
 
+	const { editNode, editEdge } = useEditSelected();
+	const pUnit = unitPreferences.pressure;
+	const quantityMeta = useQuantityMeta();
 	const validationIssues = validateNetworkIssues(nodes);
 
-	// Get selected nodes and edges (editing the first when several are selected)
-	const selectedNodes = nodes.filter((n) => n.selected);
-	const selectedNode = selectedNodes[0];
-	const selectedEdges = edges.filter((e) => e.selected);
-	const selectedEdge = selectedEdges[0];
-
-	const multiSelectNotice =
-		selectedNodes.length > 1
-			? `${selectedNodes.length} selected, editing ${nodeDisplayName(selectedNode, nodes)}`
-			: !selectedNode && selectedEdges.length > 1
-				? `${selectedEdges.length} selected, editing ${selectedEdge.data?.label || selectedEdge.id}`
-				: null;
+	// The first selected item is shown; its edits reach the others of its kind.
+	const selectedNode = nodes.find((n) => n.selected);
+	const selectedEdge = edges.find((e) => e.selected);
+	const multiSelectNotice = selectedNode ? (
+		<MultiSelectNotice
+			item={selectedNode}
+			items={nodes}
+			name={nodeDisplayName(selectedNode, nodes)}
+			kind={nodeTypeTitle(selectedNode.type)}
+		/>
+	) : selectedEdge ? (
+		<MultiSelectNotice
+			item={selectedEdge}
+			items={edges}
+			name={selectedEdge.data?.label || selectedEdge.id}
+			kind={selectedEdge.type === "thermal" ? "Thermal Wall" : "Connection"}
+		/>
+	) : null;
 
 	if (!selectedNode && !selectedEdge) {
 		return (
@@ -300,7 +308,7 @@ const Inspector = () => {
 				options={slotOptions}
 				onChange={(val) =>
 					selectedNode &&
-					updateNodeData(selectedNode.id, { [slot]: val || undefined }, true)
+					editNode(selectedNode.id, { [slot]: val || undefined }, true)
 				}
 			/>
 		);
@@ -310,11 +318,7 @@ const Inspector = () => {
 				key={selectedNode.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
-				{multiSelectNotice && (
-					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
-						{multiSelectNotice}
-					</div>
-				)}
+				{multiSelectNotice}
 				<h2 className="text-lg font-bold border-b pb-2 flex items-center gap-2 text-blue-600">
 					<Crosshair size={18} />
 					<span>{nodeDisplayName(selectedNode, nodes)}</span>
@@ -329,7 +333,7 @@ const Inspector = () => {
 						type="text"
 						value={probeData.label ?? "Probe"}
 						onChange={(e) =>
-							updateNodeData(selectedNode.id, { label: e.target.value }, true)
+							editNode(selectedNode.id, { label: e.target.value }, true)
 						}
 						className="p-1.5 border rounded text-xs w-full focus:ring-1 focus:ring-blue-500 outline-none"
 					/>
@@ -347,7 +351,7 @@ const Inspector = () => {
 						// solve depends on, so it keeps the solution it shows
 						// (it used to clear every result in the network).
 						onChange={(e) =>
-							updateNodeData(
+							editNode(
 								selectedNode.id,
 								{ target_id: e.target.value || undefined },
 								true,
@@ -435,11 +439,7 @@ const Inspector = () => {
 				key={selectedNode.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
-				{multiSelectNotice && (
-					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
-						{multiSelectNotice}
-					</div>
-				)}
+				{multiSelectNotice}
 				{validationIssues.length > 0 && (
 					<div className="bg-amber-50 border border-amber-200 p-2 rounded text-[10px] text-amber-800 flex flex-col gap-1">
 						<div className="font-bold uppercase">Network Warnings</div>
@@ -479,7 +479,7 @@ const Inspector = () => {
 							type="button"
 							onClick={() => {
 								const currentRotation = selectedNode.data.rotation || 0;
-								updateNodeData(
+								editNode(
 									selectedNode.id,
 									{ rotation: (currentRotation + 90) % 360 },
 									true,
@@ -501,6 +501,12 @@ const Inspector = () => {
 						</button>
 					</div>
 				</h2>
+
+				<ResultSummary
+					kind={selectedNode.type}
+					data={selectedNode.data}
+					solveResults={solveResults}
+				/>
 
 				{(() => {
 					// #1024: the solver's own geometry verdict from the resolve pass.
@@ -540,7 +546,7 @@ const Inspector = () => {
 						type="text"
 						value={selectedNode.data.label || ""}
 						onChange={(e) =>
-							updateNodeData(selectedNode.id, { label: e.target.value }, true)
+							editNode(selectedNode.id, { label: e.target.value }, true)
 						}
 						placeholder="e.g. Custom Label"
 						className="p-2 border rounded border-stone-200 outline-none focus:ring-2 focus:ring-blue-100"
@@ -672,13 +678,13 @@ const Inspector = () => {
 							id={`m_dot_${selectedNode.id}`}
 							label="Mass Flow (kg/s)"
 							value={selectedNode.data.m_dot ?? 1.0}
-							onChange={(m_dot) => updateNodeData(selectedNode.id, { m_dot })}
+							onChange={(m_dot) => editNode(selectedNode.id, { m_dot })}
 						/>
 						<NumericField
 							id={`Tt_mb_${selectedNode.id}`}
 							label="Tt (K)"
 							value={selectedNode.data.Tt ?? 300}
-							onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+							onChange={(Tt) => editNode(selectedNode.id, { Tt })}
 						/>
 						<CompositionEditor
 							key={selectedNode.id}
@@ -716,7 +722,7 @@ const Inspector = () => {
 										})),
 									]}
 									onChange={(val) =>
-										updateNodeData(selectedNode.id, {
+										editNode(selectedNode.id, {
 											combustor_id: val || undefined,
 										})
 									}
@@ -726,7 +732,7 @@ const Inspector = () => {
 									label="Target Tt (K)"
 									value={d.Tt_target ?? 1500}
 									onChange={(Tt_target) =>
-										updateNodeData(selectedNode.id, { Tt_target })
+										editNode(selectedNode.id, { Tt_target })
 									}
 								/>
 								<SelectField
@@ -734,15 +740,13 @@ const Inspector = () => {
 									label="Branch"
 									value={d.branch ?? "lean"}
 									options={FUEL_BRANCH_OPTIONS}
-									onChange={(branch) =>
-										updateNodeData(selectedNode.id, { branch })
-									}
+									onChange={(branch) => editNode(selectedNode.id, { branch })}
 								/>
 								<NumericField
 									id={`fb_Tt_${selectedNode.id}`}
 									label="Fuel Tt (K)"
 									value={d.Tt ?? 300}
-									onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+									onChange={(Tt) => editNode(selectedNode.id, { Tt })}
 								/>
 								<NumericField
 									id={`fb_guess_${selectedNode.id}`}
@@ -750,10 +754,10 @@ const Inspector = () => {
 									value={d.m_dot_guess ?? null}
 									placeholder="from the target"
 									onChange={(m_dot_guess) =>
-										updateNodeData(selectedNode.id, { m_dot_guess })
+										editNode(selectedNode.id, { m_dot_guess })
 									}
 									onClear={() =>
-										updateNodeData(selectedNode.id, {
+										editNode(selectedNode.id, {
 											m_dot_guess: undefined,
 										})
 									}
@@ -790,7 +794,7 @@ const Inspector = () => {
 						const areas: (number | null)[] =
 							d.areas ?? fractions.map(() => null);
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						const setFraction = (i: number, val: number) =>
 							set({ fractions: fractions.map((f, j) => (j === i ? val : f)) });
 						const makeRest = (i: number) =>
@@ -987,7 +991,7 @@ const Inspector = () => {
 													<th className="text-left">#</th>
 													<th className="text-right">m g/s</th>
 													<th className="text-right">frac</th>
-													<th className="text-right">dPt kPa</th>
+													<th className="text-right">dPt {pUnit}</th>
 													<th className="text-right">CdA mm2</th>
 													<th className="text-right">zeta</th>
 												</tr>
@@ -1010,9 +1014,11 @@ const Inspector = () => {
 															<td className="text-right">
 																{i === inUse
 																	? "open"
-																	: (
-																			Number(r.rows_valve_dPt?.[i]) / 1000
-																		).toFixed(3)}
+																	: formatPressure(
+																			Number(r.rows_valve_dPt?.[i]),
+																			pUnit,
+																			5,
+																		)}
 															</td>
 															<td className="text-right">
 																{typeof cda === "number"
@@ -1064,7 +1070,7 @@ const Inspector = () => {
 									label="Pressure ratio (-)"
 									value={d.pressure_ratio ?? tmDefaults.pressure_ratio}
 									onChange={(pressure_ratio) =>
-										updateNodeData(selectedNode.id, { pressure_ratio })
+										editNode(selectedNode.id, { pressure_ratio })
 									}
 								/>
 								<div className="flex flex-col gap-2">
@@ -1078,7 +1084,7 @@ const Inspector = () => {
 										id={`tm_et_${selectedNode.id}`}
 										value={d.efficiency_type ?? tmDefaults.efficiency_type}
 										onChange={(e) =>
-											updateNodeData(selectedNode.id, {
+											editNode(selectedNode.id, {
 												efficiency_type: e.target.value,
 											})
 										}
@@ -1091,7 +1097,7 @@ const Inspector = () => {
 										id={`tm_eta_${selectedNode.id}`}
 										value={d.efficiency ?? tmDefaults.efficiency}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { efficiency: val })
+											editNode(selectedNode.id, { efficiency: val })
 										}
 										className="p-2 border rounded"
 									/>
@@ -1115,13 +1121,13 @@ const Inspector = () => {
 						<UnitInput
 							label="Pt"
 							value={selectedNode.data.Pt ?? 101325}
-							onChange={(val) => updateNodeData(selectedNode.id, { Pt: val })}
+							onChange={(val) => editNode(selectedNode.id, { Pt: val })}
 						/>
 						<NumericField
 							id={`Tt_pb_${selectedNode.id}`}
 							label="Tt (K)"
 							value={selectedNode.data.Tt ?? 300}
-							onChange={(Tt) => updateNodeData(selectedNode.id, { Tt })}
+							onChange={(Tt) => editNode(selectedNode.id, { Tt })}
 						/>
 						<CompositionEditor
 							key={selectedNode.id}
@@ -1163,7 +1169,7 @@ const Inspector = () => {
 									value={mode}
 									options={HEAT_SOURCE_MODES}
 									onChange={(nextMode) =>
-										updateNodeData(selectedNode.id, { mode: nextMode })
+										editNode(selectedNode.id, { mode: nextMode })
 									}
 								/>
 								{mode === "Q" && (
@@ -1171,7 +1177,7 @@ const Inspector = () => {
 										id={`hs_Q_${selectedNode.id}`}
 										label="Q (W)"
 										value={d.Q ?? HEAT_SOURCE_DEFAULTS.Q}
-										onChange={(Q) => updateNodeData(selectedNode.id, { Q })}
+										onChange={(Q) => editNode(selectedNode.id, { Q })}
 									/>
 								)}
 								{mode === "fraction" && (
@@ -1180,7 +1186,7 @@ const Inspector = () => {
 										label="Fraction of sensible enthalpy (-)"
 										value={d.fraction ?? HEAT_SOURCE_DEFAULTS.fraction}
 										onChange={(fraction) =>
-											updateNodeData(selectedNode.id, { fraction })
+											editNode(selectedNode.id, { fraction })
 										}
 										hint="Of h(T) - h(298.15 K) of the inflow (of the products on a combustor). -0.05 removes 5%."
 									/>
@@ -1191,7 +1197,7 @@ const Inspector = () => {
 										label="Outlet Tt (total) (K)"
 										value={d.Tt_target ?? HEAT_SOURCE_DEFAULTS.Tt_target}
 										onChange={(Tt_target) =>
-											updateNodeData(selectedNode.id, { Tt_target })
+											editNode(selectedNode.id, { Tt_target })
 										}
 										hint="The node's TOTAL temperature after the heat; the heat flow is solved for. On a combustor: the exit Tt, reached by heat taken out after the reaction (the fuel flow is unchanged)."
 									/>
@@ -1246,9 +1252,7 @@ const Inspector = () => {
 									id={`L_${selectedNode.id}`}
 									label="Length Flow Path"
 									value={selectedNode.data.L ?? 1.0}
-									onChange={(val) =>
-										updateNodeData(selectedNode.id, { L: val })
-									}
+									onChange={(val) => editNode(selectedNode.id, { L: val })}
 								/>
 								<GeometryFields
 									idPrefix={`ch_${selectedNode.id}`}
@@ -1256,10 +1260,10 @@ const Inspector = () => {
 									stores="D"
 									userValue={selectedNode.data.D}
 									inherited={geomD}
-									onChange={(v) => updateNodeData(selectedNode.id, { D: v })}
+									onChange={(v) => editNode(selectedNode.id, { D: v })}
 									dh={{
 										userValue: selectedNode.data.Dh,
-										onChange: (v) => updateNodeData(selectedNode.id, { Dh: v }),
+										onChange: (v) => editNode(selectedNode.id, { Dh: v }),
 									}}
 									missingHint="Nothing to inherit a diameter from — set D or A for this channel."
 									defaultHint="Nothing to inherit a diameter from — the 0.1 m default is used. Connect a sized neighbour, or untick Inherit to set D or A."
@@ -1269,7 +1273,7 @@ const Inspector = () => {
 									value={selectedNode.data.friction_model || "haaland"}
 									options={FRICTION_MODEL_OPTIONS}
 									onChange={(friction_model) =>
-										updateNodeData(selectedNode.id, { friction_model })
+										editNode(selectedNode.id, { friction_model })
 									}
 								/>
 								<LengthInput
@@ -1277,28 +1281,24 @@ const Inspector = () => {
 									label="Surface Roughness"
 									value={selectedNode.data.roughness ?? 1e-5}
 									onChange={(val) =>
-										updateNodeData(selectedNode.id, { roughness: val })
+										editNode(selectedNode.id, { roughness: val })
 									}
 									disabled={selectedNode.data.friction_model === "petukhov"}
 								/>
 								<MultiplierPair
 									nu={selectedNode.data.Nu_multiplier}
 									f={selectedNode.data.f_multiplier}
-									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+									onChange={(patch) => editNode(selectedNode.id, patch)}
 								/>
 								<SelectField
 									label="Regime"
 									value={selectedNode.data.regime || "default"}
 									options={REGIME_OPTIONS}
-									onChange={(regime) =>
-										updateNodeData(selectedNode.id, { regime })
-									}
+									onChange={(regime) => editNode(selectedNode.id, { regime })}
 								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
-									onChange={(surface) =>
-										updateNodeData(selectedNode.id, { surface })
-									}
+									onChange={(surface) => editNode(selectedNode.id, { surface })}
 								/>
 								<InitialGuessEditor node={selectedNode} />
 							</>
@@ -1369,8 +1369,8 @@ const Inspector = () => {
 						const res = selectedNode.data.result ?? {};
 						const q = (key: string) => {
 							const v = res[key];
-							const spec = QUANTITY_CATALOGUE[key];
-							return typeof v === "number" && Number.isFinite(v) && spec
+							const spec = quantityMeta(key);
+							return typeof v === "number" && Number.isFinite(v)
 								? `${spec.format(v)} ${spec.unit === "—" ? "" : spec.unit}`.trim()
 								: null;
 						};
@@ -1409,9 +1409,7 @@ const Inspector = () => {
 									userValue={selectedNode.data.diameter}
 									inherited={geomBore ?? { value: 0.08, source: "default" }}
 									inheritable={false}
-									onChange={(v) =>
-										updateNodeData(selectedNode.id, { diameter: v })
-									}
+									onChange={(v) => editNode(selectedNode.id, { diameter: v })}
 									defaultHint="No bore set — the 0.08 m default bore is used. Set D or A."
 								/>
 								<div className="rounded bg-stone-50 border border-stone-200 px-3 py-2 text-[10px] text-stone-600 flex flex-col gap-0.5">
@@ -1490,9 +1488,7 @@ const Inspector = () => {
 								<CheckboxField
 									label="In a pipe (the adjoining channel sets β)"
 									checked={inPipe}
-									onChange={(in_pipe) =>
-										updateNodeData(selectedNode.id, { in_pipe })
-									}
+									onChange={(in_pipe) => editNode(selectedNode.id, { in_pipe })}
 									hint={
 										pipeNote?.kind === "refused" ? (
 											<p className="text-[9px] text-amber-700">
@@ -1517,9 +1513,7 @@ const Inspector = () => {
 											"hole_cd.correlation"
 										]
 									}
-									onChange={(hole_cd) =>
-										updateNodeData(selectedNode.id, { hole_cd })
-									}
+									onChange={(hole_cd) => editNode(selectedNode.id, { hole_cd })}
 								/>
 
 								{/* Conditional Inputs based on correlation */}
@@ -1535,7 +1529,7 @@ const Inspector = () => {
 										label="Hole Length (L)"
 										value={selectedNode.data.plate_thickness ?? 0.0}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { plate_thickness: val })
+											editNode(selectedNode.id, { plate_thickness: val })
 										}
 									/>
 								)}
@@ -1547,7 +1541,7 @@ const Inspector = () => {
 										label="Inlet Edge Radius (r)"
 										value={selectedNode.data.edge_radius ?? 0.0}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { edge_radius: val })
+											editNode(selectedNode.id, { edge_radius: val })
 										}
 									/>
 								)}
@@ -1558,7 +1552,7 @@ const Inspector = () => {
 										label="Bevel Depth (l)"
 										value={selectedNode.data.bevel_depth ?? 0.0}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { bevel_depth: val })
+											editNode(selectedNode.id, { bevel_depth: val })
 										}
 									/>
 								)}
@@ -1569,7 +1563,7 @@ const Inspector = () => {
 										label="Pressure Taps (reported)"
 										value={selectedNode.data.tap || "Flange"}
 										options={TAP_OPTIONS}
-										onChange={(tap) => updateNodeData(selectedNode.id, { tap })}
+										onChange={(tap) => editNode(selectedNode.id, { tap })}
 										hint="Picks the differential reported as dp at taps. The flow does not depend on it: the network evaluates the plate at D and D/2 taps."
 									/>
 								)}
@@ -1633,9 +1627,7 @@ const Inspector = () => {
 									label="Flow Regime"
 									value={selectedNode.data.regime || "default"}
 									options={REGIME_OPTIONS}
-									onChange={(regime) =>
-										updateNodeData(selectedNode.id, { regime })
-									}
+									onChange={(regime) => editNode(selectedNode.id, { regime })}
 								/>
 
 								{/* Compressible expansion model (#854); the default is
@@ -1658,7 +1650,7 @@ const Inspector = () => {
 										},
 									]}
 									onChange={(compressible_model) =>
-										updateNodeData(selectedNode.id, { compressible_model })
+										editNode(selectedNode.id, { compressible_model })
 									}
 									hint={
 										<>
@@ -1705,7 +1697,7 @@ const Inspector = () => {
 										id={`Cv_${selectedNode.id}`}
 										label="Velocity Coefficient Cv"
 										value={selectedNode.data.Cv ?? 1.0}
-										onChange={(Cv) => updateNodeData(selectedNode.id, { Cv })}
+										onChange={(Cv) => editNode(selectedNode.id, { Cv })}
 										placeholder="1.0"
 										hint="Cd = Cv Ci: the contraction Ci is Cd / Cv (Jobson used 0.982)."
 									/>
@@ -1719,7 +1711,7 @@ const Inspector = () => {
 					(() => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						const r = d.result;
 						const rows: number[] | undefined = r?.rows_m_dot_bleed;
 						return (
@@ -1883,7 +1875,7 @@ const Inspector = () => {
 													<th className="text-right">ṁ g/s</th>
 													<th className="text-right">U1/Vi</th>
 													<th className="text-right">Cd</th>
-													<th className="text-right">P kPa</th>
+													<th className="text-right">P {pUnit}</th>
 													<th className="text-right">T wall</th>
 												</tr>
 											</thead>
@@ -1903,7 +1895,7 @@ const Inspector = () => {
 															{r.rows_Cd[i].toFixed(3)}
 														</td>
 														<td className="text-right">
-															{(r.rows_P_backside[i] / 1000).toFixed(2)}
+															{formatPressure(r.rows_P_backside[i], pUnit, 4)}
 														</td>
 														<td className="text-right">
 															{r.rows_T_wall_hot
@@ -1953,7 +1945,7 @@ const Inspector = () => {
 					(() => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						const r = d.result;
 						return (
 							<>
@@ -2185,7 +2177,7 @@ const Inspector = () => {
 					(() => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						const shaped = (d.hole_type ?? "shaped") === "shaped";
 						return (
 							<>
@@ -2316,7 +2308,7 @@ const Inspector = () => {
 					(() => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						return (
 							<>
 								<div className="text-[10px] text-gray-500 bg-stone-50 p-2 rounded border border-stone-200">
@@ -2384,7 +2376,7 @@ const Inspector = () => {
 					(() => {
 						const d = selectedNode.data;
 						const set = (patch: Record<string, unknown>) =>
-							updateNodeData(selectedNode.id, patch);
+							editNode(selectedNode.id, patch);
 						const dJet: number = d.d_jet ?? 0.00254;
 						const ynD: number = d.yn_d ?? 4.0;
 						const span: number = d.span ?? 0.122;
@@ -2588,7 +2580,7 @@ const Inspector = () => {
 									}
 									options={AREA_CHANGE_MODEL_OPTIONS}
 									onChange={(model_type) =>
-										updateNodeData(
+										editNode(
 											selectedNode.id,
 											model_type === "conical" &&
 												selectedNode.data.length == null
@@ -2608,7 +2600,7 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.F0}
 									inherited={geomF0}
-									onChange={(v) => updateNodeData(selectedNode.id, { F0: v })}
+									onChange={(v) => editNode(selectedNode.id, { F0: v })}
 									missingHint="Nothing upstream to inherit F0 from — set D or A."
 								/>
 								<GeometryFields
@@ -2617,7 +2609,7 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.F1}
 									inherited={geomF1}
-									onChange={(v) => updateNodeData(selectedNode.id, { F1: v })}
+									onChange={(v) => editNode(selectedNode.id, { F1: v })}
 									missingHint="Nothing downstream to inherit F1 from — set D or A."
 								/>
 
@@ -2697,7 +2689,7 @@ const Inspector = () => {
 											CONDITIONAL_FIELD_DEFAULTS.area_change.length
 										}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { length: val })
+											editNode(selectedNode.id, { length: val })
 										}
 									/>
 								)}
@@ -2710,10 +2702,10 @@ const Inspector = () => {
 											value={selectedNode.data.D_h}
 											placeholder="Circular (Auto)"
 											onChange={(val) =>
-												updateNodeData(selectedNode.id, { D_h: val })
+												editNode(selectedNode.id, { D_h: val })
 											}
 											onClear={() =>
-												updateNodeData(selectedNode.id, { D_h: undefined })
+												editNode(selectedNode.id, { D_h: undefined })
 											}
 										/>
 										<p className="text-[9px] text-gray-400 italic">
@@ -2864,7 +2856,7 @@ const Inspector = () => {
 									value={flowDirection}
 									options={TEE_DIRECTION_OPTIONS}
 									onChange={(flow_direction) =>
-										updateNodeData(selectedNode.id, { flow_direction })
+										editNode(selectedNode.id, { flow_direction })
 									}
 									hint={
 										(selectedNode.data.junction_model ?? "mynard") ===
@@ -2880,7 +2872,7 @@ const Inspector = () => {
 									value={selectedNode.data.junction_model ?? "mynard"}
 									options={TEE_JUNCTION_OPTIONS}
 									onChange={(junction_model) =>
-										updateNodeData(selectedNode.id, { junction_model })
+										editNode(selectedNode.id, { junction_model })
 									}
 									hint={
 										selectedNode.data.junction_model === "constant_k"
@@ -2896,7 +2888,7 @@ const Inspector = () => {
 										label="Loss Factor [-]"
 										value={selectedNode.data.loss_factor ?? 1.0}
 										onChange={(loss_factor) =>
-											updateNodeData(selectedNode.id, { loss_factor })
+											editNode(selectedNode.id, { loss_factor })
 										}
 										placeholder="1.0"
 										min={0.25}
@@ -2911,7 +2903,7 @@ const Inspector = () => {
 											label="Design Branch Share [-]"
 											value={designShare}
 											onChange={(design_branch_share) =>
-												updateNodeData(selectedNode.id, { design_branch_share })
+												editNode(selectedNode.id, { design_branch_share })
 											}
 											placeholder="0.5"
 											min={0}
@@ -2923,10 +2915,10 @@ const Inspector = () => {
 											value={selectedNode.data.K_straight ?? null}
 											placeholder={autoKStraight.toFixed(3)}
 											onChange={(K_straight) =>
-												updateNodeData(selectedNode.id, { K_straight })
+												editNode(selectedNode.id, { K_straight })
 											}
 											onClear={() =>
-												updateNodeData(selectedNode.id, { K_straight: null })
+												editNode(selectedNode.id, { K_straight: null })
 											}
 										/>
 										<NumericField
@@ -2934,10 +2926,10 @@ const Inspector = () => {
 											value={selectedNode.data.K_branch ?? null}
 											placeholder={autoKBranch.toFixed(3)}
 											onChange={(K_branch) =>
-												updateNodeData(selectedNode.id, { K_branch })
+												editNode(selectedNode.id, { K_branch })
 											}
 											onClear={() =>
-												updateNodeData(selectedNode.id, { K_branch: null })
+												editNode(selectedNode.id, { K_branch: null })
 											}
 											hint="Pt_arm = Pt_jct -/+ K * q_common (separating/joining). Blank = from the design share (greyed value); type to override, clear to return to it."
 										/>
@@ -2959,7 +2951,7 @@ const Inspector = () => {
 									label="Branch Angle (deg)"
 									value={selectedNode.data.theta_deg ?? 90}
 									onChange={(theta_deg) =>
-										updateNodeData(selectedNode.id, { theta_deg })
+										editNode(selectedNode.id, { theta_deg })
 									}
 									placeholder="90"
 									min={-90}
@@ -2976,7 +2968,7 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.F_C}
 									inherited={geomFC ?? { value: 0.01, source: "default" }}
-									onChange={(v) => updateNodeData(selectedNode.id, { F_C: v })}
+									onChange={(v) => editNode(selectedNode.id, { F_C: v })}
 									defaultHint="No channel connected directly to the common or straight port — the 0.01 m² default is used. Untick Inherit to set F_C."
 								/>
 
@@ -3021,9 +3013,7 @@ const Inspector = () => {
 											source: "derived from F_C / psi",
 										}
 									}
-									onChange={(v) =>
-										updateNodeData(selectedNode.id, { F_branch: v })
-									}
+									onChange={(v) => editNode(selectedNode.id, { F_branch: v })}
 								/>
 
 								{/* Derived ratio summary */}
@@ -3081,9 +3071,9 @@ const Inspector = () => {
 															{label}
 														</span>
 														<span className="font-mono text-xs font-bold">
-															{Number(result[key]).toFixed(1)}{" "}
+															{formatPressure(Number(result[key]), pUnit, 5)}{" "}
 															<span className="text-[9px] font-normal text-stone-400">
-																Pa
+																{pUnit}
 															</span>
 														</span>
 													</div>
@@ -3245,8 +3235,12 @@ const Inspector = () => {
 															, ζ{" "}
 															{(result[`step_${p}_zeta`] as number).toFixed(3)},
 															ΔPt{" "}
-															{(result[`step_${p}_dPt`] as number).toFixed(0)}{" "}
-															Pa
+															{formatPressure(
+																result[`step_${p}_dPt`] as number,
+																pUnit,
+																5,
+															)}{" "}
+															{pUnit}
 														</div>
 													))}
 												<div className="italic text-amber-700 mt-0.5">
@@ -3280,13 +3274,13 @@ const Inspector = () => {
 											: null
 									}
 									onChange={(val) =>
-										updateNodeData(selectedNode.id, {
+										editNode(selectedNode.id, {
 											shaft_speed_rpm:
 												val * (unitPreferences.rotSpeed === "Hz" ? 60 : 1),
 										})
 									}
 									onClear={() =>
-										updateNodeData(selectedNode.id, { shaft_speed_rpm: null })
+										editNode(selectedNode.id, { shaft_speed_rpm: null })
 									}
 									min={0}
 									placeholder={`global: ${(
@@ -3321,7 +3315,7 @@ const Inspector = () => {
 									type="button"
 									className="self-start rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] hover:bg-amber-100"
 									onClick={() =>
-										updateNodeData(
+										editNode(
 											selectedNode.id,
 											{ r_c: undefined, n: undefined },
 											true,
@@ -3336,15 +3330,13 @@ const Inspector = () => {
 							id={`r_in_${selectedNode.id}`}
 							label="Inlet Radius r_in"
 							value={selectedNode.data.r_in ?? 0.05}
-							onChange={(val) => updateNodeData(selectedNode.id, { r_in: val })}
+							onChange={(val) => editNode(selectedNode.id, { r_in: val })}
 						/>
 						<LengthInput
 							id={`r_out_${selectedNode.id}`}
 							label="Outlet Radius r_out"
 							value={selectedNode.data.r_out ?? 0.1}
-							onChange={(val) =>
-								updateNodeData(selectedNode.id, { r_out: val })
-							}
+							onChange={(val) => editNode(selectedNode.id, { r_out: val })}
 						/>
 						<NumericField
 							id={`v_theta_in_${selectedNode.id}`}
@@ -3355,11 +3347,9 @@ const Inspector = () => {
 							}
 							value={selectedNode.data.v_theta_in ?? null}
 							onChange={(v_theta_in) =>
-								updateNodeData(selectedNode.id, { v_theta_in })
+								editNode(selectedNode.id, { v_theta_in })
 							}
-							onClear={() =>
-								updateNodeData(selectedNode.id, { v_theta_in: null })
-							}
+							onClear={() => editNode(selectedNode.id, { v_theta_in: null })}
 							placeholder={`solid body ω·r_in: ${(
 								(((selectedNode.data.shaft_speed_rpm ??
 									solverSettings.shaft_speed_rpm ??
@@ -3395,10 +3385,12 @@ const Inspector = () => {
 									<div className="flex justify-between">
 										<span className="text-stone-500">ΔP static (swirl)</span>
 										<span className="font-mono font-bold">
-											{(
-												selectedNode.data.result.dP_swirl_static / 1000
-											).toFixed(2)}{" "}
-											kPa
+											{formatPressure(
+												selectedNode.data.result.dP_swirl_static,
+												pUnit,
+												4,
+											)}{" "}
+											{pUnit}
 										</span>
 									</div>
 								)}
@@ -3425,9 +3417,7 @@ const Inspector = () => {
 							userValue={selectedNode.data.throat_area}
 							inherited={{ value: 3.14e-5, source: "default" }}
 							inheritable={false}
-							onChange={(v) =>
-								updateNodeData(selectedNode.id, { throat_area: v })
-							}
+							onChange={(v) => editNode(selectedNode.id, { throat_area: v })}
 						/>
 						<GeometryFields
 							idPrefix={`ej_p1_${selectedNode.id}`}
@@ -3437,7 +3427,7 @@ const Inspector = () => {
 							inherited={{ value: 1.0e-4, source: "default" }}
 							inheritable={false}
 							onChange={(v) =>
-								updateNodeData(selectedNode.id, { nozzle_exit_area: v })
+								editNode(selectedNode.id, { nozzle_exit_area: v })
 							}
 						/>
 						<GeometryFields
@@ -3455,9 +3445,7 @@ const Inspector = () => {
 									source: "default",
 								}
 							}
-							onChange={(v) =>
-								updateNodeData(selectedNode.id, { mixing_area: v })
-							}
+							onChange={(v) => editNode(selectedNode.id, { mixing_area: v })}
 							defaultHint="No outlet pipe with a known diameter — the 8e-4 m² default is used. Connect a pipe, or untick Inherit to set A_3."
 						/>
 						{(() => {
@@ -3475,7 +3463,7 @@ const Inspector = () => {
 							label="Recovery Efficiency"
 							value={selectedNode.data.recovery_efficiency ?? 1.0}
 							onChange={(recovery_efficiency) =>
-								updateNodeData(selectedNode.id, { recovery_efficiency })
+								editNode(selectedNode.id, { recovery_efficiency })
 							}
 							min={0}
 							max={1}
@@ -3489,7 +3477,7 @@ const Inspector = () => {
 								value={selectedNode.data.anchor_closure || "huang1999"}
 								options={ANCHOR_CLOSURE_OPTIONS}
 								onChange={(anchor_closure) =>
-									updateNodeData(selectedNode.id, { anchor_closure })
+									editNode(selectedNode.id, { anchor_closure })
 								}
 								hint="P_c* and the dead head P_b0 that end the plateau and the droop. Huang's pair scores 2-3x closer on measured air rigs; K&D's lossless pair is kept for comparison."
 							/>
@@ -3519,11 +3507,9 @@ const Inspector = () => {
 										label={label}
 										value={selectedNode.data[key] ?? null}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, { [key]: val })
+											editNode(selectedNode.id, { [key]: val })
 										}
-										onClear={() =>
-											updateNodeData(selectedNode.id, { [key]: null })
-										}
+										onClear={() => editNode(selectedNode.id, { [key]: null })}
 										min={0}
 										placeholder={ph}
 									/>
@@ -3548,8 +3534,12 @@ const Inspector = () => {
 									<div className="flex justify-between">
 										<span className="text-stone-500">P_c*</span>
 										<span className="font-mono font-bold">
-											{(selectedNode.data.result.P_c_star / 1000).toFixed(2)}{" "}
-											kPa
+											{formatPressure(
+												selectedNode.data.result.P_c_star,
+												pUnit,
+												4,
+											)}{" "}
+											{pUnit}
 										</span>
 									</div>
 								)}
@@ -3677,14 +3667,14 @@ const Inspector = () => {
 											!hasThetaSource &&
 											thetaNodes.length > 0
 										) {
-											updateNodeData(selectedNode.id, {
+											editNode(selectedNode.id, {
 												correlation_type: t,
 												theta_source: autoDefault ?? thetaNodes[0].id,
 											});
 										} else if (needsTheta && thetaNodes.length === 0) {
 											return;
 										} else {
-											updateNodeData(selectedNode.id, {
+											editNode(selectedNode.id, {
 												correlation_type: t,
 											});
 										}
@@ -3705,7 +3695,7 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.area}
 									inherited={geomArea ?? { value: 0.1, source: "default" }}
-									onChange={(v) => updateNodeData(selectedNode.id, { area: v })}
+									onChange={(v) => editNode(selectedNode.id, { area: v })}
 									defaultHint="No neighbour with a known area — the 0.1 m² default is used. Connect a channel, or untick Inherit to set the area."
 								/>
 								{areaWarning && (
@@ -3730,7 +3720,7 @@ const Inspector = () => {
 													: (selectedNode.data.xi0 ?? 0.02)
 											}
 											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
+												editNode(selectedNode.id, {
 													[corrType === "constant_fraction" ? "xi" : "xi0"]:
 														val,
 												})
@@ -3746,7 +3736,7 @@ const Inspector = () => {
 											<NumericField
 												label="k — Theta sensitivity [−/−]"
 												value={selectedNode.data.k ?? 0.001}
-												onChange={(k) => updateNodeData(selectedNode.id, { k })}
+												onChange={(k) => editNode(selectedNode.id, { k })}
 												min={0}
 												hint="P_out = P_in · (1 − k·Θ − ξ₀). Θ = T_burned/T_in − 1"
 											/>
@@ -3764,13 +3754,11 @@ const Inspector = () => {
 											id={`m_ref_${selectedNode.id}`}
 											value={selectedNode.data.m_ref ?? null}
 											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
+												editNode(selectedNode.id, {
 													m_ref: val > 0 ? val : null,
 												})
 											}
-											onClear={() =>
-												updateNodeData(selectedNode.id, { m_ref: null })
-											}
+											onClear={() => editNode(selectedNode.id, { m_ref: null })}
 											min={0}
 											format={formatSignificant}
 											placeholder="none: constant at every flow"
@@ -3842,7 +3830,7 @@ const Inspector = () => {
 													: (selectedNode.data.zeta0 ?? 1.0)
 											}
 											onChange={(val) =>
-												updateNodeData(selectedNode.id, {
+												editNode(selectedNode.id, {
 													[corrType === "constant_head" ? "zeta" : "zeta0"]:
 														val,
 												})
@@ -3853,7 +3841,7 @@ const Inspector = () => {
 											<NumericField
 												label="k — Theta sensitivity [−/−]"
 												value={selectedNode.data.k ?? 0.001}
-												onChange={(k) => updateNodeData(selectedNode.id, { k })}
+												onChange={(k) => editNode(selectedNode.id, { k })}
 												min={0}
 												hint="dP = (k·Θ + ζ₀) · ½ρv². Θ = T_burned/T_in − 1"
 											/>
@@ -3879,7 +3867,7 @@ const Inspector = () => {
 											})),
 										]}
 										onChange={(val) =>
-											updateNodeData(selectedNode.id, {
+											editNode(selectedNode.id, {
 												theta_source: val || null,
 											})
 										}
@@ -3897,7 +3885,7 @@ const Inspector = () => {
 									<MultiplierPair
 										nu={selectedNode.data.Nu_multiplier}
 										f={selectedNode.data.f_multiplier}
-										onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+										onChange={(patch) => editNode(selectedNode.id, patch)}
 									/>
 								</div>
 
@@ -3905,7 +3893,7 @@ const Inspector = () => {
 									<SurfaceEnhancementInspector
 										surface={selectedNode.data.surface || { type: "smooth" }}
 										onChange={(surface) =>
-											updateNodeData(selectedNode.id, { surface })
+											editNode(selectedNode.id, { surface })
 										}
 									/>
 								</div>
@@ -3938,9 +3926,7 @@ const Inspector = () => {
 									label="Combustion Method"
 									value={selectedNode.data.method || "complete"}
 									options={COMBUSTOR_METHOD_OPTIONS}
-									onChange={(method) =>
-										updateNodeData(selectedNode.id, { method })
-									}
+									onChange={(method) => editNode(selectedNode.id, { method })}
 									hint={
 										(selectedNode.data.method || "complete") === "complete"
 											? "All fuel burns to CO2 and H2O. Fast; the default."
@@ -3954,11 +3940,11 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.area}
 									inherited={geomAreaComb ?? { value: 0.1, source: "default" }}
-									onChange={(v) => updateNodeData(selectedNode.id, { area: v })}
+									onChange={(v) => editNode(selectedNode.id, { area: v })}
 									dh={{
 										userValue: selectedNode.data.Dh,
 										inherited: geomDhComb,
-										onChange: (v) => updateNodeData(selectedNode.id, { Dh: v }),
+										onChange: (v) => editNode(selectedNode.id, { Dh: v }),
 									}}
 									defaultHint="Nothing upstream to size the combustor from — the 0.1 m² default is used. Connect a channel, or untick Inherit to set the area or Dh."
 								/>
@@ -3966,13 +3952,11 @@ const Inspector = () => {
 									idPrefix={`comb_${selectedNode.id}`}
 									nu={selectedNode.data.Nu_multiplier}
 									f={selectedNode.data.f_multiplier}
-									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+									onChange={(patch) => editNode(selectedNode.id, patch)}
 								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
-									onChange={(surface) =>
-										updateNodeData(selectedNode.id, { surface })
-									}
+									onChange={(surface) => editNode(selectedNode.id, { surface })}
 								/>
 
 								<InitialGuessEditor node={selectedNode} />
@@ -4004,11 +3988,11 @@ const Inspector = () => {
 									stores="A"
 									userValue={selectedNode.data.area}
 									inherited={geomAreaMom ?? { value: 0.1, source: "default" }}
-									onChange={(v) => updateNodeData(selectedNode.id, { area: v })}
+									onChange={(v) => editNode(selectedNode.id, { area: v })}
 									dh={{
 										userValue: selectedNode.data.Dh,
 										inherited: geomDhMom,
-										onChange: (v) => updateNodeData(selectedNode.id, { Dh: v }),
+										onChange: (v) => editNode(selectedNode.id, { Dh: v }),
 									}}
 									defaultHint="Nothing upstream to size the chamber from — the 0.1 m² default is used. Connect a channel, or untick Inherit to set the area or Dh."
 								/>
@@ -4024,13 +4008,11 @@ const Inspector = () => {
 									idPrefix={`mom_${selectedNode.id}`}
 									nu={selectedNode.data.Nu_multiplier}
 									f={selectedNode.data.f_multiplier}
-									onChange={(patch) => updateNodeData(selectedNode.id, patch)}
+									onChange={(patch) => editNode(selectedNode.id, patch)}
 								/>
 								<SurfaceEnhancementInspector
 									surface={selectedNode.data.surface || { type: "smooth" }}
-									onChange={(surface) =>
-										updateNodeData(selectedNode.id, { surface })
-									}
+									onChange={(surface) => editNode(selectedNode.id, { surface })}
 								/>
 
 								<InitialGuessEditor node={selectedNode} />
@@ -4251,11 +4233,7 @@ const Inspector = () => {
 				key={selectedEdge.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
-				{multiSelectNotice && (
-					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
-						{multiSelectNotice}
-					</div>
-				)}
+				{multiSelectNotice}
 				<h2 className="text-lg font-bold border-b pb-2 uppercase text-orange-600">
 					Thermal Wall
 				</h2>
@@ -4269,7 +4247,7 @@ const Inspector = () => {
 						type="text"
 						value={selectedEdge.data.label ?? ""}
 						onChange={(e) =>
-							updateEdgeData(selectedEdge.id, { label: e.target.value }, true)
+							editEdge(selectedEdge.id, { label: e.target.value }, true)
 						}
 						placeholder="e.g. Custom Wall"
 						className="p-1.5 border rounded text-xs w-full focus:ring-1 focus:ring-orange-500 outline-none"
@@ -4281,7 +4259,7 @@ const Inspector = () => {
 					label="Show label in graph"
 					checked={!!selectedEdge.data?.show_label}
 					onChange={(show_label) =>
-						updateEdgeData(selectedEdge.id, { show_label }, true)
+						editEdge(selectedEdge.id, { show_label }, true)
 					}
 				/>
 				{/* Per-side areas (#887): a wall whose two faces differ (a hole
@@ -4291,7 +4269,7 @@ const Inspector = () => {
 					checked={selectedEdge.data.area_a != null}
 					onChange={(checked) => {
 						const A = selectedEdge.data.area ?? 0.05;
-						updateEdgeData(
+						editEdge(
 							selectedEdge.id,
 							checked
 								? { area_a: A, area_b: A }
@@ -4305,26 +4283,20 @@ const Inspector = () => {
 							id={`area_a_edge_${selectedEdge.id}`}
 							label="Area, side A (source)"
 							value={selectedEdge.data.area_a}
-							onChange={(val) =>
-								updateEdgeData(selectedEdge.id, { area_a: val })
-							}
+							onChange={(val) => editEdge(selectedEdge.id, { area_a: val })}
 						/>
 						<AreaInput
 							id={`area_b_edge_${selectedEdge.id}`}
 							label="Area, side B (target)"
 							value={selectedEdge.data.area_b ?? selectedEdge.data.area_a}
-							onChange={(val) =>
-								updateEdgeData(selectedEdge.id, { area_b: val })
-							}
+							onChange={(val) => editEdge(selectedEdge.id, { area_b: val })}
 						/>
 						<SelectField
 							id={`wall_area_${selectedEdge.id}`}
 							label="Conduction area"
 							value={selectedEdge.data.wall_area ?? "log_mean"}
 							options={WALL_AREA_OPTIONS}
-							onChange={(wall_area) =>
-								updateEdgeData(selectedEdge.id, { wall_area })
-							}
+							onChange={(wall_area) => editEdge(selectedEdge.id, { wall_area })}
 						/>
 					</>
 				) : (
@@ -4332,16 +4304,14 @@ const Inspector = () => {
 						id={`area_edge_${selectedEdge.id}`}
 						label="Contact Area"
 						value={selectedEdge.data.area ?? 0.05}
-						onChange={(val) => updateEdgeData(selectedEdge.id, { area: val })}
+						onChange={(val) => editEdge(selectedEdge.id, { area: val })}
 					/>
 				)}
 
 				<NumericField
 					label="Fouling Resistance (m²K/W)"
 					value={selectedEdge.data.R_fouling ?? 0}
-					onChange={(R_fouling) =>
-						updateEdgeData(selectedEdge.id, { R_fouling })
-					}
+					onChange={(R_fouling) => editEdge(selectedEdge.id, { R_fouling })}
 				/>
 
 				{(() => {
@@ -4372,7 +4342,7 @@ const Inspector = () => {
 										aria-label="Wall orientation"
 										value={orientation}
 										onChange={(e) =>
-											updateEdgeData(selectedEdge.id, {
+											editEdge(selectedEdge.id, {
 												orientation: e.target.value,
 											})
 										}
@@ -4430,7 +4400,7 @@ const Inspector = () => {
 								value={d.film ?? ""}
 								onChange={(e) => {
 									const film = e.target.value || null;
-									updateEdgeData(selectedEdge.id, {
+									editEdge(selectedEdge.id, {
 										film,
 										...(film && {
 											film_side: defaultFilmSide(selectedEdge, film, edges),
@@ -4460,7 +4430,7 @@ const Inspector = () => {
 										aria-label="Film side"
 										value={d.film_side ?? "a"}
 										onChange={(e) =>
-											updateEdgeData(selectedEdge.id, {
+											editEdge(selectedEdge.id, {
 												film_side: e.target.value,
 											})
 										}
@@ -4478,7 +4448,7 @@ const Inspector = () => {
 										label="Wall Starts After Last Row"
 										value={d.film_start ?? 0}
 										onChange={(val) =>
-											updateEdgeData(selectedEdge.id, { film_start: val })
+											editEdge(selectedEdge.id, { film_start: val })
 										}
 									/>
 									<LengthInput
@@ -4486,7 +4456,7 @@ const Inspector = () => {
 										label="Wall Ends After Last Row"
 										value={d.film_end ?? d.film_start ?? 0}
 										onChange={(val) =>
-											updateEdgeData(selectedEdge.id, { film_end: val })
+											editEdge(selectedEdge.id, { film_end: val })
 										}
 									/>
 									<p className="text-[10px] text-gray-500 leading-snug">
@@ -4546,7 +4516,7 @@ const Inspector = () => {
 								label={`Radiation, side A (${sideLabel(selectedEdge.source)})`}
 								value={d.radiation_a}
 								onChange={(radiation_a) =>
-									updateEdgeData(selectedEdge.id, { radiation_a })
+									editEdge(selectedEdge.id, { radiation_a })
 								}
 								allowCasing
 							/>
@@ -4555,7 +4525,7 @@ const Inspector = () => {
 								label={`Radiation, side B (${sideLabel(selectedEdge.target)})`}
 								value={d.radiation_b}
 								onChange={(radiation_b) =>
-									updateEdgeData(selectedEdge.id, { radiation_b })
+									editEdge(selectedEdge.id, { radiation_b })
 								}
 								allowCasing
 							/>
@@ -4580,7 +4550,7 @@ const Inspector = () => {
 								},
 							]
 						}
-						onChange={(layers) => updateEdgeData(selectedEdge.id, { layers })}
+						onChange={(layers) => editEdge(selectedEdge.id, { layers })}
 					/>
 				</div>
 
@@ -4619,10 +4589,10 @@ const Inspector = () => {
 						]}
 						onChange={(val) => {
 							if (val === "custom") {
-								updateEdgeData(selectedEdge.id, { probe_mode: "custom" }, true);
+								editEdge(selectedEdge.id, { probe_mode: "custom" }, true);
 							} else {
 								const [, type, idx] = val.split(":");
-								updateEdgeData(
+								editEdge(
 									selectedEdge.id,
 									{
 										probe_mode: "preset",
@@ -4646,7 +4616,7 @@ const Inspector = () => {
 										0,
 									) || 0.003;
 								const clamped = Math.min(Math.max(0, val), totalThickness);
-								updateEdgeData(selectedEdge.id, { probe_depth: clamped }, true);
+								editEdge(selectedEdge.id, { probe_depth: clamped }, true);
 							}}
 							placeholder="0.00"
 						/>
@@ -4769,11 +4739,7 @@ const Inspector = () => {
 				key={selectedEdge.id}
 				className="w-80 border-l bg-white p-4 flex flex-col gap-4 overflow-y-auto"
 			>
-				{multiSelectNotice && (
-					<div className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800">
-						{multiSelectNotice}
-					</div>
-				)}
+				{multiSelectNotice}
 				<h2 className="text-lg font-bold border-b pb-2 uppercase text-slate-600">
 					Connection
 				</h2>
@@ -4787,7 +4753,7 @@ const Inspector = () => {
 						type="text"
 						value={selectedEdge.data?.label ?? ""}
 						onChange={(e) =>
-							updateEdgeData(
+							editEdge(
 								selectedEdge.id,
 								{ label: e.target.value || undefined },
 								true,
@@ -4803,7 +4769,7 @@ const Inspector = () => {
 					label="Show label in graph"
 					checked={!!selectedEdge.data?.show_label}
 					onChange={(show_label) =>
-						updateEdgeData(selectedEdge.id, { show_label }, true)
+						editEdge(selectedEdge.id, { show_label }, true)
 					}
 				/>
 
@@ -4860,7 +4826,9 @@ const GasFilmFields = ({
 );
 
 const InitialGuessEditor = ({ node }: { node: any }) => {
-	const { updateNodeData } = useStore();
+	const { unitPreferences } = useStore();
+	const { editNode } = useEditSelected();
+	const pUnit = unitPreferences.pressure;
 	const initialGuess = node.data.initial_guess || {};
 
 	const updateGuess = (key: string, val: number | undefined) => {
@@ -4870,7 +4838,7 @@ const InitialGuessEditor = ({ node }: { node: any }) => {
 		} else {
 			newGuess[key] = val;
 		}
-		updateNodeData(node.id, { initial_guess: newGuess });
+		editNode(node.id, { initial_guess: newGuess });
 	};
 
 	// Type-aware guess field selection. Elements carry only a solvable m_dot
@@ -4927,15 +4895,22 @@ const InitialGuessEditor = ({ node }: { node: any }) => {
 						<span className="text-[10px] font-mono text-gray-500">
 							{key}{" "}
 							<span className="text-[9px] text-gray-400 font-normal">
-								[{unit}]
+								[{unit === "Pa" ? pUnit : unit}]
 							</span>
 						</span>
 						<NumericInput
 							placeholder="Auto"
-							value={initialGuess[key]}
+							value={
+								unit === "Pa" && typeof initialGuess[key] === "number"
+									? fromPa(initialGuess[key], pUnit)
+									: initialGuess[key]
+							}
 							onChange={(val) =>
 								// No pressure of 0 can start a solve: automatic.
-								updateGuess(key, unit === "Pa" && val <= 0 ? undefined : val)
+								updateGuess(
+									key,
+									unit !== "Pa" ? val : val <= 0 ? undefined : toPa(val, pUnit),
+								)
 							}
 							onClear={() => updateGuess(key, undefined)}
 							className="p-1 border rounded text-xs w-24"

@@ -1,5 +1,5 @@
 import axios from "axios";
-import { Download, Play, Redo2, Undo2, Zap } from "lucide-react";
+import { Download, LineChart, Play, Redo2, Undo2, Zap } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ReactFlowProvider } from "reactflow";
 import { isBackendReachable, solveNetwork } from "./api";
@@ -8,10 +8,12 @@ import ExamplesMenu from "./components/ExamplesMenu";
 import Inspector from "./components/Inspector";
 import NetworkCanvas from "./components/NetworkCanvas";
 import Sidebar from "./components/Sidebar";
+import SweepModal from "./components/SweepModal";
 import useStore from "./store/useStore";
 import { readAutosave, startAutosave } from "./utils/autosave";
 import { historyKey, startHistory, useHistory } from "./utils/history";
 import { solveErrorMessage } from "./utils/solveError";
+import { startUnitPreferences } from "./utils/unitPreferences";
 import { validateNetworkIssues } from "./utils/validation";
 
 const App = () => {
@@ -34,11 +36,13 @@ const App = () => {
 	const { canUndo, canRedo, undo, redo } = useHistory();
 	const [isSolving, setIsSolving] = useState(false);
 	const solvingRef = useRef(false);
+	const [sweepOpen, setSweepOpen] = useState(false);
 
 	// Restore the last session once, then keep it saved. Only into an empty
 	// canvas: StrictMode runs this twice in development, and a restore must
 	// never overwrite work.
 	useEffect(() => {
+		const stopUnits = startUnitPreferences(useStore);
 		const store = useStore.getState();
 		if (store.nodes.length === 0 && store.edges.length === 0) {
 			const rec = readAutosave();
@@ -60,6 +64,7 @@ const App = () => {
 		const stopHistory = startHistory(useStore);
 		return () => {
 			stopHistory();
+			stopUnits();
 			stopAutosave();
 		};
 	}, []);
@@ -194,6 +199,15 @@ const App = () => {
 					<ExamplesMenu />
 					<button
 						type="button"
+						onClick={() => setSweepOpen(true)}
+						disabled={nodes.length === 0}
+						title="Solve the network over a range of one input"
+						className="flex items-center gap-2 px-4 py-1.5 border rounded-md hover:bg-slate-50 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+					>
+						<LineChart size={16} /> Sweep
+					</button>
+					<button
+						type="button"
 						onClick={exportNetworkResults}
 						disabled={isExporting || nodes.length === 0}
 						className="flex items-center gap-2 px-4 py-1.5 border rounded-md hover:bg-slate-50 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed min-w-[124px] justify-center"
@@ -299,6 +313,8 @@ const App = () => {
 				</ReactFlowProvider>
 				<Inspector />
 			</div>
+
+			<SweepModal open={sweepOpen} onClose={() => setSweepOpen(false)} />
 
 			{/* Footer / Status Bar */}
 			<footer className="shrink-0 h-8 border-t bg-stone-100 flex items-center px-4 text-[10px] text-stone-500 uppercase tracking-widest font-bold">

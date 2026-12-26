@@ -329,7 +329,7 @@ def collect(verbose: bool = False) -> dict:
     """Solve every network and return the JSON document."""
     import test_gui_http_routes as http
 
-    from gui.backend.units import unit_of
+    from gui.backend.units import INPUT_UNIT_MAP, unit_of
 
     kinds: dict[str, set[str]] = {}
     variants: dict[str, list[str]] = {}
@@ -365,6 +365,7 @@ def collect(verbose: bool = False) -> dict:
         "kinds": {k: sorted(v) for k, v in sorted(kinds.items())},
         "variants": dict(sorted(variants.items())),
         "units": dict(sorted(units.items())),
+        "input_units": dict(sorted(INPUT_UNIT_MAP.items())),
     }
 
 

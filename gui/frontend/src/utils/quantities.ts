@@ -1,3 +1,4 @@
+import { formatPressure, fromPa, type PressureUnit } from "./pressure";
 import resultKeysJson from "./resultKeys.generated.json";
 
 /**
@@ -23,12 +24,21 @@ export function formatMassFlow(v: number): string {
 	return v.toFixed(4);
 }
 
+/** A pressure: its resolution as decimals of a bar, shown in the chosen unit. */
+const pressure = (barDecimals: number) => ({
+	unit: "bar",
+	barDecimals,
+	format: (v: number) => formatPressure(v, "bar", barDecimals),
+});
+
 export const QUANTITY_CATALOGUE: Record<
 	string,
 	{
 		label: string;
 		unit: string;
 		format: (v: number) => string;
+		/** Set for a pressure: `quantityMeta` shows it in the chosen unit. */
+		barDecimals?: number;
 		/** Shorter label for the narrow node cards; Telemetry keeps `label`. */
 		cardLabel?: string;
 	}
@@ -76,14 +86,12 @@ export const QUANTITY_CATALOGUE: Record<
 	dPt: {
 		label: "dP (total)",
 		cardLabel: "ΔPt",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(4),
+		...pressure(4),
 	},
 	dP: {
 		label: "dP (static)",
 		cardLabel: "ΔP",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(4),
+		...pressure(4),
 	},
 	Re: {
 		label: "Re",
@@ -204,18 +212,15 @@ export const QUANTITY_CATALOGUE: Record<
 	},
 	P_approach: {
 		label: "p1 (approach pipe)",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(4),
+		...pressure(4),
 	},
 	dP_tap: {
 		label: "dP at taps",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(4),
+		...pressure(4),
 	},
 	dP_permanent: {
 		label: "dP permanent",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(4),
+		...pressure(4),
 	},
 	loss_ratio: {
 		label: "Permanent / tap dP",
@@ -345,8 +350,8 @@ export const QUANTITY_CATALOGUE: Record<
 	// Tt total (#773, #782): until 0.7 T held the total temperature. T is Tt
 	// at a plenum and an incompressible node; a moving compressible node's T
 	// is on the isentrope through (Tt, Pt).
-	P: { label: "P", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
-	Pt: { label: "Pt", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
+	P: { label: "P", ...pressure(3) },
+	Pt: { label: "Pt", ...pressure(3) },
 	T: { label: "T (static)", unit: "K", format: (v) => v.toFixed(2) },
 	Tt: { label: "Tt", unit: "K", format: (v) => v.toFixed(2) },
 	// A heat source's set outlet temperature (#792): a TOTAL temperature.
@@ -387,8 +392,8 @@ export const QUANTITY_CATALOGUE: Record<
 	K12: { label: "K12", unit: "—", format: (v) => v.toFixed(3) },
 	// Junction pressures, every junction element (#773): P static, Pt total.
 	// The ejector reports P_jct only (its mixing plane has no single Pt).
-	Pt_jct: { label: "Pt jct", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
-	P_jct: { label: "P jct", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
+	Pt_jct: { label: "Pt jct", ...pressure(3) },
+	P_jct: { label: "P jct", ...pressure(3) },
 	// Ejector (#773): Huang's omega is reported as the entrainment ratio.
 	entrainment_ratio: {
 		label: "ṁs/ṁp (entrainment)",
@@ -415,20 +420,19 @@ export const QUANTITY_CATALOGUE: Record<
 	},
 	// Element end states: P_in/P_out and T_in/T_out the end nodes' static
 	// state (T_in/T_out were the total temperature until 0.7, #782).
-	P_in: { label: "Pi", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
-	P_out: { label: "Po", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
+	P_in: { label: "Pi", ...pressure(3) },
+	P_out: { label: "Po", ...pressure(3) },
 	// What a merge chamber's side streams meet, with inclined jets (#1562).
 	P_side: {
 		label: "P at the side streams",
 		cardLabel: "Ps",
-		unit: "bar",
-		format: (v) => (v / 1e5).toFixed(3),
+		...pressure(3),
 	},
 	T_in: { label: "Ti (static)", unit: "K", format: (v) => v.toFixed(2) },
 	T_out: { label: "To (static)", unit: "K", format: (v) => v.toFixed(2) },
 	// Element-specific diagnostics (Total)
-	Pt_in: { label: "Pti", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
-	Pt_out: { label: "Pto", unit: "bar", format: (v) => (v / 1e5).toFixed(3) },
+	Pt_in: { label: "Pti", ...pressure(3) },
+	Pt_out: { label: "Pto", ...pressure(3) },
 	Tt_in: { label: "Tti", unit: "K", format: (v) => v.toFixed(2) },
 	Tt_out: { label: "Tto", unit: "K", format: (v) => v.toFixed(2) },
 	// Thermal diagnostics
@@ -451,6 +455,7 @@ export const QUANTITY_CATALOGUE: Record<
 type GeneratedResultKeys = {
 	kinds: Record<string, string[]>;
 	units: Record<string, string>;
+	input_units: Record<string, string>;
 };
 const RESULT_KEYS = resultKeysJson as GeneratedResultKeys;
 
@@ -472,6 +477,11 @@ export function resultKinds(): string[] {
 /** The backend's SI unit of a result key ("-" dimensionless), if known. */
 export function siUnit(key: string): string | undefined {
 	return RESULT_KEYS.units[key];
+}
+
+/** The backend's SI unit of a numeric input field ("-" dimensionless), if any. */
+export function inputUnit(key: string): string | undefined {
+	return RESULT_KEYS.input_units[key];
 }
 
 /** A readable number for a key with no catalogue format. */
@@ -519,12 +529,16 @@ export type QuantityMeta = {
 };
 
 /** Label, display unit and format of a result key: the catalogue entry, or the
- *  key under its own name in the backend's SI unit. */
-export function quantityMeta(key: string): QuantityMeta {
+ *  key under its own name in the backend's SI unit. Pressures are in
+ *  `pressureUnit` (hooks/useQuantityMeta.ts passes the user's). */
+export function quantityMeta(
+	key: string,
+	pressureUnit: PressureUnit,
+): QuantityMeta {
 	const raw = key.startsWith("state.") ? key.slice(6) : key;
 	const renamed = DEPRECATED_RESULT_KEYS[raw];
 	if (renamed) {
-		const meta = quantityMeta(renamed);
+		const meta = quantityMeta(renamed, pressureUnit);
 		return {
 			...meta,
 			label: `${meta.label} (deprecated, use ${renamed})`,
@@ -533,8 +547,24 @@ export function quantityMeta(key: string): QuantityMeta {
 		};
 	}
 	const cat = QUANTITY_CATALOGUE[raw];
-	if (cat) return { ...cat, catalogued: true };
+	if (cat) {
+		const { barDecimals, ...meta } = cat;
+		if (barDecimals === undefined) return { ...meta, catalogued: true };
+		return {
+			...meta,
+			unit: pressureUnit,
+			format: (v) => formatPressure(v, pressureUnit, barDecimals),
+			catalogued: true,
+		};
+	}
 	const si = siUnit(raw);
+	if (si === "Pa")
+		return {
+			label: raw,
+			unit: pressureUnit,
+			format: (v) => formatGeneric(fromPa(v, pressureUnit)),
+			catalogued: false,
+		};
 	return {
 		label: raw,
 		unit: si === undefined || si === "-" ? "—" : si,

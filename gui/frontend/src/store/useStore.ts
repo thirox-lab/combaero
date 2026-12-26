@@ -26,6 +26,7 @@ import {
 	NETWORK_FILE_VERSION,
 } from "../utils/nodeOrigin";
 import { describeNonFinite, findNonFinite } from "../utils/nonFinite";
+import type { PressureUnit } from "../utils/pressure";
 import {
 	DISPLAY_ONLY_KINDS,
 	isProbeTarget,
@@ -51,6 +52,55 @@ export const stripResults = <T extends Node | Edge>(items: T[]): T[] =>
 		const { result: _result, ...rest } = item.data;
 		return { ...item, data: rest };
 	});
+
+/** Each result injected into its node / edge. A node or edge the response has
+ *  no result for loses its old one: after a failed request (no results at all)
+ *  or for an item the solve did not cover, a kept result would read as current
+ *  in the probe, the telemetry and the cards. A refused root (converged,
+ *  outcome "inconsistent") is told from a solve that did not converge on each
+ *  result, so the telemetry and the probes keep the difference after the
+ *  status banner is dismissed. */
+export const withResults = (
+	nodes: Node[],
+	edges: Edge[],
+	results: any,
+): { nodes: Node[]; edges: Edge[] } => {
+	const refused = results.success === false && results.converged === true;
+	const withResult = <T extends Node | Edge>(item: T, found: any): T => {
+		if (!found) return stripResults([item])[0];
+		const result =
+			refused && found.success === false
+				? { ...found, [REFUSED_ROOT_KEY]: true }
+				: found;
+		return { ...item, data: { ...item.data, result } };
+	};
+	return {
+		nodes: nodes.map((n) =>
+			withResult(
+				n,
+				results.node_results?.[n.id] ?? results.element_results?.[n.id],
+			),
+		),
+		edges: edges.map((e) => {
+			const r = results.edge_results?.[e.id];
+			// Wall results carry no success flag of their own: they share the
+			// solve's, so a probe on a wall can flag a non-converged solve.
+			return withResult(
+				e,
+				r && r.success === undefined
+					? { ...r, success: results.success !== false }
+					: r,
+			);
+		}),
+	};
+};
+
+type DataEdits = ReadonlyMap<string, Record<string, unknown>>;
+
+const withEdit = <T extends Node | Edge>(
+	item: T,
+	data: Record<string, unknown> | undefined,
+): T => (data ? { ...item, data: { ...item.data, ...data } } : item);
 
 /** The (invisible) handle on a probe node a connection can be drawn to. */
 export { PROBE_HANDLE };
@@ -92,6 +142,9 @@ export interface RFState {
 		data: any,
 		preserveResults?: boolean,
 	) => void;
+	/** The same for several items at once: the edited fields per id. */
+	updateManyNodeData: (edits: DataEdits, preserveResults?: boolean) => void;
+	updateManyEdgeData: (edits: DataEdits, preserveResults?: boolean) => void;
 	setSolveResults: (results: any) => void;
 	// Authoritative geometry-inheritance view from /resolve_preview (#559),
 	// keyed by canvas node id. The Inspector reads this instead of re-deriving
@@ -133,12 +186,12 @@ export interface RFState {
 	};
 	updateSolverSettings: (settings: Partial<RFState["solverSettings"]>) => void;
 	unitPreferences: {
-		pressure: "Pa" | "kPa" | "MPa";
+		pressure: PressureUnit;
 		length: "m" | "mm";
 		area: "m²" | "mm²";
 		rotSpeed: "rpm" | "Hz";
 	};
-	setPressureUnit: (unit: "Pa" | "kPa" | "MPa") => void;
+	setPressureUnit: (unit: PressureUnit) => void;
 	setLengthUnit: (unit: "m" | "mm") => void;
 	setAreaUnit: (unit: "m²" | "mm²") => void;
 	setRotSpeedUnit: (unit: "rpm" | "Hz") => void;
@@ -380,61 +433,35 @@ const useStore = create<RFState>((set, get) => ({
 		set({ filename: name });
 	},
 
-	updateNodeData: (nodeId: string, data: any, preserveResults = false) => {
-		if (preserveResults) {
-			set({
-				nodes: get().nodes.map((node) => {
-					if (node.id === nodeId) {
-						return { ...node, data: { ...node.data, ...data } };
-					}
-					return node;
-				}),
-			});
-		} else {
-			set({
-				nodes: get().nodes.map((node) => {
-					// Clear stale result on every node when any edit invalidates the solve
-					const { result: _r, ...rest } = node.data ?? {};
-					if (node.id === nodeId) {
-						return { ...node, data: { ...rest, ...data } };
-					}
-					return { ...node, data: rest };
-				}),
-				edges: get().edges.map((edge) => {
-					const { result: _r, ...rest } = edge.data ?? {};
-					return { ...edge, data: rest };
-				}),
-				solveResults: null,
-			});
-		}
+	updateManyNodeData: (edits, preserveResults = false) => {
+		const nodes = get().nodes.map((n) => withEdit(n, edits.get(n.id)));
+		// Any other edit invalidates the solve: every stored result goes.
+		set(
+			preserveResults
+				? { nodes }
+				: {
+						nodes: stripResults(nodes),
+						edges: stripResults(get().edges),
+						solveResults: null,
+					},
+		);
 	},
-	updateEdgeData: (edgeId: string, data: any, preserveResults = false) => {
-		if (preserveResults) {
-			set({
-				edges: get().edges.map((edge) => {
-					if (edge.id === edgeId) {
-						return { ...edge, data: { ...edge.data, ...data } };
-					}
-					return edge;
-				}),
-			});
-		} else {
-			set({
-				nodes: get().nodes.map((node) => {
-					const { result: _r, ...rest } = node.data ?? {};
-					return { ...node, data: rest };
-				}),
-				edges: get().edges.map((edge) => {
-					const { result: _r, ...rest } = edge.data ?? {};
-					if (edge.id === edgeId) {
-						return { ...edge, data: { ...rest, ...data } };
-					}
-					return { ...edge, data: rest };
-				}),
-				solveResults: null,
-			});
-		}
+	updateManyEdgeData: (edits, preserveResults = false) => {
+		const edges = get().edges.map((e) => withEdit(e, edits.get(e.id)));
+		set(
+			preserveResults
+				? { edges }
+				: {
+						nodes: stripResults(get().nodes),
+						edges: stripResults(edges),
+						solveResults: null,
+					},
+		);
 	},
+	updateNodeData: (nodeId, data, preserveResults) =>
+		get().updateManyNodeData(new Map([[nodeId, data]]), preserveResults),
+	updateEdgeData: (edgeId, data, preserveResults) =>
+		get().updateManyEdgeData(new Map([[edgeId, data]]), preserveResults),
 
 	setSolveResults: (results: any) => {
 		// null clears the status banner only (start of a solve, dismiss,
@@ -461,41 +488,7 @@ const useStore = create<RFState>((set, get) => ({
 			});
 		}
 
-		// Inject each result into its node / edge. A node or edge the response
-		// has no result for loses its old one: after a failed request (no
-		// results at all) or for an item the solve did not cover, a kept result
-		// would read as current in the probe, the telemetry and the cards.
-		// A refused root (converged, outcome "inconsistent") is told from a
-		// solve that did not converge on each result, so the telemetry and the
-		// probes keep the difference after the status banner is dismissed.
-		const refused = results.success === false && results.converged === true;
-		const withResult = <T extends Node | Edge>(item: T, result: any): T => {
-			if (result && refused && result.success === false)
-				result = { ...result, [REFUSED_ROOT_KEY]: true };
-			if (result) return { ...item, data: { ...item.data, result } };
-			if (!item.data?.result) return item;
-			const { result: _old, ...rest } = item.data;
-			return { ...item, data: rest };
-		};
-		set({
-			nodes: get().nodes.map((node) =>
-				withResult(
-					node,
-					results.node_results?.[node.id] ?? results.element_results?.[node.id],
-				),
-			),
-			edges: get().edges.map((edge) => {
-				const r = results.edge_results?.[edge.id];
-				// Wall results carry no success flag of their own: they share the
-				// solve's, so a probe on a wall can flag a non-converged solve.
-				return withResult(
-					edge,
-					r && r.success === undefined
-						? { ...r, success: results.success !== false }
-						: r,
-				);
-			}),
-		});
+		set(withResults(get().nodes, get().edges, results));
 	},
 
 	speciesMetadata: null,
@@ -544,12 +537,12 @@ const useStore = create<RFState>((set, get) => ({
 	},
 
 	unitPreferences: {
-		pressure: "kPa",
+		pressure: "bar",
 		length: "m",
 		area: "m²",
 		rotSpeed: "rpm",
 	},
-	setPressureUnit: (unit: "Pa" | "kPa" | "MPa") => {
+	setPressureUnit: (unit: PressureUnit) => {
 		set((state) => ({
 			unitPreferences: { ...state.unitPreferences, pressure: unit },
 		}));

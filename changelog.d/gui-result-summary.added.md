@@ -1,0 +1,1 @@
+- GUI: the Inspector shows the main results of the selected item at its top, above the inputs.

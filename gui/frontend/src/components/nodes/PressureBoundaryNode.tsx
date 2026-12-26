@@ -5,12 +5,15 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import useStore from "../../store/useStore";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
+import { formatPressure } from "../../utils/pressure";
 import NodeIcon from "../NodeIcon";
 import CardName from "./CardName";
 import { useNodeDisplayName } from "./useNodeDisplayName";
 
 const PressureBoundaryNode = ({ id, data, selected }: NodeProps) => {
+	const unit = useStore((s) => s.unitPreferences.pressure);
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
@@ -44,7 +47,7 @@ const PressureBoundaryNode = ({ id, data, selected }: NodeProps) => {
 					className="text-[10px] text-gray-600 uppercase"
 				/>
 				<div className="text-[10px] text-gray-500 font-mono whitespace-nowrap truncate max-w-full">
-					{(data.Pt / 1e5).toFixed(2)} bar
+					{formatPressure(data.Pt, unit, 2)} {unit}
 				</div>
 			</div>
 

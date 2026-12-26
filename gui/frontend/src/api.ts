@@ -58,10 +58,16 @@ export interface SolveResponse {
 
 export const solveNetwork = async (
 	graph: NetworkGraph,
+	/** A sweep's point: not the network shown, so not kept for the export. */
+	{
+		remember = true,
+		signal,
+	}: { remember?: boolean; signal?: AbortSignal } = {},
 ): Promise<SolveResponse> => {
 	const response = await axios.post(
 		`${API_BASE_URL}/solve`,
 		prepareGraphForSend(graph),
+		{ params: remember ? {} : { remember: false }, signal },
 	);
 	return response.data;
 };

@@ -4,6 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { checkContinuationAvailable } from "../api";
 import useStore from "../store/useStore";
 import { clearAutosave } from "../utils/autosave";
+import {
+	fromPa,
+	PRESSURE_UNITS,
+	type PressureUnit,
+	toPa,
+} from "../utils/pressure";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import NodeIcon from "./NodeIcon";
 import NumericInput from "./NumericInput";
@@ -20,6 +26,7 @@ const Sidebar = () => {
 		updateSolverSettings,
 		unitPreferences,
 		setRotSpeedUnit,
+		setPressureUnit,
 		nodes,
 		edges,
 		setNodes,
@@ -733,37 +740,30 @@ const Sidebar = () => {
 							className="p-1 border rounded text-xs bg-white h-7 outline-none focus:ring-1 focus:ring-stone-200 flex-1 min-w-0"
 							value={
 								solverSettings.ambient_P != null
-									? solverSettings.ambient_P *
-										(unitPreferences.pressure === "kPa"
-											? 1 / 1000
-											: unitPreferences.pressure === "MPa"
-												? 1 / 1e6
-												: 1)
+									? fromPa(solverSettings.ambient_P, unitPreferences.pressure)
 									: null
 							}
 							onChange={(val) =>
 								updateSolverSettings({
-									ambient_P:
-										val *
-										(unitPreferences.pressure === "kPa"
-											? 1000
-											: unitPreferences.pressure === "MPa"
-												? 1e6
-												: 1),
+									ambient_P: toPa(val, unitPreferences.pressure),
 								})
 							}
 							onClear={() => updateSolverSettings({ ambient_P: null })}
-							placeholder={
-								unitPreferences.pressure === "kPa"
-									? "101.325"
-									: unitPreferences.pressure === "MPa"
-										? "0.101325"
-										: "101325"
-							}
+							placeholder={`${fromPa(101325, unitPreferences.pressure)}`}
 						/>
-						<span className="text-[10px] text-stone-400 w-10 text-right shrink-0">
-							{unitPreferences.pressure}
-						</span>
+						<select
+							value={unitPreferences.pressure}
+							onChange={(e) => setPressureUnit(e.target.value as PressureUnit)}
+							aria-label="Pressure unit, everywhere"
+							title="The pressure unit of the whole interface"
+							className="w-12 h-7 border rounded text-[9px] bg-white outline-none shrink-0"
+						>
+							{PRESSURE_UNITS.map((u) => (
+								<option key={u} value={u}>
+									{u}
+								</option>
+							))}
+						</select>
 					</div>
 				</div>
 				<div className="flex flex-col gap-1">

@@ -273,3 +273,13 @@ export function prepareGraphForSend<
 		}),
 	};
 }
+
+/** Pt [Pa] of a pressure boundary dropped on the canvas. The first boundary is
+ *  the feed, at 2 bar, so that with an outlet at ambient the network flows
+ *  without another edit; every later one is at ambient. */
+export const newBoundaryPt = (nodes: readonly { type?: string }[]): number =>
+	nodes.some(
+		(n) => n.type === "pressure_boundary" || n.type === "mass_boundary",
+	)
+		? 101325
+		: 2e5;

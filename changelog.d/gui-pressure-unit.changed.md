@@ -1,0 +1,2 @@
+- GUI: one pressure unit for the whole interface (bar, kPa, MPa or Pa; bar by default). Inputs, node cards, probes, the Inspector's tables and initial guesses all follow it; before, inputs were in kPa and most results in bar. The browser remembers the units chosen. Saved files and exports stay in SI units.
+- GUI: the first boundary dropped on an empty canvas starts at 2 bar instead of ambient pressure, so that a network with an ambient outlet flows without another edit.

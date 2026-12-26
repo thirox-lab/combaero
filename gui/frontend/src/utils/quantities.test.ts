@@ -95,24 +95,24 @@ describe("the generated key list covers the palette", () => {
 
 describe("quantityMeta", () => {
 	it("a catalogued key uses its entry, with or without state.", () => {
-		expect(quantityMeta("P").label).toBe("P");
-		expect(quantityMeta("P").unit).toBe("bar");
-		expect(quantityMeta("P").format(1e5)).toBe("1.000");
-		expect(quantityMeta("state.P").unit).toBe("bar");
-		expect(quantityMeta("P").catalogued).toBe(true);
+		expect(quantityMeta("P", "bar").label).toBe("P");
+		expect(quantityMeta("P", "bar").unit).toBe("bar");
+		expect(quantityMeta("P", "bar").format(1e5)).toBe("1.000");
+		expect(quantityMeta("state.P", "bar").unit).toBe("bar");
+		expect(quantityMeta("P", "bar").catalogued).toBe(true);
 	});
 
-	it("an uncatalogued key keeps its name and shows its SI unit", () => {
-		const meta = quantityMeta("port_0_P");
+	it("an uncatalogued key keeps its name, a pressure in the chosen unit", () => {
+		const meta = quantityMeta("port_0_P", "bar");
 		expect(meta.catalogued).toBe(false);
 		expect(meta.label).toBe("port_0_P");
-		expect(meta.unit).toBe("Pa");
-		expect(quantityMeta("NTU").unit).toBe("—");
+		expect(meta.unit).toBe("bar");
+		expect(quantityMeta("NTU", "bar").unit).toBe("—");
 	});
 
 	it("a deprecated alias shows its new key's meta, marked", () => {
-		const m = quantityMeta("U1_over_Vi_max");
-		const n = quantityMeta("Cd_inlet_crossflow_U1_over_Vi_max");
+		const m = quantityMeta("U1_over_Vi_max", "bar");
+		const n = quantityMeta("Cd_inlet_crossflow_U1_over_Vi_max", "bar");
 		expect(m.label).toBe(
 			`${n.label} (deprecated, use Cd_inlet_crossflow_U1_over_Vi_max)`,
 		);
@@ -121,7 +121,7 @@ describe("quantityMeta", () => {
 	});
 
 	it("a key nobody knows still renders", () => {
-		const meta = quantityMeta("no_such_key");
+		const meta = quantityMeta("no_such_key", "bar");
 		expect(meta.unit).toBe("—");
 		expect(meta.format(1.5)).toBe("1.5");
 	});
@@ -222,15 +222,15 @@ describe("formatMassFlow", () => {
 
 describe("plate-limit and fraction-loss flags have labels", () => {
 	it("shows a name, not the raw key", () => {
-		expect(quantityMeta("T_wall_limit").label).toBe("T wall limit");
-		expect(quantityMeta("T_wall_limit").unit).toBe("K");
-		expect(quantityMeta("T_wall_limit").format(1574.15)).toBe("1574");
+		expect(quantityMeta("T_wall_limit", "bar").label).toBe("T wall limit");
+		expect(quantityMeta("T_wall_limit", "bar").unit).toBe("K");
+		expect(quantityMeta("T_wall_limit", "bar").format(1574.15)).toBe("1574");
 		for (const k of [
 			"wall_above_limit",
 			"no_cooling_path",
 			"fraction_unanchored",
 		]) {
-			const meta = quantityMeta(k);
+			const meta = quantityMeta(k, "bar");
 			expect(meta.catalogued, k).toBe(true);
 			expect(meta.label, k).not.toBe(k);
 			expect(meta.format(1), k).toBe("yes");

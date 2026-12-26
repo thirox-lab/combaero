@@ -1,0 +1,1 @@
+- GUI: with several items selected (Ctrl/Cmd+click, or Shift+drag for a box), an edit in the Inspector changes every selected item of the kind shown, as one undo step. Names and links to other nodes stay with their item. The Inspector says how many items an edit reaches and in which fields they differ; before, only the first selected item changed.

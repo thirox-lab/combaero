@@ -44,9 +44,10 @@ def test_every_emitted_key_has_a_unit() -> None:
 
 
 def test_the_units_are_the_backends() -> None:
-    from gui.backend.units import unit_of
+    from gui.backend.units import INPUT_UNIT_MAP, unit_of
 
     assert {k: unit_of(k) for k in _DOC["units"]} == _DOC["units"]
+    assert _DOC["input_units"] == INPUT_UNIT_MAP
 
 
 @pytest.mark.slow
