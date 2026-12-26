@@ -1897,8 +1897,9 @@ ImpingementEtaR impingement_eta_r(double Gc_Gj, double xn_d, double yn_d,
 //   dP = (m_b^2 - m_a^2 + kappa (m_a - m_b) s) / (rho A^2),  s = max(m_a,0) - max(-m_b,0)
 // (m^2: any flow direction, #815; s = m_a forward, m_b reversed, m_a + m_b
 // where the flows meet, 0 when nothing arrives; C0 at each sign change)
-// kappa = 0: normal injection (merge, Florschuetz). kappa = 0.75: bleed,
-// Bassett et al. (2001) K2/K5 Eq. 15 exactly. A segment carries half of the
+// kappa is a LEAVING side stream's (m_a > m_b): 0.75 for a bleed, Bassett et
+// al. (2001) K2/K5 Eq. 15 exactly. One that enters brings none, whatever the
+// kappa (merge, Florschuetz; #1184). A segment carries half of the
 // station at each end, each at its node's density.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;

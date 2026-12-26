@@ -223,8 +223,9 @@ def test_the_reported_cd_is_the_rows_through_the_reversal(
 
 def test_a_duct_fed_hole_without_its_crossflow_term_reads_the_entering_gas() -> None:
     """A liner whose gas side stands above its duct: the holes run backwards,
-    on 1700 K gas. Cd at that gas's Reynolds number, 0.540; at the 600 K
-    duct's it was 0.684."""
+    on 1700 K gas. Cd at that gas's Reynolds number, 0.535; at the 600 K
+    duct's it was 0.684. (0.540 until #1184: the gas that enters the duct
+    brings no axial momentum, which leaves the holes less drive.)"""
     g = FlowNetwork()
     for nid, Pt, Tt in (
         ("cin", 100300.0, 600.0),
@@ -255,4 +256,4 @@ def test_a_duct_fed_hole_without_its_crossflow_term_reads_the_entering_gas() -> 
     selector = cb.DischargeCdCorrelation.Idelchik1966Thick
     cd = cb.discharge_cd(selector, hole, cb.DischargeHoleState(Re=Re))
     assert r["ln__p1.Cd"] == pytest.approx(cd, rel=1e-6)
-    assert r["ln__p1.Cd"] == pytest.approx(0.540, abs=2e-3)
+    assert r["ln__p1.Cd"] == pytest.approx(0.535, abs=2e-3)

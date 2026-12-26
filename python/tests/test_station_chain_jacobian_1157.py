@@ -299,6 +299,13 @@ def _duct_drives(s: NetworkSolver, x: np.ndarray) -> dict[str, float]:
 #: (``test_a_wrong_partial_fails_the_check``).
 NEAR_ZERO_HOLE_TOL = 1e-6
 NEAR_ZERO_HOLE_FLOW = 1e-4  # [kg/s]
+#: Below this drive a central difference cannot check a hole's row at all: its
+#: flow goes with sqrt(dP), so a step h is (h / dP)^2 / 8 off, and the drive is
+#: a difference of two 1e5 Pa levels, resolved to 1.5e-11 Pa. Since #1184 p1
+#: sits at 0.024 Pa on the reversed root: the difference closes in on the
+#: analytic slope as h^2 (3.5e-3 at 4e-3 Pa, 1.4e-4 at 8e-4 Pa, 6.5e-6 at 2e-4
+#: Pa) and then scatters by 1e-5. Its row is checked at the perturbed point.
+UNRESOLVED_HOLE_DRIVE = 0.05  # [Pa]
 
 
 def _net_error(J: np.ndarray, fd: np.ndarray, est: np.ndarray, x: np.ndarray) -> np.ndarray:
@@ -318,7 +325,8 @@ def _net_error(J: np.ndarray, fd: np.ndarray, est: np.ndarray, x: np.ndarray) ->
 
 def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tuple[float, str]:
     """The worst row's scaled error, and its row and step. ``near_zero_holes``:
-    a hole row with |m| < NEAR_ZERO_HOLE_FLOW is held to NEAR_ZERO_HOLE_TOL;
+    a hole row with |m| < NEAR_ZERO_HOLE_FLOW is held to NEAR_ZERO_HOLE_TOL
+    and one below UNRESOLVED_HOLE_DRIVE left out;
     the error is then in units of TOL (error * TOL / its bound).
 
     Each entry's error is what exceeds the FD's own estimated error there,
@@ -346,6 +354,9 @@ def _worst(s: NetworkSolver, x: np.ndarray, near_zero_holes: bool = False) -> tu
                 m = float(x[s._unknown_indices[eid][0]])
                 if abs(m) < NEAR_ZERO_HOLE_FLOW:
                     e[i] *= TOL / NEAR_ZERO_HOLE_TOL
+                pt = [x[s._name_to_index[f"{n}.Pt"]] for n in (el.from_node, el.to_node)]
+                if abs(pt[0] - pt[1]) < UNRESOLVED_HOLE_DRIVE:
+                    e[i] = 0.0
     i = int(np.argmax(e))
     j = int(np.argmax(net[i]))
     return float(e[i]), f"{kinds[i][0]} at {fd.why(i, j)}"

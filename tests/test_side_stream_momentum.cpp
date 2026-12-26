@@ -485,12 +485,32 @@ TEST(StationHalfDrop, ForwardFlowIsTheMaFormBitForBit) {
       for (double q : {0.0, 0.17, 0.5, 0.93, 1.0, 1.4}) {
         const double mb = q * ma;
         const auto r = combaero::station_half_drop(ma, mb, P, T, X, A, kappa);
-        EXPECT_EQ(r.dP, (mb * mb - ma * ma + kappa * ma * (ma - mb)) * k);
-        EXPECT_EQ(r.d_dm_a, (-2.0 * ma + kappa * (2.0 * ma - mb)) * k);
-        EXPECT_EQ(r.d_dm_b, (2.0 * mb - kappa * ma) * k);
+        const double c = ma > mb ? kappa : 0.0;  // the side stream leaves (#1184)
+        EXPECT_EQ(r.dP, (mb * mb - ma * ma + c * ma * (ma - mb)) * k);
+        EXPECT_EQ(r.d_dm_a, (-2.0 * ma + c * (2.0 * ma - mb)) * k);
+        EXPECT_EQ(r.d_dm_b, (2.0 * mb - c * ma) * k);
       }
     }
   }
+}
+
+TEST(StationHalfDrop, ASideStreamThatEntersBringsNoAxialMomentum) {
+  // #1184: a hole that turns round at a bleed station feeds the channel, and
+  // its jet takes nothing of the channel's axial momentum with it. Either
+  // flow direction, and the split station that is fed both ways.
+  const auto X = air();
+  const double P = 1.0e5, T = 300.0, A = 2e-3;
+  for (const auto& [ma, mb] : {std::pair{0.10, 0.13}, std::pair{-0.13, -0.10},
+                               std::pair{-0.04, 0.05}, std::pair{0.07, 0.07}}) {
+    const auto bleed = combaero::station_half_drop(ma, mb, P, T, X, A, 0.75);
+    const auto normal = combaero::station_half_drop(ma, mb, P, T, X, A, 0.0);
+    EXPECT_EQ(bleed.dP, normal.dP) << ma << " " << mb;
+    EXPECT_EQ(bleed.d_dm_a, normal.d_dm_a);
+    EXPECT_EQ(bleed.d_dm_b, normal.d_dm_b);
+  }
+  // Leaving, the same station is Bassett's: the static rise is smaller.
+  EXPECT_GT(combaero::station_half_drop(0.13, 0.10, P, T, X, A, 0.75).dP,
+            combaero::station_half_drop(0.13, 0.10, P, T, X, A, 0.0).dP);
 }
 
 TEST(StationHalfDrop, KappaTermByArrivingCase) {

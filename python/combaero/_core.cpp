@@ -970,8 +970,9 @@ PYBIND11_MODULE(_core, m) {
         "the station node's density: (m_b^2 - m_a^2 + kappa (m_a - m_b) s)\n"
         "/ (2 rho A^2), s = max(m_a, 0) - max(-m_b, 0) the arriving streams'\n"
         "mean (#1178): m_a forward, m_b reversed, m_a + m_b where they meet.\n"
-        "Any flow direction (#815). kappa = 0: normal injection (merge);\n"
-        "kappa = 0.75: bleed, Bassett et al. (2001) K2/K5 exactly.");
+        "Any flow direction (#815). kappa is a leaving side stream's (m_a > m_b),\n"
+        "0.75 Bassett et al. (2001) K2/K5 exactly; one that enters brings no\n"
+        "axial momentum, whatever the kappa (#1184).");
   m.def("segment_area_change_drop", &combaero::segment_area_change_drop, py::arg("m"),
         py::arg("P"), py::arg("T"), py::arg("X"), py::arg("area_from"), py::arg("area_to"),
         "Static drop over a duct segment from its area change alone (#812):\n"
