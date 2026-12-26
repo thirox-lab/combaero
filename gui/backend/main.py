@@ -279,13 +279,13 @@ def _remember_solve(schema: NetworkGraphSchema, solved: tuple) -> None:
         _SOLVE_CACHE.popitem(last=False)
 
 
-def _solve_sync(schema: NetworkGraphSchema, token: int | None = None):
+def _solve_sync(schema: NetworkGraphSchema, token: int | None = None, remember: bool = True):
     """
     Synchronous helper to build and solve the network.
     Runs in a separate thread to avoid blocking the FastAPI event loop.
 
     `token` is the request's (see `_open_token`); a converged state is kept
-    for continuation only while it is live.
+    for continuation only while it is live, and not at all without `remember`.
     """
     state = _continuation_state
     net = build_network_from_schema(schema)
@@ -319,7 +319,7 @@ def _solve_sync(schema: NetworkGraphSchema, token: int | None = None):
     )
     success = bool(result.get("__success__", False))
 
-    if success:
+    if success and remember:
         _commit_continuation(
             {
                 "x": result["__x_solution__"],
@@ -334,7 +334,7 @@ def _solve_sync(schema: NetworkGraphSchema, token: int | None = None):
     return result, node_results, element_results, edge_results, net, diag
 
 
-async def _run_solve(schema: NetworkGraphSchema):
+async def _run_solve(schema: NetworkGraphSchema, remember: bool = True):
     """`_solve_sync` in a worker thread, bounded by `_hard_timeout`.
 
     The token is given up however the wait ends, so a worker still running
@@ -343,7 +343,7 @@ async def _run_solve(schema: NetworkGraphSchema):
     token = _open_token()
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_solve_sync, schema, token),
+            asyncio.to_thread(_solve_sync, schema, token, remember),
             timeout=_hard_timeout(schema.solver_settings.timeout),
         )
     finally:
@@ -351,16 +351,23 @@ async def _run_solve(schema: NetworkGraphSchema):
 
 
 @app.post("/solve", response_model=SolveResponse)
-async def solve(schema: NetworkGraphSchema):
+async def solve(schema: NetworkGraphSchema, remember: bool = True):
+    # remember=false: a sweep's point, which is not on the canvas. Neither the
+    # next export nor a continuation may take it for the network shown.
     # Hard async-level deadline: even if a single C++ Fanno/RK4 step blocks,
     # the event loop stays alive for health checks and subsequent requests.
     # HARD_TIMEOUT_MARGIN on top of the solver's own soft timeout; none when
     # the solver has none (#762).
     try:
         # Offload CPU-bound C++ solver to a worker thread
-        result, node_results, element_results, edge_results, net, diag = await _run_solve(schema)
-        # What the GUI displays next, for /export to write as it is (#783).
-        _remember_solve(schema, (result, node_results, element_results, edge_results, net, diag))
+        result, node_results, element_results, edge_results, net, diag = await _run_solve(
+            schema, remember
+        )
+        if remember:
+            # What the GUI displays next, for /export to write as it is (#783).
+            _remember_solve(
+                schema, (result, node_results, element_results, edge_results, net, diag)
+            )
 
         gui_ids = {n.id for n in schema.nodes}
         advice = [AdviceItem(**item) for item in extract_solve_advice(result, net, schema)]

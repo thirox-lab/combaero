@@ -751,7 +751,7 @@ def test_the_hard_timeout_answers_while_the_worker_is_still_stuck(
     """A worker that ignores the soft timeout (one long C++ call) must not
     hold the request: the route answers 504 at soft + margin."""
 
-    def stuck(schema: object, token: int | None = None) -> None:
+    def stuck(schema: object, token: int | None = None, remember: bool = True) -> None:
         time.sleep(1.5)
         raise AssertionError("the route should not have waited for this")
 
@@ -771,10 +771,10 @@ def _slow_then_real(delay: float, done: threading.Event):
     call, as a long C++ step would, then runs the real solve."""
     real = backend._solve_sync
 
-    def slow(schema: object, token: int | None = None):
+    def slow(schema: object, token: int | None = None, remember: bool = True):
         try:
             time.sleep(delay)
-            return real(schema, token)
+            return real(schema, token, remember)
         finally:
             done.set()
 
@@ -863,4 +863,18 @@ def test_a_result_after_the_504_does_not_land(
     monkeypatch.setattr(backend, "_hard_timeout", lambda timeout: None)
     r = _post(route, _pipe(timeout=20.0))
     assert r.status_code == 200
+    assert backend._continuation_state is not None
+
+
+def test_a_sweeps_point_leaves_no_trace() -> None:
+    """`remember=false`: the point is not the network on the canvas, so the
+    next export and a continuation must not take it for that network."""
+    backend._SOLVE_CACHE.clear()
+    r = _post("/solve?remember=false", _pipe(timeout=20.0))
+    assert r.status_code == 200 and r.json()["success"]
+    assert not backend._SOLVE_CACHE
+    assert backend._continuation_state is None
+    # Control: a plain solve is kept for both.
+    assert _post("/solve", _pipe(timeout=20.0)).json()["success"]
+    assert backend._SOLVE_CACHE
     assert backend._continuation_state is not None

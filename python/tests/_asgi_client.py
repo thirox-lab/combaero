@@ -35,6 +35,7 @@ class Response:
 
 
 async def _call(app: Any, method: str, path: str, body: bytes, headers: list) -> Response:
+    path, _, query = path.partition("?")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -43,7 +44,7 @@ async def _call(app: Any, method: str, path: str, body: bytes, headers: list) ->
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
-        "query_string": b"",
+        "query_string": query.encode(),
         "root_path": "",
         "headers": headers,
         "client": ("127.0.0.1", 50000),

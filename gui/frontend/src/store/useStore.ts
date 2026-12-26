@@ -53,6 +53,48 @@ export const stripResults = <T extends Node | Edge>(items: T[]): T[] =>
 		return { ...item, data: rest };
 	});
 
+/** Each result injected into its node / edge. A node or edge the response has
+ *  no result for loses its old one: after a failed request (no results at all)
+ *  or for an item the solve did not cover, a kept result would read as current
+ *  in the probe, the telemetry and the cards. A refused root (converged,
+ *  outcome "inconsistent") is told from a solve that did not converge on each
+ *  result, so the telemetry and the probes keep the difference after the
+ *  status banner is dismissed. */
+export const withResults = (
+	nodes: Node[],
+	edges: Edge[],
+	results: any,
+): { nodes: Node[]; edges: Edge[] } => {
+	const refused = results.success === false && results.converged === true;
+	const withResult = <T extends Node | Edge>(item: T, found: any): T => {
+		if (!found) return stripResults([item])[0];
+		const result =
+			refused && found.success === false
+				? { ...found, [REFUSED_ROOT_KEY]: true }
+				: found;
+		return { ...item, data: { ...item.data, result } };
+	};
+	return {
+		nodes: nodes.map((n) =>
+			withResult(
+				n,
+				results.node_results?.[n.id] ?? results.element_results?.[n.id],
+			),
+		),
+		edges: edges.map((e) => {
+			const r = results.edge_results?.[e.id];
+			// Wall results carry no success flag of their own: they share the
+			// solve's, so a probe on a wall can flag a non-converged solve.
+			return withResult(
+				e,
+				r && r.success === undefined
+					? { ...r, success: results.success !== false }
+					: r,
+			);
+		}),
+	};
+};
+
 type DataEdits = ReadonlyMap<string, Record<string, unknown>>;
 
 const withEdit = <T extends Node | Edge>(
@@ -446,41 +488,7 @@ const useStore = create<RFState>((set, get) => ({
 			});
 		}
 
-		// Inject each result into its node / edge. A node or edge the response
-		// has no result for loses its old one: after a failed request (no
-		// results at all) or for an item the solve did not cover, a kept result
-		// would read as current in the probe, the telemetry and the cards.
-		// A refused root (converged, outcome "inconsistent") is told from a
-		// solve that did not converge on each result, so the telemetry and the
-		// probes keep the difference after the status banner is dismissed.
-		const refused = results.success === false && results.converged === true;
-		const withResult = <T extends Node | Edge>(item: T, result: any): T => {
-			if (result && refused && result.success === false)
-				result = { ...result, [REFUSED_ROOT_KEY]: true };
-			if (result) return { ...item, data: { ...item.data, result } };
-			if (!item.data?.result) return item;
-			const { result: _old, ...rest } = item.data;
-			return { ...item, data: rest };
-		};
-		set({
-			nodes: get().nodes.map((node) =>
-				withResult(
-					node,
-					results.node_results?.[node.id] ?? results.element_results?.[node.id],
-				),
-			),
-			edges: get().edges.map((edge) => {
-				const r = results.edge_results?.[edge.id];
-				// Wall results carry no success flag of their own: they share the
-				// solve's, so a probe on a wall can flag a non-converged solve.
-				return withResult(
-					edge,
-					r && r.success === undefined
-						? { ...r, success: results.success !== false }
-						: r,
-				);
-			}),
-		});
+		set(withResults(get().nodes, get().edges, results));
 	},
 
 	speciesMetadata: null,

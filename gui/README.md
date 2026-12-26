@@ -29,6 +29,7 @@ Open http://127.0.0.1:8000 in your browser.
 - **Undo**: The arrows in the header (or `Ctrl+Z` / `Cmd+Z`, redo with `Shift`) step through the edits, a Clear or a Load included, and bring back the solution that belonged to each network.
 - **Edit several at once**: Select more items with `Ctrl`/`Cmd`+click, or a box with `Shift`+drag. An edit in the Inspector changes every selected item of the kind shown.
 - **Solve**: Click **Solve Network** in the header (or press `Ctrl+Enter` / `Cmd+Enter`). Successful solves turn element borders green; failed or refused solves are marked dashed red with the solver message in the status badge.
+- **Sweep**: Click **Sweep** in the header to solve the network over a range of one input and plot any result; the network drawn stays as it is.
 - **Save / Load**: Use **Save** and **Load** in the left sidebar's Project section to write or open network JSON files.
 - **Inspect**: Click on any node or element to view real-time diagnostics in the Inspector sidebar.
 - **Export**: **Export CSV** writes the results, one row per entity with units in the headers, and the inputs that defined the case. `gui.backend.results.load_results(path)` reads it back into a one-row-per-case table (format: `docs/GUI_TECHNICAL.md`, "CSV Export").

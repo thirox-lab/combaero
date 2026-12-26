@@ -455,6 +455,7 @@ export const QUANTITY_CATALOGUE: Record<
 type GeneratedResultKeys = {
 	kinds: Record<string, string[]>;
 	units: Record<string, string>;
+	input_units: Record<string, string>;
 };
 const RESULT_KEYS = resultKeysJson as GeneratedResultKeys;
 
@@ -476,6 +477,11 @@ export function resultKinds(): string[] {
 /** The backend's SI unit of a result key ("-" dimensionless), if known. */
 export function siUnit(key: string): string | undefined {
 	return RESULT_KEYS.units[key];
+}
+
+/** The backend's SI unit of a numeric input field ("-" dimensionless), if any. */
+export function inputUnit(key: string): string | undefined {
+	return RESULT_KEYS.input_units[key];
 }
 
 /** A readable number for a key with no catalogue format. */
