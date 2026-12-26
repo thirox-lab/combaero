@@ -310,6 +310,9 @@ const NumericInput: React.FC<NumericInputProps> = ({
 				placeholder={placeholder}
 				disabled={disabled}
 				readOnly={readOnly}
+				// Nothing typed since the last commit: Ctrl/Cmd+Z undoes the edit
+				// to the network (utils/history.ts), not the text.
+				data-committed={!dirty && error === null}
 				aria-invalid={error ? true : undefined}
 				title={error ?? undefined}
 			/>
