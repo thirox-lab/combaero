@@ -1963,7 +1963,7 @@ class _HoleCdChain:
         mixed outlet's, holes included. d/d(own m_dot) through the face
         (the outlet flow and the side streams' impulse include this hole's)
         is keyed _DCD_DM_VIA_CHAMBER (see there)."""
-        from .components import MomentumChamberNode, _state_inflows
+        from .components import MomentumChamberNode, _state_inflows, _stream_Tt_terms
 
         node = self.exit_node
         if not isinstance(node, MomentumChamberNode) or not node.area > 0.0:
@@ -1985,8 +1985,8 @@ class _HoleCdChain:
                 drho[var] = drho.get(var, 0.0) + coef * d
         src_node = self.exit_main_src
         if src_node is not None:
-            key = f"{src_node}.Tt"
-            drho[key] = drho.get(key, 0.0) + float(ex.drho_dTt)
+            for key, slope in _stream_Tt_terms(main_st, src_node):
+                drho[key] = drho.get(key, 0.0) + float(ex.drho_dTt) * slope
             for k, d in enumerate(ex.drho_dY):
                 if d != 0.0:
                     key = f"{src_node}.Y[{k}]"

@@ -235,8 +235,8 @@ BC_RAMP_MAX_SOLVES = 40
 _KERNEL_WARM_STARTS = ("_last_G", "_last_M_exit")
 
 #: Name suffix of a recirculation tear node's Tt unknown (#1451):
-#: ``<node id>.Tt_loop``, the node's mixed Tt as the readers ahead of the
-#: propagation order take it; its row closes it on the Tt the pass derives.
+#: ``<node id>.Tt_loop``, the node's mixed Tt as every node that takes gas
+#: from it reads it (#1532); its row closes it on the Tt the pass derives.
 TEAR_SUFFIX = ".Tt_loop"
 
 #: Resistance-network cold start (``NetworkSolver.resistance_seed``): the
@@ -3596,8 +3596,8 @@ class NetworkSolver:
         declared flow digraph: per cycle (strongly connected component of
         more than one node) a small feedback vertex set, chosen greedily --
         the node with the most in-component in- times out-edges, ties by id --
-        until no cycle is left. Each gets a Tt unknown that its readers ahead
-        of the propagation order take, so the pass needs no lagged Tt. A
+        until no cycle is left. Each gets a Tt unknown that every node taking
+        gas from it reads, so the pass needs no lagged Tt. A
         cycle that only a reversed element creates keeps the lagged passes."""
         succ = self._flow_digraph()
         tears: list[str] = []
@@ -5258,7 +5258,14 @@ class NetworkSolver:
 
         def up(n: str) -> dict:
             if n in done and n != current[0]:
-                return relay[n]
+                i_tear = pass_state.tears.get(n)
+                if i_tear is None:
+                    return relay[n]
+                # As its state is read: the unknown's Tt, this pass's Y.
+                no_Y = {"Y": np.zeros(self._n_species), "Pt_mix": 0.0}
+                torn = {k: {**v, "T": 0.0} for k, v in relay[n].items()}
+                torn[i_tear] = {**torn.get(i_tear, no_Y), "T": 1.0}
+                return torn
             node_n = self.network.nodes.get(n)  # None for a film/Rayleigh key
             if (
                 node_n is not None
@@ -5373,7 +5380,7 @@ class NetworkSolver:
                             state_up.m_dot = elem.flow_at_node(src_nid, x, indices)
                         state_up._element_id = elem.id
                         state_up._m_dot_jac_names = elem_jac_names
-                    state_up._src_node = src_nid
+                    self._name_source(state_up, src_nid, pass_state)
                     if isinstance(elem, TurbomachineElement):
                         # A compressor or turbine delivers its stream at its
                         # outlet stagnation state (#893); _relay_mix chains
@@ -5392,7 +5399,7 @@ class NetworkSolver:
                 state_up.m_dot = -float(x[i_m])
                 state_up._element_id = elem.id
                 state_up._m_dot_jac_names = {f"{elem.id}.m_dot": -1.0}
-                state_up._src_node = elem.to_node
+                self._name_source(state_up, elem.to_node, pass_state)
                 stream_info.append((state_up, elem, elem.to_node, {i_m: -1.0}))
             # A junction with a reversed port, by the sign of its port flows.
             for elem in jct_in:
@@ -5412,7 +5419,7 @@ class NetworkSolver:
                     state_up.m_dot = m
                     state_up._element_id = elem.id
                     state_up._m_dot_jac_names = total_jac
-                    state_up._src_node = src_nid
+                    self._name_source(state_up, src_nid, pass_state)
                     stream_info.append((state_up, elem, src_nid, jac))
             # A MassFlowBoundary that something flows into mixes its own
             # supply with it: the mass row already counts its m_dot, so the
@@ -6218,6 +6225,14 @@ class NetworkSolver:
         floors as ``_get_node_state``.
         """
         state = self._get_node_state(node, x, ctx)
+        i_tear = pass_state.tears.get(node.id)
+        if node.id in ctx.nodes and i_tear is not None:
+            # A tear's readers all take its unknown, those after it in the
+            # order too (#1532): the order follows the signs of the flows, and
+            # an unrelated element's reversal changed what a node read, 412 K
+            # for 519 K at one point. The tear's own row holds the two equal.
+            state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
+            return state
         if node.id in ctx.nodes or (node.is_flow_boundary and node.id not in pass_state.mixing):
             # A boundary nothing flows into, and a PressureBoundary always,
             # is at its own state. A MassFlowBoundary that something flows
@@ -6233,23 +6248,34 @@ class NetworkSolver:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
             state._derived = prev  # type: ignore[attr-defined]
-        i_tear = pass_state.tears.get(node.id)
         if i_tear is not None:
             # A recirculation tear (#1451): its Tt is the unknown, not the
-            # previous pass's; only its composition still lags. A trial point
-            # with it at or below 0 K (or not finite) is not a gas state: a
-            # trust-region step through a near-singular dead end put it at
-            # -5.5e7 K and the kernels failed deep inside. Refused here, by
-            # name, as a pressure below the floor is.
-            Tt = float(x[i_tear])
-            if not Tt > 0.0 or not math.isfinite(Tt):
-                ctx.eval_where = f"node '{node.id}' tear"
-                raise ValueError(
-                    f"node '{node.id}': its recirculation temperature unknown "
-                    f"{node.id}{TEAR_SUFFIX} = {Tt:.6g} K is not a gas state (#1451)"
-                )
-            state.Tt = Tt
+            # previous pass's; only its composition still lags.
+            state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
         return state
+
+    @staticmethod
+    def _name_source(state: NetworkMixtureState, src: str, pass_state: _PassState) -> None:
+        """Name a stream's source on it, and what its Tt is a function of: the
+        readers that keep the stream key their derivatives by these."""
+        state._src_node = src  # type: ignore[attr-defined]
+        if src in pass_state.tears:
+            state._src_Tt = f"{src}{TEAR_SUFFIX}"  # type: ignore[attr-defined]
+
+    @staticmethod
+    def _tear_Tt(nid: str, x: np.ndarray, i_tear: int, ctx: EvalContext) -> float:
+        """A tear's Tt unknown. A trial point with it at or below 0 K (or not
+        finite) is not a gas state: a trust-region step through a near-singular
+        dead end put it at -5.5e7 K and the kernels failed deep inside. Refused
+        here, by name, as a pressure below the floor is."""
+        Tt = float(x[i_tear])
+        if not Tt > 0.0 or not math.isfinite(Tt):
+            ctx.eval_where = f"node '{nid}' tear"
+            raise ValueError(
+                f"node '{nid}': its recirculation temperature unknown "
+                f"{nid}{TEAR_SUFFIX} = {Tt:.6g} K is not a gas state (#1451)"
+            )
+        return Tt
 
     def _report_moving_nodes(
         self, x: np.ndarray, sol: dict[str, Any], ctx: EvalContext
