@@ -24,12 +24,12 @@ The repo's skills live in `.claude/skills/<name>/SKILL.md`. Read the one that ap
 - **Never rewrite a branch that is under review** (no amend, no force-push). Answer a review with new commits. A rebase onto a moved base is allowed when the owner or the reviewer asks for it.
 - **Never edit agent configuration:** `CLAUDE.md`, this file, `.claude/`, or any settings file. Propose a change to the owner instead.
 - **Never run `agy` with `--dangerously-skip-permissions`.**
-- **A refused command is the owner's decision, never yours to get around.** Do not rephrase it, and do not reach the same target through another tool or script. Say in your reply which rule you need, e.g. `needs command(<program>) for: <command>`, and, unless Claude started this run, send a `blocked` ping (below) with the same note. Then stop.
+- **A refused command is the owner's decision, never yours to get around.** Do not rephrase it, and do not reach the same target through another tool or script. Say in your reply which rule you need, what for, and what you would do without it, e.g. `needs command(<program>) for: <command>`, and, unless Claude started this run, send a `blocked` ping (below) with the same note. Then stop. Claude screens the request first, the owner decides.
 - **Stop at a decision that is the owner's** (an architecture change, a changed default, a disputed review finding) and say so in the PR or issue.
 
 ## Working with Claude (reviews and pings)
 
-Claude reviews your PRs before the owner queues them.
+Claude reviews your PRs before the owner queues them, and schedules your combaero work: take tasks from Claude's briefs (`.claude/skills/gemini-jobs/SKILL.md` is its side of this).
 - **GitHub is the record.** Reviews, replies and findings go on the PR or issue as comments. In a review reply, give each finding one line: fixed (commit plus evidence), disputed (reason) or deferred (issue number).
 - **On every resume or ping, read GitHub first:** the PR's or issue's latest comments and its head SHA. Your conversation can be stale (an interactive session and a headless resume of the same conversation fork it); where it disagrees with GitHub, GitHub wins.
 - **A review reply lists every change no finding asked for,** under its own heading. Do not change a test harness's tolerance or coverage inside a fix round: propose it on the PR instead, since a weakened harness hides the bug it was built to catch.
