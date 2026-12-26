@@ -1,5 +1,6 @@
 import { memo, useMemo } from "react";
 import { Handle, Position } from "reactflow";
+import { useQuantityMeta } from "../../hooks/useQuantityMeta";
 import useStore from "../../store/useStore";
 import {
 	resolveKey,
@@ -13,7 +14,6 @@ import {
 	PROBE_LINK_COLOR,
 	PROBE_LINK_HANDLE,
 } from "../../utils/probeLink";
-import { quantityMeta } from "../../utils/quantities";
 import NodeIcon from "../NodeIcon";
 
 function ProbeSlot({
@@ -27,6 +27,7 @@ function ProbeSlot({
 	targetType: string | undefined;
 	targetData: any;
 }) {
+	const quantityMeta = useQuantityMeta();
 	if (!quantityKey) {
 		return (
 			<div className="flex justify-between text-[10px] font-mono text-stone-400">

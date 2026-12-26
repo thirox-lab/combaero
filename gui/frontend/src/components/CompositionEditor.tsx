@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import useStore from "../store/useStore";
+import { fromPa } from "../utils/pressure";
 import NumericInput from "./NumericInput";
 import UnitInput from "./UnitInput";
 
@@ -26,6 +27,7 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 		fetchSpeciesMetadata,
 		updateNodeData,
 		solverSettings,
+		unitPreferences,
 	} = useStore();
 	const localComp = { ...DEFAULT_COMPOSITION, ...(data.composition || {}) };
 
@@ -182,7 +184,7 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 						onClear={() => updateComp({ ambient_P: null })}
 					/>
 					<span className="text-[9px] text-stone-400 -mt-1">
-						{`global: ${solverSettings.ambient_P ?? 101325} Pa`}
+						{`global: ${fromPa(solverSettings.ambient_P ?? 101325, unitPreferences.pressure)} ${unitPreferences.pressure}`}
 					</span>
 				</div>
 			)}

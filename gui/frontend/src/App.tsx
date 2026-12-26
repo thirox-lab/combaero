@@ -12,6 +12,7 @@ import useStore from "./store/useStore";
 import { readAutosave, startAutosave } from "./utils/autosave";
 import { historyKey, startHistory, useHistory } from "./utils/history";
 import { solveErrorMessage } from "./utils/solveError";
+import { startUnitPreferences } from "./utils/unitPreferences";
 import { validateNetworkIssues } from "./utils/validation";
 
 const App = () => {
@@ -39,6 +40,7 @@ const App = () => {
 	// canvas: StrictMode runs this twice in development, and a restore must
 	// never overwrite work.
 	useEffect(() => {
+		const stopUnits = startUnitPreferences(useStore);
 		const store = useStore.getState();
 		if (store.nodes.length === 0 && store.edges.length === 0) {
 			const rec = readAutosave();
@@ -60,6 +62,7 @@ const App = () => {
 		const stopHistory = startHistory(useStore);
 		return () => {
 			stopHistory();
+			stopUnits();
 			stopAutosave();
 		};
 	}, []);

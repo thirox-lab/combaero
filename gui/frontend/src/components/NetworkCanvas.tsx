@@ -10,6 +10,7 @@ import "reactflow/dist/style.css";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useCopyPaste } from "../hooks/useCopyPaste";
 import useStore, { stripResults } from "../store/useStore";
+import { newBoundaryPt } from "../utils/fieldDefaults";
 import { defaultFilmSide, FILM_HANDLE } from "../utils/filmLink";
 import { heatSourceConnectionError } from "../utils/heatSource";
 import { nextDisplayIndex } from "../utils/nodeNames";
@@ -106,7 +107,7 @@ const NetworkCanvas = () => {
 			} else if (type === "pressure_boundary") {
 				data = {
 					...data,
-					Pt: 101325,
+					Pt: newBoundaryPt(nodes),
 					Tt: 300,
 					composition: { source: "humid_air", mode: "mole" },
 				} as any;

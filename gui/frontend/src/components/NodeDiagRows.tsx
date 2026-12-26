@@ -9,6 +9,7 @@
  */
 
 import { useMemo } from "react";
+import { useQuantityMeta } from "../hooks/useQuantityMeta";
 import useStore from "../store/useStore";
 import { type CardKind, cardRowKeys } from "../utils/cardRows";
 import {
@@ -17,7 +18,6 @@ import {
 	isCardFailed,
 } from "../utils/cardStatus";
 import { resolveKey } from "../utils/diagnostics";
-import { quantityMeta } from "../utils/quantities";
 
 export function CardStatusTag({ result }: { result: unknown }) {
 	const label = cardStatusLabel(result);
@@ -41,6 +41,7 @@ interface Props {
 export function NodeDiagRows({ kind, result, maxRows = 3 }: Props) {
 	const cardRows = useStore((s) => s.cardRows);
 	const failed = isCardFailed(result);
+	const quantityMeta = useQuantityMeta();
 
 	const rows = useMemo(() => {
 		if (!result) return [];
@@ -63,7 +64,7 @@ export function NodeDiagRows({ kind, result, maxRows = 3 }: Props) {
 			formatted: string;
 			unit: string;
 		}[];
-	}, [kind, result, cardRows, maxRows]);
+	}, [kind, result, cardRows, maxRows, quantityMeta]);
 
 	if (rows.length === 0) {
 		return failed ? (

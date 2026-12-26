@@ -1,4 +1,5 @@
 import { Activity, Crosshair, RotateCw } from "lucide-react";
+import { useQuantityMeta } from "../hooks/useQuantityMeta";
 import useStore from "../store/useStore";
 import { isCardKind } from "../utils/cardRows";
 import {
@@ -41,12 +42,8 @@ import {
 	nodeTypeTitle,
 } from "../utils/nodeNames";
 import { withPortArm } from "../utils/portArms";
-import {
-	formatSignificant,
-	QUANTITY_CATALOGUE,
-	quantityMeta,
-	THERMAL_WALL_KIND,
-} from "../utils/quantities";
+import { formatPressure, fromPa, toPa } from "../utils/pressure";
+import { formatSignificant, THERMAL_WALL_KIND } from "../utils/quantities";
 import { describeElement, failuresFor } from "../utils/secondLaw";
 import {
 	resolvedFractions,
@@ -81,6 +78,7 @@ import LengthInput from "./LengthInput";
 import NumericInput from "./NumericInput";
 import PlateMaterialSelect from "./PlateMaterialSelect";
 import RadiationEditor from "./RadiationEditor";
+import ResultSummary from "./ResultSummary";
 import SurfaceEnhancementInspector from "./SurfaceEnhancementInspector";
 import UnitInput from "./UnitInput";
 import WallLayersEditor from "./WallLayersEditor";
@@ -218,6 +216,8 @@ const Inspector = () => {
 		previewItems,
 	} = useStore();
 
+	const pUnit = unitPreferences.pressure;
+	const quantityMeta = useQuantityMeta();
 	const validationIssues = validateNetworkIssues(nodes);
 
 	// Get selected nodes and edges (editing the first when several are selected)
@@ -501,6 +501,12 @@ const Inspector = () => {
 						</button>
 					</div>
 				</h2>
+
+				<ResultSummary
+					kind={selectedNode.type}
+					data={selectedNode.data}
+					solveResults={solveResults}
+				/>
 
 				{(() => {
 					// #1024: the solver's own geometry verdict from the resolve pass.
@@ -987,7 +993,7 @@ const Inspector = () => {
 													<th className="text-left">#</th>
 													<th className="text-right">m g/s</th>
 													<th className="text-right">frac</th>
-													<th className="text-right">dPt kPa</th>
+													<th className="text-right">dPt {pUnit}</th>
 													<th className="text-right">CdA mm2</th>
 													<th className="text-right">zeta</th>
 												</tr>
@@ -1010,9 +1016,11 @@ const Inspector = () => {
 															<td className="text-right">
 																{i === inUse
 																	? "open"
-																	: (
-																			Number(r.rows_valve_dPt?.[i]) / 1000
-																		).toFixed(3)}
+																	: formatPressure(
+																			Number(r.rows_valve_dPt?.[i]),
+																			pUnit,
+																			5,
+																		)}
 															</td>
 															<td className="text-right">
 																{typeof cda === "number"
@@ -1369,8 +1377,8 @@ const Inspector = () => {
 						const res = selectedNode.data.result ?? {};
 						const q = (key: string) => {
 							const v = res[key];
-							const spec = QUANTITY_CATALOGUE[key];
-							return typeof v === "number" && Number.isFinite(v) && spec
+							const spec = quantityMeta(key);
+							return typeof v === "number" && Number.isFinite(v)
 								? `${spec.format(v)} ${spec.unit === "—" ? "" : spec.unit}`.trim()
 								: null;
 						};
@@ -1883,7 +1891,7 @@ const Inspector = () => {
 													<th className="text-right">ṁ g/s</th>
 													<th className="text-right">U1/Vi</th>
 													<th className="text-right">Cd</th>
-													<th className="text-right">P kPa</th>
+													<th className="text-right">P {pUnit}</th>
 													<th className="text-right">T wall</th>
 												</tr>
 											</thead>
@@ -1903,7 +1911,7 @@ const Inspector = () => {
 															{r.rows_Cd[i].toFixed(3)}
 														</td>
 														<td className="text-right">
-															{(r.rows_P_backside[i] / 1000).toFixed(2)}
+															{formatPressure(r.rows_P_backside[i], pUnit, 4)}
 														</td>
 														<td className="text-right">
 															{r.rows_T_wall_hot
@@ -3081,9 +3089,9 @@ const Inspector = () => {
 															{label}
 														</span>
 														<span className="font-mono text-xs font-bold">
-															{Number(result[key]).toFixed(1)}{" "}
+															{formatPressure(Number(result[key]), pUnit, 5)}{" "}
 															<span className="text-[9px] font-normal text-stone-400">
-																Pa
+																{pUnit}
 															</span>
 														</span>
 													</div>
@@ -3245,8 +3253,12 @@ const Inspector = () => {
 															, ζ{" "}
 															{(result[`step_${p}_zeta`] as number).toFixed(3)},
 															ΔPt{" "}
-															{(result[`step_${p}_dPt`] as number).toFixed(0)}{" "}
-															Pa
+															{formatPressure(
+																result[`step_${p}_dPt`] as number,
+																pUnit,
+																5,
+															)}{" "}
+															{pUnit}
 														</div>
 													))}
 												<div className="italic text-amber-700 mt-0.5">
@@ -3395,10 +3407,12 @@ const Inspector = () => {
 									<div className="flex justify-between">
 										<span className="text-stone-500">ΔP static (swirl)</span>
 										<span className="font-mono font-bold">
-											{(
-												selectedNode.data.result.dP_swirl_static / 1000
-											).toFixed(2)}{" "}
-											kPa
+											{formatPressure(
+												selectedNode.data.result.dP_swirl_static,
+												pUnit,
+												4,
+											)}{" "}
+											{pUnit}
 										</span>
 									</div>
 								)}
@@ -3548,8 +3562,12 @@ const Inspector = () => {
 									<div className="flex justify-between">
 										<span className="text-stone-500">P_c*</span>
 										<span className="font-mono font-bold">
-											{(selectedNode.data.result.P_c_star / 1000).toFixed(2)}{" "}
-											kPa
+											{formatPressure(
+												selectedNode.data.result.P_c_star,
+												pUnit,
+												4,
+											)}{" "}
+											{pUnit}
 										</span>
 									</div>
 								)}
@@ -4860,7 +4878,8 @@ const GasFilmFields = ({
 );
 
 const InitialGuessEditor = ({ node }: { node: any }) => {
-	const { updateNodeData } = useStore();
+	const { updateNodeData, unitPreferences } = useStore();
+	const pUnit = unitPreferences.pressure;
 	const initialGuess = node.data.initial_guess || {};
 
 	const updateGuess = (key: string, val: number | undefined) => {
@@ -4927,15 +4946,22 @@ const InitialGuessEditor = ({ node }: { node: any }) => {
 						<span className="text-[10px] font-mono text-gray-500">
 							{key}{" "}
 							<span className="text-[9px] text-gray-400 font-normal">
-								[{unit}]
+								[{unit === "Pa" ? pUnit : unit}]
 							</span>
 						</span>
 						<NumericInput
 							placeholder="Auto"
-							value={initialGuess[key]}
+							value={
+								unit === "Pa" && typeof initialGuess[key] === "number"
+									? fromPa(initialGuess[key], pUnit)
+									: initialGuess[key]
+							}
 							onChange={(val) =>
 								// No pressure of 0 can start a solve: automatic.
-								updateGuess(key, unit === "Pa" && val <= 0 ? undefined : val)
+								updateGuess(
+									key,
+									unit !== "Pa" ? val : val <= 0 ? undefined : toPa(val, pUnit),
+								)
 							}
 							onClear={() => updateGuess(key, undefined)}
 							className="p-1 border rounded text-xs w-24"

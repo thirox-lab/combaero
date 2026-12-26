@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	CONDITIONAL_FIELD_DEFAULTS,
+	newBoundaryPt,
 	prepareGraphForSend,
 	resolveEdgeDataForSend,
 	resolveNodeDataForSend,
@@ -88,5 +89,14 @@ describe("prepareGraphForSend", () => {
 		expect(out.edges[0].data).toMatchObject({ area_b: 0.1 });
 		expect("length" in origNode.data).toBe(false);
 		expect("area_b" in origEdge.data).toBe(false);
+	});
+});
+
+describe("newBoundaryPt", () => {
+	it("is above ambient for the first boundary only", () => {
+		expect(newBoundaryPt([])).toBe(2e5);
+		expect(newBoundaryPt([{ type: "channel" }])).toBe(2e5);
+		expect(newBoundaryPt([{ type: "pressure_boundary" }])).toBe(101325);
+		expect(newBoundaryPt([{ type: "mass_boundary" }])).toBe(101325);
 	});
 });

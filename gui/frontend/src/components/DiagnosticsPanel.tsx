@@ -13,9 +13,9 @@
 
 import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuantityMeta } from "../hooks/useQuantityMeta";
 import useStore from "../store/useStore";
 import { discoverFields } from "../utils/diagnostics";
-import { quantityMeta } from "../utils/quantities";
 
 function SourceBadge({
 	label,
@@ -38,6 +38,7 @@ function SourceBadge({
 
 export function DiagnosticsPanel() {
 	const { solveResults, displaySettings, setDisplaySettings } = useStore();
+	const quantityMeta = useQuantityMeta();
 	const [search, setSearch] = useState("");
 	const [collapsed, setCollapsed] = useState(false);
 	const prevResultsRef = useRef<unknown>(null);
@@ -63,7 +64,7 @@ export function DiagnosticsPanel() {
 				meta.unit.toLowerCase().includes(q)
 			);
 		});
-	}, [allFields, search]);
+	}, [allFields, search, quantityMeta]);
 
 	const selectedSet = useMemo(
 		() => new Set(displaySettings),

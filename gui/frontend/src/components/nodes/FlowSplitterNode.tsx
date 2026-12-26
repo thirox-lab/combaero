@@ -5,8 +5,10 @@ import {
 	Position,
 	useUpdateNodeInternals,
 } from "reactflow";
+import useStore from "../../store/useStore";
 import { cardBorderClass, isCardFailed } from "../../utils/cardStatus";
 import { handleStyle, rotPos } from "../../utils/nodeUtils";
+import { fromPa } from "../../utils/pressure";
 import {
 	referenceInUse,
 	resolvedFractions,
@@ -31,6 +33,7 @@ const OUTLET = "#22c55e";
  * surface: no thermal handles.
  */
 const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
+	const unit = useStore((s) => s.unitPreferences.pressure);
 	const rotation = data.rotation || 0;
 	const updateNodeInternals = useUpdateNodeInternals();
 	const textRotation = rotation === 90 || rotation === 180 ? 180 : 0;
@@ -96,7 +99,7 @@ const FlowSplitterNode = ({ id, data, selected }: NodeProps) => {
 					i === ref
 						? "open"
 						: typeof drop === "number"
-							? `${(drop / 1000).toPrecision(3)} kPa`
+							? `${Number(fromPa(drop, unit).toPrecision(3))} ${unit}`
 							: "";
 				return (
 					<div

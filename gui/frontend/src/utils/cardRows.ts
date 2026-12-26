@@ -53,6 +53,25 @@ export function cardRowKeys(
 	return overrides[kind] ?? CARD_ROW_DEFAULTS[kind];
 }
 
+/** The Inspector's result summary: what the card of the kind shows, then the
+ *  states around it, as far as the result carries them. */
+export function summaryKeys(kind: string | undefined): string[] {
+	const own: readonly string[] = isCardKind(kind)
+		? CARD_ROW_DEFAULTS[kind]
+		: [];
+	return [
+		...new Set([
+			...own,
+			"m_dot",
+			"Pt_in",
+			"Pt_out",
+			"Tt_out",
+			"state.Pt",
+			"state.Tt",
+		]),
+	];
+}
+
 const rawKey = (k: string) => (k.startsWith("state.") ? k.slice(6) : k);
 
 /** True when `key` is one of the card keys; `P` and `state.P` are the same

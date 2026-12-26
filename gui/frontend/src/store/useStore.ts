@@ -26,6 +26,7 @@ import {
 	NETWORK_FILE_VERSION,
 } from "../utils/nodeOrigin";
 import { describeNonFinite, findNonFinite } from "../utils/nonFinite";
+import type { PressureUnit } from "../utils/pressure";
 import {
 	DISPLAY_ONLY_KINDS,
 	isProbeTarget,
@@ -133,12 +134,12 @@ export interface RFState {
 	};
 	updateSolverSettings: (settings: Partial<RFState["solverSettings"]>) => void;
 	unitPreferences: {
-		pressure: "Pa" | "kPa" | "MPa";
+		pressure: PressureUnit;
 		length: "m" | "mm";
 		area: "m²" | "mm²";
 		rotSpeed: "rpm" | "Hz";
 	};
-	setPressureUnit: (unit: "Pa" | "kPa" | "MPa") => void;
+	setPressureUnit: (unit: PressureUnit) => void;
 	setLengthUnit: (unit: "m" | "mm") => void;
 	setAreaUnit: (unit: "m²" | "mm²") => void;
 	setRotSpeedUnit: (unit: "rpm" | "Hz") => void;
@@ -544,12 +545,12 @@ const useStore = create<RFState>((set, get) => ({
 	},
 
 	unitPreferences: {
-		pressure: "kPa",
+		pressure: "bar",
 		length: "m",
 		area: "m²",
 		rotSpeed: "rpm",
 	},
-	setPressureUnit: (unit: "Pa" | "kPa" | "MPa") => {
+	setPressureUnit: (unit: PressureUnit) => {
 		set((state) => ({
 			unitPreferences: { ...state.unitPreferences, pressure: unit },
 		}));
