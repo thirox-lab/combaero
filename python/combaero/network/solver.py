@@ -520,7 +520,8 @@ _STALL_CHECK_EVERY = 10
 #   514, after that machine's time rule; at f = 0.001 it is not cut.
 #   Since #1263 tee3 28 no longer crawls; tee3 31's crawl holds the same two
 #   edges: cut at 279, 479 at N = 400, 579 at N = 500, 419 at f = 0.003, 529
-#   at f = 0.001.
+#   at f = 0.001. Since #1535 effusion 19 does not stall; bleed_station 26's
+#   LM fallback, cut at 228, pins the first stop (1,253 evaluations uncut).
 # - So the plateau is N in [100, 400] (at f = 0.03) and f in [0.003, 0.3]
 #   (at N = 200); 200 and 0.03 are their log-middles. At (200, 0.03) the
 #   rule fires on 9 of 960 draws, all with the outcome and root of main;

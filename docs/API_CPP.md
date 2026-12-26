@@ -1919,7 +1919,8 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):
 // U1 = (m_a + m_b)/(2 rho A) at the station, Vi = isentropic velocity from
 // the duct's STATIC (P, T) to P_down (floored at CROSSFLOW_VI_FLOOR).
-struct CrossflowRatio { double U1_over_Vi, U1, Vi, d_dm_a, d_dm_b, d_dP, d_dT, d_dP_down; };
+struct CrossflowRatio { double U1_over_Vi, U1, Vi, d_dm_a, d_dm_b, d_dP, d_dT, d_dP_down;
+                        std::vector<double> d_dY; };
 CrossflowRatio crossflow_velocity_ratio(double m_a, double m_b, double P, double T,
                                         const std::vector<double>& X, double P_down,
                                         double area);

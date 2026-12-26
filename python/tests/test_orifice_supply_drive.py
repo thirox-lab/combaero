@@ -35,6 +35,7 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian, scaled_error
+from _hole_flow import hole_flow
 
 import combaero as cb
 from combaero.network import (
@@ -120,11 +121,10 @@ def test_an_orifice_between_the_chambers_static_and_total_blows(make) -> None:
     assert r["__element_diag__"]["orf"].get("is_ingesting", 0.0) == 0.0
     # Falsification: the Pt - Pt direction reverses the same states.
     si, so = _states(s, r)
-    cd = el._effective_Cd(si, so)
-    assert el._flow_and_partials(si, so, cd)[0] > 0.0
+    assert hole_flow(el, si, so) > 0.0
     el._hole_cd.exit_static = False
     try:
-        assert el._flow_and_partials(si, so, cd)[0] < 0.0
+        assert hole_flow(el, si, so) < 0.0
     finally:
         el._hole_cd.exit_static = True
 
@@ -148,7 +148,7 @@ def test_the_flow_passes_zero_smoothly_at_the_chambers_static(make) -> None:
     def m_at(pt: float) -> float:
         st = copy.copy(si)
         st.P = st.Pt = pt
-        return el._flow_and_partials(st, so, 0.7)[0]
+        return hole_flow(el, st, so, cd=0.7)
 
     P_m = float(so.P)
     m_ref = abs(m_at(P_m + 2e3))

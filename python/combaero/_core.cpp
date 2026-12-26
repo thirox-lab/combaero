@@ -991,7 +991,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("d_dm_b", &combaero::CrossflowRatio::d_dm_b)
       .def_readonly("d_dP", &combaero::CrossflowRatio::d_dP)
       .def_readonly("d_dT", &combaero::CrossflowRatio::d_dT)
-      .def_readonly("d_dP_down", &combaero::CrossflowRatio::d_dP_down);
+      .def_readonly("d_dP_down", &combaero::CrossflowRatio::d_dP_down)
+      .def_readonly("d_dY", &combaero::CrossflowRatio::d_dY);
   m.def("crossflow_velocity_ratio", &combaero::crossflow_velocity_ratio, py::arg("m_a"),
         py::arg("m_b"), py::arg("P"), py::arg("T"), py::arg("X"), py::arg("P_down"),
         py::arg("area"),

@@ -425,6 +425,7 @@ inline constexpr Entry function_units[] = {
     {"CrossflowRatio::d_dP", "1/Pa", "1/Pa"},
     {"CrossflowRatio::d_dT", "1/K", "1/K"},
     {"CrossflowRatio::d_dP_down", "1/Pa", "1/Pa"},
+    {"CrossflowRatio::d_dY", "-", "-"},
     {"rogers_hersh_1976_cd",
      "Cd0: -, G_ideal: kg/(m^2*s), G_c: kg/(m^2*s), suction: -", "CrossflowCd"},
     {"florschuetz_metzger_su_1982_cd",

@@ -72,7 +72,8 @@ def test_a_reversed_orifice_reads_the_outlet_side(regime: str) -> None:
     central differences in the outlet node's columns."""
     o = OrificeElement("o", "A", "B", Cd=0.6, diameter=0.02, regime=regime, correlation="fixed")
     s_in, s_out = _states(-0.1)
-    m_calc, d = o._flow_and_partials(s_in, s_out, 0.6)
+    assert o._hole_cd.flow_weight(s_in, s_out) == (0.0, {})
+    m_calc, d = o._flow_and_partials(s_in, s_out, 0.6, reverse=True)
     m_ref, _ = o._kernel_from(s_out, s_in, "B", "A", 0.6)
     assert m_calc == pytest.approx(-m_ref, rel=1e-12)
     assert "B.Tt" in d and "A.Tt" not in d  # the outlet side's temperature drives it
@@ -85,7 +86,7 @@ def test_a_reversed_orifice_reads_the_outlet_side(regime: str) -> None:
             setattr(st, attr, v)
             if attr == "Pt":
                 st.P = v
-        return o._flow_and_partials(a, b, 0.6)[0]
+        return o._flow_and_partials(a, b, 0.6, reverse=True)[0]
 
     for col, base, h in (("B_Pt", 1.5e5, 1.0), ("A_Pt", 1.2e5, 1.0), ("B_Tt", 450.0, 1e-3)):
         fd = (m_at(**{col: base + h}) - m_at(**{col: base - h})) / (2 * h)

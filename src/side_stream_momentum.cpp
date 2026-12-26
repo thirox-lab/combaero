@@ -562,6 +562,11 @@ CrossflowRatio crossflow_velocity_ratio(double m_a, double m_b, double P,
   out.d_dP = dU1_drho * drho_dP / Vi - r_over_Vi * dVi_dw * jet.dJ_dPt;
   out.d_dT = dU1_drho * drho_dT / Vi - r_over_Vi * dVi_dw * jet.dJ_dTt;
   out.d_dP_down = -r_over_Vi * dVi_dw * jet.dJ_dP;
+  // The gas: U1 ~ 1 / rho, and the jet's own isentrope.
+  out.d_dY = inverse_density_drop_dY(U1, X);
+  for (std::size_t k = 0; k < out.d_dY.size(); ++k) {
+    out.d_dY[k] = out.d_dY[k] / Vi - r_over_Vi * dVi_dw * jet.dJ_dY[k];
+  }
   return out;
 }
 

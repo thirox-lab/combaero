@@ -7091,9 +7091,11 @@ class OrificeElement(NetworkElement):
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
+        reverse: bool = False,
     ) -> float:
-        """The element's Cd, every term composed (_HoleCdChain.cd)."""
-        return self._hole_cd.cd(state_in, state_out, flows)
+        """The element's Cd in one direction, every term composed
+        (_HoleCdChain.cd)."""
+        return self._hole_cd.cd(state_in, state_out, flows, reverse)
 
     def injection_momentum(
         self, state_in: "NetworkMixtureState", state_chamber: "NetworkMixtureState"
@@ -7147,11 +7149,12 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
         continue_re_floor: bool = False,
+        reverse: bool = False,
     ) -> dict[str, float]:
         """d(Cd)/d(unknown) by name, every term (_HoleCdChain.dcd). The
         own-flow column through the discharge chamber rides under
         hole_cd._DCD_DM_VIA_CHAMBER."""
-        return self._hole_cd.dcd(state_in, state_out, flows, continue_re_floor)
+        return self._hole_cd.dcd(state_in, state_out, flows, continue_re_floor, reverse)
 
     def residuals(
         self,
@@ -7179,8 +7182,40 @@ class OrificeElement(NetworkElement):
                 self._pass_through_exit_head_spec(False),
             )
 
+        w, dw = self._hole_cd.flow_weight(state_in, state_out, flows)
+        if w == 1.0:
+            return self._one_way_residuals(state_in, state_out, flows, reverse=False)
+        if w == 0.0:
+            return self._one_way_residuals(state_in, state_out, flows, reverse=True)
+        # Between the nodes' Pt, within ~3 Pa of equal: the two directions'
+        # rows, each solved with its own Cd, weighted. Blending the Cd and then
+        # the kernels gave each direction part of the other's Cd (#1535). The
+        # direction comes from the pressures, so m_calc does not jump as m
+        # crosses zero (#554).
+        (f_f,), jac_f = self._one_way_residuals(state_in, state_out, flows, reverse=False)
+        (f_r,), jac_r = self._one_way_residuals(state_in, state_out, flows, reverse=True)
+        d_f, d_r = jac_f[0], jac_r[0]
+        # dict.fromkeys, not a set union: a set of str iterates in hash order,
+        # randomised per process, and the key order sets how assemble() sums
+        # coinciding terms -- a 1-ulp Jacobian change that moved the path.
+        row = {
+            k: w * d_f.get(k, 0.0) + (1.0 - w) * d_r.get(k, 0.0)
+            for k in dict.fromkeys([*d_f, *d_r])
+        }
+        for name, c in dw.items():
+            row[name] = row.get(name, 0.0) + (f_f - f_r) * c
+        return [w * f_f + (1.0 - w) * f_r], {0: row}
+
+    def _one_way_residuals(
+        self,
+        state_in: "NetworkMixtureState",
+        state_out: "NetworkMixtureState",
+        flows: dict[str, float] | None,
+        reverse: bool,
+    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        """The row for flow in the declared direction, or against it."""
         m_dot = state_in.m_dot
-        effective_cd = self._effective_Cd(state_in, state_out, flows)
+        effective_cd = self._effective_Cd(state_in, state_out, flows, reverse)
 
         # A discharge-hole Cd rises with the hole Reynolds number, which is
         # linear in the flow. Evaluated at the solver's iterate, the row
@@ -7196,16 +7231,24 @@ class OrificeElement(NetworkElement):
         # flipped and Newton walked away from the root. Solved out the same
         # way, m* = m_calc(m*, x) has the sign of the stagnation drive.
         if self._approach_reads_flow():
-            return self._flow_consistent_residuals(state_in, state_out, flows, effective_cd)
+            return self._flow_consistent_residuals(
+                state_in, state_out, flows, effective_cd, reverse
+            )
         if self._cd_follows_own_flow():
             if self._flow_nonlinear_in_cd():
                 # _self_consistent_residuals takes m = Cd K (#582); Jobson's
                 # flow is not linear in Cd, so solve m* = m_calc(m*) on the
                 # kernel's own d(m)/d(Cd) instead (#854).
-                return self._flow_consistent_residuals(state_in, state_out, flows, effective_cd)
-            return self._self_consistent_residuals(state_in, state_out, flows, effective_cd)
+                return self._flow_consistent_residuals(
+                    state_in, state_out, flows, effective_cd, reverse
+                )
+            return self._self_consistent_residuals(
+                state_in, state_out, flows, effective_cd, reverse
+            )
 
-        m_calc, partials = self._flow_and_partials(state_in, state_out, effective_cd, flows)
+        m_calc, partials = self._flow_and_partials(
+            state_in, state_out, effective_cd, flows, reverse
+        )
         dm_dcd = partials.pop(_DM_DCD, 0.0)
         res = [m_dot - m_calc]
 
@@ -7218,7 +7261,7 @@ class OrificeElement(NetworkElement):
         # (U1/Vi): d(m_calc)/d(x) += d(m_calc)/d(Cd) dCd/dx. That is m_calc/Cd
         # where m_calc is linear in Cd; into a pipe k(beta, C) adds to it.
         if effective_cd > 0.0:
-            for name, dcd in self._dCd_dnames(state_in, state_out, flows).items():
+            for name, dcd in self._dCd_dnames(state_in, state_out, flows, reverse=reverse).items():
                 name = _own_flow_key(name, self.id)
                 jac[0][name] = jac[0].get(name, 0.0) - dm_dcd * dcd
 
@@ -7523,23 +7566,18 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         cd: float,
         flows: dict[str, float] | None = None,
+        reverse: bool = False,
     ) -> tuple[float, dict[str, float]]:
-        """Signed m_calc (positive from -> to) and its partials, FOLLOWING THE FLOW.
+        """Signed m_calc (positive from -> to) and its partials, for flow in
+        the declared direction or against it (``reverse``).
 
         The kernels read the upstream node: its stagnation state drives, its
         density (incompressible) or (Pt, Tt) (compressible) sets the flow,
         against the downstream static. A reversed orifice used to keep reading
         its declared inlet -- the wrong side's density and drive -- and in the
         compressible regime the kernel swapped a static for a stagnation
-        pressure, so it did not converge at all (#554). Forward and reverse
-        forms are blended through equal Pt over ORIFICE_REVERSAL_P_SCALE:
-        the direction comes from the pressures, so m_calc does not depend on
-        m (a flow-based choice jumped m_calc between the two forms as m
-        crossed zero at fixed pressures, and hybr stalled on it). Outside
-        ~3 Pa either form holds alone, so a forward orifice is evaluated
-        exactly as before. An orifice into a dead end (no flow boundary beyond its
-        to-node, see _side_is_closed) is never reversed: every root has zero
-        flow there.
+        pressure, so it did not converge at all (#554). The direction is
+        _HoleCdChain.flow_weight's; ``residuals`` blends the two rows.
 
         A hole whose drive pair is not the two nodes' Pt (#1087,
         _HoleCdChain.drive_pair: a duct-fed hole's supply drive, a hole,
@@ -7549,32 +7587,11 @@ class OrificeElement(NetworkElement):
         """
         pair = self._hole_cd.drive_pair(state_in, state_out, flows)
         if pair is not None:
-            return self._flow_on_drive_pair(state_in, state_out, cd, pair, flows)
-        # Into a dead end (no flow boundary beyond, a WallNode included) every
-        # root has zero flow here: the forward form alone is exact there.
-        if getattr(self, "_to_side_closed", False):
+            return self._flow_on_drive_pair(state_in, state_out, cd, pair, flows, reverse)
+        if not reverse:
             return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
-        # A node without a physical state (no positive P and T) is no source.
-        if not (float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0):
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
-        w, dw = _pressure_blend(float(state_in.Pt) - float(state_out.Pt))
-        if w == 1.0:
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
-        m_r, d_r = self._kernel_from(state_out, state_in, self.to_node, self.from_node, cd, flows)
-        m_r, d_r = -m_r, {k: -v for k, v in d_r.items()}
-        if w == 0.0:
-            return m_r, d_r
-        m_f, d_f = self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
-        out: dict[str, float] = {}
-        # dict.fromkeys, not a set union: a set of str iterates in hash order,
-        # randomised per process, and the key order sets how assemble() sums
-        # coinciding terms -- a 1-ulp Jacobian change that moved the path.
-        for k in dict.fromkeys([*d_f, *d_r]):
-            out[k] = w * d_f.get(k, 0.0) + (1.0 - w) * d_r.get(k, 0.0)
-        g = (m_f - m_r) * dw
-        out[f"{self.from_node}.Pt"] = out.get(f"{self.from_node}.Pt", 0.0) + g
-        out[f"{self.to_node}.Pt"] = out.get(f"{self.to_node}.Pt", 0.0) - g
-        return w * m_f + (1.0 - w) * m_r, out
+        m, d = self._kernel_from(state_out, state_in, self.to_node, self.from_node, cd, flows)
+        return -m, {k: -v for k, v in d.items()}
 
     def _flow_on_drive_pair(
         self,
@@ -7582,17 +7599,18 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         cd: float,
         pair: Any,
-        flows: dict[str, float] | None = None,
+        flows: dict[str, float] | None,
+        reverse: bool,
     ) -> tuple[float, dict[str, float]]:
         """_flow_and_partials between a drive pair (#1087, _DrivePair): forward
         from the supply drive p_up, an upstream TOTAL (with the supply's Tt and
         composition), against the discharge pressure p_dn, times the
         static-to-total conversion of a static-referenced Cd where one
         applies; reverse from p_dn (with the discharge node's Tt and
-        composition) against p_rev; blended through p_rev = p_dn over
-        ORIFICE_REVERSAL_P_SCALE. Both forms are zero there, so the flow
-        passes zero continuously: no form switches to a full jet across the
-        3 Pa blend, as the Pt-Pt direction did into a flowing chamber.
+        composition) against p_rev. Both forms are zero at p_rev = p_dn, where
+        flow_weight switches, so the flow passes zero continuously: no form
+        switches to a full jet across the 3 Pa blend, as the Pt-Pt direction
+        did into a flowing chamber.
 
         The kernels take the pair through their state arguments, so their
         partials by the replaced pressures are carried onto the pair's own
@@ -7614,7 +7632,7 @@ class OrificeElement(NetworkElement):
                     out[k] = out.get(k, 0.0) + val
             return out
 
-        def forward() -> tuple[float, dict[str, float]]:
+        if not reverse:
             src = copy.copy(state_in)
             src.Pt = pair.p_up
             m, d = self._kernel_from(src, state_out, self.from_node, self.to_node, cd, flows)
@@ -7629,16 +7647,6 @@ class OrificeElement(NetworkElement):
             for name, c in dratio.items():
                 out[name] = out.get(name, 0.0) + m * c
             return m * ratio, out
-
-        if getattr(self, "_to_side_closed", False) or not (
-            float(state_out.P) > 0.0 and float(state_out.Tt) > 0.0
-        ):
-            return forward()
-        # Through zero where the forward and reverse forms both vanish:
-        # p_rev (the drive, or the station static of a converted Cd).
-        w, dw = _pressure_blend(pair.p_rev - pair.p_dn)
-        if w == 1.0:
-            return forward()
 
         src = copy.copy(state_out)
         src.Pt = pair.p_dn
@@ -7656,19 +7664,7 @@ class OrificeElement(NetworkElement):
         d_r = onto(d_r, f"{self.to_node}.Pt", pair.dp_dn)
         if rev_moved:
             d_r = onto(d_r, f"{self.from_node}.P", pair.dp_rev)
-        m_r, d_r = -m_r, {k: -v for k, v in d_r.items()}
-        if w == 0.0:
-            return m_r, d_r
-        m_f, d_f = forward()
-        out: dict[str, float] = {}
-        for k in dict.fromkeys([*d_f, *d_r]):
-            out[k] = w * d_f.get(k, 0.0) + (1.0 - w) * d_r.get(k, 0.0)
-        g = (m_f - m_r) * dw
-        for name, c in pair.dp_rev.items():
-            out[name] = out.get(name, 0.0) + g * c
-        for name, c in pair.dp_dn.items():
-            out[name] = out.get(name, 0.0) - g * c
-        return w * m_f + (1.0 - w) * m_r, out
+        return -m_r, {k: -v for k, v in d_r.items()}
 
     def _self_consistent_residuals(
         self,
@@ -7676,6 +7672,7 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None,
         cd_iterate: float,
+        reverse: bool,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """Row m - m*(x), with m* = Cd(Re(m*)) K(x) solved here (#582).
 
@@ -7687,7 +7684,7 @@ class OrificeElement(NetworkElement):
         """
         m_dot = float(state_in.m_dot)
         cd0 = max(cd_iterate, 1e-4)
-        K = self._flow_and_partials(state_in, state_out, cd0, flows)[0] / cd0
+        K = self._flow_and_partials(state_in, state_out, cd0, flows, reverse)[0] / cd0
         sgn = 1.0 if K >= 0.0 else -1.0
         aK = abs(K)
         probe = copy.copy(state_in)
@@ -7695,10 +7692,10 @@ class OrificeElement(NetworkElement):
 
         def cd_and_slope(a: float, continued: bool = True) -> tuple[float, float]:
             probe.m_dot = a
-            cd = self._effective_Cd(probe, state_out, flows)
+            cd = self._effective_Cd(probe, state_out, flows, reverse)
             if not a > 0:
                 return cd, 0.0
-            d = self._dCd_dnames(probe, state_out, flows, continue_re_floor=continued)
+            d = self._dCd_dnames(probe, state_out, flows, continued, reverse)
             return cd, d.get(m_key, 0.0)
 
         a = aK * cd0
@@ -7737,7 +7734,7 @@ class OrificeElement(NetworkElement):
         # floor; the sensitivities below are of the HELD value (#760).
         cd_star, cd_m = cd_and_slope(a, continued=False)
         probe.m_dot = sgn * a
-        m_star, partial = self._flow_and_partials(probe, state_out, cd_star, flows)
+        m_star, partial = self._flow_and_partials(probe, state_out, cd_star, flows, reverse)
         # Linear in Cd here: with a pipe on either side the row solves its
         # flow on the kernel (_flow_consistent_residuals), so K above is exact
         # and d(m)/d(Cd) = K.
@@ -7746,7 +7743,7 @@ class OrificeElement(NetworkElement):
         # Cd's other dependencies (a duct-fed hole's U1/Vi), at m*.
         # The exit-crossflow term's chamber through-flow reads the ITERATE's
         # own m_dot, not m*: an ordinary column here (_DCD_DM_VIA_CHAMBER).
-        for name, dcd in self._dCd_dnames(probe, state_out, flows).items():
+        for name, dcd in self._dCd_dnames(probe, state_out, flows, reverse=reverse).items():
             if name != m_key:
                 name = _own_flow_key(name, self.id)
                 partial[name] = partial.get(name, 0.0) + K * dcd
@@ -7767,6 +7764,7 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None,
         cd_iterate: float,
+        reverse: bool,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """Row m - m*(x), with m* = m_calc(m*, x) solved here (#651).
 
@@ -7793,11 +7791,11 @@ class OrificeElement(NetworkElement):
         ) -> tuple[float, float, dict[str, float], float, dict[str, float]]:
             p_in.m_dot = a
             p_out.m_dot = a
-            cd = self._effective_Cd(p_in, p_out, flows) if own_cd else cd_iterate
-            m, part = self._flow_and_partials(p_in, p_out, cd, flows)
+            cd = self._effective_Cd(p_in, p_out, flows, reverse) if own_cd else cd_iterate
+            m, part = self._flow_and_partials(p_in, p_out, cd, flows, reverse)
             dm_dcd = part.pop(_DM_DCD, 0.0)
             dcd = (
-                self._dCd_dnames(p_in, p_out, flows, continue_re_floor=continued)
+                self._dCd_dnames(p_in, p_out, flows, continued, reverse)
                 if (own_cd and cd > 0.0)
                 else {}
             )
@@ -7852,7 +7850,11 @@ class OrificeElement(NetworkElement):
                     k = _own_flow_key(k, self.id)
                     cd_cols[k] = cd_cols.get(k, 0.0) + v
         else:
-            cd_cols = self._dCd_dnames(state_in, state_out, flows) if cd_iterate > 0.0 else {}
+            cd_cols = (
+                self._dCd_dnames(state_in, state_out, flows, reverse=reverse)
+                if cd_iterate > 0.0
+                else {}
+            )
         row: dict[str, float] = {m_key: 1.0}
         for name, d in part.items():
             name = _own_flow_key(name, self.id)
@@ -8962,6 +8964,18 @@ class EffusionPlateElement(OrificeElement):
             self.turbulence_intensity,
         )
 
+    @staticmethod
+    def _through_flow(
+        state_in: NetworkMixtureState, state_out: NetworkMixtureState
+    ) -> NetworkMixtureState:
+        """The gas in the holes: the supply's, or the discharge node's where
+        the plate ingests, at the plate's own flow."""
+        if not float(state_in.m_dot) < 0.0:
+            return state_in
+        through = copy.copy(state_out)
+        through.m_dot = state_in.m_dot
+        return through
+
     def wall_heat_transfer(
         self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
     ) -> dict[str, float]:
@@ -9014,6 +9028,16 @@ class EffusionPlateElement(OrificeElement):
         wall_radiation_sides (the surface temperatures solved with the T^4
         term, no outer iteration).
 
+        INGESTING (the flow reversed) the holes carry the discharge node's
+        gas, not the coolant: the coolant side is that gas's, at that node's
+        MIXED temperature, with no film and no blowing, and `eta_overall` is
+        0 (this plate's coolant cools nothing). The duct's coolant behind the
+        plate is not credited; there is no coefficient for it here. With one
+        gas stream the wall reads that gas. Where other cold streams dilute
+        the chamber it lies between the mixed gas and `T_gas`, the main
+        stream's: a hot streak at the holes is not covered. Read as coolant,
+        1500 K gas drawn through a liner reported a wall at 874 K (#1535).
+
         WITHOUT COOLANT FLOW the keys stay. On a gas-side chamber the plate is
         then adiabatic (no coolant takes heat): q = 0, both faces at the gas
         side's adiabatic wall temperature, no film. On a plenum, or a chamber
@@ -9025,6 +9049,8 @@ class EffusionPlateElement(OrificeElement):
         is 1 when the hotter face is above it, 0 when not, NaN when the wall
         temperature is undefined.
         """
+        ingesting = float(state_in.m_dot) < 0.0
+        state_in = self._through_flow(state_in, state_out)
         internal = self.internal_heat_transfer(state_in)
         no_coolant = not internal
         h_i = math.nan if no_coolant else internal["h_plate_area"]
@@ -9099,10 +9125,11 @@ class EffusionPlateElement(OrificeElement):
         rho_c, _ = _safe_rho(cb.density(T_c, state_out.P, state_in.X))
         U_g, rho_g, T_g = gas["U_gas"], gas["rho_gas"], gas["T_gas"]
         hole_area = math.pi * self.hole_diameter**2 / 4.0
-        G_jet = abs(state_in.m_dot) / (self.n_holes * hole_area)
+        G_jet = 0.0 if ingesting else abs(state_in.m_dot) / (self.n_holes * hole_area)
         blowing = G_jet / (rho_g * U_g) if U_g > 0.0 else math.inf
         eta_film, film_extrapolated = 0.0, False
-        if self.gas_film == "baldauf_sellers" and math.isfinite(blowing) and not no_coolant:
+        blows = not (no_coolant or ingesting)
+        if self.gas_film == "baldauf_sellers" and math.isfinite(blowing) and blows:
             film = cb.effusion_panel_film_effectiveness(
                 max(1, round(self.panel_length / self.pitch_x)),
                 self.pitch_x / self.hole_diameter,
@@ -9157,7 +9184,9 @@ class EffusionPlateElement(OrificeElement):
                 "Q_wall": float(q * A),
                 "T_wall_hot": float(t_hot),
                 "T_wall_cold": float(t_cold),
-                "eta_overall": float((T_g - t_hot) / (T_g - T_c)) if T_g != T_c else 0.0,
+                "eta_overall": (
+                    float((T_g - t_hot) / (T_g - T_c)) if T_g != T_c and not ingesting else 0.0
+                ),
                 "U_gas": float(U_g),
                 "blowing_ratio": float(blowing),
                 "density_ratio": float(rho_c / rho_g),
@@ -9252,7 +9281,10 @@ class EffusionPlateElement(OrificeElement):
         }
         # Coolant-side heat transfer, when there is flow to carry it, and the
         # plate's own wall with the gas side its discharge node decides.
-        out.update(self.internal_heat_transfer(state_in) or self._internal_without_flow())
+        out.update(
+            self.internal_heat_transfer(self._through_flow(state_in, state_out))
+            or self._internal_without_flow()
+        )
         out.update(self.wall_heat_transfer(state_in, state_out))
         out.update(base)
         return out

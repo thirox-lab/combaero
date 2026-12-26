@@ -224,6 +224,8 @@ struct CrossflowRatio {
   double d_dm_a = 0.0, d_dm_b = 0.0;   // [1/(kg/s)]
   double d_dP = 0.0, d_dT = 0.0;       // duct station static P [1/Pa], T [1/K]
   double d_dP_down = 0.0;              // discharge static [1/Pa]
+  // d/d(mass fractions) of the duct's gas at fixed (P, T), one per species.
+  std::vector<double> d_dY;
 };
 
 CrossflowRatio crossflow_velocity_ratio(double m_a, double m_b, double P,

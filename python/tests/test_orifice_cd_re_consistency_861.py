@@ -6,11 +6,12 @@ correlation (#582), and the row is m - m*. Where |K| dCd/da sits just under 1
 contracting fixed-point step at a rate of 1 - g' per iteration. Its 50
 iterations then end short of the root, and the stop was returned silently.
 On the stress family `random` with Lichtarowicz forced on its orifices, 73
-such stops were more than 1e-6 off (up to 1.7%). The state below is near one
-of them, from seed 4, inside the orifice's reversal band (0.1 Pa): the loop
-stops near 2.74e-5 kg/s and the root is 2.5639e-5. (Its Pt difference was
--0.01085 Pa while the Cd read the declared inlet's gas in both directions;
-since it follows the flow, the slow contraction sits at -0.00966 Pa.)
+such stops were more than 1e-6 off (up to 1.7%). The state below is one
+of a narrow band, a drive of 6.5 mPa against the declared direction: the loop
+stops at 2.18e-5 kg/s and the root is 1.97e-5. (The band moves with what the
+Cd reads; it was found again when each direction's flow got its own Cd, #1535,
+over 400 drives from 1e-4 to 1 Pa: five need the bracket, short by 71 % to
+2 %.)
 """
 
 from __future__ import annotations
@@ -59,9 +60,9 @@ def _states() -> tuple[OrificeElement, object, object]:
     seen = []
     orig = components.OrificeElement._self_consistent_residuals
 
-    def spy(self, si, so, flows, cd):
+    def spy(self, si, so, flows, cd, reverse):
         seen.append((copy.copy(si), copy.copy(so)))
-        return orig(self, si, so, flows, cd)
+        return orig(self, si, so, flows, cd, reverse)
 
     components.OrificeElement._self_consistent_residuals = spy
     try:
@@ -69,23 +70,18 @@ def _states() -> tuple[OrificeElement, object, object]:
     finally:
         components.OrificeElement._self_consistent_residuals = orig
     si, so = seen[-1]
-    si.Pt, si.P, si.Tt, si.m_dot = (
-        210304.63561925475 - 0.00966051,
-        210311.42965211833,
-        828.5067017707306,
-        6.0913e-4,
-    )
-    so.Pt, so.P, so.Tt = 210304.63561925475, 210317.3632033477, 537.8886721668993
+    si.Pt = si.P = 2.103e5
+    so.Pt = so.P = 2.103e5 + 0.0065243363299326215
     return g.elements["o"], si, so
 
 
 def test_the_row_is_m_minus_a_root() -> None:
     el, si, so = _states()
     assert el._cd_follows_own_flow() and not el._approach_reads_flow()  # the path under test
-    res, _ = el._self_consistent_residuals(si, so, {}, CD_ITERATE)
+    res, _ = el._self_consistent_residuals(si, so, {}, CD_ITERATE, True)
     m_star = abs(float(si.m_dot) - res[0])
-    aK = abs(el._flow_and_partials(si, so, CD_ITERATE)[0] / CD_ITERATE)
+    aK = abs(el._flow_and_partials(si, so, CD_ITERATE, reverse=True)[0] / CD_ITERATE)
     probe = copy.copy(si)
     probe.m_dot = m_star
-    assert el._effective_Cd(probe, so, {}) * aK == pytest.approx(m_star, rel=1e-9)
-    assert m_star == pytest.approx(2.5639e-5, rel=1e-4)
+    assert el._effective_Cd(probe, so, {}, reverse=True) * aK == pytest.approx(m_star, rel=1e-9)
+    assert m_star == pytest.approx(1.97288e-5, rel=1e-4)
