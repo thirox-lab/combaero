@@ -11,6 +11,7 @@ pressure then rose along the flow.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -199,3 +200,27 @@ def test_a_hole_at_the_joint_of_two_arrays_takes_its_momentum_along() -> None:
     assert into._to_side_stream and out._from_side_stream
     J = s._residuals_and_jacobian(x)[1].toarray()
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+
+
+def test_the_solvers_first_stage_leaves_the_momentum_term_out_and_puts_it_back() -> None:
+    d = 1e-3
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("sup", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("ex", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    ImpingementArray(
+        "ia", n_rows=3, d_jet=d, xn_d=5.0, yn_d=4.0, z_d=3.0, span=48 * d, plate_thickness=2 * d
+    ).add_to(g, "sup", "ex")
+    s = NetworkSolver(g)
+    gaps = [g.elements[f"ia__x{i}"] for i in (1, 2, 3)]
+    seen = []
+    solve = s.solve
+
+    def spy(**kw: object) -> dict:
+        seen.append([e._station_kappa(_BLEED, True) for e in gaps])
+        return solve(**kw)
+
+    s.solve = spy
+    plates = s._crossflow_cd_plates()
+    r = s._solve_constant_cd_staged(plates, {}, "hybr", 30.0, None, True, time.time())
+    assert r is not None and r["__success__"]
+    assert seen == [[0.0] * 3, [_BLEED] * 3]

@@ -13863,10 +13863,6 @@ class ChannelElement(NetworkElement):
             raise ValueError(error)
 
 
-#: A crossflow station with no side stream: no kappa term.
-_NO_SIDE_KAPPA = cb.STATION_KAPPA_MERGE_NORMAL
-
-
 class CrossflowSegmentElement(ChannelElement):
     """A channel segment between side-stream STATIONS: merges and bleeds (#465, #471).
 
@@ -14074,6 +14070,7 @@ class CrossflowSegmentElement(ChannelElement):
         self._given_area_to = area_to
         self._prev: NetworkElement | None = None
         self._next: NetworkElement | None = None
+        self._bleed_momentum_suspended = False
         self._from_side_stream = True
         self._to_side_stream = True
 
@@ -14111,6 +14108,14 @@ class CrossflowSegmentElement(ChannelElement):
             e is not self and e is not neighbour and not _is_closed_restriction(e)
             for e in (*graph.get_upstream_elements(nid), *graph.get_downstream_elements(nid))
         )
+
+    def _station_kappa(self, kappa: float, side_stream: bool) -> float:
+        """The leaving stream's coefficient; 0 at a station with nothing
+        beside it, and in the solver's simplified first stage
+        (``NetworkSolver._solve_constant_cd_staged``)."""
+        if self._bleed_momentum_suspended or not side_stream:
+            return cb.STATION_KAPPA_MERGE_NORMAL
+        return kappa
 
     def _register_stations(self, graph: "FlowNetwork") -> None:
         """Register this segment's stations on their nodes (_CrossflowStation).
@@ -14300,7 +14305,7 @@ class CrossflowSegmentElement(ChannelElement):
         if self.from_kappa is not None:
             m_a = flows.get(self._prev.id, 0.0) if self._prev is not None else 0.0
             st = _moving_static_T(state_in, 0.5 * (m_a + m), self.area_from, incompressible)
-            kappa = self.from_kappa if self._from_side_stream else _NO_SIDE_KAPPA
+            kappa = self._station_kappa(self.from_kappa, self._from_side_stream)
             r = cb.station_half_drop(m_a, m, state_in.P, st.T, state_in.X, self.area_from, kappa)
             t_from = _StaticChainedDrop(r, st, True)
             self._with_jets(t_from, getattr(self, "_upstream_node", None), state_in, self.area_from)
@@ -14317,7 +14322,7 @@ class CrossflowSegmentElement(ChannelElement):
         if to_station:
             m_b = flows.get(self._next.id, m)
             st = _moving_static_T(state_out, 0.5 * (m + m_b), self.area_to, incompressible)
-            kappa = self.to_kappa if self._to_side_stream else _NO_SIDE_KAPPA
+            kappa = self._station_kappa(self.to_kappa, self._to_side_stream)
             r = cb.station_half_drop(m, m_b, state_out.P, st.T, state_out.X, self.area_to, kappa)
             t_to = _StaticChainedDrop(r, st, True)
             self._with_jets(t_to, getattr(self, "_downstream_node", None), state_out, self.area_to)

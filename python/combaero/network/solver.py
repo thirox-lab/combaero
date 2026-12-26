@@ -30,6 +30,7 @@ from .components import (
     CrossflowSegmentElement,
     EnergyBoundary,
     FuelBoundary,
+    ImpingementCrossflowElement,
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
@@ -7803,8 +7804,14 @@ class NetworkSolver:
         t0: float,
     ) -> dict[str, Any] | None:
         """Retry of a failed cold solve with crossflow-Cd jet plates (#800):
-        first with every plate at its own constant Cd (the full retry chain),
-        then the exact problem from that root. None if either stage fails.
+        first with every plate at its own constant Cd and no axial momentum
+        leaving with a side stream (the full retry chain), then the exact
+        problem from that root. None if either stage fails.
+
+        The constant Cd turns stagnant rows round, and each reversed row then
+        takes momentum from the gap (#1184), which starts at a corner in its
+        flow: with that term on, the stage itself stalled more often than the
+        exact problem.
 
         A retry, not a stage of every solve: a network that converges cold
         keeps its path. CR-3630 D.2 B(5,4,1) at mc/mj 1.01 with a 20 K
@@ -7826,13 +7833,22 @@ class NetworkSolver:
         saved = self._snapshot_solve_state()
         self._in_constant_cd_stage = True
         was = [el._cd_crossflow_suspended for el in plates]
+        gaps = [
+            el
+            for el in self.network.elements.values()
+            if isinstance(el, ImpingementCrossflowElement)
+        ]
         try:
             for el in plates:
                 el._cd_crossflow_suspended = True
+            for el in gaps:
+                el._bleed_momentum_suspended = True
             seed = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac)
         finally:
             for el, flag in zip(plates, was, strict=True):
                 el._cd_crossflow_suspended = flag
+            for el in gaps:
+                el._bleed_momentum_suspended = False
             self._in_constant_cd_stage = False
         if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
             self._restore_solve_state(saved)
