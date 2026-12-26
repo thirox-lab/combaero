@@ -956,6 +956,13 @@ The plate IS the wall the coolant passes through, so it owns it: no
 no-through-flow floor): `Re_hole` is 0 and the coolant-side `Nu`/`h` are NaN.
 A gas-side chamber below the same floor has no gas flow.
 
+**Ingesting (`is_ingesting` 1, the flow reversed):** the holes carry the
+discharge node's gas into the supply. The coolant side is then that gas, at
+the node's mixed temperature, with no film and no blowing, and `eta_overall`
+is 0. The wall reads the gas; where other cold streams dilute the chamber it
+lies between the mixed gas and `T_gas`. The supply's coolant behind the plate
+is not credited.
+
 - **Hot gas, no coolant** (a chamber with gas flow): the adiabatic limit,
   q = 0 and both faces at the gas side's `T_adiabatic_wall`, no film.
 - **No coolant and no gas-side flow** (a plenum, or a chamber with none): no
@@ -998,7 +1005,8 @@ diag["T_wall_hot"], diag["T_wall_cold"], diag["q_wall"], diag["eta_overall"]
 
 - **Energy-neutral for the network.** The wall heat leaves the gas and
   returns with the effusing coolant into the same node, so it is an output,
-  not a source.
+  not a source. An ingesting plate's leaves with the ingested gas into the
+  supply, which the network does not carry.
 - **Film off by default.** `gas_film="baldauf_sellers"` adds C++'s
   `effusion_panel_film_effectiveness` (Baldauf per row, Sellers over the
   panel's rows; needs `panel_length`), flagged `film_extrapolated` outside

@@ -9010,11 +9010,14 @@ class EffusionPlateElement(OrificeElement):
         term, no outer iteration).
 
         INGESTING (the flow reversed) the holes carry the discharge node's
-        gas, not the coolant: the coolant side is that gas's, at its
-        temperature, with no film and no blowing. The duct's coolant behind
-        the plate is not credited (no coefficient for it here), so the wall
-        reads the gas temperature: the safe side. Read as coolant, 1500 K gas
-        drawn through a liner reported a wall at 874 K (#1535).
+        gas, not the coolant: the coolant side is that gas's, at that node's
+        MIXED temperature, with no film and no blowing, and `eta_overall` is
+        0 (this plate's coolant cools nothing). The duct's coolant behind the
+        plate is not credited; there is no coefficient for it here. With one
+        gas stream the wall reads that gas. Where other cold streams dilute
+        the chamber it lies between the mixed gas and `T_gas`, the main
+        stream's: a hot streak at the holes is not covered. Read as coolant,
+        1500 K gas drawn through a liner reported a wall at 874 K (#1535).
 
         WITHOUT COOLANT FLOW the keys stay. On a gas-side chamber the plate is
         then adiabatic (no coolant takes heat): q = 0, both faces at the gas

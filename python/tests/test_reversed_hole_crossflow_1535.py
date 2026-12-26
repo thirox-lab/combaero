@@ -352,6 +352,8 @@ def test_an_ingesting_liners_wall_reads_the_gas_not_the_coolant() -> None:
         d = r["__element_diag__"][f"ln__p{i}"]
         assert d["is_ingesting"] == 1.0
         assert d["T_wall_hot"] == pytest.approx(T_gas, abs=1e-6)
+        # The reported hole-side coefficients are the wall's own.
+        assert d["h_plate_area"] == d["h_internal_plate_area"]
 
 
 def test_an_ingesting_panel_into_a_chamber_claims_no_cooling() -> None:
