@@ -25,6 +25,7 @@ from combaero.network import (
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    TeeJunctionElement,
 )
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -86,7 +87,8 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict, np.ndarray]:
 @pytest.mark.parametrize(("m_in", "m_out"), [(0.006, 0.006), (0.01, 0.004), (0.004, 0.006)])
 def test_one_station_lies_between_two_a_micron_apart(m_in: float, m_out: float, away: str) -> None:
     """The order of a jet and a bleed at one row is not known; the station
-    takes the bleed from the arriving flow. By the net flow it stood 930 Pa
+    takes the bleed from the arriving flow, so it lies near that order (the
+    segments' own ends put it up to a third of the gap inside). By the net flow it stood 930 Pa
     below the nearer order at 0.006 kg/s."""
     P = {
         k: _solve(_duct(k, m_in, m_out, away))[1]["a.P"]
@@ -94,7 +96,7 @@ def test_one_station_lies_between_two_a_micron_apart(m_in: float, m_out: float, 
     }
     lo, hi = sorted((P["jet first"], P["bleed first"]))
     assert hi - lo > 50.0
-    assert lo - 0.35 * (hi - lo) < P["one"] < hi
+    assert lo < P["one"] < lo + 0.5 * (hi - lo)
 
 
 def test_the_mixed_station_has_exact_slopes_in_every_side_flow() -> None:
@@ -174,3 +176,63 @@ def test_a_gap_fed_by_jets_and_drained_at_the_same_rows_has_exact_slopes() -> No
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
     seg = s.network.elements["x2"]
     assert {e for e, _ in seg.network_flow_inputs()} == {"x1", "x3", "p2", "e2", "p3", "e3"}
+
+
+@pytest.mark.parametrize(
+    ("m_a", "m_b"),
+    [(0.05, 0.044), (0.05, 0.056), (-0.044, -0.05), (-0.056, -0.05), (0.03, -0.02), (-0.02, 0.03)],
+)
+@pytest.mark.parametrize(("m_in", "m_out"), [(0.01, 0.004), (0.004, 0.01)])
+def test_the_kernels_partials_hold_in_every_flow_case(
+    m_a: float, m_b: float, m_in: float, m_out: float
+) -> None:
+    """Forward, reversed, meeting and leaving, on and off the mass balance."""
+    v = {"m_a": m_a, "m_b": m_b, "m_in": m_in, "m_out": m_out}
+
+    def drop(**kw: float) -> object:
+        return cb.station_half_drop(P=1.1e5, T=450.0, X=_X, area=_AREA, kappa=_BLEED, **(v | kw))
+
+    r = drop()
+    for name in v:
+        h = 1e-7
+        fd = (drop(**{name: v[name] + h}).dP - drop(**{name: v[name] - h}).dP) / (2.0 * h)
+        assert getattr(r, f"d_d{name}") == pytest.approx(fd, rel=1e-6, abs=1e-3), name
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+def test_a_tee_on_both_stations_of_a_segment_is_read_at_each(regime: str) -> None:
+    """Its two ports carry different flows. Read by the element alone the
+    second hid the first: 0.0002 kg/s for 0.006, 340 Pa on the station."""
+    g = FlowNetwork()
+    for n, P, T in (
+        ("L", 1.04e5, 400.0),
+        ("R", 1.0e5, 400.0),
+        ("S", 1.1e5, 500.0),
+        ("G0", 0.97e5, 500.0),
+        ("G1", 0.97e5, 500.0),
+    ):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    for n in ("c0", "c1", "tc"):
+        g.add_node(PlenumNode(n))
+    kw = {"length": 0.02, "area": _AREA, "regime": regime}
+    k = _BLEED
+    for eid, a, b, ends in (
+        ("x0", "L", "c0", {"entry_K": 0.0, "to_kappa": k, "next_seg": "x1"}),
+        ("x1", "c0", "c1", {"from_kappa": k, "prev_seg": "x0", "to_kappa": k, "next_seg": "x2"}),
+        ("x2", "c1", "R", {"from_kappa": k, "prev_seg": "x1"}),
+    ):
+        g.add_element(CrossflowSegmentElement(eid, a, b, **kw, **ends))
+    o = {"Cd": 0.65, "correlation": "fixed", "regime": regime}
+    g.add_element(OrificeElement("fs", "S", "tc", diameter=0.01, **o))
+    g.add_element(OrificeElement("h0", "c0", "G0", diameter=0.012, **o))
+    g.add_element(OrificeElement("h1", "c1", "G1", diameter=0.005, **o))
+    g.add_element(
+        TeeJunctionElement(
+            "T", "tc", "c0", "c1", theta=1.5, F_C=3e-4, F_branch=0.5e-4, tee_type="branching"
+        )
+    )
+    s, _, x = _solve(g)
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+    flows = s._network_flows(g.elements["x1"], x)
+    assert flows["T", "c0"] > 5.0 * flows["T", "c1"] > 0.0

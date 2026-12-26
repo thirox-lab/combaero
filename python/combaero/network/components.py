@@ -14246,7 +14246,7 @@ class CrossflowSegmentElement(ChannelElement):
         area: float,
         kappa: float,
         sides: tuple[tuple[str, float], ...],
-        flows: dict[str, float],
+        flows: dict[str | tuple[str, str], float],
     ) -> "_StaticChainedDrop":
         """Half of a station's static drop. Side streams that leave take
         kappa of the channel's axial velocity along, those that enter bring
@@ -14256,7 +14256,13 @@ class CrossflowSegmentElement(ChannelElement):
         every root, so such a station takes kappa 0."""
         nid, state = node
         st = _moving_static_T(state, 0.5 * (m_a + m_b), area, self.regime == "incompressible")
-        out = {eid: sign * flows.get(eid, 0.0) for eid, sign in sides} if len(sides) > 1 else {}
+        # By the pair: a tee on both stations of a segment has another flow at
+        # each.
+        out = {
+            eid: sign * flows.get((eid, nid), flows.get(eid, 0.0))
+            for eid, sign in sides
+            if len(sides) > 1
+        }
         m_out = sum(m for m in out.values() if m > 0.0)
         m_in = -sum(m for m in out.values() if m < 0.0)
         r = cb.station_half_drop(

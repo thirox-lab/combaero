@@ -5781,13 +5781,14 @@ class NetworkSolver:
                 for k, v in chain.items():
                     row[k] = row.get(k, 0.0) + coeff * v
 
-    def _network_flows(self, obj: Any, x: np.ndarray) -> dict[str, float] | None:
+    def _network_flows(self, obj: Any, x: np.ndarray) -> dict[str | tuple[str, str], float] | None:
         """Flows an element reads besides its own, or None if it reads none.
 
         Opt-in: an element that defines ``network_flow_inputs()`` -- a list of
         (element id, node id) pairs -- gets each element's flow at that node,
         taken from the unknown vector, as ``flows=`` on ``residuals``,
-        ``htc_and_T`` and ``diagnostics``. ImpingementPlateElement reads the
+        ``htc_and_T`` and ``diagnostics``, by element id and by the pair: a
+        tee read at two nodes has another flow at each (#1609). ImpingementPlateElement reads the
         crossflow approaching its row; ImpingementCrossflowElement reads the
         jets merging at its outlet (#465). Residual Jacobians name the
         neighbours' unknowns directly; an htc's neighbour sensitivity comes
@@ -5796,11 +5797,12 @@ class NetworkSolver:
         inputs = getattr(obj, "network_flow_inputs", None)
         if inputs is None:
             return None
-        flows: dict[str, float] = {}
+        flows: dict[str | tuple[str, str], float] = {}
         for eid, node_id in inputs():
             indices = self._unknown_indices.get(eid, [])
             if indices:
-                flows[eid] = float(self.network.elements[eid].flow_at_node(node_id, x, indices))
+                m = float(self.network.elements[eid].flow_at_node(node_id, x, indices))
+                flows[eid] = flows[eid, node_id] = m
         return flows
 
     def _node_inflows(self, nid: str, ctx: EvalContext) -> list[tuple[float, float, list[float]]]:
