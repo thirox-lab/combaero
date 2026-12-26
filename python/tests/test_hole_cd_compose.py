@@ -347,44 +347,40 @@ def test_the_composed_cd_and_partials_are_the_python_compositions(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple] = []
-    orig_eval = _HoleCdChain._evaluate
+    orig_eval_on = _HoleCdChain._evaluate_on
+    orig_for_own = _HoleCdChain._for_own_flow
 
-    def evaluate(  # noqa: ANN001, ANN202
-        self,
-        state_in,
-        state_out,
-        flows=None,
-        *,
-        jet,
-        continue_re_floor=False,
-        reverse=False,
-        **kwargs,
-    ):
-        r, ctx = orig_eval(
-            self,
-            state_in,
-            state_out,
-            flows,
-            jet=jet,
-            continue_re_floor=continue_re_floor,
-            reverse=reverse,
-            **kwargs,
+    def _record(ch, state_in, state_out, flows, continue_re_floor, reverse, r, ctx):  # noqa: ANN001, ANN202
+        calls.append(("cd", ch, float(r.Cd), _oracle_cd(ch, state_in, state_out, flows, reverse)))
+        calls.append(
+            (
+                "dcd",
+                ch,
+                ch._dcd_by_name(r, ctx),
+                _oracle_dcd(ch, state_in, state_out, flows, continue_re_floor, reverse),
+            )
         )
-        if jet:
-            calls.append(
-                ("cd", self, float(r.Cd), _oracle_cd(self, state_in, state_out, flows, reverse))
-            )
-            calls.append(
-                (
-                    "dcd",
-                    self,
-                    self._dcd_by_name(r, ctx),
-                    _oracle_dcd(self, state_in, state_out, flows, continue_re_floor, reverse),
-                )
-            )
+
+    def evaluate_on(self, si, so, flows, reverse, pair):  # noqa: ANN001, ANN202
+        r, ctx = orig_eval_on(self, si, so, flows, reverse, pair)
+        _record(self, si, so, flows, False, reverse, r, ctx)
         return r, ctx
 
-    monkeypatch.setattr(_HoleCdChain, "_evaluate", evaluate)
+    def for_own_flow(self, si, so, flows, reverse, pair):  # noqa: ANN001, ANN202
+        r_iter, ctx, eval_at = orig_for_own(self, si, so, flows, reverse, pair)
+        _record(self, si, so, flows, False, reverse, r_iter, ctx)
+        probe = copy.copy(si)
+
+        def wrapped_eval(m_dot: float, continued: bool):  # noqa: ANN202
+            r, slope = eval_at(m_dot, continued)
+            probe.m_dot = m_dot
+            _record(self, probe, so, flows, continued, reverse, r, ctx)
+            return r, slope
+
+        return r_iter, ctx, wrapped_eval
+
+    monkeypatch.setattr(_HoleCdChain, "_evaluate_on", evaluate_on)
+    monkeypatch.setattr(_HoleCdChain, "_for_own_flow", for_own_flow)
     g = _NETS[name]
     g.resolve_all_topology()
     s = NetworkSolver(g)

@@ -1,7 +1,7 @@
 """Regression bounds for single-pass Cd and lazy Jacobian evaluation (#1565).
 
 OrificeElement (and its effusion, film, slot and impingement subclasses) must:
-- evaluate _HoleCdChain._evaluate once per state (never a second time to build
+- evaluate cb.hole_cd_compose once per state (never a second time to build
   partials for the same state);
 - skip _HoleCdChain._dcd_by_name and viscosity gradients in inner consistency
   iterations and on residual-only evaluations (LazyJacobian);
@@ -46,31 +46,33 @@ Y_AIR = list(cb.species.dry_air_mass())
 def _count_calls(monkeypatch: pytest.MonkeyPatch, fn: Any) -> dict[str, int]:
     counts = {
         "rows": 0,
-        "_evaluate": 0,
+        "hole_cd_compose": 0,
         "_dcd_by_name": 0,
         "drive_pair": 0,
+        "supply_crossflow": 0,
         "_re_viscosity_dnames": 0,
     }
 
     with monkeypatch.context() as mp:
 
-        def wrap(cls: type, attr: str, key: str) -> None:
-            raw = cls.__dict__.get(attr)
-            orig = getattr(cls, attr)
+        def wrap(target: Any, attr: str, key: str) -> None:
+            raw = target.__dict__.get(attr)
+            orig = getattr(target, attr)
 
             def wrapped(*args: Any, **kwargs: Any) -> Any:
                 counts[key] += 1
                 return orig(*args, **kwargs)
 
             if isinstance(raw, staticmethod):
-                mp.setattr(cls, attr, staticmethod(wrapped))
+                mp.setattr(target, attr, staticmethod(wrapped))
             else:
-                mp.setattr(cls, attr, wrapped)
+                mp.setattr(target, attr, wrapped)
 
         wrap(_OrificeElement, "residuals", "rows")
-        wrap(_HoleCdChain, "_evaluate", "_evaluate")
+        wrap(cb, "hole_cd_compose", "hole_cd_compose")
         wrap(_HoleCdChain, "_dcd_by_name", "_dcd_by_name")
         wrap(_HoleCdChain, "drive_pair", "drive_pair")
+        wrap(_HoleCdChain, "supply_crossflow", "supply_crossflow")
         wrap(_HoleCdChain, "_re_viscosity_dnames", "_re_viscosity_dnames")
 
         with warnings.catch_warnings():
@@ -134,7 +136,7 @@ def test_effusion_row_evaluates_cd_single_pass_and_defers_partials(
 ) -> None:
     """Duct-fed effusion panels (_self_consistent_residuals): residual-only
     calls build zero partial tables, and Jacobian calls build one per panel
-    without re-evaluating _HoleCdChain._evaluate."""
+    without re-evaluating cb.hole_cd_compose."""
     s, x0 = _effusion_liner_solver()
     n_panels = 4
 
@@ -147,13 +149,15 @@ def test_effusion_row_evaluates_cd_single_pass_and_defers_partials(
     assert c_res["_dcd_by_name"] == 0
     assert c_res["_re_viscosity_dnames"] == 0
     assert c_res["drive_pair"] == n_panels
-    # Jacobian: exactly one partial-table build per panel, zero extra _evaluate calls.
+    assert c_res["supply_crossflow"] == n_panels
+    # Jacobian: one partial-table build per panel, zero extra hole_cd_compose calls.
     assert c_jac["_dcd_by_name"] == n_panels
     assert c_jac["_re_viscosity_dnames"] == n_panels
     assert c_jac["drive_pair"] == n_panels
-    assert c_jac["_evaluate"] == c_res["_evaluate"]
-    # Single-pass inner loop: at most 6 _evaluate per panel (was ~10-12 on main).
-    assert c_res["_evaluate"] <= 6 * n_panels
+    assert c_jac["supply_crossflow"] == n_panels
+    assert c_jac["hole_cd_compose"] == c_res["hole_cd_compose"]
+    # Single-pass inner loop: at most 6 hole_cd_compose per panel (was ~10-12 on main).
+    assert c_res["hole_cd_compose"] <= 6 * n_panels
 
 
 @pytest.mark.parametrize("correlation", ["fixed", "IdelchikThick"])
@@ -162,7 +166,7 @@ def test_impingement_row_evaluates_cd_single_pass_and_defers_partials(
 ) -> None:
     """Impingement rows (simple path for fixed, self-consistent for IdelchikThick):
     residual-only calls skip _dcd_by_name, and Jacobian calls reuse the same
-    _evaluate count with at most one _dcd_by_name per row."""
+    hole_cd_compose count with at most one _dcd_by_name per row."""
     s, x0 = _impingement_solver(correlation)
     n_rows = 4
 
@@ -175,11 +179,11 @@ def test_impingement_row_evaluates_cd_single_pass_and_defers_partials(
     assert c_res["drive_pair"] == n_rows
     assert c_jac["_dcd_by_name"] == n_rows
     assert c_jac["drive_pair"] == n_rows
-    assert c_jac["_evaluate"] == c_res["_evaluate"]
+    assert c_jac["hole_cd_compose"] == c_res["hole_cd_compose"]
     if correlation == "fixed":
-        assert c_res["_evaluate"] == n_rows
+        assert c_res["hole_cd_compose"] == n_rows
     else:
-        assert c_res["_evaluate"] <= 5 * n_rows
+        assert c_res["hole_cd_compose"] <= 5 * n_rows
 
 
 @pytest.mark.parametrize("correlation", ["fixed", "ReaderHarrisGallagher"])
@@ -187,18 +191,18 @@ def test_pipe_orifice_evaluates_cd_once_and_defers_partials(
     correlation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In-pipe orifice (_flow_consistent_residuals with own_cd=False): one
-    _evaluate for both residual and Jacobian, zero _dcd_by_name on residual-only,
-    one _dcd_by_name on Jacobian."""
+    hole_cd_compose for both residual and Jacobian, zero _dcd_by_name on
+    residual-only, one _dcd_by_name on Jacobian."""
     s, x0 = _pipe_orifice_solver(correlation)
 
     c_res = _count_calls(monkeypatch, lambda: s._residuals(x0))
     c_jac = _count_calls(monkeypatch, lambda: s._residuals_and_jacobian(x0))
 
     assert c_res["rows"] == 1
-    assert c_res["_evaluate"] == 1
+    assert c_res["hole_cd_compose"] == 1
     assert c_res["_dcd_by_name"] == 0
     assert c_res["drive_pair"] == 1
     assert c_jac["rows"] == 1
-    assert c_jac["_evaluate"] == 1
+    assert c_jac["hole_cd_compose"] == 1
     assert c_jac["_dcd_by_name"] == 1
     assert c_jac["drive_pair"] == 1
