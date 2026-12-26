@@ -1101,6 +1101,8 @@ diag["T_wall_hot"], diag["T_wall_cold"], diag["q_wall"], diag["eta_overall"]
   `cb.discharge_cd_envelope`) beside `Cd_in_range` (1.0 when none does). The
   Cd is held or continued there exactly as before. Read them as: a thick
   Idelchik hole beyond l/d 4 (zeta' held, only friction grows: gentle);
+  a rounded or beveled Idelchik hole with such a bore behind its edge, or below
+  Re 1e5 with a bore under one diameter or none (its diagrams are for more);
   McGreehan-Schotsch beyond l/d 10 (its length function keeps falling: Cd
   0.49 at l/d 40) or below Re 1e4 (value held; this used to print a C++
   warning on every call); Lichtarowicz below Re 10 or outside l/d 2-10. Above
@@ -2743,7 +2745,7 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
     sharp hole's Cd is a third above the thin plate's.
   - `IdelchikRounded` and `IdelchikBeveled` read a `plate_thickness` too: what
     lies beyond the edge is a straight bore, composed by Idelchik's Eq. 4-20
-    (#1537). At l/d 2 a small rounding (r/d 0.05) reads 0.88 forward and 0.80
+    and 4-21 (#1537). At l/d 2 a small rounding (r/d 0.05) reads 0.88 forward and 0.80
     reversed at Re 1e6. Without a thickness they are the diagrams' thin wall.
   - Within about 1 Pa of equal pressures the two sides' Cd blend. Where they
     are far apart (a rounded inlet, a deep hole and a reversed Re below 25)

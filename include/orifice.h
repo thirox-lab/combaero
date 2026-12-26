@@ -491,12 +491,28 @@ constexpr double rounded_zeta[rounded_n] = {
 // zeta_fr, with zeta' of the inlet edge and tau "allowing for the influence of
 // wall thickness, the inlet edge shape" (item 18): 2 sqrt(zeta') for a thin
 // beveled or rounded edge, diagram 4-11's fall with l/Dh for a sharp one. A
-// hole with both takes the product, tau = 2 sqrt(zeta') tau(l) / tau(0): OUR
-// composition, exact at the source's two limits (4-18b, c without a bore;
-// 4-18a, within 1 % of Cd, for a vanishing edge). l is the bore behind the
-// edge. Against McGreehan-Schotsch's independent radius and length functions
-// (r/d 0 to 0.2, l/d 0 to 4, Re 1e6) Cd is within 5 %, where the thin-wall
-// value alone was up to a quarter below.
+// hole with both takes the product, tau = 2 sqrt(zeta') tau(l) / tau(0), l the
+// bore behind the edge. Below Re 1e5 a thick hole has Eq. (4-21),
+// zeta_phi0 + eps_re [...], and 4-18b, c say nothing: they are held. So the
+// low-Re form comes in with the bore, by the weight 1 - tau(l) / tau(0): the
+// loss beyond the discharge head (zeta - 1) keeps the ratio to the sharp
+// hole's that it has at high Re. (Eq. (4-21) on the whole zeta took a rounded
+// hole's to 0.97, less than the head it throws away.) All three steps are
+// OUR composition.
+// Without a bore Cd is 4-18b, c's. A vanishing edge gives 4-18a's within 1 % at
+// Re 1e6 and, from l/d 1 on, within 2.3 % down to Re 1e3; a shorter hole below
+// Re 1e5 stays nearer to the held thin-wall value (up to 17 % below the sharp
+// one at Re 1e3), which discharge_cd_envelope reports. McGreehan-Schotsch's
+// independent radius and length functions agree within 5.1 % in Cd at Re 1e6
+// and 7.1 % at 1e3 to 1e5 (r/d 0 to 0.2, l/d 0 to 4), where the thin-wall value
+// alone was up to a quarter below.
+//
+// Below Re 1e5 a bore [d] shorter than this is reported as extrapolated in Re.
+// How far the hole can then read below the sharp one of its length, for bores
+// from the threshold up (Re 1e2 to 1e5): 0.5: 12 %, 0.8: 4.7 %, 0.9: 3.2 %,
+// 1.0: 2.3 %, 1.2: 1.3 %, 1.5: 0.6 %, 2.0: 0.03 %. No plateau: 1.0 is the choice of
+// about 2 %.
+constexpr double edge_bore_min_low_re = 1.0;
 
 // Wall roughness used for the thick-hole friction term lam, which Idelchik
 // takes from diagrams 2-2..2-5 as a function of Re and Delta/Dh. Those
@@ -1096,10 +1112,13 @@ std::unique_ptr<DischargeCorrelationBase> make_discharge_correlation(
 //             (1e5, the end of the collected data; Eq. 7 held, flat). 2e4 to
 //             1e5 is in range: Eq. 7, design recommendation (2); an inclined
 //             Thick hole at or below
-//             diagram 3-2's Re 1e4
+//             diagram 3-2's Re 1e4;
+//             Beveled and Rounded below 1e5 with a bore behind the edge under
+//             edge_bore_min_low_re, or none
 //   l_over_d  Idelchik1966Sharp above 0.015; Idelchik1966Thick above 4
 //             (zeta' held at its table end, only bore friction grows, a gentle
-//             fall); McGreehanSchotsch1988 above l_over_d_max (10; Eq. 14's g
+//             fall); Beveled and Rounded with a bore above 4 behind the edge,
+//             likewise; McGreehanSchotsch1988 above l_over_d_max (10; Eq. 14's g
 //             keeps falling); Lichtarowicz1965 outside 2 to 10 (held at 10);
 //             an inclined Thick hole below inclination_l_over_d_min
 //   edge      Idelchik1966Beveled / Rounded beyond their bevel or r/d table;
@@ -1131,8 +1150,8 @@ bool discharge_cd_in_range(DischargeCdCorrelation id,
 // a quantity built on the held VALUE -- an implicit-function sensitivity of a
 // self-consistent flow (#760, #801) -- must use the zero below this Re.
 //   McGreehanSchotsch1988  re_min (1e4)
-//   Idelchik1966*          25, the first table knot (Beveled and Rounded do
-//                          not read Re at all)
+//   Idelchik1966*          25, the first table knot (Beveled and Rounded read
+//                          Re only in the bore behind the edge)
 //   Lichtarowicz1965       re_floor (its derivative is already 0 below it)
 //   Constant               0 (no Re dependence)
 double discharge_cd_re_floor(DischargeCdCorrelation id);
@@ -1147,6 +1166,8 @@ double discharge_cd_re_floor(DischargeCdCorrelation id);
 //                                           is not in the in-pipe shape)
 //   Idelchik1966Beveled                     4-15 at bevel/d
 //   Idelchik1966Rounded                     4-16 at r/d
+//                                           (both with the bore behind the
+//                                           edge, Eq. 4-20, where there is one)
 // High-Re, incompressible, like the source. Throws std::invalid_argument
 // outside 0 < beta < 1 and for Constant (no geometry).
 double discharge_pipe_zeta(DischargeCdCorrelation id, const DischargeHoleGeometry& hole,

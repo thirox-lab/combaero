@@ -360,8 +360,8 @@ Python and `OrificeElement`'s `'IdelchikBeveled'` arm would have raised
 ## A beveled or rounded inlet and a long hole (#1537, 2026-12-26)
 
 Diagrams 4-18b and c are thin walls. On a hole with a thickness they gave less
-flow than the same hole left sharp up to r/d of about 0.15 (Cd 0.680 against
-0.797 at r/d 0.05, l/d 2, Re 1e6).
+flow than the same hole left sharp up to r/d 0.12 at Re 1e6 and 0.14 at Re 1e5
+(Cd 0.680 against 0.797 at r/d 0.05, l/d 2, Re 1e6).
 
 Eq. (4-20), printed p. 120, holds for "arbitrary edge shape and thickness". At
 F1 = F2 = infinity it is `zeta = zeta' + 1 + tau + zeta_fr`: `zeta'` from the
@@ -371,13 +371,23 @@ thin beveled or rounded edge, and diagram 4-11's curve in l/Dh for a sharp one.
 
 - **Our composition:** the product, `tau = 2 sqrt(zeta') tau(l) / tau(0)`, with
   l the bore behind the edge. `zeta'` is the thin diagram's, `(sqrt(zeta) - 1)^2`.
-- **Exact limits:** no bore gives 4-18b, c; a vanishing edge gives 4-18a within
-  1 % of Cd (its inlet term is 0.5, the sharp hole's 2.85 has 0.474).
+- **Below Re 1e5** Eq. (4-21), printed p. 121, gives a thick hole
+  `zeta_phi0 + eps_re [...]`. The thin diagrams state no Re and are held (D2
+  above). So the low-Re form comes in with the bore, by the weight
+  `1 - tau(l)/tau(0)`, on the loss beyond the discharge head: `zeta - 1` keeps
+  its high-Re ratio to the sharp hole's. (Applied to the whole `zeta` it gave a
+  rounded hole a zeta of 0.97, less than the head it throws away.) Also ours. Eq. (4-20) alone left a small rounding up to
+  11 % below the sharp hole at Re 2e3, l/d 1 (review of #1600).
+- **Limits:** no bore gives 4-18b, c exactly. A vanishing edge gives 4-18a's Cd
+  within 1 % at Re 1e6 (its inlet term is 0.5, the sharp hole's 2.85 has 0.474)
+  and, from l/d 1 on, within 2.3 % down to Re 1e3. A shorter hole below Re 1e5
+  stays nearer to the held thin-wall value, up to 17 % below the sharp one at Re
+  1e3; that is reported as extrapolated in Re.
 - **Cross-source:** McGreehan-Schotsch's radius and length functions, from other
-  data, agree within 5 % in Cd over r/d 0 to 0.2 and l/d 0 to 4 at Re 1e6 (the
-  thin diagram alone: a quarter below at r/d 0.02, l/d 2). Not checked against
-  measurements of long rounded holes: Hay and Spencer (1992) is on the wanted
-  list.
+  data, agree within 5.1 % in Cd at Re 1e6 and 7.1 % at Re 1e3 to 1e5, over r/d 0
+  to 0.2 and l/d 0 to 4 (the thin diagram alone: a quarter below at r/d 0.02, l/d
+  2). Not checked against measurements of long rounded holes: Hay and Spencer
+  (1992) is on the wanted list.
 - **Friction:** Idelchik takes none for a beveled or rounded edge. The bore has
   4-18a's.
 - **Rejected:** only flagging the length as left out. The source gives the terms.

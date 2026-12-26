@@ -987,18 +987,32 @@ protected:
         return {lam.value * l_over_d, lam.derivative * l_over_d};
     }
 
-    // A beveled or rounded inlet followed by a straight bore (see
-    // orifice::idelchik::bore_tau_share). Without a bore it is the diagram's
-    // own zeta. That states no Re dependence, so only the friction has one.
+    // A beveled or rounded inlet followed by a straight bore (orifice::idelchik,
+    // "A beveled or rounded inlet and a long hole"). Without a bore it is the
+    // diagram's own zeta, which states no Re dependence; Eq. (4-21)'s comes in
+    // with the bore, as the edge's tau goes out.
     static Interpolated edge_and_bore(double zeta_edge, double bore_over_d,
                                       const DischargeHoleState& flow) {
         if (bore_over_d <= 0.0) {
             return {zeta_edge, 0.0};
         }
+        const double re = clamped_re(flow.Re);
         const double s = std::sqrt(zeta_edge) - 1.0;
-        const Interpolated fr = friction_term(bore_over_d, clamped_re(flow.Re));
-        return {1.0 + s * s + 2.0 * s * bore_tau_share(bore_over_d) + fr.value,
-                fr.derivative};
+        const double share = bore_tau_share(bore_over_d);
+        const double high = 1.0 + s * s + 2.0 * s * share;
+        const double w = 1.0 - share;
+        // The sharp hole of this bore: what its loss beyond the discharge
+        // head becomes at this Re, the edge's keeps its part of.
+        const double thick = pchip(orifice::idelchik::thick_l_over_d,
+                                   orifice::idelchik::thick_zeta,
+                                   orifice::idelchik::thick_n, bore_over_d).value;
+        const double part = (high - 1.0) / (thick - 1.0);
+        const double k = orifice::idelchik::thick_low_re_coef * thick;
+        const Interpolated p = phi0_at(re);
+        const Interpolated e = eps_at(re);
+        const Interpolated fr = friction_term(bore_over_d, re);
+        return {(1.0 - w) * high + w * (1.0 + part * (p.value + k * e.value - 1.0)) + fr.value,
+                w * part * (p.derivative + k * e.derivative) + fr.derivative};
     }
 
 private:
@@ -1390,11 +1404,17 @@ DischargeCdEnvelope discharge_cd_envelope(DischargeCdCorrelation id,
             env.re = !idelchik_re;
             env.edge = hole.bevel_over_d() > I::beveled_l_over_d[I::beveled_n - 1];
             env.l_over_d = bore_over_d(hole, hole.bevel_over_d()) > thick_ld_max;
+            // Their diagrams are for Re >= 1e5; a bore brings Eq. (4-21) with it.
+            env.re = env.re || (re < I::re_fully_turbulent
+                                && bore_over_d(hole, hole.bevel_over_d()) < I::edge_bore_min_low_re);
             break;
         case DischargeCdCorrelation::Idelchik1966Rounded:
             env.re = !idelchik_re;
             env.edge = hole.r_over_d() > I::rounded_r_over_d[I::rounded_n - 1];
             env.l_over_d = bore_over_d(hole, hole.r_over_d()) > thick_ld_max;
+            // Their diagrams are for Re >= 1e5; a bore brings Eq. (4-21) with it.
+            env.re = env.re || (re < I::re_fully_turbulent
+                                && bore_over_d(hole, hole.r_over_d()) < I::edge_bore_min_low_re);
             break;
         case DischargeCdCorrelation::Lichtarowicz1965:
             env.re = re < L::re_validated_min || re > L::re_data_max;

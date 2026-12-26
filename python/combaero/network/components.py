@@ -5993,7 +5993,7 @@ class OrificeElement(NetworkElement):
         (requires plate_thickness). Valid Re 25 to 1e6.
       - 'IdelchikBeveled': Beveled-edge hole, diagram 4-18b
         (requires bevel_depth). A plate_thickness beyond the bevel is a
-        straight bore behind it (Eq. 4-20).
+        straight bore behind it (Eq. 4-20, 4-21).
       - 'IdelchikRounded': Rounded-edge hole, diagram 4-18c
         (requires edge_radius); a plate_thickness beyond the radius likewise.
       - 'McGreehanSchotsch': Long cooling hole (1988). Plenum-fed here, so

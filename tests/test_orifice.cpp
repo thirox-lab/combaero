@@ -274,13 +274,32 @@ TEST(IdelchikWallOrifice, AnEdgeAndALongBoreCompose) {
                 if (id == C::Idelchik1966Rounded) {
                     // An independent chain of radius and length functions.
                     const double other = ms->Cd(hole(bore, edge), flow);
-                    EXPECT_NEAR(cd, other, 0.05 * other) << bore << " " << edge;
+                    EXPECT_NEAR(cd, other, 0.051 * other) << bore << " " << edge;
                 }
             }
         }
+        // Below Re 1e5 the bore brings Eq. (4-21) with it. By Eq. (4-20) alone
+        // r/d 0.02 at l/d 2 was 6 % below the sharp hole at Re 2e3.
+        for (double Re : {1.0e3, 2.0e3, 1.0e4, 3.0e4, 1.0e5}) {
+            for (double depth = 1.0; depth <= 4.0; depth += 0.125) {
+                for (double edge = 0.0; edge <= 0.2; edge += 0.01) {
+                    const double cd = c->Cd(hole(depth - edge, edge), wall_flow(Re));
+                    const double sharp = thick->Cd(wall_hole(d, depth * d, 0.0, 0.0),
+                                                   wall_flow(Re));
+                    EXPECT_GT(cd, 0.977 * sharp) << Re << " " << depth << " " << edge;
+                    EXPECT_LT(cd, 1.0);
+                }
+            }
+        }
+        // A short one is nearer to the thin diagram, held at every Re: reported.
+        EXPECT_TRUE(discharge_cd_envelope(id, hole(0.0, 0.1), wall_flow(0.95e5)).re);
+        EXPECT_TRUE(discharge_cd_envelope(id, hole(0.95, 0.1), wall_flow(0.95e5)).re);
+        EXPECT_FALSE(discharge_cd_envelope(id, hole(0.95, 0.1), wall_flow(1.05e5)).re);
+        EXPECT_FALSE(discharge_cd_envelope(id, hole(1.05, 0.1), wall_flow(0.95e5)).re);
         // A bore as short as nothing changes nothing.
         EXPECT_NEAR(c->Cd(hole(1e-7, 0.1), flow), c->Cd(hole(0.0, 0.1), flow), 1e-6);
-        // Only the bore's friction reads Re, with its exact slope.
+        EXPECT_NEAR(c->Cd(hole(1e-7, 0.1), wall_flow(1.0e3)), c->Cd(hole(0.0, 0.1), flow), 1e-6);
+        // The exact slope in Re.
         for (double Re : {1.0e2, 1.0e3, 3.0e4, 5.0e5}) {
             const double h = Re * 1e-6;
             const auto k = hole(2.0, 0.1);
