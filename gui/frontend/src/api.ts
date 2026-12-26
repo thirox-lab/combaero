@@ -24,6 +24,7 @@ export interface ConvergencePoint {
 	eval: number;
 	t: number;
 	norm: number;
+	best?: number | null;
 }
 
 export interface WorstResidual {
