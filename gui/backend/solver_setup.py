@@ -4,19 +4,25 @@ same retries and limits as in the GUI."""
 
 from __future__ import annotations
 
-from combaero.network import FlowNetwork, NetworkSolver
+import os
+
+from combaero.network import FlowNetwork, NetworkSolver, OtherStarts
+from combaero.network._other_starts import STARTS
 
 from .schemas import NetworkGraphSchema
 
 
-def make_solver(net: FlowNetwork, schema: NetworkGraphSchema) -> NetworkSolver:
+def server_processes() -> int:
+    """How many other starts the server runs at the same time: every one of
+    them (4), as long as two processors stay free for the rest."""
+    return max(1, min(len(STARTS), (os.cpu_count() or 1) - 2))
+
+
+def make_solver(net: FlowNetwork, schema: NetworkGraphSchema, processes: int = 1) -> NetworkSolver:
+    """``processes``: see ``OtherStarts``. A script keeps the default, since
+    more need its main module guarded; the server passes ``server_processes``."""
     solver = NetworkSolver(net)
-    # The Newton-homotopy last retry (#642), bounded only by the max solve
-    # time: whatever the cold solve and its retries leave of it.
-    solver.homotopy_retry = True
-    solver.homotopy_budget = None
-    # Then continuation in the boundary conditions, in the time left (#642).
-    solver.bc_ramp_retry = True
+    solver.other_starts = OtherStarts(processes)
     if schema.solver_settings.incompressible_mach_limit is not None:
         solver.incompressible_mach_limit = schema.solver_settings.incompressible_mach_limit
     return solver

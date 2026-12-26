@@ -1,9 +1,9 @@
 """Every backend path configures the solver the same way.
 
-The /solve route turned on the Newton-homotopy last retry (#642) with no cap
-of its own, while NetworkRunner solved the same saved drawing without it: a
-script could fail where the GUI converged. Both now build the solver through
-``gui.backend.solver_setup.make_solver``.
+The /solve route once turned on a last retry (#642) that NetworkRunner solved
+the same saved drawing without: a script could fail where the GUI converged.
+Both build the solver through ``gui.backend.solver_setup.make_solver``. Only
+the number of processes differs: a script would need a ``__main__`` guard.
 """
 
 from __future__ import annotations
@@ -17,10 +17,11 @@ import pytest
 from test_network_runner import _SIMPLE
 
 import gui.backend.main as backend
-from combaero.network import NetworkSolver
+from combaero.network import NetworkSolver, OtherStarts
 from gui.backend.main import export_results, solve
 from gui.backend.runner import NetworkRunner
 from gui.backend.schemas import NetworkGraphSchema
+from gui.backend.solver_setup import server_processes
 
 
 @pytest.fixture(autouse=True)
@@ -43,9 +44,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     def spy(self: NetworkSolver, *args: Any, **kwargs: Any) -> Any:
         calls.append(
             {
-                "homotopy_retry": self.homotopy_retry,
-                "homotopy_budget": self.homotopy_budget,
-                "bc_ramp_retry": self.bc_ramp_retry,
+                "other_starts": self.other_starts,
                 "incompressible_mach_limit": self.incompressible_mach_limit,
             }
         )
@@ -61,32 +60,28 @@ def _schema() -> dict[str, Any]:
     return schema
 
 
-_EXPECTED = {
-    "homotopy_retry": True,
-    "homotopy_budget": None,
-    "bc_ramp_retry": True,
-    "incompressible_mach_limit": _MACH_LIMIT,
-}
+_SCRIPT = {"other_starts": OtherStarts(), "incompressible_mach_limit": _MACH_LIMIT}
+_SERVER = {**_SCRIPT, "other_starts": OtherStarts(server_processes())}
 
 
-def test_the_gui_route_takes_the_homotopy_retry(seen: list[dict[str, Any]]) -> None:
+def test_the_gui_route_tries_other_starts(seen: list[dict[str, Any]]) -> None:
     asyncio.run(solve(NetworkGraphSchema(**_schema())))
-    assert seen and all(call == _EXPECTED for call in seen)
+    assert seen and all(call == _SERVER for call in seen)
 
 
-def test_the_export_route_takes_the_homotopy_retry(seen: list[dict[str, Any]]) -> None:
+def test_the_export_route_tries_other_starts(seen: list[dict[str, Any]]) -> None:
     asyncio.run(export_results(NetworkGraphSchema(**_schema())))
-    assert seen and all(call == _EXPECTED for call in seen)
+    assert seen and all(call == _SERVER for call in seen)
 
 
 def test_network_runner_solve_matches_the_gui(seen: list[dict[str, Any]]) -> None:
     NetworkRunner.from_dict(_schema()).solve()
-    assert seen and all(call == _EXPECTED for call in seen)
+    assert seen and all(call == _SCRIPT for call in seen)
 
 
 def test_network_runner_sweep_matches_the_gui(seen: list[dict[str, Any]]) -> None:
     NetworkRunner.from_dict(_schema()).sweep(pd.DataFrame({"inlet.m_dot": [0.5, 1.0]}))
-    assert len(seen) >= 2 and all(call == _EXPECTED for call in seen)
+    assert len(seen) >= 2 and all(call == _SCRIPT for call in seen)
 
 
 @pytest.mark.parametrize("flag", [True, False])

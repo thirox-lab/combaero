@@ -13,6 +13,8 @@ import math
 import re
 from typing import Any
 
+from combaero.network._other_starts import BUDGET_WITHOUT_TIMEOUT
+
 from .schemas import SPLITTER_MAX_OUTLETS, NetworkGraphSchema
 
 #: handle port name -> the letter or label the canvas draws next to that port
@@ -591,16 +593,36 @@ def extract_solve_advice(
                     )
 
     # 6. Timeout outcome and raw message hints (e.g. tee declared-direction mismatch).
-    if str(result.get("__outcome__", "")) == "timeout":
+    starts = result.get("__other_starts__") or []
+    if more_time_may_help(result):
+        rest = sum(s["status"] != "failed" for s in starts)
+        still = f" with {rest} of {len(starts)} other ways to solve it still to try" if rest else ""
+        if schema.solver_settings.timeout is None:
+            # Without a limit each of them has a time of its own.
+            add(
+                f"The other ways to solve it had {BUDGET_WITHOUT_TIMEOUT:g} s each. A Max Solver "
+                "Time of several minutes gives them more."
+            )
+        else:
+            add(f"The time limit stopped the solve{still}. A higher Max Solver Time lets it go on.")
+    elif starts and not result.get("__success__", False):
         add(
-            "Solver ran out of time before converging. Raise Max Solver Time (or clear it "
-            "for no limit), try a different Init Strategy, or check boundary conditions."
+            f"All {len(starts)} other ways to solve it failed too, with time to spare: more "
+            "time will not help. Check the boundary conditions and sizes."
         )
 
     for hint in _hints_for_raw(str(result.get("__message__", "") or "")):
         add(hint)
 
     return advice
+
+
+def more_time_may_help(result: dict[str, Any]) -> bool:
+    """Did the time limit stop a failed solve with something left to try?"""
+    if result.get("__success__", False) or result.get("__converged__", False):
+        return False
+    cut = str(result.get("__outcome__", "")) == "timeout"
+    return bool(result.get("__more_time_may_help__", cut))
 
 
 def zero_flow_reason(
