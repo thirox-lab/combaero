@@ -244,6 +244,80 @@ TEST(IdelchikWallOrifice, BeveledAndRoundedHaveNoReynoldsSlope) {
     }
 }
 
+TEST(IdelchikWallOrifice, AnEdgeAndALongBoreCompose) {
+    // Eq. (4-20) with zeta' of the edge and tau of both (#1537). The thin-wall
+    // diagrams alone gave a long hole with a small radius less flow than the
+    // same hole left sharp: Cd 0.680 against 0.797 at r/d 0.05, l/d 2.
+    using C = DischargeCdCorrelation;
+    const double d = 1e-2;
+    const auto flow = wall_flow(1.0e6);
+    const auto thick = make_discharge_correlation(C::Idelchik1966Thick);
+    const auto ms = make_discharge_correlation(C::McGreehanSchotsch1988);
+    for (C id : {C::Idelchik1966Rounded, C::Idelchik1966Beveled}) {
+        const auto c = make_discharge_correlation(id);
+        const auto hole = [&](double bore, double edge) {
+            const bool round = id == C::Idelchik1966Rounded;
+            return wall_hole(d, (bore + edge) * d, round ? edge * d : 0.0,
+                             round ? 0.0 : edge * d);
+        };
+        for (double bore : {0.0, 0.1, 0.5, 1.0, 2.0, 4.0}) {
+            const double sharp = thick->Cd(wall_hole(d, bore * d, 0.0, 0.0), flow);
+            // A vanishing edge: 4-18a, whose inlet term is 0.5 where the
+            // sharp hole's 2.85 has 0.474.
+            EXPECT_NEAR(c->Cd(hole(bore, 0.0), flow), sharp, 0.01 * sharp);
+            double before = 0.0;
+            for (double edge : {0.0, 0.01, 0.03, 0.05, 0.1, 0.15, 0.2}) {
+                const double cd = c->Cd(hole(bore, edge), flow);
+                EXPECT_GE(cd, sharp - 1e-12) << c->name() << " " << bore << " " << edge;
+                EXPECT_GE(cd, before) << c->name() << " " << bore << " " << edge;
+                before = cd;
+                if (id == C::Idelchik1966Rounded) {
+                    // An independent chain of radius and length functions.
+                    const double other = ms->Cd(hole(bore, edge), flow);
+                    EXPECT_NEAR(cd, other, 0.051 * other) << bore << " " << edge;
+                }
+            }
+        }
+        // Below Re 1e5 the bore brings Eq. (4-21) with it. By Eq. (4-20) alone
+        // r/d 0.02 at l/d 2 was 6 % below the sharp hole at Re 2e3.
+        for (double Re : {1.0e3, 2.0e3, 1.0e4, 3.0e4, 1.0e5}) {
+            for (double depth = 1.0; depth <= 4.0; depth += 0.125) {
+                for (double edge = 0.0; edge <= 0.2; edge += 0.01) {
+                    const double cd = c->Cd(hole(depth - edge, edge), wall_flow(Re));
+                    const double sharp = thick->Cd(wall_hole(d, depth * d, 0.0, 0.0),
+                                                   wall_flow(Re));
+                    EXPECT_GT(cd, 0.977 * sharp) << Re << " " << depth << " " << edge;
+                    EXPECT_LT(cd, 1.0);
+                }
+            }
+        }
+        // A short one is nearer to the thin diagram, held at every Re: reported.
+        EXPECT_TRUE(discharge_cd_envelope(id, hole(0.0, 0.1), wall_flow(0.95e5)).re);
+        EXPECT_TRUE(discharge_cd_envelope(id, hole(0.95, 0.1), wall_flow(0.95e5)).re);
+        EXPECT_FALSE(discharge_cd_envelope(id, hole(0.95, 0.1), wall_flow(1.05e5)).re);
+        EXPECT_FALSE(discharge_cd_envelope(id, hole(1.05, 0.1), wall_flow(0.95e5)).re);
+        // A bore as short as nothing changes nothing.
+        EXPECT_NEAR(c->Cd(hole(1e-7, 0.1), flow), c->Cd(hole(0.0, 0.1), flow), 1e-6);
+        EXPECT_NEAR(c->Cd(hole(1e-7, 0.1), wall_flow(1.0e3)), c->Cd(hole(0.0, 0.1), flow), 1e-6);
+        // The exact slope in Re.
+        for (double Re : {1.0e2, 1.0e3, 3.0e4, 5.0e5}) {
+            const double h = Re * 1e-6;
+            const auto k = hole(2.0, 0.1);
+            const double fd = (c->Cd(k, wall_flow(Re + h)) - c->Cd(k, wall_flow(Re - h)))
+                            / (2.0 * h);
+            EXPECT_NEAR(std::get<1>(c->Cd_and_derivatives(k, wall_flow(Re))), fd,
+                        std::max(1e-10, 1e-5 * std::abs(fd)));
+        }
+        EXPECT_FALSE(discharge_cd_envelope(id, hole(4.0, 0.1), flow).l_over_d);
+        EXPECT_TRUE(discharge_cd_envelope(id, hole(4.1, 0.1), flow).l_over_d);
+        // In a pipe the same composition; the pipe vanishing, the wall's.
+        const double cd = c->Cd(hole(2.0, 0.1), flow);
+        const double n = 1e-8;
+        const double zeta_hole = discharge_pipe_zeta(id, hole(2.0, 0.1), std::sqrt(n)) * n * n;
+        EXPECT_NEAR(1.0 / std::sqrt(zeta_hole), cd, 0.01 * cd);
+    }
+}
+
 TEST(IdelchikWallOrifice, CrossflowDerivativeIsExactlyZeroNotApproximately) {
     // Idelchik's geometry is plenum to plenum: there is no approach velocity,
     // so the absence of a crossflow term is a property of the source, not a

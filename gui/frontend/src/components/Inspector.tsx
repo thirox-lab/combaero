@@ -27,7 +27,7 @@ import {
 	type HeatSourceMode,
 	heatedNodeId,
 } from "../utils/heatSource";
-import { resolvedCorrelation, showsFarEdge } from "../utils/holeCd";
+import { resolvedCorrelation } from "../utils/holeCd";
 import { warningsFor } from "../utils/incompressible";
 import {
 	inheritedField,
@@ -1520,10 +1520,10 @@ const Inspector = () => {
 								{(correlation === "IdelchikThick" ||
 									correlation === "McGreehanSchotsch" ||
 									correlation === "Lichtarowicz" ||
-									// A sharp outlet edge makes these a sharp hole of
-									// this length for a reversed flow.
-									(showsFarEdge("orifice", selectedNode.data.hole_cd) &&
-										selectedNode.data.hole_cd?.far_edge !== "same")) && (
+									// The bore behind the edge; reversed, with a sharp
+									// outlet edge, the length of a sharp hole.
+									correlation === "IdelchikRounded" ||
+									correlation === "IdelchikBeveled") && (
 									<LengthInput
 										id={`plate_thickness_${selectedNode.id}`}
 										label="Hole Length (L)"

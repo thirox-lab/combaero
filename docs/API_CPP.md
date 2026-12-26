@@ -2689,7 +2689,8 @@ std::unique_ptr<DischargeCorrelationBase> make_constant_discharge_correlation(do
 // report beside the result, never a selector and never a warning (Cd is
 // still returned, held or continued). re / l_over_d / edge (bevel or r/d
 // table; an inclined hole on a correlation that refuses it). Thick beyond l/d
-// 4, McGreehan-Schotsch beyond l/d 10 (mcgreehan_schotsch::l_over_d_max) or
+// 4 (Beveled and Rounded: the bore behind the edge; below Re 1e5 also a bore
+// under l/d 1), McGreehan-Schotsch beyond l/d 10 (mcgreehan_schotsch::l_over_d_max) or
 // below Re 1e4, Lichtarowicz below Re 10, above 1e5 (the end of its data;
 // 2e4-1e5 is Eq. 7, in range) or outside l/d 2-10.
 struct DischargeCdEnvelope {
@@ -2728,6 +2729,18 @@ PipeCdRatio discharge_pipe_cd_ratio_and_derivatives(  // R, d_dbeta, d_dmomentum
 
 For the Idelchik members `zeta` is referenced to the hole velocity and carries
 the full permanent loss, so `Cd = 1/sqrt(zeta)` exactly.
+
+**A beveled or rounded inlet and a long hole (#1537).** Diagrams 4-18b and c are
+thin walls. With `L` beyond the bevel or radius the rest is a straight bore, by
+Eq. 4-20: `zeta = zeta' + 1 + 2 sqrt(zeta') tau(l)/tau(0) + lambda l/d`, `zeta'`
+from the edge's table and `tau(l)` from 4-18a. Below Re 1e5 the low-Re form of
+Eq. 4-21 comes in with the bore, by the weight `1 - tau(l)/tau(0)`: the thin
+diagrams state no Re and are held. The loss beyond the discharge head,
+`zeta - 1`, keeps its high-Re ratio to the sharp hole's. The composition is ours. Without a bore it is
+4-18b, c; a vanishing edge gives 4-18a's Cd within 1 % at Re 1e6 and, from l/d 1
+on, within 2.3 % down to Re 1e3. McGreehan-Schotsch agrees within 5.1 % at Re 1e6
+and 7.1 % at 1e3 to 1e5 (r/d 0 to 0.2, l/d 0 to 4). A bore under l/d 1 below Re
+1e5 is reported as extrapolated in Re.
 
 **Inclined holes, opt-in.** By default a hole's angle enters only through
 its length `L = t/sin(angle)`. `inclination_deg < 90` adds diagram 3-2's
