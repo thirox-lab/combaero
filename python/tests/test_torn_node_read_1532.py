@@ -10,19 +10,31 @@ flows, so the reversal of an unrelated element changed a node's gas: 412 K for
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 
 import numpy as np
 import pytest
-from _fd_jacobian import fd_jacobian
+from _fd_jacobian import fd_jacobian, scaled_error
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
+    CombustorNode,
+    CompressorElement,
+    ConstantHeadLoss,
+    CrossflowSegmentElement,
+    EnergyBoundary,
+    FilmCoolingElement,
     FlowNetwork,
+    HoleCd,
+    LosslessConnectionElement,
     MassFlowBoundary,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    PressureLossElement,
 )
 from combaero.network._eval_context import EvalContext
 
@@ -136,6 +148,11 @@ def test_from_outside_the_cycle_too(
     assert back == pytest.approx(forward, abs=1e-3)
 
 
+def _scaled(s: NetworkSolver, x: np.ndarray) -> float:
+    _, J = s._residuals_and_jacobian(x)
+    return float(np.max(scaled_error(J.toarray(), fd_jacobian(s, x), x)))
+
+
 def test_the_slopes_are_those_of_what_is_read() -> None:
     """The tear's unknown carries the reader's whole slope in Tt, on both
     sides of the crossing."""
@@ -148,8 +165,134 @@ def test_the_slopes_are_those_of_what_is_read() -> None:
         for i, name in enumerate(s.unknown_names):
             if name.endswith((".P", ".Pt")):
                 x[i] = 2e5 * r.uniform(0.95, 1.05)
-        _, J = s._residuals_and_jacobian(x)
-        J = np.asarray(J.todense() if hasattr(J, "todense") else J)
-        fd = np.asarray(fd_jacobian(s, x))
-        scale = np.maximum(np.max(np.abs(fd), axis=1, keepdims=True), 1e-12)
-        assert np.max(np.abs(J - fd) / scale) < 1e-5
+        assert _scaled(s, x) < 1e-6
+
+
+# What reads a stream itself, not only the node it ends in: each names its
+# slope in the stream's Tt, and took the node's own where it was the unknown's.
+
+
+def _orifice(g: FlowNetwork, name: str, a: str, b: str, d: float, **kw: float) -> None:
+    g.add_element(OrificeElement(name, a, b, Cd=0.7, diameter=d, correlation="fixed", **kw))
+
+
+def _loop(gas: list[float] | None = None) -> FlowNetwork:
+    """P, fed from src, with a heated recirculation through zL: P is the tear.
+    ``gas``: a second source's composition, into the loop."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("src", Pt=3e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PlenumNode("P"))
+    g.add_node(PlenumNode("zL"))
+    _orifice(g, "e0", "src", "P", 0.03)
+    g.add_element(CompressorElement("mach", "P", "zL", pressure_ratio=1.05, eta_is=0.8))
+    _orifice(g, "rec", "zL", "P", 0.02)
+    g.nodes["zL"].add_energy_boundary(EnergyBoundary("q", Q=5e3))
+    if gas is not None:
+        g.add_node(MassFlowBoundary("second", m_dot=0.02, Tt=350.0, Y=gas))
+        g.add_element(LosslessConnectionElement("l2", "second", "zL"))
+    return g
+
+
+def _out(g: FlowNetwork, node: str, Pt: float, d: float) -> FlowNetwork:
+    g.add_node(PressureBoundary("out", Pt=Pt, Tt=300.0, Y=Y_AIR))
+    _orifice(g, "o", node, "out", d)
+    return g
+
+
+def _loss_on_theta(back: bool = False) -> FlowNetwork:
+    """A loss whose reference is the unburned temperature of a burner behind
+    the tear; ``back``: with the burner in the loop."""
+    g = _loop()
+    g.add_node(CombustorNode("cmb", method="complete"))
+    fuel = cb.species.pure_species("CH4")
+    g.add_node(MassFlowBoundary("fuel", m_dot=0.004, Tt=300.0, Y=fuel))
+    _orifice(g, "f", "fuel", "cmb", 0.01)
+    _orifice(g, "p", "P", "cmb", 0.03)
+    g.add_node(PlenumNode("dn"))
+    loss = ConstantHeadLoss(zeta=2.0, area=1.5e-3)
+    g.add_element(PressureLossElement("loss", "cmb", "dn", correlation=loss, area=1.5e-3))
+    if back:
+        _orifice(g, "egr", "dn", "P", 0.005)
+    return _out(g, "dn", 1.6e5, 0.04)
+
+
+def _merge(torn: str, hole: bool = False) -> FlowNetwork:
+    """A merge chamber, its main or its side stream from the tear."""
+    g = _loop()
+    g.add_node(PressureBoundary("cold", Pt=3.1e5, Tt=300.0, Y=Y_AIR))
+    g.add_node(MomentumChamberNode("mc", main_inlet="main"))
+    main, side = ("P", "cold") if torn == "main" else ("cold", "P")
+    g.add_element(ChannelElement("main", main, "mc", length=0.1, diameter=0.039))
+    if hole:
+        crossflow = HoleCd(exit_crossflow="rowbury_2001")
+        g.add_element(
+            FilmCoolingElement(
+                "side",
+                side,
+                "mc",
+                hole_diameter=0.003,
+                holes_per_row=10,
+                lateral_pitch=0.009,
+                wall_thickness=0.006,
+                hole_cd=crossflow,
+                angle_deg=35.0,
+            )
+        )
+    else:
+        _orifice(g, "side", side, "mc", 0.015, injection_angle_deg=30.0)
+    return _out(g, "mc", 2.2e5, 0.03)
+
+
+def _station() -> FlowNetwork:
+    """An inclined jet from the tear into a crossflow station."""
+    g = _loop()
+    g.add_node(PressureBoundary("res", Pt=2.75e5, Tt=300.0, Y=Y_AIR))
+    g.add_node(PlenumNode("b1"))
+    g.add_node(PressureBoundary("ex", Pt=2.6e5, Tt=300.0, Y=Y_AIR))
+    duct = {"length": 0.02, "area": 2e-3}
+    g.add_element(
+        CrossflowSegmentElement("s0", "res", "b1", **duct, entry_K=0.5, to_kappa=0.0, next_seg="s1")
+    )
+    g.add_element(CrossflowSegmentElement("s1", "b1", "ex", **duct, from_kappa=0.0, prev_seg="s0"))
+    _orifice(g, "h1", "P", "b1", 0.02, injection_angle_deg=30.0)
+    return g
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _loss_on_theta,
+        lambda: _loss_on_theta(back=True),
+        lambda: _merge("main"),
+        lambda: _merge("side"),
+        lambda: _merge("main", hole=True),
+        _station,
+    ],
+    ids=["theta", "theta in the loop", "main stream", "side jet", "film hole", "station"],
+)
+def test_the_slopes_of_what_keeps_the_stream(build: Callable[[], FlowNetwork]) -> None:
+    s = NetworkSolver(build())
+    r = s.solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    assert "P" in s._tear_index
+    assert _scaled(s, np.array(r["__x_solution__"])) < 1e-6
+
+
+@pytest.mark.parametrize("merge", [False, True], ids=["plenum", "merge chamber"])
+def test_the_slopes_in_the_loops_composition(merge: bool) -> None:
+    """A second gas in the loop, mixed again behind the tear: the reader takes
+    the tear's Y as derived, whose slopes are the pass's own."""
+    g = _loop(gas=list(cb.species.pure_species("CO2")))
+    g.add_node(MomentumChamberNode("D", main_inlet="pd") if merge else PlenumNode("D"))
+    g.add_node(PressureBoundary("side", Pt=2.9e5, Tt=300.0, Y=Y_AIR))
+    g.add_element(ChannelElement("pd", "P", "D", length=0.1, diameter=0.039))
+    _orifice(g, "sd", "side", "D", 0.015)
+    s = NetworkSolver(_out(g, "D", 1.6e5, 0.03))
+    r = s.solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    assert s._topological_order.index("P") < s._topological_order.index("D")
+    x = np.array(r["__x_solution__"])
+    assert _scaled(s, x) < 1e-6
+    rng = np.random.default_rng(1532)
+    for _ in range(4):
+        assert _scaled(s, x * rng.uniform(0.98, 1.02, len(x))) < 1e-6

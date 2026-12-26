@@ -235,8 +235,8 @@ BC_RAMP_MAX_SOLVES = 40
 _KERNEL_WARM_STARTS = ("_last_G", "_last_M_exit")
 
 #: Name suffix of a recirculation tear node's Tt unknown (#1451):
-#: ``<node id>.Tt_loop``, the node's mixed Tt as the readers ahead of the
-#: propagation order take it; its row closes it on the Tt the pass derives.
+#: ``<node id>.Tt_loop``, the node's mixed Tt as every node that takes gas
+#: from it reads it (#1532); its row closes it on the Tt the pass derives.
 TEAR_SUFFIX = ".Tt_loop"
 
 #: Resistance-network cold start (``NetworkSolver.resistance_seed``): the
@@ -3596,8 +3596,8 @@ class NetworkSolver:
         declared flow digraph: per cycle (strongly connected component of
         more than one node) a small feedback vertex set, chosen greedily --
         the node with the most in-component in- times out-edges, ties by id --
-        until no cycle is left. Each gets a Tt unknown that its readers ahead
-        of the propagation order take, so the pass needs no lagged Tt. A
+        until no cycle is left. Each gets a Tt unknown that every node taking
+        gas from it reads, so the pass needs no lagged Tt. A
         cycle that only a reversed element creates keeps the lagged passes."""
         succ = self._flow_digraph()
         tears: list[str] = []
@@ -5380,7 +5380,7 @@ class NetworkSolver:
                             state_up.m_dot = elem.flow_at_node(src_nid, x, indices)
                         state_up._element_id = elem.id
                         state_up._m_dot_jac_names = elem_jac_names
-                    state_up._src_node = src_nid
+                    self._name_source(state_up, src_nid, pass_state)
                     if isinstance(elem, TurbomachineElement):
                         # A compressor or turbine delivers its stream at its
                         # outlet stagnation state (#893); _relay_mix chains
@@ -5399,7 +5399,7 @@ class NetworkSolver:
                 state_up.m_dot = -float(x[i_m])
                 state_up._element_id = elem.id
                 state_up._m_dot_jac_names = {f"{elem.id}.m_dot": -1.0}
-                state_up._src_node = elem.to_node
+                self._name_source(state_up, elem.to_node, pass_state)
                 stream_info.append((state_up, elem, elem.to_node, {i_m: -1.0}))
             # A junction with a reversed port, by the sign of its port flows.
             for elem in jct_in:
@@ -5419,7 +5419,7 @@ class NetworkSolver:
                     state_up.m_dot = m
                     state_up._element_id = elem.id
                     state_up._m_dot_jac_names = total_jac
-                    state_up._src_node = src_nid
+                    self._name_source(state_up, src_nid, pass_state)
                     stream_info.append((state_up, elem, src_nid, jac))
             # A MassFlowBoundary that something flows into mixes its own
             # supply with it: the mass row already counts its m_dot, so the
@@ -6253,6 +6253,14 @@ class NetworkSolver:
             # previous pass's; only its composition still lags.
             state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
         return state
+
+    @staticmethod
+    def _name_source(state: NetworkMixtureState, src: str, pass_state: _PassState) -> None:
+        """Name a stream's source on it, and what its Tt is a function of: the
+        readers that keep the stream key their derivatives by these."""
+        state._src_node = src  # type: ignore[attr-defined]
+        if src in pass_state.tears:
+            state._src_Tt = f"{src}{TEAR_SUFFIX}"  # type: ignore[attr-defined]
 
     @staticmethod
     def _tear_Tt(nid: str, x: np.ndarray, i_tear: int, ctx: EvalContext) -> float:
