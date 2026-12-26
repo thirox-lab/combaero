@@ -5258,7 +5258,14 @@ class NetworkSolver:
 
         def up(n: str) -> dict:
             if n in done and n != current[0]:
-                return relay[n]
+                i_tear = pass_state.tears.get(n)
+                if i_tear is None:
+                    return relay[n]
+                # As its state is read: the unknown's Tt, this pass's Y.
+                no_Y = {"Y": np.zeros(self._n_species), "Pt_mix": 0.0}
+                torn = {k: {**v, "T": 0.0} for k, v in relay[n].items()}
+                torn[i_tear] = {**torn.get(i_tear, no_Y), "T": 1.0}
+                return torn
             node_n = self.network.nodes.get(n)  # None for a film/Rayleigh key
             if (
                 node_n is not None
@@ -6218,6 +6225,14 @@ class NetworkSolver:
         floors as ``_get_node_state``.
         """
         state = self._get_node_state(node, x, ctx)
+        i_tear = pass_state.tears.get(node.id)
+        if node.id in ctx.nodes and i_tear is not None:
+            # A tear's readers all take its unknown, those after it in the
+            # order too (#1532): the order follows the signs of the flows, and
+            # an unrelated element's reversal changed what a node read, 412 K
+            # for 519 K at one point. The tear's own row holds the two equal.
+            state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
+            return state
         if node.id in ctx.nodes or (node.is_flow_boundary and node.id not in pass_state.mixing):
             # A boundary nothing flows into, and a PressureBoundary always,
             # is at its own state. A MassFlowBoundary that something flows
@@ -6233,23 +6248,26 @@ class NetworkSolver:
             state.Tt = float(prev.Tt)
             state.Y = prev.Y
             state._derived = prev  # type: ignore[attr-defined]
-        i_tear = pass_state.tears.get(node.id)
         if i_tear is not None:
             # A recirculation tear (#1451): its Tt is the unknown, not the
-            # previous pass's; only its composition still lags. A trial point
-            # with it at or below 0 K (or not finite) is not a gas state: a
-            # trust-region step through a near-singular dead end put it at
-            # -5.5e7 K and the kernels failed deep inside. Refused here, by
-            # name, as a pressure below the floor is.
-            Tt = float(x[i_tear])
-            if not Tt > 0.0 or not math.isfinite(Tt):
-                ctx.eval_where = f"node '{node.id}' tear"
-                raise ValueError(
-                    f"node '{node.id}': its recirculation temperature unknown "
-                    f"{node.id}{TEAR_SUFFIX} = {Tt:.6g} K is not a gas state (#1451)"
-                )
-            state.Tt = Tt
+            # previous pass's; only its composition still lags.
+            state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
         return state
+
+    @staticmethod
+    def _tear_Tt(nid: str, x: np.ndarray, i_tear: int, ctx: EvalContext) -> float:
+        """A tear's Tt unknown. A trial point with it at or below 0 K (or not
+        finite) is not a gas state: a trust-region step through a near-singular
+        dead end put it at -5.5e7 K and the kernels failed deep inside. Refused
+        here, by name, as a pressure below the floor is."""
+        Tt = float(x[i_tear])
+        if not Tt > 0.0 or not math.isfinite(Tt):
+            ctx.eval_where = f"node '{nid}' tear"
+            raise ValueError(
+                f"node '{nid}': its recirculation temperature unknown "
+                f"{nid}{TEAR_SUFFIX} = {Tt:.6g} K is not a gas state (#1451)"
+            )
+        return Tt
 
     def _report_moving_nodes(
         self, x: np.ndarray, sol: dict[str, Any], ctx: EvalContext
