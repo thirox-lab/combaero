@@ -4,7 +4,11 @@ import { useState } from "react";
 import useStore from "../store/useStore";
 import { summary } from "../utils/incompressible";
 import { balanceIsOpen, type Ledger } from "../utils/secondLaw";
-import { buildFailureBanner, tokenizeNodeNames } from "../utils/solveBanner";
+import {
+	buildFailureBanner,
+	splitSuccessMessage,
+	tokenizeNodeNames,
+} from "../utils/solveBanner";
 import BalanceModal from "./BalanceModal";
 import ConvergenceChart from "./ConvergenceChart";
 
@@ -63,7 +67,13 @@ const BalanceLine: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
 };
 
 const SolverStatusBadge: React.FC = () => {
-	const { solveResults, dismissSolveStatus, solverSettings } = useStore();
+	const {
+		solveResults,
+		dismissSolveStatus,
+		solverSettings,
+		updateSolverSettings,
+		solve,
+	} = useStore();
 	const [showChart, setShowChart] = useState(false);
 	const [showBalance, setShowBalance] = useState(false);
 
@@ -91,6 +101,7 @@ const SolverStatusBadge: React.FC = () => {
 		`init: ${usedInit}${usedInit !== solverSettings.init_strategy ? " (auto)" : ""}`;
 
 	if (isSuccess) {
+		const outcome = splitSuccessMessage(message);
 		return (
 			<>
 				<div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded shadow-md border bg-green-50 border-green-200 text-green-800 max-w-[90vw]">
@@ -126,7 +137,19 @@ const SolverStatusBadge: React.FC = () => {
 								)}
 							</>
 						) : (
-							<span className="text-xs opacity-80">{message}</span>
+							<>
+								<span className="text-xs opacity-80">{outcome.text}</span>
+								{outcome.how && (
+									<details className="text-[10px] opacity-80">
+										<summary className="cursor-pointer select-none underline">
+											How it was solved
+										</summary>
+										<p className="mt-1 max-w-[420px] max-h-32 overflow-y-auto break-words">
+											{outcome.how}
+										</p>
+									</details>
+								)}
+							</>
 						)}
 						{hasHistory && (
 							<button
@@ -176,6 +199,11 @@ const SolverStatusBadge: React.FC = () => {
 	}
 
 	const banner = buildFailureBanner(solveResults);
+	const limit = solverSettings.timeout;
+	const longer =
+		solveResults.more_time_may_help && limit !== null
+			? Math.max(3 * limit, 30)
+			: null;
 
 	return (
 		<>
@@ -216,6 +244,18 @@ const SolverStatusBadge: React.FC = () => {
 								</li>
 							))}
 						</ul>
+					)}
+					{longer !== null && (
+						<button
+							type="button"
+							onClick={() => {
+								updateSolverSettings({ timeout: longer });
+								void solve();
+							}}
+							className="self-start rounded bg-red-700 px-3 py-1 text-xs font-bold text-white hover:bg-red-800"
+						>
+							Try for up to {longer} s
+						</button>
 					)}
 					{banner.details && (
 						<details className="mt-1 border-t border-red-200/70 pt-1.5">

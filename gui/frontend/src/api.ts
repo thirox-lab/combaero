@@ -51,6 +51,8 @@ export interface SolveResponse {
 	worst_residuals?: WorstResidual[];
 	solver_settings_used?: Record<string, unknown>;
 	lm_started_at_eval?: number | null;
+	/** A failed solve that its time limit stopped with something left to try. */
+	more_time_may_help?: boolean;
 	second_law_failures?: SecondLawFlag[];
 	incompressible_warnings?: IncompressibleFlag[];
 	ledger?: Ledger | Record<string, never>;

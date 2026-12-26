@@ -11,9 +11,15 @@ import {
 	type NodeChange,
 } from "reactflow";
 import { create } from "zustand";
-import { exportResults, isBackendReachable, resolvePreview } from "../api";
+import {
+	exportResults,
+	isBackendReachable,
+	resolvePreview,
+	solveNetwork,
+} from "../api";
 import { filenameFromLoaded } from "../utils/controlState";
 import { discoverFields, REFUSED_ROOT_KEY } from "../utils/diagnostics";
+import { sameSystem } from "../utils/document";
 import { repairEdgeHandles } from "../utils/edgeHandles";
 import { type ExampleInfo, parseExampleInfo } from "../utils/exampleInfo";
 import { HEAT_SOURCE_HANDLE, heatSourceEdgeProps } from "../utils/heatSource";
@@ -38,6 +44,7 @@ import {
 } from "../utils/probeLink";
 import { solveErrorMessage } from "../utils/solveError";
 import { dropSurfacelessWalls } from "../utils/thermalSides";
+import { validateNetworkIssues } from "../utils/validation";
 
 // Stored per-node/edge results warm-start the next solve (backend
 // graph_builder). A structural edit (add/remove node or edge, new
@@ -146,6 +153,9 @@ export interface RFState {
 	updateManyNodeData: (edits: DataEdits, preserveResults?: boolean) => void;
 	updateManyEdgeData: (edits: DataEdits, preserveResults?: boolean) => void;
 	setSolveResults: (results: any) => void;
+	isSolving: boolean;
+	/** Solve the network on the canvas; nothing while a solve runs. */
+	solve: () => Promise<void>;
 	// Authoritative geometry-inheritance view from /resolve_preview (#559),
 	// keyed by canvas node id. The Inspector reads this instead of re-deriving
 	// inheritance itself. refreshPreview re-fetches it for the current graph.
@@ -227,6 +237,7 @@ const useStore = create<RFState>((set, get) => ({
 	loadNotice: null,
 	exampleInfo: null,
 	restoredAt: null,
+	isSolving: false,
 	isExporting: false,
 	previewItems: {},
 	selectedProbeLinks: [],
@@ -462,6 +473,56 @@ const useStore = create<RFState>((set, get) => ({
 		get().updateManyNodeData(new Map([[nodeId, data]]), preserveResults),
 	updateEdgeData: (edgeId, data, preserveResults) =>
 		get().updateManyEdgeData(new Map([[edgeId, data]]), preserveResults),
+
+	solve: async () => {
+		const { nodes, edges, solverSettings, isSolving, setSolveResults } = get();
+		if (isSolving || nodes.length === 0) return;
+
+		const issues = validateNetworkIssues(nodes);
+		if (issues.length > 0) {
+			setSolveResults({
+				success: false,
+				isValidationError: true,
+				message: issues.map((i) => i.message).join("\n"),
+				advice: issues.map((i) => ({
+					text: i.message,
+					node_ids: i.nodeId ? [i.nodeId] : [],
+				})),
+			});
+			return;
+		}
+
+		setSolveResults(null);
+		set({ isSolving: true });
+		let results: any;
+		try {
+			results = await solveNetwork({
+				nodes,
+				edges,
+				solver_settings: solverSettings,
+			});
+		} catch (err) {
+			console.error("Solve failed:", err);
+			// A request error may mean the backend is down rather than the solve
+			// failing; a /health probe tells the two apart.
+			const backendReachable = axios.isAxiosError(err)
+				? await isBackendReachable()
+				: true;
+			results = { success: false, ...solveErrorMessage(err, backendReachable) };
+		} finally {
+			set({ isSolving: false });
+		}
+		// An edit made meanwhile: this is the solution of another network, and
+		// would be shown, exported and started from as this one's.
+		if (!sameSystem({ nodes, edges, solverSettings }, get())) {
+			set({
+				loadNotice:
+					"The network was edited while it was being solved, so that result is not shown. Solve again.",
+			});
+			return;
+		}
+		setSolveResults(results);
+	},
 
 	setSolveResults: (results: any) => {
 		// null clears the status banner only (start of a solve, dismiss,

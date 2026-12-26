@@ -1,0 +1,1 @@
+- GUI: an edit made while a solve ran was shown, exported and started from with the results of the network before the edit. That result is no longer shown, and a note says so. Moving or renaming items does not count as an edit.
