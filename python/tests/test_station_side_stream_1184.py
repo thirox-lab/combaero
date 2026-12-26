@@ -172,3 +172,30 @@ def test_a_station_with_nothing_beside_it_has_no_kink_at_its_root() -> None:
         assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
         if not side:
             assert r["s0.m_dot"] == pytest.approx(r["s1.m_dot"], rel=1e-12)
+
+
+def test_a_hole_at_the_joint_of_two_arrays_takes_its_momentum_along() -> None:
+    """The second array continues the first's gap: a station of its own, with
+    Bassett's coefficient for a hole that draws from it there."""
+    d = 1e-3
+    kw = {"n_rows": 3, "d_jet": d, "xn_d": 5.0, "yn_d": 4.0, "z_d": 3.0, "span": 48 * d}
+    kw |= {
+        "plate_thickness": 2 * d,
+        "hole_cd": HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+    }
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("sup", Pt=1.2e5, Tt=500.0, Y=_AIR))
+    g.add_node(PlenumNode("mid"))
+    g.add_node(PressureBoundary("ex", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("side", Pt=0.9e5, Tt=300.0, Y=_AIR))
+    ImpingementArray("a", **kw).add_to(g, "sup", "mid")
+    ImpingementArray("b", **kw).add_to(g, "sup", "ex", bypass="mid")
+    g.add_element(OrificeElement("h", "mid", "side", diameter=0.003, Cd=0.6, correlation="fixed"))
+    s, r, x = _solve(g)
+    assert r["__success__"], r["__message__"]
+    assert r["h.m_dot"] > 0.0
+    into, out = s.network.elements["a__x3"], s.network.elements["b__x0"]
+    assert into.to_kappa == out.from_kappa == _BLEED
+    assert into._to_side_stream and out._from_side_stream
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6

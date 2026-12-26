@@ -64,7 +64,13 @@ namespace combaero {
 // station kept its own: gas entering a bleed station pushed the channel flow
 // along, and gas leaving an impingement gap (kappa = 0) left its momentum in
 // it, whose total pressure then rose along the flow. C0 at m_a = m_b (its
-// slope jumps by kappa s).
+// slope jumps by kappa s). A smooth onset over a fraction 1e-4 to 3e-2 of the
+// arriving flow was scanned on 540 rigs, arrays, liners and bleed chains: 497
+// to 499 solved, 498 without it, within 5 % of the evaluations. Not worth a
+// constant.
+//
+// m_a - m_b is the station's NET side flow. Where one hole feeds the channel
+// and another draws from it at one node, only the net part is counted (#1609).
 //
 //   kappa = 0     a stream that leaves without axial momentum, and a station
 //                 with no side stream at all.

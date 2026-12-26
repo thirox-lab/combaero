@@ -4721,7 +4721,9 @@ for every `kappa` and continuous across each sign change (its slope is not).
 `kappa` belongs to a side stream that LEAVES (m_a > m_b). One that enters
 brings none of the channel's axial momentum, whatever the station's `kappa`
 (#1184), so a hole that turns round is treated as what it then does. Give
-every station with holes in its wall 0.75.
+every station with holes in its wall 0.75. The side stream is the station's
+net one: with a jet and a bleed at one node only their difference counts
+(#1609).
 
 | side stream | `kappa` | source |
 |---|---|---|

@@ -513,6 +513,30 @@ TEST(StationHalfDrop, ASideStreamThatEntersBringsNoAxialMomentum) {
             combaero::station_half_drop(0.13, 0.10, P, T, X, A, 0.0).dP);
 }
 
+TEST(StationHalfDrop, TheSideStreamsCoefficientStartsWithoutAJump) {
+  // C0 where the side stream turns round, m_a = m_b: the drop on either side
+  // meets the one there within the slope times the step.
+  const auto X = air();
+  const double P = 1.0e5, T = 300.0, A = 2e-3;
+  for (double m : {0.10, -0.10}) {
+    const auto at = combaero::station_half_drop(m, m, P, T, X, A, 0.75);
+    for (double h : {1e-6, 1e-9}) {
+      for (double side : {h, -h}) {
+        const auto r = combaero::station_half_drop(m + side, m, P, T, X, A, 0.75);
+        EXPECT_NEAR(r.dP, at.dP, 3.0 * std::abs(at.d_dm_a) * h + 1e-12) << m << " " << side;
+        // and the switch is at m_a = m_b itself: the first outflow has its
+        // coefficient, the first inflow none.
+        const auto none = combaero::station_half_drop(m + side, m, P, T, X, A, 0.0);
+        if (side > 0.0) {
+          EXPECT_GT(std::abs(r.d_dm_b - none.d_dm_b), 0.3 * std::abs(none.d_dm_b));
+        } else {
+          EXPECT_EQ(r.d_dm_b, none.d_dm_b);
+        }
+      }
+    }
+  }
+}
+
 TEST(StationHalfDrop, KappaTermByArrivingCase) {
   const auto X = air();
   const double P = 1.0e5, T = 300.0, A = 2e-3, kappa = 0.75;
