@@ -16,6 +16,7 @@ import pytest
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
     CrossflowSegmentElement,
     EffusionPlateElement,
     FlowNetwork,
@@ -88,7 +89,7 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict, np.ndarray]:
 def test_one_station_lies_between_two_a_micron_apart(m_in: float, m_out: float, away: str) -> None:
     """The order of a jet and a bleed at one row is not known; the station
     takes the bleed from the arriving flow, so it lies near that order (the
-    segments' own ends put it up to a third of the gap inside). By the net flow it stood 930 Pa
+    segments' own ends put it up to 0.45 of the gap inside). By the net flow it stood 930 Pa
     below the nearer order at 0.006 kg/s."""
     P = {
         k: _solve(_duct(k, m_in, m_out, away))[1]["a.P"]
@@ -236,3 +237,27 @@ def test_a_tee_on_both_stations_of_a_segment_is_read_at_each(regime: str) -> Non
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
     flows = s._network_flows(g.elements["x1"], x)
     assert flows["T", "c0"] > 5.0 * flows["T", "c1"] > 0.0
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+def test_an_orifice_bypassed_by_a_tee_reads_it_at_its_own_side(regime: str) -> None:
+    """The same reading, in an orifice's velocity of approach: the tee's far
+    port stood for its near one, 2.4 to 2.9 % less flow."""
+    g = FlowNetwork()
+    for n, P, T in (("L", 1.03e5, 400.0), ("R", 1.0e5, 400.0), ("S", 1.1e5, 500.0)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    for n in ("a", "b", "tc"):
+        g.add_node(PlenumNode(n))
+    pipe = {"length": 0.3, "diameter": 0.03, "regime": regime}
+    g.add_element(ChannelElement("p1", "L", "a", **pipe))
+    g.add_element(ChannelElement("p2", "b", "R", **pipe))
+    o = {"Cd": 0.65, "correlation": "fixed", "regime": regime}
+    g.add_element(OrificeElement("o", "a", "b", diameter=0.021, **o))
+    g.add_element(OrificeElement("fs", "S", "tc", diameter=0.02, **o))
+    g.add_element(TeeJunctionElement("T", "tc", "a", "b", theta=1.5, tee_type="branching"))
+    s, r, x = _solve(g)
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+    assert r["o.m_dot"] == pytest.approx(
+        {"compressible": 0.01576, "incompressible": 0.01578}[regime], rel=1e-3
+    )
