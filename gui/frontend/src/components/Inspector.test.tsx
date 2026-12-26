@@ -203,7 +203,9 @@ describe("Inspector (#1570)", () => {
 		await act(async () => {
 			root.render(<Inspector />);
 		});
-		expect(host.textContent).toContain("3 selected, editing Main Duct");
+		expect(host.textContent).toContain(
+			"An edit changes all 2 selected (Channel).",
+		);
 	});
 
 	it("stores conditional defaults when enabling conical area_change or multi-row film_cooling", async () => {

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useEditSelected } from "../hooks/useEditSelected";
 import useStore from "../store/useStore";
 import { fromPa } from "../utils/pressure";
 import NumericInput from "./NumericInput";
@@ -25,10 +26,10 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 	const {
 		speciesMetadata,
 		fetchSpeciesMetadata,
-		updateNodeData,
 		solverSettings,
 		unitPreferences,
 	} = useStore();
+	const { editNode } = useEditSelected();
 	const localComp = { ...DEFAULT_COMPOSITION, ...(data.composition || {}) };
 
 	useEffect(() => {
@@ -41,7 +42,7 @@ const CompositionEditor: React.FC<CompositionEditorProps> = ({
 		// The store's composition, not the one last drawn: a field can commit
 		// its edit while it goes away.
 		const now = useStore.getState().nodes.find((n) => n.id === nodeId)?.data;
-		updateNodeData(nodeId, {
+		editNode(nodeId, {
 			composition: { ...DEFAULT_COMPOSITION, ...now?.composition, ...updates },
 		});
 	};

@@ -53,6 +53,13 @@ export const stripResults = <T extends Node | Edge>(items: T[]): T[] =>
 		return { ...item, data: rest };
 	});
 
+type DataEdits = ReadonlyMap<string, Record<string, unknown>>;
+
+const withEdit = <T extends Node | Edge>(
+	item: T,
+	data: Record<string, unknown> | undefined,
+): T => (data ? { ...item, data: { ...item.data, ...data } } : item);
+
 /** The (invisible) handle on a probe node a connection can be drawn to. */
 export { PROBE_HANDLE };
 
@@ -93,6 +100,9 @@ export interface RFState {
 		data: any,
 		preserveResults?: boolean,
 	) => void;
+	/** The same for several items at once: the edited fields per id. */
+	updateManyNodeData: (edits: DataEdits, preserveResults?: boolean) => void;
+	updateManyEdgeData: (edits: DataEdits, preserveResults?: boolean) => void;
 	setSolveResults: (results: any) => void;
 	// Authoritative geometry-inheritance view from /resolve_preview (#559),
 	// keyed by canvas node id. The Inspector reads this instead of re-deriving
@@ -381,61 +391,35 @@ const useStore = create<RFState>((set, get) => ({
 		set({ filename: name });
 	},
 
-	updateNodeData: (nodeId: string, data: any, preserveResults = false) => {
-		if (preserveResults) {
-			set({
-				nodes: get().nodes.map((node) => {
-					if (node.id === nodeId) {
-						return { ...node, data: { ...node.data, ...data } };
-					}
-					return node;
-				}),
-			});
-		} else {
-			set({
-				nodes: get().nodes.map((node) => {
-					// Clear stale result on every node when any edit invalidates the solve
-					const { result: _r, ...rest } = node.data ?? {};
-					if (node.id === nodeId) {
-						return { ...node, data: { ...rest, ...data } };
-					}
-					return { ...node, data: rest };
-				}),
-				edges: get().edges.map((edge) => {
-					const { result: _r, ...rest } = edge.data ?? {};
-					return { ...edge, data: rest };
-				}),
-				solveResults: null,
-			});
-		}
+	updateManyNodeData: (edits, preserveResults = false) => {
+		const nodes = get().nodes.map((n) => withEdit(n, edits.get(n.id)));
+		// Any other edit invalidates the solve: every stored result goes.
+		set(
+			preserveResults
+				? { nodes }
+				: {
+						nodes: stripResults(nodes),
+						edges: stripResults(get().edges),
+						solveResults: null,
+					},
+		);
 	},
-	updateEdgeData: (edgeId: string, data: any, preserveResults = false) => {
-		if (preserveResults) {
-			set({
-				edges: get().edges.map((edge) => {
-					if (edge.id === edgeId) {
-						return { ...edge, data: { ...edge.data, ...data } };
-					}
-					return edge;
-				}),
-			});
-		} else {
-			set({
-				nodes: get().nodes.map((node) => {
-					const { result: _r, ...rest } = node.data ?? {};
-					return { ...node, data: rest };
-				}),
-				edges: get().edges.map((edge) => {
-					const { result: _r, ...rest } = edge.data ?? {};
-					if (edge.id === edgeId) {
-						return { ...edge, data: { ...rest, ...data } };
-					}
-					return { ...edge, data: rest };
-				}),
-				solveResults: null,
-			});
-		}
+	updateManyEdgeData: (edits, preserveResults = false) => {
+		const edges = get().edges.map((e) => withEdit(e, edits.get(e.id)));
+		set(
+			preserveResults
+				? { edges }
+				: {
+						nodes: stripResults(get().nodes),
+						edges: stripResults(edges),
+						solveResults: null,
+					},
+		);
 	},
+	updateNodeData: (nodeId, data, preserveResults) =>
+		get().updateManyNodeData(new Map([[nodeId, data]]), preserveResults),
+	updateEdgeData: (edgeId, data, preserveResults) =>
+		get().updateManyEdgeData(new Map([[edgeId, data]]), preserveResults),
 
 	setSolveResults: (results: any) => {
 		// null clears the status banner only (start of a solve, dismiss,
