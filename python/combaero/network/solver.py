@@ -17,9 +17,10 @@ from scipy.optimize import root
 import combaero as cb
 from combaero import _solver_tools
 
-from . import _impossible_request
+from . import _impossible_request, _other_starts
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
 from ._lagged_loop import LaggedLoop
+from ._other_starts import OtherStarts
 from .components import (
     FLOW_REVERSAL_M_SCALE,
     LOSS_MISSING_FLAG,
@@ -84,6 +85,17 @@ def _station_ends(diag: dict[str, Any], element: Any, station_pt: dict[str, tupl
 
 class SolverTimeoutError(Exception):
     """Raised when the solver exceeds the specified wall-clock timeout."""
+
+
+class _Superseded(BaseException):
+    """Ends a solve that another start has made needless
+    (``_solve_with_other_starts``), or a start at its time limit. Not an
+    ``Exception``: no handler of a failed attempt may take it for one and go
+    on to the next."""
+
+
+def _never() -> bool:
+    return False
 
 
 class SolveOutcome(StrEnum):
@@ -1033,22 +1045,26 @@ class NetworkSolver:
         self.incompressible_mach_limit: float = INCOMPRESSIBLE_MACH_LIMIT
         # Opt-in last retry of a cold solve that did not converge: a Newton
         # homotopy from the cold guess (#642). Off by default -- every
-        # non-converging solve pays up to its budget -- and turned on by the
-        # GUI backend and the stress harness. homotopy_budget [s] caps it within
-        # the caller's timeout; None gives it all the time the timeout leaves
-        # (the GUI: the user's max solve time is the only limit), or
-        # NEWTON_HOMOTOPY_BUDGET when there is no timeout either.
+        # non-converging solve pays up to its budget. homotopy_budget [s] caps
+        # it within the caller's timeout; None gives it all the time the
+        # timeout leaves, or NEWTON_HOMOTOPY_BUDGET when there is no timeout
+        # either. ``other_starts`` below has it among its starts.
         self.homotopy_retry: bool = False
         self.homotopy_budget: float | None = NEWTON_HOMOTOPY_BUDGET
         # Opt-in retry after the homotopy: continuation in the boundary
         # conditions (#642). Every pressure boundary moves from the mean of
         # their Pt to its own, every flow and heat boundary from zero to its
         # own, each step warm-started from the last. It runs in the time the
-        # timeout leaves; the GUI, NetworkRunner and the stress harness turn
-        # it on.
+        # timeout leaves.
         self.bc_ramp_retry: bool = False
-        #: Was the last Newton homotopy that failed held back by its budget?
-        self._homotopy_cut_short: bool = False
+        #: Other starts of a cold solve that did not converge, within the
+        #: caller's timeout (``OtherStarts``); None: none. Set, it takes the
+        #: place of the two retries above, which are among the starts. The
+        #: GUI, NetworkRunner and the stress harness turn it on.
+        self.other_starts: OtherStarts | None = None
+        #: Asked at every evaluation: is this solve needless (another start has
+        #: solved), or out of time as a whole?
+        self._superseded: Callable[[], bool] = _never
         # Cold start from a quadratic-resistance network solve (dPt = K m|m|,
         # mass conserved), where every element offers a seed resistance
         # (``_seed_resistance``); other networks keep the propagated start.
@@ -7372,14 +7388,24 @@ class NetworkSolver:
             finally:
                 self._stall_handover = True
         if (
+            self.other_starts is not None
+            and x0 is None
+            and auto_retry
+            and not getattr(self, "_in_rescue", False)
+            and not getattr(self, "_in_bc_ramp", False)
+        ):
+            return self._solve_with_other_starts(
+                self.other_starts, method, timeout, options, use_jac, init_strategy, lambda_steps
+            )
+        if (
             (self.homotopy_retry or self.bc_ramp_retry)
             and x0 is None
             and auto_retry
-            and not getattr(self, "_in_homotopy", False)
+            and not getattr(self, "_in_rescue", False)
             and not getattr(self, "_in_bc_ramp", False)
         ):
             _h0 = time.time()
-            self._in_homotopy = True
+            self._in_rescue = True
             try:
                 sol = self.solve(
                     method=method,
@@ -7390,7 +7416,7 @@ class NetworkSolver:
                     lambda_steps=lambda_steps,
                 )
             finally:
-                self._in_homotopy = False
+                self._in_rescue = False
             # Only a solve that did not converge: a root the checks rejected
             # (an unphysical junction root, an open ledger) is a different
             # failure, and a homotopy from the same guess tends to find it again.
@@ -7419,22 +7445,6 @@ class NetworkSolver:
                     return sol
             if self.bc_ramp_retry:
                 sol = self._bc_ramp_retry(sol, method, timeout, options, use_jac, _h0)
-                if (
-                    timeout is not None
-                    and self.homotopy_retry
-                    and self._homotopy_cut_short
-                    and not sol.get("__success__", False)
-                ):
-                    # The ramp left time: the homotopy takes what it was denied.
-                    # Of 55 failed stress networks with time left after the
-                    # ramp it solves 4, with 20 s or 60 s in all.
-                    cap, self.homotopy_budget = self.homotopy_budget, None
-                    try:
-                        sol = self._newton_homotopy_retry(
-                            sol, method, timeout, options, use_jac, _h0
-                        )
-                    finally:
-                        self.homotopy_budget = cap
             return sol
         kw: dict[str, Any] = {
             "method": method,
@@ -7867,6 +7877,126 @@ class NetworkSolver:
         finally:
             self._in_rayleigh_stage = False
 
+    def _solve_with_other_starts(
+        self,
+        spec: OtherStarts,
+        method: str,
+        timeout: float | None,
+        options: dict[str, Any] | None,
+        use_jac: bool,
+        init_strategy: str,
+        lambda_steps: list[float] | None,
+    ) -> dict[str, Any]:
+        """The usual cold solve and, where it does not converge, the other
+        starts (_other_starts.py). A start hands back a solution vector; the
+        solve from it here is a plain one, with every check."""
+        t0 = time.time()
+
+        def left() -> float | None:
+            return None if timeout is None else timeout - (time.time() - t0)
+
+        settings = {
+            "raise_internal_errors": self.raise_internal_errors,
+            "incompressible_mach_limit": self.incompressible_mach_limit,
+            "resistance_seed": self.resistance_seed,
+            "_stall_handover": self._stall_handover,
+        }
+        request = _other_starts.Request(method, options, use_jac)
+
+        def usual(rest: float | None) -> dict[str, Any]:
+            self._in_rescue = True
+            try:
+                return self.solve(
+                    method=method,
+                    timeout=rest,
+                    options=options,
+                    use_jac=use_jac,
+                    init_strategy=init_strategy,
+                    lambda_steps=lambda_steps,
+                )
+            finally:
+                self._in_rescue = False
+
+        def cut(result: dict[str, Any]) -> bool:
+            """Did the time end this solve? In its last 2 s it leaves out
+            fallbacks, and its outcome may be that of an earlier attempt; one
+            that shares its time among stages returns before the limit."""
+            rest = left()
+            late = rest is not None and rest < 2.0
+            return late or result.get("__outcome__") == SolveOutcome.TIMEOUT
+
+        with _other_starts.Race(spec, self.network, settings, request, timeout) as race:
+            sol: dict[str, Any] = {}
+            saved: dict[str, Any] = {}
+            self._superseded = lambda: race.solved
+            try:
+                sol = usual(timeout)
+                # A root the checks refused is not a failed search: other
+                # starts tend to find it again.
+                if sol.get("__success__", False) or sol.get("__converged__", False):
+                    return sol
+                saved = self._snapshot_solve_state()
+                sol = self._retry_legacy_tees_forward(sol, left(), method, options, use_jac)
+                if sol.get("__success__", False):
+                    return sol
+                saved = self._snapshot_solve_state()
+            except _Superseded:
+                pass
+            finally:
+                self._superseded = _never
+            usual_cut = cut(sol)
+            why = str(sol.get("__message__", "had not ended yet")).strip()
+            self._build_x0()  # the unknowns' names, wherever the usual solve ended
+            outcomes: list[_other_starts.Outcome] = []
+            for outcome in race.outcomes():
+                outcomes.append(outcome)
+                if outcome.x is None:
+                    continue
+                rest = left()
+                found: dict[str, Any] = {}
+                if outcome.names == self.unknown_names:
+                    found = self.solve(
+                        method=method,
+                        # It starts at the solution: a few evaluations.
+                        timeout=None if rest is None else max(rest, 5.0),
+                        options=options,
+                        use_jac=use_jac,
+                        x0=outcome.x,
+                        auto_retry=False,
+                    )
+                if found.get("__success__", False):
+                    found["__message__"] = (
+                        f"{str(found.get('__message__', '')).strip()} [solved from another "
+                        f"start: {_other_starts.label(outcome.name)}; the usual solve: "
+                        f"{why[:120]}]"
+                    )
+                    self._keep_caught(sol, found)
+                    found["__other_starts__"] = _other_starts.summary(outcomes)
+                    return found
+                outcome.status = "failed"
+                if sol:
+                    self._restore_solve_state(saved)
+                    continue
+                # It had ended the usual solve, for a solution that does not
+                # hold here: that solve after all, before any other start.
+                rest = left()
+                sol = usual(None if rest is None else max(rest, 1.0))
+                if sol.get("__success__", False) or sol.get("__converged__", False):
+                    return sol
+                why = str(sol.get("__message__", "")).strip()
+                saved = self._snapshot_solve_state()
+                usual_cut = cut(sol)
+        if race.unavailable:
+            sol["__message__"] = f"{why} [no other starts: {race.unavailable}]"
+        else:
+            tried = sum(o.status != "not_tried" for o in outcomes)
+            sol["__message__"] = (
+                f"{why} [{tried} of {len(outcomes)} other starts tried, none solved it]"
+            )
+        sol["__more_time_may_help__"] = usual_cut or any(o.status != "failed" for o in outcomes)
+        sol["__other_starts__"] = _other_starts.summary(outcomes)
+        return sol
+
     def _bc_ramp_retry(
         self,
         failed: dict[str, Any],
@@ -8011,7 +8141,6 @@ class NetworkSolver:
         most ``homotopy_budget`` seconds within the caller's time left (default
         NEWTON_HOMOTOPY_BUDGET; None: all of the time left).
         """
-        self._homotopy_cut_short = False
         left0 = None if timeout is None else timeout - (time.time() - t0)
         if left0 is not None and left0 < 1.0:
             return failed
@@ -8032,7 +8161,7 @@ class NetworkSolver:
         # A failed homotopy leaves the solver as the cold solve left it: its
         # last iterate and diagnostics describe the attempt that is returned.
         saved = self._snapshot_solve_state()
-        self._in_homotopy = True
+        self._in_rescue = True
         try:
             while step >= 1.0 / 128:
                 left = budget - (time.time() - h_t0)
@@ -8070,10 +8199,7 @@ class NetworkSolver:
                     step *= 0.5
         finally:
             self._homotopy_offset = None
-            self._in_homotopy = False
-        # Held back by its cap, though it left the guess: near the end a step
-        # has no time for its own fallbacks either.
-        self._homotopy_cut_short = left0 is not None and budget < left0 and lam_ok > 0.0
+            self._in_rescue = False
         self._restore_solve_state(saved)
         return failed
 
@@ -8088,6 +8214,7 @@ class NetworkSolver:
             seed_solver = NetworkSolver(net)
             seed_solver.raise_internal_errors = self.raise_internal_errors
             seed_solver._stall_handover = self._stall_handover
+            seed_solver._superseded = self._superseded
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 r = seed_solver.solve(method=method, timeout=timeout, use_jac=use_jac)
@@ -8929,7 +9056,7 @@ class NetworkSolver:
                         )
 
                         # Update x0 for next step anyway (best guess propagation)
-                        current_x0 = self._last_x
+                        current_x0 = getattr(self, "_last_x", None)
 
                         if not last_sol["__success__"]:
                             # If an intermediate step fails badly, we might still
@@ -9131,6 +9258,12 @@ class NetworkSolver:
         # once to check its shape and the root finder again to start.
         last_call: list[Any] = [None, None]
 
+        def check_time() -> None:
+            if self._superseded():
+                raise _Superseded
+            if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
+                raise SolverTimeoutError(f"Solver timed out after {_timeout_eff[0]:.1f} seconds.")
+
         def residuals_wrapper(x_scaled: np.ndarray) -> Any:
             if last_call[0] is not None and np.array_equal(last_call[0], x_scaled):
                 return last_call[1]
@@ -9141,9 +9274,7 @@ class NetworkSolver:
         def _residuals_scaled(x_scaled: np.ndarray) -> Any:
             nonlocal best_x, best_res, best_res_norm, best_scaled_norm, last_exception
 
-            # Check timeout
-            if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
-                raise SolverTimeoutError(f"Solver timed out after {_timeout_eff[0]:.1f} seconds.")
+            check_time()
 
             # Un-scale to real space
             x_real = x_scaled * D_x
@@ -9265,8 +9396,7 @@ class NetworkSolver:
 
         def jacobian_wrapper(x_scaled: np.ndarray) -> np.ndarray:
             """Scaled Jacobian at x_scaled, assembled on request only."""
-            if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
-                raise SolverTimeoutError(f"Solver timed out after {_timeout_eff[0]:.1f} seconds.")
+            check_time()
             try:
                 x_real = x_scaled * D_x
                 # Usually the point F was just evaluated at: assemble its

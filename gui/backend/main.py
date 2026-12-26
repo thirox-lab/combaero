@@ -22,6 +22,7 @@ from .graph_builder import build_network_for_preview, build_network_from_schema
 from .messages import (
     extract_solve_advice,
     humanize,
+    more_time_may_help,
     zero_flow_reason,
 )
 from .resolve_preview import preview_option_refusals, resolve_preview
@@ -31,7 +32,7 @@ from .schemas import (
     NetworkGraphSchema,
     SolveResponse,
 )
-from .solver_setup import make_solver
+from .solver_setup import make_solver, server_processes
 
 _FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 # Worked examples from papers (#793): package data of combaero-gui
@@ -289,7 +290,7 @@ def _solve_sync(schema: NetworkGraphSchema, token: int | None = None, remember: 
     """
     state = _continuation_state
     net = build_network_from_schema(schema)
-    solver = make_solver(net, schema)
+    solver = make_solver(net, schema, server_processes())
     x0 = None
     if schema.solver_settings.init_strategy == "continuation" and state:
         # Check topology fingerprint
@@ -387,6 +388,7 @@ async def solve(schema: NetworkGraphSchema, remember: bool = True):
             worst_residuals=diag.get("worst_residuals", []),
             solver_settings_used=diag.get("solver_settings_used", {}),
             lm_started_at_eval=diag.get("lm_started_at_eval"),
+            more_time_may_help=more_time_may_help(result),
             second_law_failures=second_law_view.failures(result, net, gui_ids),
             incompressible_warnings=validity_view.warnings(result, net, gui_ids),
             ledger=second_law_view.ledger(result, net, gui_ids),

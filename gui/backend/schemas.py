@@ -1241,6 +1241,9 @@ class SolveResponse(BaseModel):
     worst_residuals: list[WorstResidual] = []
     solver_settings_used: dict = {}
     lm_started_at_eval: int | None = None
+    #: A failed solve that its time limit stopped with a way to solve the
+    #: network still under way or untried (``__other_starts__``).
+    more_time_may_help: bool = False
     #: Elements that fail the second-law check (#545), each
     #: attributed to the canvas node that owns it.
     second_law_failures: list[SecondLawFlag] = []

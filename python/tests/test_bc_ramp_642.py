@@ -119,7 +119,7 @@ def test_with_the_ramp_on_an_uncapped_homotopy_takes_half_the_time_left(
     original = NetworkSolver.solve
 
     def cold_fails(self: NetworkSolver, *a: Any, **kw: Any) -> dict[str, Any]:
-        if getattr(self, "_in_homotopy", False):
+        if getattr(self, "_in_rescue", False):
             return {"__success__": False, "__converged__": False, "__message__": "cold"}
         return original(self, *a, **kw)
 
