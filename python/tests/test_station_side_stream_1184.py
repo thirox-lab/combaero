@@ -202,7 +202,11 @@ def test_a_hole_at_the_joint_of_two_arrays_takes_its_momentum_along() -> None:
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
 
 
-def test_the_solvers_first_stage_leaves_the_momentum_term_out_and_puts_it_back() -> None:
+class _Stop(BaseException):
+    """What a superseded or interrupted solve raises."""
+
+
+def _staged() -> tuple[NetworkSolver, list, list]:
     d = 1e-3
     g = FlowNetwork()
     g.add_node(PressureBoundary("sup", Pt=1.2e5, Tt=500.0, Y=_AIR))
@@ -211,16 +215,73 @@ def test_the_solvers_first_stage_leaves_the_momentum_term_out_and_puts_it_back()
         "ia", n_rows=3, d_jet=d, xn_d=5.0, yn_d=4.0, z_d=3.0, span=48 * d, plate_thickness=2 * d
     ).add_to(g, "sup", "ex")
     s = NetworkSolver(g)
-    gaps = [g.elements[f"ia__x{i}"] for i in (1, 2, 3)]
-    seen = []
+    return s, s._crossflow_cd_plates(), [g.elements[f"ia__x{i}"] for i in (1, 2, 3)]
+
+
+def _run_stage(s: NetworkSolver, plates: list) -> dict | None:
+    return s._solve_constant_cd_staged(plates, {}, "hybr", 30.0, None, True, time.time())
+
+
+def _switches(plates: list, gaps: list) -> tuple[set[bool], set[bool]]:
+    return {e._cd_crossflow_suspended for e in plates}, {e._bleed_momentum_suspended for e in gaps}
+
+
+def test_the_solvers_first_stage_runs_with_and_without_the_momentum_term() -> None:
+    """Each form finds starts the other misses. The exact problem has the
+    term, and a stage that fails leaves nothing switched."""
+    s, plates, gaps = _staged()
     solve = s.solve
+    for failing in (0, 1, 2):
+        seen: list[tuple] = []
 
-    def spy(**kw: object) -> dict:
-        seen.append([e._station_kappa(_BLEED, True) for e in gaps])
-        return solve(**kw)
+        def spy(seen: list = seen, failing: int = failing, **kw: object) -> dict:
+            seen.append((*_switches(plates, gaps), "x0" in kw))
+            stages = sum(not start for *_, start in seen)
+            if "x0" not in kw and stages <= failing:
+                return {"__success__": False}
+            return solve(**kw)
 
-    s.solve = spy
-    plates = s._crossflow_cd_plates()
-    r = s._solve_constant_cd_staged(plates, {}, "hybr", 30.0, None, True, time.time())
-    assert r is not None and r["__success__"]
-    assert seen == [[0.0] * 3, [_BLEED] * 3]
+        s.solve = spy
+        r = _run_stage(s, plates)
+        first = [({True}, {False}, False), ({True}, {True}, False)]
+        exact = ({False}, {False}, True)
+        if failing == 2:
+            assert r is None and seen == first
+        else:
+            assert r is not None and r["__success__"]
+            assert seen == [*first[: failing + 1], exact]
+        assert _switches(plates, gaps) == ({False}, {False})
+
+
+def test_an_interrupted_first_stage_leaves_nothing_switched() -> None:
+    s, plates, gaps = _staged()
+
+    def stop(**kw: object) -> dict:
+        raise _Stop
+
+    s.solve = stop
+    with pytest.raises(_Stop):
+        _run_stage(s, plates)
+    assert _switches(plates, gaps) == ({False}, {False})
+    assert not s._in_constant_cd_stage
+
+
+def test_a_stage_inside_a_stage_puts_the_switches_back() -> None:
+    """A wall-free seed's solver runs its own stage on the same elements. It
+    cleared the outer stage's switch, which then solved a mixture."""
+    s, plates, gaps = _staged()
+    after: list[tuple] = []
+
+    def nested(**kw: object) -> dict:
+        before = _switches(plates, gaps)
+        inner = NetworkSolver(s.network)
+        inner.solve = lambda **k: {"__success__": False}
+        _run_stage(inner, plates)
+        after.append((before, _switches(plates, gaps)))
+        return {"__success__": False}
+
+    s.solve = nested
+    assert _run_stage(s, plates) is None
+    assert len(after) == 2
+    assert all(before == now for before, now in after)
+    assert after[1][0] == ({True}, {True})
