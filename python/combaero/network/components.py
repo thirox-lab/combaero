@@ -2738,11 +2738,21 @@ def _state_T_unburned(node: Any, state: "NetworkMixtureState") -> float:
     return float(getattr(node, "_T_unburned", state.Tt))
 
 
-def _stream_Tt_key(state: Any, src: str | None) -> str:
+def _stream_Tt_terms(state: Any, src: str | None) -> list[tuple[str, float]]:
     """What a stream's Tt is a function of, for a derivative with respect to
-    it: its source's ``"<src>.Tt"``, or, where the source is a recirculation's
-    tear, the unknown that the stream was given in its place (#1451, #1532)."""
-    return getattr(state, "_src_Tt", None) or f"{src}.Tt"
+    it: [(key, slope)]. Its source's ``"<src>.Tt"``; the unknown that the
+    stream was given in its place, where the source is a recirculation's tear
+    (#1451, #1532); and behind a compressor or turbine, whose outlet Tt the
+    stream has, that machine's slopes in its inlet's Tt and Y."""
+    key = getattr(state, "_src_Tt", None) or f"{src}.Tt"
+    machine = getattr(state, "_turbomachine", None)
+    if machine is None:
+        return [(key, 1.0)]
+    dT_dT, dT_dY, _ = machine
+    return [
+        (key, float(dT_dT)),
+        *((f"{src}.Y[{k}]", float(d)) for k, d in enumerate(dT_dY) if d != 0.0),
+    ]
 
 
 @dataclass(init=False)
@@ -4817,7 +4827,8 @@ class MomentumChamberNode(NetworkNode):
             if main_T_key is not None:
                 add(main_T_key, d_Tm)
             elif main_src is not None:
-                add(_stream_Tt_key(main_state, main_src), d_Tm)
+                for key, slope in _stream_Tt_terms(main_state, main_src):
+                    add(key, d_Tm * slope)
             for k, v in enumerate(d_Y):
                 if v != 0.0:
                     add(f"{self.id}.Y[{k}]", v)
@@ -5591,7 +5602,7 @@ class CombustorNode(NetworkNode):
             T_unburned = float(mix_u.Tt_mix)
             # The streams behind T_unburned, for its Jacobian in a theta-sourced
             # PressureLossElement: ({unknown: dm/d(unknown)}, source node,
-            # dT_u/dm, dT_u/dTt, dT_u/dY, the key of its Tt). T_u is not a
+            # dT_u/dm, dT_u/dTt, dT_u/dY, _stream_Tt_terms). T_u is not a
             # relayed node property (#481 C1).
             unburned_streams = [
                 (
@@ -5600,7 +5611,7 @@ class CombustorNode(NetworkNode):
                     float(d.d_mdot),
                     float(d.d_Tt),
                     list(d.d_Y),
-                    _stream_Tt_key(s, getattr(s, "_src_node", None)),
+                    _stream_Tt_terms(s, getattr(s, "_src_node", None)),
                 )
                 for s, d in zip(upstream_states, mix_u.dTt_mix_d_stream, strict=True)
             ]
@@ -7116,7 +7127,7 @@ class OrificeElement(NetworkElement):
             d[name] = d.get(name, 0.0) + jet.dJ_dm * cos_t * coeff
         for key, v in (
             (f"{src}.Pt", jet.dJ_dPt),
-            (_stream_Tt_key(state_in, src), jet.dJ_dTt),
+            *((k, jet.dJ_dTt * slope) for k, slope in _stream_Tt_terms(state_in, src)),
             (f"{sink}.P", jet.dJ_dP),
         ):
             d[key] = d.get(key, 0.0) + v * cos_t
@@ -12319,7 +12330,7 @@ class PressureLossElement(NetworkElement):
         density). T_u is the enthalpy mix of the source's inflows (#718), so
         dT_u = sum(dT_u/dm_i dm_i + dT_u/dTt_i dTt_i + dT_u/dY_i . dY_i), the
         partials from the C++ mixer: the flows' unknowns directly, each Tt_i
-        and Y_i through its node's relayed "{src}.Tt" (``_stream_Tt_key``) and
+        and Y_i through its node's relayed "{src}.Tt" (``_stream_Tt_terms``) and
         "{src}.Y[k]". It was
         missing: d/d(fuel flow) read 0 against 95 by differences.
         """
@@ -12336,12 +12347,12 @@ class PressureLossElement(NetworkElement):
         dres_dTu = Pt_in * (dxi_dtheta * (-T_b / (T_u * T_u)) + dxi_dvar("Tt_in", T_u, 0.01))
         if dres_dTu == 0.0:
             return
-        for names, src_node, dTu_dm, dTu_dTt, dTu_dY, *Tt_key in streams:
+        for names, src_node, dTu_dm, dTu_dTt, dTu_dY, *terms in streams:
             for var, coeff in names.items():
                 row[var] = row.get(var, 0.0) + dres_dTu * dTu_dm * coeff
             if src_node is not None:
-                key = Tt_key[0] if Tt_key else f"{src_node}.Tt"
-                row[key] = row.get(key, 0.0) + dres_dTu * dTu_dTt
+                for key, slope in terms[0] if terms else [(f"{src_node}.Tt", 1.0)]:
+                    row[key] = row.get(key, 0.0) + dres_dTu * dTu_dTt * slope
                 for k, d in enumerate(dTu_dY):
                     if d != 0.0:
                         key = f"{src_node}.Y[{k}]"

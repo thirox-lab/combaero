@@ -199,15 +199,25 @@ def _out(g: FlowNetwork, node: str, Pt: float, d: float) -> FlowNetwork:
     return g
 
 
-def _loss_on_theta(back: bool = False) -> FlowNetwork:
+def _feed(g: FlowNetwork, name: str, a: str, b: str, machine: bool) -> None:
+    """a -> b by a duct, or straight from a compressor."""
+    if machine:
+        g.add_element(CompressorElement(name, a, b, pressure_ratio=1.3, eta_is=0.8))
+    else:
+        g.add_element(ChannelElement(name, a, b, length=0.1, diameter=0.039))
+
+
+def _loss_on_theta(
+    back: bool = False, machine: bool = False, gas: list[float] | None = None
+) -> FlowNetwork:
     """A loss whose reference is the unburned temperature of a burner behind
     the tear; ``back``: with the burner in the loop."""
-    g = _loop()
+    g = _loop(gas)
     g.add_node(CombustorNode("cmb", method="complete"))
     fuel = cb.species.pure_species("CH4")
     g.add_node(MassFlowBoundary("fuel", m_dot=0.004, Tt=300.0, Y=fuel))
     _orifice(g, "f", "fuel", "cmb", 0.01)
-    _orifice(g, "p", "P", "cmb", 0.03)
+    _feed(g, "p", "P", "cmb", machine)
     g.add_node(PlenumNode("dn"))
     loss = ConstantHeadLoss(zeta=2.0, area=1.5e-3)
     g.add_element(PressureLossElement("loss", "cmb", "dn", correlation=loss, area=1.5e-3))
@@ -216,13 +226,14 @@ def _loss_on_theta(back: bool = False) -> FlowNetwork:
     return _out(g, "dn", 1.6e5, 0.04)
 
 
-def _merge(torn: str, hole: bool = False) -> FlowNetwork:
+def _merge(torn: str, hole: bool = False, machine: bool = False) -> FlowNetwork:
     """A merge chamber, its main or its side stream from the tear."""
     g = _loop()
-    g.add_node(PressureBoundary("cold", Pt=3.1e5, Tt=300.0, Y=Y_AIR))
-    g.add_node(MomentumChamberNode("mc", main_inlet="main"))
+    cold = 3.1e5 if hole else 4.2e5 if machine else 2.95e5
+    g.add_node(PressureBoundary("cold", Pt=cold, Tt=300.0, Y=Y_AIR))
+    g.add_node(MomentumChamberNode("mc", main_inlet="main", area=1.2e-3 if machine else None))
     main, side = ("P", "cold") if torn == "main" else ("cold", "P")
-    g.add_element(ChannelElement("main", main, "mc", length=0.1, diameter=0.039))
+    _feed(g, "main", main, "mc", machine)
     if hole:
         crossflow = HoleCd(exit_crossflow="rowbury_2001")
         g.add_element(
@@ -239,7 +250,7 @@ def _merge(torn: str, hole: bool = False) -> FlowNetwork:
             )
         )
     else:
-        _orifice(g, "side", side, "mc", 0.015, injection_angle_deg=30.0)
+        _orifice(g, "side", side, "mc", 0.012, injection_angle_deg=30.0)
     return _out(g, "mc", 2.2e5, 0.03)
 
 
@@ -267,8 +278,21 @@ def _station() -> FlowNetwork:
         lambda: _merge("side"),
         lambda: _merge("main", hole=True),
         _station,
+        lambda: _loss_on_theta(machine=True),
+        lambda: _merge("main", machine=True),
+        lambda: _loss_on_theta(machine=True, gas=list(cb.species.pure_species("CO2"))),
     ],
-    ids=["theta", "theta in the loop", "main stream", "side jet", "film hole", "station"],
+    ids=[
+        "theta",
+        "theta in the loop",
+        "main stream",
+        "side jet",
+        "film hole",
+        "station",
+        "theta behind a compressor",
+        "main stream from a compressor",
+        "a second gas through a compressor",
+    ],
 )
 def test_the_slopes_of_what_keeps_the_stream(build: Callable[[], FlowNetwork]) -> None:
     s = NetworkSolver(build())
@@ -296,3 +320,22 @@ def test_the_slopes_in_the_loops_composition(merge: bool) -> None:
     rng = np.random.default_rng(1532)
     for _ in range(4):
         assert _scaled(s, x * rng.uniform(0.98, 1.02, len(x))) < 1e-6
+
+
+def test_the_slope_in_the_tears_pressure() -> None:
+    """A rich equilibrium burner's Tt moves with its pressure, which is mixed
+    from those of its streams, the tear's among them."""
+    g = _loop()
+    g.nodes["src"].Tt = 900.0
+    g.add_node(CombustorNode("cmb", method="equilibrium"))
+    fuel = cb.species.pure_species("CH4")
+    g.add_node(MassFlowBoundary("fuel", m_dot=0.04, Tt=300.0, Y=fuel))
+    _orifice(g, "f", "fuel", "cmb", 0.01)
+    _orifice(g, "p", "P", "cmb", 0.03)
+    s = NetworkSolver(_out(g, "cmb", 1.59e5, 0.04))
+    r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    x = np.array(r["__x_solution__"])
+    column = s._name_to_index["P.Pt"]
+    assert abs(s._propagate_states(x)["cmb"][column]["T"]) > 1e-5  # [K/Pa]
+    assert _scaled(s, x) < 1e-5
