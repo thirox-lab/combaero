@@ -56,8 +56,7 @@ def main() -> None:
     P1 = 101325.0  # Pa intake pressure (naturally aspirated)
 
     X_air = cb.species.dry_air()
-    X_ch4 = cb.species.empty()
-    X_ch4[cb.species.indices["CH4"]] = 1.0
+    X_ch4 = cb.species.pure_species("CH4")
 
     print("=" * 65)
     print("Otto Cycle -- Spark-Ignition IC Engine")

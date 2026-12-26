@@ -3751,12 +3751,11 @@ res = _core.compressible_merging_tee_rj(com=com, str=str_b, bra=bra)
 #### Legacy Bassett 2001 interface
 
 ```python
+import combaero as cb
 import combaero._core as _core
 import math
 
-Y = [0.0] * 15
-Y[0] = 0.767  # N2
-Y[1] = 0.233  # O2
+Y = list(cb.species.dry_air_mass())
 
 q, psi, theta = 0.5, 1.0, math.pi / 2
 

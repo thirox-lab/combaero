@@ -31,9 +31,8 @@ def main():
     PFF = 0.33
 
     # Fuel stream 1 (Pilot, pure CH4)
-    X_ch4 = [0.0] * cb.num_species()
-    X_ch4[cb.species_index_from_name("CH4")] = 1.0
-    Y_ch4 = cb.mole_to_mass(X_ch4)
+    X_ch4 = cb.species.pure_species("CH4")
+    Y_ch4 = cb.species.to_mass(X_ch4)
     m_dot_pilot = PFF * m_dot_air * FAR
     fuel_pilot = MassFlowBoundary("fuel_pilot", m_dot=m_dot_pilot, Tt=300.0, Y=Y_ch4)
 
@@ -109,8 +108,8 @@ def main():
     print(f"Energy Flux In:  {H_in / 1e6:.4f} MW")
     print(f"Energy Flux Out: {H_out / 1e6:.4f} MW")
 
-    print(f"\nDischarge CO2 Mol Frac: {X_out[cb.species_index_from_name('CO2')]:.4f}")
-    print(f"Discharge H2O Mol Frac: {X_out[cb.species_index_from_name('H2O')]:.4f}")
+    print(f"\nDischarge CO2 Mol Frac: {X_out[cb.species.indices['CO2']]:.4f}")
+    print(f"Discharge H2O Mol Frac: {X_out[cb.species.indices['H2O']]:.4f}")
 
 
 if __name__ == "__main__":
