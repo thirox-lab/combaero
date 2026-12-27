@@ -17,10 +17,8 @@ The mix now runs after the walls and relays their heat.
 The network (the issue's probe): hot gas into plenum "g" through a walled
 duct "h0" (wall "w0" to a coolant duct "c0"), a FilmCoolingElement "film"
 discharging into "g", and a filmed wall "w" on the duct "hot" out of "g",
-its backside fed from "c0p". A network whose ONLY lagged read is this one
-cannot be built: the order puts every flow boundary first, so any outlet
-boundary reads its feeder ahead of the order. A single pass (the cap at 1)
-isolates it instead: nothing upstream of "g" is read lagged there.
+its backside fed from "c0p". A single pass (the cap at 1) isolates the
+film's lagged read: nothing upstream of "g" is read lagged there.
 """
 
 from __future__ import annotations
@@ -198,7 +196,7 @@ def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
         if n.endswith("m_dot"):
             x2[i] *= 1.3
     with warnings.catch_warnings():
-        # One pass does not settle the outlets' lagged reads: warned.
+        # A cap of one pass does not settle a lagged read: warned.
         warnings.simplefilter("ignore", RuntimeWarning)
         ctx1 = EvalContext()
         s._propagate_states(x, with_relay=False, ctx=ctx1)
