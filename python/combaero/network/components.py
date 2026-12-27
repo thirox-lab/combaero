@@ -3253,26 +3253,27 @@ class _ReservoirExitInflow:
         self.d_dY = {k: -d for k, d in _kernel_dY(r).items()}
 
 
-class _ChamberExitHead:
-    """Incompressible exit head of a segment into a MomentumChamberNode:
-    ``channel_entry_drop`` evaluated at |m| (K_in = 0), as a negative drop of
-    this segment's signed m. The duct-end static is the chamber's Pt less the
-    head, in both directions. Its T0 and composition partials are the
-    carried gas's node's (``extra``), which need not be the chamber
-    (#1146)."""
+class _ChamberHead:
+    """The head between a moving MomentumChamberNode's Pt and the static of a
+    segment's end there: ``channel_entry_drop`` evaluated at |m| (K_in = 0),
+    as a drop of this segment's signed m. ``sign`` -1 at the to-end (the
+    static is the chamber's Pt less the head, a negative drop), +1 at the
+    from-end; the same in both flow directions. Its T0 and composition
+    partials are the carried gas's node's (``extra``), which need not be the
+    chamber (#1146)."""
 
     __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
 
-    def __init__(self, r: Any, m: float, gas_id: str) -> None:
-        self.dP = -float(r.dP)
-        self.d_dm_a = -float(r.d_dm_a) * (1.0 if m >= 0.0 else -1.0)
+    def __init__(self, r: Any, m: float, gas_id: str, sign: float) -> None:
+        self.dP = sign * float(r.dP)
+        self.d_dm_a = sign * float(r.d_dm_a) * (1.0 if m >= 0.0 else -1.0)
         self.d_dm_b = 0.0
-        self.d_dP = -float(r.d_dP)
+        self.d_dP = sign * float(r.d_dP)
         self.d_dT = 0.0
         self.d_dY: dict[int, float] = {}
-        self.extra: dict[str, float] = {f"{gas_id}.Tt": -float(r.d_dT)}
+        self.extra: dict[str, float] = {f"{gas_id}.Tt": sign * float(r.d_dT)}
         for k, d in _kernel_dY(r).items():
-            self.extra[f"{gas_id}.Y[{k}]"] = -d
+            self.extra[f"{gas_id}.Y[{k}]"] = sign * d
 
 
 #: Flow regime every element defaults to when none is given. It is the GUI's
@@ -13514,8 +13515,10 @@ class ChannelElement(NetworkElement):
     ) -> dict[str, float | str]:
         # The duct's own Fanno solution (compressible): its end states at a
         # node at rest (#888) and the M_in/M_exit_duct keys below.
+        # The Fanno duct is the mass-flow row's; a ribbed or pin-fin channel
+        # runs the pressure form and has none to report (#1212).
         flow = None
-        if self.regime == "compressible":
+        if self.residual_scale_kind == "mdot":
             f_mult = self.surface.f_multiplier if self.surface else 1.0
             _, _, flow = self._compressible_flow(
                 state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
@@ -14082,7 +14085,7 @@ class CrossflowSegmentElement(ChannelElement):
       a merge chamber, whose side is at rest, #1545) carries the head:
       the duct's exit TOTAL meets the chamber's Pt, in both regimes, as a
       ChannelElement into a chamber. Incompressible, the row adds the exit
-      head m^2/(2 rho A_to^2) to the end statics (``_chamber_exit_head``),
+      head m^2/(2 rho A_to^2) to the end statics (``_chamber_head``),
       the Ma -> 0 limit of the compressible terminal (``_duct_ends``).
       Reversed, the chamber is a moving reservoir at its Pt.
     * at rest or moving is the exit node's own definition,
@@ -14419,6 +14422,15 @@ class CrossflowSegmentElement(ChannelElement):
             raise ValueError(f"{type(self).__name__} {self.id!r}: {self._neighbour_error}")
         if getattr(self, "_station_conflict", None):
             raise ValueError(f"{type(self).__name__} {self.id!r}: {self._station_conflict}")
+        station = getattr(getattr(self, "_upstream_node", None), "_crossflow_station", None)
+        if self.entry_K is not None and station is not None and self.id in station.segment_ids:
+            arriving = station.segment_ids[0]
+            raise ValueError(
+                f"{type(self).__name__} {self.id!r}: entry_K declares its from_node "
+                f"{self.from_node!r} a reservoir, but segment {arriving!r} makes that node a "
+                "station (its to_kappa and next_seg), where the gas already moves. Leave "
+                f"entry_K out, or let {arriving!r} end there without a station."
+            )
 
     def _station_jets(
         self, node: Any, station: NetworkMixtureState
@@ -14499,6 +14511,14 @@ class CrossflowSegmentElement(ChannelElement):
         flows = flows or {}
         m = float(state_in.m_dot)
         incompressible = self.regime == "incompressible"
+        # The heads at the ends belong to the PRESSURE-form row (incompressible,
+        # and ribbed or pin-fin in either regime). The mass-flow row carries
+        # them in its end states (``_duct_ends``). Asked of the regime, a
+        # compressible ribbed segment had them in neither: +59 % (#1212).
+        pressure_form = self.residual_scale_kind != "mdot"
+        from_moving = self._terminal_end("from") and not self._terminal_at_rest(
+            getattr(self, "_upstream_node", None)
+        )
         to_station = self.to_kappa is not None and self._next is not None
         # Each kernel forms rho from the node's static P and a STATIC T (#782).
         # The node carries T0; its gas moves at the station's mean flow (the
@@ -14506,7 +14526,7 @@ class CrossflowSegmentElement(ChannelElement):
         # see the same static state. A duct node with no station downstream
         # moves at this segment's own flow.
         terms = []
-        entry_K = self._feed_K(incompressible)
+        entry_K = self._feed_K(pressure_form)
         if entry_K is not None:
             # The entry accelerates the RESERVOIR's gas (#1137): the
             # from-node's T0 and composition, at the duct's static P at the
@@ -14568,7 +14588,7 @@ class CrossflowSegmentElement(ChannelElement):
             self._with_jets(t_to, getattr(self, "_downstream_node", None), state_out, self.area_to)
             terms.append((t_to, self.to_node, "a", self.to_node, self._next, "to"))
         elif (
-            incompressible
+            pressure_form
             and m < 0.0
             and self._terminal_end("to")
             and self._terminal_at_rest(getattr(self, "_downstream_node", None))
@@ -14600,7 +14620,7 @@ class CrossflowSegmentElement(ChannelElement):
                 )
             )
         if (
-            incompressible
+            pressure_form
             and self._terminal_end("to")
             and not self._terminal_at_rest(getattr(self, "_downstream_node", None))
         ):
@@ -14612,29 +14632,43 @@ class CrossflowSegmentElement(ChannelElement):
             # gas leaves at its Pt (a moving reservoir). Without it the exit
             # static met the chamber's Pt, as into a plenum, and the regimes
             # differed O(q), not O(Ma^2).
-            terms.append(self._chamber_exit_head(state_in, state_out, m))
-        if incompressible and self._station_end("from") and self.area_from != self.area_to:
-            # Bernoulli between the two end statics (#812): a station's static
-            # at the from-end, the to-end's static (station or exit). A
-            # reservoir entry already accelerates to the to-end's section.
-            # Compressible, the ends' closures carry it (``_duct_ends``).
+            terms.append(self._chamber_head("to", state_in, state_out, m))
+        if pressure_form and from_moving and (self.entry_K is None or m < 0.0):
+            # The mirror at the from-end (#1152): a moving chamber's Pt meets
+            # the duct's TOTAL there, whichever way the gas runs, so the duct's
+            # static is a head lower. Without it the chamber's Pt was the
+            # duct's static: +160 % forward, -26 % reversed. A forward entry_K
+            # charges (1 + K) heads itself.
+            terms.append(self._chamber_head("from", state_in, state_out, m))
+        if (
+            pressure_form
+            and self.area_from != self.area_to
+            and (self._station_end("from") or m < 0.0 or (from_moving and self.entry_K is None))
+        ):
+            # Bernoulli between the two end statics (#812), wherever the row
+            # holds the static at the from-end's own section: a station, a
+            # moving chamber, and any end the reversed gas leaves by (#1153,
+            # -35 % at a 0.6 taper without it). A forward entry from rest
+            # already accelerates to the to-end's section.
+            # In the mass-flow row the ends' closures carry it (``_duct_ends``).
             up_id, up = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
             terms.append((_StaticChainedDrop(r, st, False), up_id, "a", up_id, None, "area"))
         return terms
 
-    def _chamber_exit_head(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, m: float
-    ) -> tuple["_ChamberExitHead", str, str, str, None, str]:
-        """The incompressible exit head into a MomentumChamberNode, as a
-        momentum term (kind 'exit_head').
+    def _chamber_head(
+        self, end: str, state_in: NetworkMixtureState, state_out: NetworkMixtureState, m: float
+    ) -> tuple["_ChamberHead", str, str, str, None, str]:
+        """The dynamic head between a moving MomentumChamberNode's Pt and the
+        static of this duct's ``end``, as a momentum term (kind 'exit_head' at
+        the to-end, 'from_head' at the from-end).
 
         C++ ``channel_entry_drop`` at K_in = 0 and |m|: q = m^2 / (2 rho
-        A_to^2), even in m, at the exit section, at the chamber's static P
+        A^2), even in m, at that end's section, at the chamber's static P
         (the duct-end static to O(q / P)). rho is the incompressible one
         (T = T0) of the gas the segment carries -- the from-node's for
-        m >= 0, the chamber's reversed, as ``_duct_ends`` reads. Behind a
+        m >= 0, the to-node's reversed, as ``_duct_ends`` reads. Behind a
         reservoir entry (``entry_K``) that is the entry term's density too
         (#1137), so the two heads cancel to the entry loss K q at one
         density, as the compressible duct ends carry it (Pt_out + K/(1+K) of
@@ -14643,8 +14677,13 @@ class CrossflowSegmentElement(ChannelElement):
         Its partials: the chamber's P, that gas's T0.
         """
         gas_id, gas = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
-        r = cb.channel_entry_drop(abs(m), state_out.P, float(gas.Tt), gas.X, self.area_to, 0.0)
-        return (_ChamberExitHead(r, m, gas_id), self.to_node, "a", self.to_node, None, "exit_head")
+        node_id, P, area, sign, kind = (
+            (self.to_node, state_out.P, self.area_to, -1.0, "exit_head")
+            if end == "to"
+            else (self.from_node, state_in.P, self.area_from, 1.0, "from_head")
+        )
+        r = cb.channel_entry_drop(abs(m), P, float(gas.Tt), gas.X, area, 0.0)
+        return (_ChamberHead(r, m, gas_id, sign), node_id, "a", node_id, None, kind)
 
     def _exit_head_lost(self, m_dot: float) -> bool:
         """Never on top of the segment's own convention.
@@ -14655,7 +14694,7 @@ class CrossflowSegmentElement(ChannelElement):
         construction (a merge chamber's side is one, #1545). Into any other
         MomentumChamberNode the exit total meets the
         chamber's Pt and the head is carried, not lost (``_duct_ends``,
-        ``_chamber_exit_head``). ChannelElement's exit head at a pressure
+        ``_chamber_head``). ChannelElement's exit head at a pressure
         boundary would charge it a second time (#588).
 
         A BARE segment (no station at either end, no ``entry_K``) has no
@@ -14723,7 +14762,7 @@ class CrossflowSegmentElement(ChannelElement):
         segment has no terminal ends: it is a ChannelElement, Pt to Pt."""
         return not self._is_bare() and not self._station_end(end)
 
-    def _feed_K(self, incompressible: bool) -> float | None:
+    def _feed_K(self, pressure_form: bool) -> float | None:
         """The from-end's entry loss coefficient, or None for no entry term.
 
         ``entry_K`` where it is set (both regimes, unchanged). Otherwise a
@@ -14732,15 +14771,16 @@ class CrossflowSegmentElement(ChannelElement):
         reservoir entry with no loss, K = 0 (#1150, owner decision
         2026-11-14): the gas accelerates out of rest, one dynamic head at
         the to-end's section, the forward mirror of the reversed
-        ``exit_in``. Incompressible only: the compressible duct ends already
-        take that node's Pt (``_duct_ends``' terminal), so an entry_K = 0
-        there adds K/(1 + K) = 0 of the drop; leaving the term out keeps
-        those rows bit for bit. A moving from-node (a MomentumChamberNode)
-        is not a node at rest and gets no term here."""
+        ``exit_in``. In the pressure-form row only: the mass-flow row's duct
+        ends already take that node's Pt (``_duct_ends``' terminal), so an
+        entry_K = 0 there adds K/(1 + K) = 0 of the drop; leaving the term
+        out keeps those rows bit for bit. A moving from-node (a
+        MomentumChamberNode) is not a node at rest: its head is
+        ``_chamber_head``'s (#1152)."""
         if self.entry_K is not None:
             return self.entry_K
         if (
-            incompressible
+            pressure_form
             and self._terminal_end("from")
             and self._terminal_at_rest(getattr(self, "_upstream_node", None))
         ):
@@ -15090,7 +15130,7 @@ class CrossflowSegmentElement(ChannelElement):
         out = super().diagnostics(state_in, state_out, eval_ctx=eval_ctx)
         terms = self._momentum_terms(state_in, state_out, flows)
         out["dP_momentum"] = self._applied_momentum_drop(terms)
-        if self.regime == "compressible":
+        if self.residual_scale_kind == "mdot":
             # The duct the row solves, between its own end states (#802), not
             # ChannelElement's node-to-node one.
             src, dst, _, _ = self._duct_ends(state_in, state_out, terms)

@@ -4786,7 +4786,10 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   are in its changelog entry and `test_crossflow_entry_gas_1137.py`). Its
   T0 and composition partials are the reservoir's (#1146). Reversed
   out of an exit at rest, the node is a reservoir: the gas accelerates out
-  of it, one dynamic head. Incompressible, the head is taken at the duct's
+  of it, one dynamic head. At a MomentumChamberNode the duct's TOTAL meets
+  the chamber's Pt, at either end and in either direction (#1152).
+  `entry_K` at a node that a neighbour makes a station is refused: the gas
+  already moves there (#1154). Incompressible, the head is taken at the duct's
   static density (the gas's T0 at its far end's P), as
   the forward entry takes it at its station, so a K = 0 segment's two
   directions are mirror images (#1136; at the reservoir's own P the
@@ -4807,7 +4810,8 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   the node's static P was fed as the duct's P0, a dynamic head low, so exit
   segments choked early: CR-3630 D.2 B(5,4,1) at mc/mj 1.01 runs its exit
   segment at 81% of its true choked flow, not at 99.7% of the false one. The
-  diagnostics `choked`, `M_in_duct` and `M_exit_duct` report this duct; they
+  diagnostics `choked`, `M_in_duct` and `M_exit_duct` report this duct (a
+  ribbed or pin-fin channel has none and does not report them, #1212); they
   used to report every exit segment choked.
 - **`dP_momentum` is what the row applies (#1155).** The pressure-form row
   (incompressible, or a ribbed / pin-fin surface) subtracts every momentum
@@ -4816,10 +4820,8 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   and a taper's Bernoulli term. The compressible mass-flow row carries the
   dynamic heads in its end closures, so it reports the station halves and
   the entry loss K q alone (the halves as static shifts; their effect on the
-  ends' Pt differs by O(M^2)). Wherever no `entry_K` and `entry_K = 0` give
-  the same row they report the same, and the two regimes differ by the entry
-  head q. Where the rows differ (a compressible ribbed segment, #1212; an
-  incompressible chamber feed, #1152) each report follows its own row.
+  ends' Pt differs by O(M^2)). No `entry_K` and `entry_K = 0` give the same
+  row and report the same, and the two regimes differ by the entry head q.
   Before, the compressible report added the entry's full (1 + K) q, a head the row never
   added: 1759 Pa for `entry_K = 0` against 4e-14 Pa with no `entry_K`.
 - **Bleed scored on Bassett's own measured K5** (Fig. 7c, 43 points): MAE
