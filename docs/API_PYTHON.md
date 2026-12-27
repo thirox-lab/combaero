@@ -4656,7 +4656,9 @@ flow is reversed draws gas from the gap and has the channel part alone.
 The target faces the gap, so a `ThermalWall` on the plate exchanges with all the
 gas arriving at `to_node`, jets and crossflow, and heats that node whichever way the
 holes flow (`wall_gas_node`). The heat is at most what brings that gas, as warm as it
-arrives, to the other side's temperature.
+arrives, to the other side's temperature. A row whose holes run backwards takes its
+reference temperature from the gas arriving in the gap: the crossflow from above and
+what runs back from further down or from the exit, mixed by flow.
 - Hole Cd (`hole_cd=HoleCd(correlation=..., Cd=...)`): default `'fixed'` at Florschuetz's 0.79 (measured 0.73-0.85), what an unset `Cd` takes; a `Cd` given with a correlation raises (#872);
   alternatives `'IdelchikThick'`, `'Lichtarowicz'` (long hole, l/d 2-10)
   and `'McGreehanSchotsch'` (supply-side `U1/Vi = 0`, never Gc/Gj).

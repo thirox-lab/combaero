@@ -12,6 +12,7 @@ rig solved as a network is test_impingement_d2_validation.py.
 from __future__ import annotations
 
 import csv
+import itertools
 from collections import defaultdict
 from functools import cache
 from typing import Any
@@ -30,6 +31,7 @@ from combaero.network import (
     NetworkSolver,
     PlenumNode,
     PressureBoundary,
+    ThermalWall,
     WallLayer,
 )
 from combaero.network.components import NetworkMixtureState
@@ -314,6 +316,14 @@ def test_a_row_running_backwards_reads_the_gas_in_the_gap() -> None:
         assert r[f"w__r{i}.T_aw_b"] == pytest.approx(700.0, abs=1e-6), i
         assert r[f"ia__p{i}.eta_r"] == 1.0
         assert r[f"ia__p{i}.bypass_fraction"] == pytest.approx(1.0, abs=1e-12)
+        # From the supply's side, so that nothing jumps where the row stops.
+        ends = solver._flow_ends(g.elements[f"ia__p{i}"], np.array(r["__x_solution__"]))
+        assert ends == ("supply", f"ia__c{i}")
+    x = np.array(r["__x_solution__"])
+    # The rows feed the supply here, and h leaves out how its properties move
+    # with the supply's temperature (dh_dT = 0): 7e-6.
+    J = solver._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-5
 
 
 @pytest.mark.parametrize("bypass", [0.02, None])
@@ -328,14 +338,19 @@ def test_the_capacity_of_the_gap_gas_and_its_slopes(bypass: float | None, row: i
     eid, gap = f"ia__p{row}", f"ia__c{row}"
     air = cb.species.dry_air_mass()
     T0 = {n: float(r.get(f"{n}.Tt", 300.0)) for n in solver.network.nodes}
-    T0["hot_in"] = 1200.0
 
-    def capacity(x: np.ndarray, T: dict[str, float], T_aw: float = 305.0) -> Any:
+    def capacity(
+        x: np.ndarray, T: dict[str, float], T_aw: float = 305.0, T_hot: float = 1200.0
+    ) -> Any:
         def read(n: str) -> NetworkMixtureState:
             return NetworkMixtureState(P=1e5, Pt=1e5, Tt=T[n], m_dot=0.0, Y=list(air))
 
         return solver._wall_capacity(
-            eid, ("supply", read("supply"), T_aw), ("hot_in", T["hot_in"]), x, read
+            eid,
+            ("supply", read("supply"), T_aw),
+            ("hot_in", 1234.0, T_hot),  # its Tt is not what the wall drives with
+            x,
+            read,
         )
 
     cap = capacity(x, T0)
@@ -357,6 +372,160 @@ def test_the_capacity_of_the_gap_gas_and_its_slopes(bypass: float | None, row: i
         assert d == pytest.approx((C[0] - C[1]) / 0.02, rel=1e-5, abs=1e-9 * cap.C), n
     C = [capacity(x, T0, 305.0 + s * 0.01).C for s in (1.0, -1.0)]
     assert cap.dT_aw == pytest.approx((C[0] - C[1]) / 0.02, rel=1e-6)
+    C = [capacity(x, T0, T_hot=1200.0 + s * 0.01).C for s in (1.0, -1.0)]
+    assert cap.dT_aw_other == pytest.approx((C[0] - C[1]) / 0.02, rel=1e-5, abs=1e-9 * cap.C)
     # Gas already past the other side's temperature takes up nothing.
-    assert capacity(x, {**T0, "hot_in": min(T0.values()) - 1.0}, 200.0).C == 0.0
+    assert capacity(x, T0, 200.0, T_hot=min(T0.values()) - 1.0).C == 0.0
+    # No difference to drive with: no limit either, and no heat.
+    assert np.isinf(capacity(x, T0, 400.0, T_hot=400.0).C)
     assert "supply" not in solver._wall_coupled_nodes
+
+
+def _back_to_back(
+    T_hot_supply: float,
+    d: float = _D,
+    drive: float = 0.03,
+    T_bypass_a: float | None = None,
+    pitches: tuple[float, float, float] = (5.0, 4.0, 2.0),
+) -> FlowNetwork:
+    """Two five-row arrays with one wall between their gaps, the hot one's gas a
+    900 K bypass, its supply cold: its feed is no measure of what it heats with."""
+    air = cb.species.dry_air_mass()
+    g = FlowNetwork()
+    arrays = []
+    for name, T, bypass in (("a", 300.0, T_bypass_a), ("b", T_hot_supply, 900.0)):
+        g.add_node(PressureBoundary(f"{name}_in", Pt=1.0e5 * (1.0 + drive), Tt=T, Y=air))
+        g.add_node(PressureBoundary(f"{name}_out", Pt=1.0e5, Tt=300.0, Y=air))
+        ends: dict[str, str] = {}
+        if bypass is not None:
+            Pt = 1.0e5 * (1.0 + 0.67 * drive)
+            g.add_node(PressureBoundary(f"{name}_by", Pt=Pt, Tt=bypass, Y=air))
+            ends["bypass"] = f"{name}_by"
+        xn, yn, z = pitches
+        array = ImpingementArray(
+            name, n_rows=5, d_jet=d, xn_d=xn, yn_d=yn, z_d=z, span=48 * d, plate_thickness=d
+        )
+        array.add_to(g, f"{name}_in", f"{name}_out", **ends)
+        arrays.append(array)
+    for i in range(1, 6):
+        ids = [a.plate_id(i) for a in arrays]
+        g.add_wall(ThermalWall(f"w{i}", *ids, layers=[WallLayer(0.001, 20.0)]))
+    g.thermal_coupling_enabled = True
+    return g
+
+
+def test_two_arrays_back_to_back_do_not_jump_with_a_supply() -> None:
+    """The limit read the other side's feed, 600 K below the gas that heats:
+    0.1 K of its supply moved the wall's heat from 2972 to 297 W."""
+    heat = []
+    for T in (299.9, 300.0, 300.1):
+        solver = NetworkSolver(_back_to_back(T))
+        r = solver.solve(timeout=60.0)
+        assert r["__success__"], r["__message__"]
+        heat.append(-sum(r[f"w{i}.Q"] for i in range(1, 6)))
+        gas = [r[f"{n}__c{i}.Tt"] for n in "ab" for i in range(1, 6)]
+        assert min(gas) > 299.8 and max(gas) < 900.0
+    assert heat[1] > 100.0
+    assert heat == pytest.approx([heat[1]] * 3, rel=1e-3)
+    x = np.array(r["__x_solution__"])
+    J = solver._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-5
+
+
+def test_a_row_drawing_exit_gas_reads_that_gas() -> None:
+    """Supply below an exit at 900 K, no bypass: hot gas runs up the gap and
+    out through the holes. T_aw read the supply's 300 K, and no heat passed."""
+    g = _starved_array(None)
+    for n, P, T in (("feed", 0.985e5, 300.0), ("bypass_in", 0.99e5, 300.0), ("exit", 1.0e5, 900.0)):
+        g.nodes[n].Pt, g.nodes[n].Tt = P, T
+    r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    for i in range(2, _ROWS + 1):
+        assert r[f"ia__p{i}.m_dot"] < 0.0 and r[f"ia__x{i}.m_dot"] < 0.0
+        before = r[f"ia__c{i + 1}.Tt"] if i < _ROWS else 900.0
+        assert r[f"w__r{i}.T_aw_b"] == pytest.approx(before, abs=1e-6)
+        assert r[f"w__r{i}.Q"] > 1.0
+
+
+def test_a_row_between_two_gases_reads_their_mix() -> None:
+    """Rows draining a 700 K bypass from one end and 300 K exit gas from the
+    other: where they meet the reference goes over from one to the other."""
+    g = _starved_array(0.02)
+    g.nodes["feed"].Pt = 0.9e5
+    g.nodes["bypass_in"].Tt = 700.0
+    solver = NetworkSolver(g)
+    r = solver.solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    T_aw = [r[f"w__r{i}.T_aw_b"] for i in range(1, _ROWS + 1)]
+    assert T_aw[0] == pytest.approx(700.0, abs=1e-6)
+    assert T_aw[-1] == pytest.approx(300.0, abs=1e-6)
+    assert all(a >= b - 1e-9 for a, b in itertools.pairwise(T_aw))
+
+
+@pytest.mark.parametrize("m_jet", [2e-3, 1e-5, -1e-5, -2e-3])
+@pytest.mark.parametrize("m_up", [4e-3, 1e-4, -1e-4, -4e-3])
+def test_the_reference_temperature_and_its_slopes(m_up: float, m_jet: float) -> None:
+    """T_aw by every flow and temperature it reads, for a row that blows or
+    drains, under gas from above or below: a 700 K bypass, 900 K from the exit."""
+    g = _starved_array(0.02)
+    NetworkSolver(g)
+    plate = g.elements["ia__p4"]
+    plate.resolve_topology(g)
+    m_down = m_up + m_jet  # what leads on; it runs back where negative
+    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down}
+    temperatures = {"bypass": 700.0, "ia__c5": 900.0}
+    air = list(cb.species.dry_air_mass())
+
+    def T_aw(m: float, q: dict[str, float], T: dict[str, float], Tt: float) -> Any:
+        state = NetworkMixtureState(P=1e5, Pt=1e5, Tt=Tt, m_dot=m, Y=air)
+        return plate.htc_and_T(state, q, T)
+
+    r = T_aw(m_jet, flows, temperatures, 300.0)
+    assert 300.0 <= r.T_aw <= 900.0
+    if m_jet < 0.0 and m_up < 0.0:
+        assert r.T_aw == pytest.approx(900.0, abs=1e-9)
+    for name, value in flows.items():
+        e = 1e-5 * abs(value)
+        up, dn = ({**flows, name: value + s * e} for s in (1.0, -1.0))
+        fd = T_aw(m_jet, up, temperatures, 300.0).T_aw - T_aw(m_jet, dn, temperatures, 300.0).T_aw
+        got = r.dT_aw_dsources.get(name, 0.0)
+        assert got == pytest.approx(fd / (2 * e), rel=1e-6, abs=1e-3), name
+    for name, value in temperatures.items():
+        up, dn = ({**temperatures, name: value + s} for s in (1.0, -1.0))
+        fd = T_aw(m_jet, flows, up, 300.0).T_aw - T_aw(m_jet, flows, dn, 300.0).T_aw
+        assert r.dT_aw_dT_nodes.get(name, 0.0) == pytest.approx(fd / 2.0, abs=1e-9), name
+    fd = [T_aw(m_jet, flows, temperatures, 300.0 + s).T_aw for s in (1.0, -1.0)]
+    assert r.dT_aw_dT == pytest.approx((fd[0] - fd[1]) / 2.0, abs=1e-9)
+    e = 1e-5 * abs(m_jet)
+    fd = [T_aw(m_jet + s * e, flows, temperatures, 300.0).T_aw for s in (1.0, -1.0)]
+    assert r.dT_aw_dmdot == pytest.approx((fd[0] - fd[1]) / (2 * e), rel=1e-6, abs=1e-3)
+
+
+def test_the_reference_goes_over_from_one_gas_to_the_other() -> None:
+    """Without a step where the crossflow from above runs out (#1624 review
+    round 3's own fix had one, and two networks no longer solved)."""
+    g = _starved_array(0.02)
+    NetworkSolver(g)
+    plate = g.elements["ia__p4"]
+    plate.resolve_topology(g)
+    air = list(cb.species.dry_air_mass())
+    state = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=-2e-3, Y=air)
+    T = {"bypass": 700.0, "ia__c5": 900.0}
+    ref = [
+        plate.htc_and_T(state, {"ia__x3": m, "ia__x0": 1.5e-3, "ia__x4": m - 2e-3}, T).T_aw
+        for m in (1e-12, -1e-12)
+    ]
+    assert ref[0] == pytest.approx(ref[1], abs=1e-6)
+
+
+def test_slopes_where_the_gas_limits_the_heat_on_both_sides() -> None:
+    """Creeping flow in both gaps, a bypass in each: the capacities decide the
+    heat, and they move with both T_aw, which move with the bypass shares."""
+    g = _back_to_back(300.0, d=5e-4, drive=1e-3, T_bypass_a=400.0, pitches=(15.0, 8.0, 1.0))
+    solver = NetworkSolver(g)
+    r = solver.solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    assert min(r[f"w{i}.effectiveness"] for i in range(1, 6)) > 0.25
+    x = np.array(r["__x_solution__"])
+    J = solver._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-6

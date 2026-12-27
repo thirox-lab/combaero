@@ -100,14 +100,15 @@ class _WallCapacity:
     """Capacity rate C [W/K] of the stream on one wall side and its partials:
     ``dm`` by flow unknown index, ``dT`` by the Tt of a node, ``dY`` by a node's
     composition (callables, evaluated only when the relay needs them), ``dT_aw``
-    by this side's T_aw. ``sign``: whether the stream runs along the element's
-    declared direction."""
+    and ``dT_aw_other`` by the T_aw of this side and the other. ``sign``: whether
+    the stream runs along the element's declared direction."""
 
     C: float
     dm: dict[int, float] = field(default_factory=dict)
     dT: dict[str, float] = field(default_factory=dict)
     dY: list[tuple[str, Callable[[], np.ndarray]]] = field(default_factory=list)
     dT_aw: float = 0.0
+    dT_aw_other: float = 0.0
     sign: float = 1.0
 
 
@@ -3941,14 +3942,15 @@ class NetworkSolver:
         self,
         eid: str,
         side: tuple[str, NetworkMixtureState, float],
-        other: tuple[str | None, float],
+        other: tuple[str | None, float, float],
         x: np.ndarray,
         read: Callable[[str], NetworkMixtureState],
     ) -> _WallCapacity:
         """The capacity rate of one wall side's stream.
 
         ``side``: its feed node, state and T_aw; ``other``: the other side's
-        feed node (None: a reservoir) and Tt; ``read``: a node's state.
+        feed node (None: a reservoir), its Tt and T_aw; ``read``: a node's
+        state.
 
         C = |m| cp [W/K] of the stream feeding it, cp the secant over the span
         from its own inlet T to the other side's (cb.cp_secant_mass_and_jacobian):
@@ -3968,9 +3970,11 @@ class NetworkSolver:
 
         T_aw, the coefficients' reference, is not that gas's temperature: with
         C = sum_i m_i cp_i every row heated the same gap gas from the supply's
-        T again, past the hot side's. Gas already beyond T_other takes none."""
+        T again, past the hot side's. Gas already beyond T_other takes none.
+        T_other is the other side's T_aw here, what the exchange drives with:
+        its feed can be hundreds of kelvin off (another plate's supply)."""
         feed, state, T_aw = side
-        feed_other, T_other = other
+        feed_other, T_other, T_aw_other = other
         if eid in self.network.nodes:
             return _WallCapacity(math.inf)
         nid = self.network.elements[eid].wall_gas_node
@@ -3981,6 +3985,7 @@ class NetworkSolver:
             streams = [(abs(m), own[0] if own else None, sign, feed, state)]
         else:
             sign = 1.0
+            feed_other, T_other = None, T_aw_other
             streams = [(m, i, d, src, read(src)) for m, i, d, src in self._flows_arriving(nid, x)]
 
         # Each stream's cp, and how far it is from the other side's T as a
@@ -3989,6 +3994,7 @@ class NetworkSolver:
         if span == 0.0:
             return _WallCapacity(math.inf, sign=sign)
         C = 0.0
+        dC_dT_other = 0.0
         dm: dict[int, float] = {}
         dT: dict[str, float] = {}
         dY: list[tuple[str, Callable[[], np.ndarray]]] = []
@@ -4006,10 +4012,10 @@ class NetworkSolver:
             if i is not None:
                 dm[i] = dm.get(i, 0.0) + d * cp * r
             add_T(src, m * dcp * r)
-            add_T(feed_other, m * dcp_other * r)
+            dC_dT_other += m * dcp_other * r
             if nid is not None:
                 add_T(src, -m * cp / span)
-                add_T(feed_other, m * cp / span)
+                dC_dT_other += m * cp / span
 
             # Its composition moves cp too (#717): on demand, for the relay.
             def cp_dY(T: float = T, X: list[float] = X, w: float = m * r) -> np.ndarray:
@@ -4017,11 +4023,13 @@ class NetworkSolver:
 
             dY.append((src, cp_dY))
         if nid is None:
+            add_T(feed_other, dC_dT_other)
             return _WallCapacity(C, dm, dT, dY, sign=sign)
         if not C > 0.0:
             return _WallCapacity(0.0, sign=sign)
-        add_T(feed_other, -C / span)
-        return _WallCapacity(C, dm, dT, dY, dT_aw=C / span, sign=sign)
+        return _WallCapacity(
+            C, dm, dT, dY, dT_aw=C / span, dT_aw_other=dC_dT_other - C / span, sign=sign
+        )
 
     @staticmethod
     def _wall_side_dQ_dY(dQ_dh: float, dQ_dTaw: float, ch: Any) -> np.ndarray | None:
@@ -4141,10 +4149,10 @@ class NetworkSolver:
 
                 Tt_a, Tt_b = float(state_a.Tt), float(state_b.Tt)
                 cap_a = self._wall_capacity(
-                    elem_a_id, (feed_a, state_a, T_aw_a), (feed_b, Tt_b), x, read
+                    elem_a_id, (feed_a, state_a, T_aw_a), (feed_b, Tt_b, T_aw_b), x, read
                 )
                 cap_b = self._wall_capacity(
-                    elem_b_id, (feed_b, state_b, T_aw_b), (feed_a, Tt_a), x, read
+                    elem_b_id, (feed_b, state_b, T_aw_b), (feed_a, Tt_a, T_aw_a), x, read
                 )
                 wall_result = wall.compute_coupling(
                     h_a,
@@ -4242,7 +4250,7 @@ class NetworkSolver:
         cap_a = self._wall_capacity(
             wall.element_a,
             (feed_a, state_a, float(ch_a.T_aw)),
-            (None, float(hl.T_ext)),
+            (None, float(hl.T_ext), float(hl.T_ext)),
             x,
             lambda n: self._get_node_state_with_prev(self.network.nodes[n], x, ctx, pass_state),
         )
@@ -4296,7 +4304,7 @@ class NetworkSolver:
             C_a = self._wall_capacity(
                 wall.element_a,
                 (feed_a, state_a, float(ch_a.T_aw)),
-                (None, float(hl.T_ext)),
+                (None, float(hl.T_ext), float(hl.T_ext)),
                 x,
                 lambda n: self._get_node_state(self.network.nodes[n], x, ctx),
             ).C
@@ -5210,8 +5218,16 @@ class NetworkSolver:
                             )
                             nr["T"] += f * float(np.dot(dC_dY, sens_Y))
                 # T_aw moves the heat, and a gap stream's capacity with it.
-                dQ_dTaw_a = wall_result.dQ_dT_aw_a + wall_result.dQ_dC_a * cap_a.dT_aw
-                dQ_dTaw_b = wall_result.dQ_dT_aw_b + wall_result.dQ_dC_b * cap_b.dT_aw
+                dQ_dTaw_a = (
+                    wall_result.dQ_dT_aw_a
+                    + wall_result.dQ_dC_a * cap_a.dT_aw
+                    + wall_result.dQ_dC_b * cap_b.dT_aw_other
+                )
+                dQ_dTaw_b = (
+                    wall_result.dQ_dT_aw_b
+                    + wall_result.dQ_dC_b * cap_b.dT_aw
+                    + wall_result.dQ_dC_a * cap_a.dT_aw_other
+                )
 
                 # Side A contributions
                 obj_a = self.network.elements.get(ea_id) or self.network.nodes.get(ea_id)
@@ -10682,14 +10698,14 @@ class NetworkSolver:
                 cap_a = self._wall_capacity(
                     wall.element_a,
                     (feed_a, state_a, float(ch_result_a.T_aw)),
-                    (feed_b, Tt_b),
+                    (feed_b, Tt_b, float(ch_result_b.T_aw)),
                     final_x,
                     read,
                 )
                 cap_b = self._wall_capacity(
                     wall.element_b,
                     (feed_b, state_b, float(ch_result_b.T_aw)),
-                    (feed_a, Tt_a),
+                    (feed_a, Tt_a, float(ch_result_a.T_aw)),
                     final_x,
                     read,
                 )
