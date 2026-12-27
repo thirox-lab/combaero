@@ -5481,6 +5481,17 @@ class WallNode(NetworkNode):
         jac = {0: {f"{self.id}.P": -1.0, f"{self.id}.Pt": 1.0}}
         return res, jac
 
+    def compute_derived_state(
+        self, upstream_states: list[NetworkMixtureState]
+    ) -> tuple[float, list[float], Any]:
+        """Mix arriving streams and return the mixer Jacobian so the solver
+        relays Tt and Y slopes to any element reading this wall (#1608)."""
+        if not upstream_states:
+            return 300.0, list(cb.mole_to_mass(cb.species.dry_air())), None
+        streams = [cb.MassStream(s.m_dot, s.Tt, s.Pt, s.Y) for s in upstream_states]
+        mix_res = _solver_tools.mixer_from_streams_and_jacobians(streams)
+        return mix_res.Tt_mix, mix_res.Y_mix, mix_res
+
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         pass
 

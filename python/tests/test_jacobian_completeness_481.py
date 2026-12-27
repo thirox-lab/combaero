@@ -199,3 +199,56 @@ def test_a_duct_fed_liner_at_duct_mach_half_differentiates_the_held_cd() -> None
     assert min(re) < 1e4 < max(re), re
     assert _jac_err(s, x, owner="EffusionPlateElement") < 1e-6
     assert _jac_err(s, x) < 1e-6
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize("hot_gas", ["air", "CH4"])
+def test_a_wall_node_relays_its_temperature_and_composition(regime: str, hot_gas: str) -> None:
+    """#1608: a WallNode fed by a flow at an iterate takes the arriving gas's
+    state and must relay its Tt and Y slopes to any element reading it.
+
+    With dead.m_dot = +1e-3 kg/s into the wall and wall pressure above n's,
+    the compressible channel 'dead' draws from the wall and used to miss the
+    columns through n's mix (scaled error 5.4e-5, 1.3e-3, 1.5e-2 at 20, 500,
+    5000 Pa)."""
+    from combaero.network import ChannelElement, WallNode
+
+    Y_air = list(cb.species.dry_air_mass())
+    Y_hot = Y_air if hot_gas == "air" else list(cb.species.pure_species("CH4"))
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("hot", Pt=1.2e5, Tt=900.0, Y=Y_hot))
+    g.add_node(PressureBoundary("cold", Pt=1.15e5, Tt=300.0, Y=Y_air))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=Y_air))
+    g.add_node(PlenumNode("n"))
+    g.add_node(WallNode("w"))
+    g.add_element(
+        ChannelElement("c_hot", "hot", "n", length=0.3, diameter=0.02, roughness=0.0, regime=regime)
+    )
+    g.add_element(
+        ChannelElement(
+            "c_cold", "cold", "n", length=0.3, diameter=0.02, roughness=0.0, regime=regime
+        )
+    )
+    g.add_element(
+        ChannelElement("c_out", "n", "out", length=0.3, diameter=0.03, roughness=0.0, regime=regime)
+    )
+    g.add_element(
+        ChannelElement("dead", "n", "w", length=0.3, diameter=0.02, roughness=0.0, regime=regime)
+    )
+    s = NetworkSolver(g)
+    r = s.solve()
+    assert r["__success__"]
+    x_root = np.array(r["__x_solution__"])
+    idx = {name: i for i, name in enumerate(s.unknown_names)}
+    for m_dead in (1e-3, -1e-3):
+        for dP in (20.0, 500.0, 5000.0):
+            x = x_root.copy()
+            x[idx["dead.m_dot"]] = m_dead
+            x[idx["w.P"]] = x[idx["n.P"]] + dP
+            x[idx["w.Pt"]] = x[idx["n.Pt"]] + dP
+            assert _jac_err(s, x, owner="ChannelElement 'dead'") < 1e-6, (
+                regime,
+                hot_gas,
+                m_dead,
+                dP,
+            )
