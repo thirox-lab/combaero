@@ -284,6 +284,12 @@ class ApproachSide:
         phi = a / b
         return (2.0 - phi) / b, -1.0 / b**2, -2.0 * (1.0 - phi) / b**2
 
+    def _flow_here(self, flows: Mapping[Any, float], eid: str) -> float:
+        """An element's flow at this node: a tee across the orifice has
+        another at the far side, and the element's id alone holds one
+        (#1609)."""
+        return float(flows.get((eid, self.node_id), flows[eid]))
+
     def _part(self, flows: Mapping[str, float] | None, way: float) -> _Part | None:
         """The pipes' part of all that enters (``way`` 1) or leaves (-1) the
         node; None where they carry nothing that way. The orifice draws from
@@ -305,7 +311,10 @@ class ApproachSide:
             (way * p.sign * float(flows[p.id]), {f"{p.id}.m_dot": way * p.sign}) for p in self.pipes
         ]
         streams += [
-            (way * e.sign * float(flows[e.id]), {n: way * e.sign * c for n, c in e.by_name.items()})
+            (
+                way * e.sign * self._flow_here(flows, e.id),
+                {n: way * e.sign * c for n, c in e.by_name.items()},
+            )
             for e in self.others
         ]
         if self.supply is not None:

@@ -168,7 +168,7 @@ def test_a_station_with_nothing_beside_it_has_no_kink_at_its_root() -> None:
     for hole, side in (("none", False), ("closed", False), ("open", True)):
         s, x, r = solver(hole)
         seg = s.network.elements["s0"], s.network.elements["s1"]
-        assert (seg[0]._to_side_stream, seg[1]._from_side_stream) == (side, side)
+        assert (bool(seg[0]._to_sides), bool(seg[1]._from_sides)) == (side, side)
         J = s._residuals_and_jacobian(x)[1].toarray()
         assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
         if not side:
@@ -197,7 +197,7 @@ def test_a_hole_at_the_joint_of_two_arrays_takes_its_momentum_along() -> None:
     assert r["h.m_dot"] > 0.0
     into, out = s.network.elements["a__x3"], s.network.elements["b__x0"]
     assert into.to_kappa == out.from_kappa == _BLEED
-    assert into._to_side_stream and out._from_side_stream
+    assert [e for e, _ in into._to_sides] == [e for e, _ in out._from_sides] == ["h"]
     J = s._residuals_and_jacobian(x)[1].toarray()
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
 
@@ -285,3 +285,54 @@ def test_a_stage_inside_a_stage_puts_the_switches_back() -> None:
     assert len(after) == 2
     assert all(before == now for before, now in after)
     assert after[1][0] == ({True}, {True})
+
+
+def test_the_second_form_runs_where_the_exact_problem_fails_from_the_firsts_root() -> None:
+    """Half of what it is for: the first form finds a root, too far from the
+    exact one. Each form starts from the state the stage was entered with."""
+    s, plates, gaps = _staged()
+    solve = s.solve
+    entered = s._last_x = np.array([1.0, 2.0])
+    seen: list[tuple] = []
+
+    def spy(**kw: object) -> dict:
+        seen.append(("exact" if "x0" in kw else "stage", s._last_x is entered))
+        if len(seen) == 2:
+            return {"__success__": False}
+        return solve(**kw)
+
+    s.solve = spy
+    r = _run_stage(s, plates)
+    assert r is not None and r["__success__"]
+    assert [k for k, _ in seen] == ["stage", "exact", "stage", "exact"]
+    assert seen[0][1] and seen[2][1]
+
+
+def test_a_failed_fallback_leaves_the_state_it_found() -> None:
+    s, plates, _ = _staged()
+    entered = s._last_x = np.array([1.0, 2.0])
+
+    def fail(**kw: object) -> dict:
+        s._last_x = np.array([3.0])
+        return {"__success__": False}
+
+    s.solve = fail
+    assert _run_stage(s, plates) is None
+    assert s._last_x is entered
+
+
+def test_no_form_starts_without_time_left() -> None:
+    s, plates, _ = _staged()
+    calls = []
+
+    def slow(**kw: object) -> dict:
+        calls.append(kw["timeout"])
+        return {"__success__": False}
+
+    s.solve = slow
+    # 30 s, of which 29.5 are gone.
+    assert (
+        s._solve_constant_cd_staged(plates, {}, "hybr", 30.0, None, True, time.time() - 29.5)
+        is None
+    )
+    assert calls == []

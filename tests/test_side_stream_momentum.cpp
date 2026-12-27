@@ -537,6 +537,30 @@ TEST(StationHalfDrop, TheSideStreamsCoefficientStartsWithoutAJump) {
   }
 }
 
+TEST(StationHalfDrop, AJetAndABleedEachCountByTheirOwnFlow) {
+  // #1609: m_in enters and m_out leaves at one station; the net flow hides the
+  // smaller. Forward and its mirror.
+  const auto X = air();
+  const double P = 1.0e5, T = 300.0, A = 2e-3, kappa = 0.75;
+  const double k = 0.5 / (combaero::density(T, P, X) * A * A);
+  for (const auto& [m_in, m_out] : {std::pair{0.02, 0.01}, std::pair{0.01, 0.02}}) {
+    const double ma = 0.10, mb = ma + m_in - m_out;
+    const auto fwd = combaero::station_half_drop(ma, mb, P, T, X, A, kappa, m_in, m_out);
+    const auto mir = combaero::station_half_drop(-mb, -ma, P, T, X, A, kappa, m_in, m_out);
+    const double want = (mb * mb - ma * ma + kappa * ma * m_out) * k;
+    EXPECT_NEAR(fwd.dP, want, 1e-12 * std::abs(want));
+    EXPECT_NEAR(mir.dP, -want, 1e-12 * std::abs(want));
+    EXPECT_NEAR(mir.d_dm_b, fwd.d_dm_a, 1e-12 * std::abs(fwd.d_dm_a));
+    EXPECT_NEAR(mir.d_dm_a, fwd.d_dm_b, 1e-12 * std::abs(fwd.d_dm_b));
+    // Only the smaller of the two is hidden.
+    EXPECT_EQ(fwd.d_dm_in != 0.0, m_in < m_out);
+    EXPECT_EQ(fwd.d_dm_out != 0.0, m_out < m_in);
+  }
+  // One kind of stream: nothing hides.
+  const auto one = combaero::station_half_drop(0.10, 0.09, P, T, X, A, kappa, 0.0, 0.01);
+  EXPECT_EQ(one.dP, combaero::station_half_drop(0.10, 0.09, P, T, X, A, kappa).dP);
+}
+
 TEST(StationHalfDrop, KappaTermByArrivingCase) {
   const auto X = air();
   const double P = 1.0e5, T = 300.0, A = 2e-3, kappa = 0.75;

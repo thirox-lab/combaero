@@ -962,17 +962,22 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("d_dm_b", &combaero::StationHalfDrop::d_dm_b)
       .def_readonly("d_dP", &combaero::StationHalfDrop::d_dP)
       .def_readonly("d_dT", &combaero::StationHalfDrop::d_dT)
+      .def_readonly("d_dm_in", &combaero::StationHalfDrop::d_dm_in)
+      .def_readonly("d_dm_out", &combaero::StationHalfDrop::d_dm_out)
       .def_readonly("d_dY", &combaero::StationHalfDrop::d_dY);
   m.def("station_half_drop", &combaero::station_half_drop, py::arg("m_a"), py::arg("m_b"),
         py::arg("P"), py::arg("T"), py::arg("X"), py::arg("area"), py::arg("kappa"),
+        py::arg("m_in") = 0.0, py::arg("m_out") = 0.0,
         "Half the static-pressure drop over one side-stream station (m_a, m_b\n"
         "the signed flows on its from- and to-side of a channel of area A), at\n"
-        "the station node's density: (m_b^2 - m_a^2 + kappa (m_a - m_b) s)\n"
+        "the station node's density: (m_b^2 - m_a^2 + kappa s m_leaving)\n"
         "/ (2 rho A^2), s = max(m_a, 0) - max(-m_b, 0) the arriving streams'\n"
         "mean (#1178): m_a forward, m_b reversed, m_a + m_b where they meet.\n"
-        "Any flow direction (#815). kappa is a leaving side stream's (m_a > m_b),\n"
-        "0.75 Bassett et al. (2001) K2/K5 exactly; one that enters brings no\n"
-        "axial momentum, whatever the kappa (#1184).");
+        "Any flow direction (#815). kappa is that of the side streams that\n"
+        "leave, 0.75 Bassett et al. (2001) K2/K5 exactly; one that enters\n"
+        "brings no axial momentum (#1184). m_leaving = max(m_a - m_b, 0) +\n"
+        "min(m_in, m_out): give the sums of the side flows that enter and that\n"
+        "leave where a station has both (#1609).");
   m.def("segment_area_change_drop", &combaero::segment_area_change_drop, py::arg("m"),
         py::arg("P"), py::arg("T"), py::arg("X"), py::arg("area_from"), py::arg("area_to"),
         "Static drop over a duct segment from its area change alone (#812):\n"

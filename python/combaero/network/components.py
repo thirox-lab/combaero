@@ -14023,15 +14023,16 @@ class CrossflowSegmentElement(ChannelElement):
     times the arriving streams' mass-weighted mean velocity (#1178),
     momentum gives the static-pressure drop
 
-        dP = (m_b^2 - m_a^2 + kappa (m_a - m_b) s) / (rho A^2),
+        dP = (m_b^2 - m_a^2 + kappa m_leaving s) / (rho A^2),
         s = max(m_a, 0) - max(-m_b, 0)
 
     (``s = m_a`` forward, ``m_b`` reversed, ``m_a + m_b`` where the flows
     meet, 0 where nothing arrives; C++ ``station_half_drop``).
 
-    ``kappa`` is that of a side stream that LEAVES (#1184); one that enters
-    brings none of the channel's axial momentum, Florschuetz's P + G^2/rho =
-    const, and a station with no side stream takes 0.
+    ``m_leaving`` is the sum of the side streams that LEAVE (#1184, #1609)
+    and ``kappa`` theirs; one that enters brings none of the channel's axial
+    momentum, Florschuetz's P + G^2/rho = const, and a station with no side
+    stream takes 0.
 
     * ``kappa = 0.75`` (``cb.STATION_KAPPA_BLEED_BASSETT``): bleed through the
       wall. Bassett, Winterbone & Pearson's (2001) separating straight-run
@@ -14221,8 +14222,8 @@ class CrossflowSegmentElement(ChannelElement):
         self._prev: NetworkElement | None = None
         self._next: NetworkElement | None = None
         self._bleed_momentum_suspended = False
-        self._from_side_stream = True
-        self._to_side_stream = True
+        self._from_sides: tuple[tuple[str, float], ...] = ()
+        self._to_sides: tuple[tuple[str, float], ...] = ()
 
     def _size_check(self, name: str) -> None:
         if name != "Dh" and vars(self).get("_given_area_to") is not None:
@@ -14246,25 +14247,72 @@ class CrossflowSegmentElement(ChannelElement):
         self._station_error = self._station_node_error(graph)
         self._neighbour_error = self._named_neighbour_error()
         self._register_stations(graph)
-        self._from_side_stream = self._has_side_stream(graph, self.from_node, self._prev)
-        self._to_side_stream = self._has_side_stream(graph, self.to_node, self._next)
+        self._from_sides = self._side_flows(graph, self.from_node, self._prev)
+        self._to_sides = self._side_flows(graph, self.to_node, self._next)
 
-    def _has_side_stream(self, graph: "FlowNetwork", nid: str, neighbour: Any) -> bool:
-        """Whether anything but the chain itself is open at a station.
+    def _side_flows(
+        self, graph: "FlowNetwork", nid: str, neighbour: Any
+    ) -> tuple[tuple[str, float], ...]:
+        """(element id, sign) of everything at a station but the chain: the
+        sign that makes its flow at the node positive where it LEAVES the
+        channel. A closed restriction is a wall."""
+        out = []
+        for sign, elements in (
+            (-1.0, graph.get_upstream_elements(nid)),
+            (1.0, graph.get_downstream_elements(nid)),
+        ):
+            out += [
+                (e.id, sign)
+                for e in elements
+                if e is not self and e is not neighbour and not _is_closed_restriction(e)
+            ]
+        return tuple(out)
 
-        Without it the mass balance holds the station's two flows equal, the
-        very point where the kappa term starts (#1184): its one-sided slope
-        there would sit in every root. Such a station takes kappa 0."""
-        return any(
-            e is not self and e is not neighbour and not _is_closed_restriction(e)
-            for e in (*graph.get_upstream_elements(nid), *graph.get_downstream_elements(nid))
+    def _half_station(
+        self,
+        node: tuple[str, NetworkMixtureState],
+        m_a: float,
+        m_b: float,
+        area: float,
+        kappa: float,
+        sides: tuple[tuple[str, float], ...],
+        flows: dict[str | tuple[str, str], float],
+    ) -> "_StaticChainedDrop":
+        """Half of a station's static drop. Side streams that leave take
+        kappa of the channel's axial velocity along, those that enter bring
+        none; with several, each counts by what its own flow does (#1609).
+        With none the mass balance holds m_a = m_b, the very point where the
+        kappa term starts (#1184): its one-sided slope there would sit in
+        every root, so such a station takes kappa 0."""
+        nid, state = node
+        st = _moving_static_T(state, 0.5 * (m_a + m_b), area, self.regime == "incompressible")
+        # By the pair: a tee on both stations of a segment has another flow at
+        # each.
+        out = {
+            eid: sign * flows.get((eid, nid), flows.get(eid, 0.0))
+            for eid, sign in sides
+            if len(sides) > 1
+        }
+        m_out = sum(m for m in out.values() if m > 0.0)
+        m_in = -sum(m for m in out.values() if m < 0.0)
+        r = cb.station_half_drop(
+            m_a, m_b, state.P, st.T, state.X, area, self._station_kappa(kappa, sides), m_in, m_out
         )
+        term = _StaticChainedDrop(r, st, True)
+        for eid, sign in sides if m_in > 0.0 and m_out > 0.0 else ():
+            d = r.d_dm_out if out[eid] > 0.0 else -r.d_dm_in
+            elem = self._elements[eid]
+            names = elem.unknowns()
+            for local, c in elem.flow_jac_at_node(nid, list(range(len(names)))).items():
+                key = names[local]
+                term.extra[key] = term.extra.get(key, 0.0) + d * sign * c
+        return term
 
-    def _station_kappa(self, kappa: float, side_stream: bool) -> float:
-        """The leaving stream's coefficient; 0 at a station with nothing
+    def _station_kappa(self, kappa: float, sides: tuple[tuple[str, float], ...]) -> float:
+        """The leaving streams' coefficient; 0 at a station with nothing
         beside it, and in the solver's simplified first stage
         (``NetworkSolver._solve_constant_cd_staged``)."""
-        if self._bleed_momentum_suspended or not side_stream:
+        if self._bleed_momentum_suspended or not sides:
             return cb.STATION_KAPPA_MERGE_NORMAL
         return kappa
 
@@ -14426,12 +14474,17 @@ class CrossflowSegmentElement(ChannelElement):
             term.extra[k] = term.extra.get(k, 0.0) + w * v
 
     def network_flow_inputs(self) -> list[tuple[str, str]]:
-        """The neighbour segments' flows, each read at the station it shares."""
+        """The neighbour segments' flows, each read at the station it shares,
+        and the side streams' where a station has several (#1609)."""
         out = []
         if self._prev is not None:
             out.append((self._prev.id, self.from_node))
         if self._next is not None:
             out.append((self._next.id, self.to_node))
+        if self.from_kappa is not None and len(self._from_sides) > 1:
+            out.extend((eid, self.from_node) for eid, _ in self._from_sides)
+        if self.to_kappa is not None and self._next is not None and len(self._to_sides) > 1:
+            out.extend((eid, self.to_node) for eid, _ in self._to_sides)
         return out
 
     def _momentum_terms(
@@ -14481,10 +14534,15 @@ class CrossflowSegmentElement(ChannelElement):
             )
         if self.from_kappa is not None:
             m_a = flows.get(self._prev.id, 0.0) if self._prev is not None else 0.0
-            st = _moving_static_T(state_in, 0.5 * (m_a + m), self.area_from, incompressible)
-            kappa = self._station_kappa(self.from_kappa, self._from_side_stream)
-            r = cb.station_half_drop(m_a, m, state_in.P, st.T, state_in.X, self.area_from, kappa)
-            t_from = _StaticChainedDrop(r, st, True)
+            t_from = self._half_station(
+                (self.from_node, state_in),
+                m_a,
+                m,
+                self.area_from,
+                self.from_kappa,
+                self._from_sides,
+                flows,
+            )
             self._with_jets(t_from, getattr(self, "_upstream_node", None), state_in, self.area_from)
             terms.append(
                 (
@@ -14498,10 +14556,15 @@ class CrossflowSegmentElement(ChannelElement):
             )
         if to_station:
             m_b = flows.get(self._next.id, m)
-            st = _moving_static_T(state_out, 0.5 * (m + m_b), self.area_to, incompressible)
-            kappa = self._station_kappa(self.to_kappa, self._to_side_stream)
-            r = cb.station_half_drop(m, m_b, state_out.P, st.T, state_out.X, self.area_to, kappa)
-            t_to = _StaticChainedDrop(r, st, True)
+            t_to = self._half_station(
+                (self.to_node, state_out),
+                m,
+                m_b,
+                self.area_to,
+                self.to_kappa,
+                self._to_sides,
+                flows,
+            )
             self._with_jets(t_to, getattr(self, "_downstream_node", None), state_out, self.area_to)
             terms.append((t_to, self.to_node, "a", self.to_node, self._next, "to"))
         elif (

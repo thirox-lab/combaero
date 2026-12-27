@@ -102,7 +102,7 @@ std::vector<double> inverse_density_drop_dY(double dP, const std::vector<double>
 
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
                                   const std::vector<double>& X, double area,
-                                  double kappa) {
+                                  double kappa, double m_in, double m_out) {
   if (!(area > 0.0) || !(P > 0.0) || !(T > 0.0)) {
     throw std::invalid_argument("station_half_drop: area, P and T must be positive");
   }
@@ -121,19 +121,25 @@ StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
   const double s = std::max(m_a, 0.0) - std::max(-m_b, 0.0);
   const double ds_da = m_a >= 0.0 ? 1.0 : 0.0;
   const double ds_db = m_b < 0.0 ? 1.0 : 0.0;
-  // Only a side stream that LEAVES takes the channel's axial momentum with it;
-  // one that enters has none of it (#1184). C0 at m_a = m_b, whose partials
-  // are the entering side's.
-  if (!(m_a > m_b)) {
-    kappa = 0.0;
-  }
+  // Only side streams that LEAVE take the channel's axial momentum with them;
+  // those that enter have none of it (#1184). What leaves is the net side
+  // flow and, where streams enter too, the part that hides behind them
+  // (#1609). C0 at m_a = m_b, whose partials are the entering side's.
+  const double kappa_net = m_a > m_b ? kappa : 0.0;
   // Written so that forward flow (s = m_a, ds_da = 1, ds_db = 0) evaluates the
   // same operations as the m_a form it replaces, bit for bit.
-  const double f = m_b * m_b - m_a * m_a + kappa * s * (m_a - m_b);
+  const double f = m_b * m_b - m_a * m_a + kappa_net * s * (m_a - m_b);
   StationHalfDrop out;
   out.dP = f * k;
-  out.d_dm_a = (-2.0 * m_a + kappa * ((s + ds_da * m_a) - ds_da * m_b)) * k;
-  out.d_dm_b = (2.0 * m_b + kappa * (ds_db * (m_a - m_b) - s)) * k;
+  out.d_dm_a = (-2.0 * m_a + kappa_net * ((s + ds_da * m_a) - ds_da * m_b)) * k;
+  out.d_dm_b = (2.0 * m_b + kappa_net * (ds_db * (m_a - m_b) - s)) * k;
+  if (m_in > 0.0 && m_out > 0.0) {
+    const double hidden = std::min(m_in, m_out);
+    out.dP += kappa * s * hidden * k;
+    out.d_dm_a += kappa * ds_da * hidden * k;
+    out.d_dm_b += kappa * ds_db * hidden * k;
+    (m_in < m_out ? out.d_dm_in : out.d_dm_out) = kappa * s * k;
+  }
   const double d_drho = -out.dP / rho;
   out.d_dP = d_drho * drho_dP;
   out.d_dT = d_drho * drho_dT;
