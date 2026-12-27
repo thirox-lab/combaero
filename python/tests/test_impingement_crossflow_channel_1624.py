@@ -26,6 +26,7 @@ from combaero.network import (
     ChannelElement,
     ConvectiveSurface,
     FlowNetwork,
+    HeatLoss,
     ImpingementArray,
     MassFlowBoundary,
     NetworkSolver,
@@ -436,7 +437,7 @@ def test_a_row_drawing_exit_gas_reads_that_gas() -> None:
     """Supply below an exit at 900 K, no bypass: hot gas runs up the gap and
     out through the holes. T_aw read the supply's 300 K, and no heat passed."""
     g = _starved_array(None)
-    for n, P, T in (("feed", 0.985e5, 300.0), ("bypass_in", 0.99e5, 300.0), ("exit", 1.0e5, 900.0)):
+    for n, P, T in (("feed", 0.989e5, 300.0), ("bypass_in", 0.99e5, 300.0), ("exit", 1.0e5, 900.0)):
         g.nodes[n].Pt, g.nodes[n].Tt = P, T
     r = NetworkSolver(g).solve(timeout=60.0)
     assert r["__converged__"], r["__message__"]
@@ -516,6 +517,52 @@ def test_the_reference_goes_over_from_one_gas_to_the_other() -> None:
         for m in (1e-12, -1e-12)
     ]
     assert ref[0] == pytest.approx(ref[1], abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("m_jet", "m_up", "m_down", "expected"),
+    [
+        # 4 g/s from above, 1.5 of it the bypass at 700 K: 300 + 0.375 * 400 =
+        # 450 K, and 2 g/s of 900 K from the exit: (4 * 450 + 2 * 900) / 6.
+        (-6e-3, 4e-3, -2e-3, 600.0),
+        (-2e-3, -4e-3, -6e-3, 900.0),
+        # A row that blows is referenced to its supply (#1630).
+        (2e-3, -4e-3, -2e-3, 300.0),
+    ],
+)
+def test_the_reference_temperature_by_hand(
+    m_jet: float, m_up: float, m_down: float, expected: float
+) -> None:
+    g = _starved_array(0.02)
+    NetworkSolver(g)
+    plate = g.elements["ia__p4"]
+    plate.resolve_topology(g)
+    air = list(cb.species.dry_air_mass())
+    state = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=m_jet, Y=air)
+    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down}
+    r = plate.htc_and_T(state, flows, {"bypass": 700.0, "ia__c5": 900.0})
+    assert r.T_aw == pytest.approx(expected, abs=1e-9)
+
+
+def test_surroundings_heat_the_gap_to_their_own_temperature_at_most() -> None:
+    """A wall to surroundings at 1200 K instead of a second stream, creeping
+    flow: the gap gas takes up what is left to 1200 K, no more."""
+    air = cb.species.dry_air_mass()
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=1.001e5, Tt=300.0, Y=air))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=air))
+    a = ImpingementArray(
+        "ia", n_rows=8, d_jet=5e-4, xn_d=15.0, yn_d=8.0, z_d=1.0, span=0.024, plate_thickness=5e-4
+    )
+    a.add_to(g, "in", "out")
+    for i in range(1, 9):
+        loss = HeatLoss(T_ext=1200.0, h=1e4)
+        g.add_wall(ThermalWall(f"w{i}", a.plate_id(i), None, side_b=loss))
+    g.thermal_coupling_enabled = True
+    r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    gas = [r[f"ia__c{i}.Tt"] for i in range(1, 9)]
+    assert 1000.0 < max(gas) < 1200.0
 
 
 def test_slopes_where_the_gas_limits_the_heat_on_both_sides() -> None:
