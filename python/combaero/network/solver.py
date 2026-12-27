@@ -548,6 +548,34 @@ _HEAT_FADE_TOL = 1e-6
 _SUPERSONIC_CHAMBER_TOL = 1e-6
 
 
+def _flush_trace_entries(jac: np.ndarray) -> np.ndarray:
+    """The scaled Jacobian for MINPACK, trace entries flushed to 0.
+
+    lmder detects a singular Jacobian by an EXACT zero on R's diagonal
+    (lmpar's nsing test) and otherwise divides by that pivot. A column that is
+    singular but for an entry at the underflow level passes the test with a
+    pivot of ~1e-308; Q^T F / R_jj overflows to inf, the step to NaN, and the
+    trust radius it updates (delta = pnorm / 0.5) becomes NaN for good: every
+    later iterate is NaN (#1020). hybrj's dogleg has the same guard: it
+    replaces only an exactly zero R_jj (by eps times the column's largest R
+    entry), so the Gauss-Newton step overflowed, alpha = delta / inf = 0 times
+    inf gave a NaN step and delta went NaN (#1027). The pivot is in the
+    Jacobian hybrj has just requested, not in a Broyden-updated R. An entry
+    below eps times its column's largest is below the column's own Householder
+    rounding (QR is backward stable column by column), so zeroing it changes
+    nothing QR can resolve and lets lmpar take its rank-deficient branch and
+    dogleg its zero-pivot guard. The case: an effusion plate whose
+    McGreehan-Schotsch crossflow Cd = exp(-Rv^n) underflows at a far iterate,
+    so the only row that sets a chamber's pressure level carries derivatives
+    of 1e-308.
+    """
+    col_max = np.max(np.abs(jac), axis=0)
+    trace = np.abs(jac) < np.finfo(float).eps * col_max[None, :]
+    if np.any(trace & (jac != 0.0)):
+        jac = np.where(trace, 0.0, jac)
+    return jac
+
+
 def _stall_detected(
     samples: list[tuple[float, float]],
     window: float = _STALL_WINDOW_S,
@@ -9301,7 +9329,7 @@ class NetworkSolver:
             if not use_jac or m not in ("hybr", "lm"):
                 return False
             # Both MINPACK drivers get the trace-flushed Jacobian: see
-            # flushed_jacobian_wrapper (#1020 for lmder, #1027 for hybrj).
+            # _flush_trace_entries (#1020 for lmder, #1027 for hybrj).
             return flushed_jacobian_wrapper
 
         n_rejected = [0]
@@ -9493,35 +9521,7 @@ class NetworkSolver:
                 return last_ok[1] if last_ok[1] is not None else np.eye(len(x_scaled))
 
         def flushed_jacobian_wrapper(x_scaled: np.ndarray) -> np.ndarray:
-            """The scaled Jacobian for MINPACK, trace entries flushed to 0.
-
-            lmder detects a singular Jacobian by an EXACT zero on R's diagonal
-            (lmpar's nsing test) and otherwise divides by that pivot. A column
-            that is singular but for an entry at the underflow level passes
-            the test with a pivot of ~1e-308; Q^T F / R_jj overflows to inf,
-            the step to NaN, and the trust radius it updates (delta = pnorm /
-            0.5) becomes NaN for good: every later iterate is NaN (#1020).
-            hybrj's dogleg has the same guard: it replaces only an exactly
-            zero R_jj (by eps times the column's largest R entry), so the
-            Gauss-Newton step Q^T F / 7.6e-309 overflowed, alpha = delta /
-            inf = 0 times inf gave a NaN step, delta went NaN, and the last 8
-            of hybr's 56 evaluations on stress effusion 105 were NaN (#1027).
-            The pivot was in the Jacobian hybrj had just requested, not in a
-            Broyden-updated R. An entry below eps times its column's largest
-            is below the column's own Householder rounding (QR is backward
-            stable column by column), so zeroing it changes nothing QR can
-            resolve and lets lmpar take its rank-deficient branch and dogleg
-            its zero-pivot guard. The case: an effusion plate whose
-            McGreehan-Schotsch crossflow Cd = exp(-Rv^n) underflows at a far
-            iterate, so the only row that sets a chamber's pressure level
-            carries derivatives of 1e-308.
-            """
-            jac = jacobian_wrapper(x_scaled)
-            col_max = np.max(np.abs(jac), axis=0)
-            trace = np.abs(jac) < np.finfo(float).eps * col_max[None, :]
-            if np.any(trace & (jac != 0.0)):
-                jac = np.where(trace, 0.0, jac)
-            return jac
+            return _flush_trace_entries(jacobian_wrapper(x_scaled))
 
         _node_pressure_columns = np.array(
             [
