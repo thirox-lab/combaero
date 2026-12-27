@@ -2419,9 +2419,9 @@ struct ChannelResult {
     double dq_dmdot;       // dq/dmdot [W·s/(m²·kg)]
     double dq_dT;          // dq/dT [W/(m²·K)]
     double dq_dT_hot;     // dq/dT_hot [W/(m²·K)]
-    // Mass-fraction gradients at fixed mdot, T, P (#717, #1619); channel_smooth
+    // Mass-fraction gradients at fixed mdot, T, P (#717); channel_smooth
     // fills them, other correlations leave them empty (read as zero).
-    std::vector<double> dh_dY, dT_aw_dY, ddP_dY;
+    std::vector<double> dh_dY, dT_aw_dY;
 };
 
 struct WallCouplingResult {

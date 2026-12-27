@@ -644,13 +644,12 @@ struct ChannelResult {
   double dq_dmdot = 0.0;     // dq/dm_dot  [W*s/(m^2*kg)]
   double dq_dT = 0.0;        // dq/dT  [W/(m^2*K)]
   double dq_dT_hot = 0.0;   // dq/dT_hot [W/(m^2*K)]  (= -h when T_hot finite)
-  // Gradients in the MASS fractions at fixed mdot, T and P (#717, #1619): the
+  // Gradients in the MASS fractions at fixed mdot, T and P (#717): the
   // transport properties, cp, rho and the recovery factor move with the
   // composition. Filled by channel_smooth; EMPTY for a correlation that does
   // not provide them (read as zero).
   std::vector<double> dh_dY{};     // [W/(m^2*K)] per species
   std::vector<double> dT_aw_dY{};  // [K] per species
-  std::vector<double> ddP_dY{};    // [Pa] per species
 };
 
 // -------------------------------------------------------------

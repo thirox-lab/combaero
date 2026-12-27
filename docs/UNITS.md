@@ -1449,7 +1449,6 @@ All functions use consistent units to avoid conversion errors.
 | `ChannelResult::dq_dT_hot`     | -           | W/(m^2*K)               |
 | `ChannelResult::dh_dY`         | -           | W/(m^2*K) (per species) |
 | `ChannelResult::dT_aw_dY`      | -           | K (per species)         |
-| `ChannelResult::ddP_dY`        | -           | Pa (per species)        |
 
 ### heat_transfer.h - Channel flow functions (HTC + pressure drop)
 

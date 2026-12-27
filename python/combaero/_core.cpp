@@ -8576,9 +8576,6 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("dT_aw_dY", &ChannelResult::dT_aw_dY,
                     "Jacobian: dT_aw/dY [K] per species (mass fractions) at fixed\n"
                     "mdot, T, P (#717); empty for a correlation that does not provide it")
-      .def_readonly("ddP_dY", &ChannelResult::ddP_dY,
-                    "Jacobian: d(dP)/dY [Pa] per species (mass fractions) at fixed\n"
-                    "mdot, T, P (#1619); empty for a correlation that does not provide it")
       .def("__repr__", [](const ChannelResult &r) {
         auto fmt = [](double v) {
           if (std::isnan(v))
