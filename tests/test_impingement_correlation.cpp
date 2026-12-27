@@ -328,6 +328,37 @@ TEST(JetRowHeatTransfer, FlowDerivativesMatchCentralDifferences) {
   }
 }
 
+// #1631: h by the properties at fixed flows, for blowing, starved and reversed
+// rows; the caller chains them to the supply's temperature and composition.
+TEST(JetRowHeatTransfer, PropertySlopesMatchDifferences) {
+  combaero::cooling::JetRowGeometry g;
+  g.d = 0.00254;
+  g.xn_d = 5.0;
+  g.yn_d = 4.0;
+  g.z_d = 2.0;
+  g.n_holes = 12.0;
+  const auto set = florschuetz_1981_inline();
+  const double mu = 1.85e-5, k = 0.026, Pr = 0.71;
+  auto h = [&](double mj, double mc, double a, double b, double c) {
+    return combaero::cooling::jet_row_heat_transfer(set, g, mj, mc, a, b, c).h;
+  };
+  for (double mj : {4e-3, 1e-5, 0.0, -3e-3}) {
+    for (double mc : {0.0, 1e-4, 8e-3, -8e-3}) {
+      const auto r = combaero::cooling::jet_row_heat_transfer(set, g, mj, mc, mu, k, Pr);
+      const double e = 1e-5;
+      const double by_mu =
+          (h(mj, mc, mu * (1 + e), k, Pr) - h(mj, mc, mu * (1 - e), k, Pr)) / (2 * e);
+      const double by_k =
+          (h(mj, mc, mu, k * (1 + e), Pr) - h(mj, mc, mu, k * (1 - e), Pr)) / (2 * e);
+      const double by_Pr =
+          (h(mj, mc, mu, k, Pr * (1 + e)) - h(mj, mc, mu, k, Pr * (1 - e))) / (2 * e);
+      EXPECT_NEAR(r.dh_dmu * mu, by_mu, 1e-7 * r.h) << mj << " " << mc;
+      EXPECT_NEAR(r.dh_dk * k, by_k, 1e-7 * r.h) << mj << " " << mc;
+      EXPECT_NEAR(r.dh_dPr * Pr, by_Pr, 1e-7 * r.h) << mj << " " << mc;
+    }
+  }
+}
+
 TEST(JetRowHeatTransfer, NoJetFlowMeansNoCrossflowRatio) {
   combaero::cooling::JetRowGeometry g;
   g.d = 0.00254;

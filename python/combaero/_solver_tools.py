@@ -69,6 +69,8 @@ pressure_loss_and_jacobian = _core.pressure_loss_and_jacobian
 viscosity_and_jacobians = _core.viscosity_and_jacobians
 viscosity_mass_gradient = _core._viscosity_mass_gradient
 transport_mass_gradients = _core._transport_mass_gradients
+htc_dT_from_properties = _core._htc_dT_from_properties
+htc_dY_from_properties = _core._htc_dY_from_properties
 wall_coupling_and_jacobian = _core.wall_coupling_and_jacobian
 wall_coupling_and_jacobian_multilayer = _core.wall_coupling_and_jacobian_multilayer
 wall_exchange_and_jacobian = _core.wall_exchange_and_jacobian
@@ -128,6 +130,8 @@ __all__ = [
     "viscosity_and_jacobians",
     "viscosity_mass_gradient",
     "transport_mass_gradients",
+    "htc_dT_from_properties",
+    "htc_dY_from_properties",
     "wall_coupling_and_jacobian",
     "wall_coupling_and_jacobian_multilayer",
     "wall_exchange_and_jacobian",

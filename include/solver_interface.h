@@ -585,6 +585,16 @@ std::vector<double> viscosity_mass_gradient(double T, double P, const std::vecto
 std::pair<std::vector<double>, std::vector<double>>
 transport_mass_gradients(double T, double P, const std::vector<double> &X);
 
+// A heat transfer coefficient's slope by T [W/(m^2 K^2)] and by each mass
+// fraction [W/(m^2 K)] at fixed flow and P, from its slopes by the gas
+// properties it reads: dh_dmu [W/(m^2 K)/(Pa s)], dh_dk [1/m] and dh_dPr
+// [W/(m^2 K)], Pr = cp mu / k (#1631). For correlations that take mu, k and
+// Pr; X are the mole fractions of the state. T >= 10 K floor as above.
+double htc_dT_from_properties(double T, double P, const std::vector<double> &X,
+                              double dh_dmu, double dh_dk, double dh_dPr);
+std::vector<double> htc_dY_from_properties(double T, double P, const std::vector<double> &X,
+                                           double dh_dmu, double dh_dk, double dh_dPr);
+
 // -----------------------------------------------------------------------------
 // 5. Stagnation State Conversions
 // -----------------------------------------------------------------------------

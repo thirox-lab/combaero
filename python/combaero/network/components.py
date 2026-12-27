@@ -445,6 +445,8 @@ class _ImpingementChannelResult:
     dT_aw_dmdot: float = 0.0
     dT_aw_dT: float = 0.0
     dT_aw_dP: float = 0.0
+    dh_dY: list[float] = field(default_factory=list)
+    dT_aw_dY: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -752,6 +754,31 @@ class ConvectiveSurface:
         ribbed = cb.rib_ribbed_wall_fraction(self.model.W_H, self.model.n_ribbed_walls)
         return ribbed, 1.0 - ribbed
 
+    def _jet_property_slopes(
+        self,
+        T: float,
+        P: float,
+        X: list[float],
+        d: float,
+        mu: float,
+        k: float,
+        Re: float,
+        Nu: float,
+        dNu_dRe: float,
+        dNu_dPr: float,
+    ) -> tuple[float, list[float]]:
+        """(dh/dT, dh/dY) at fixed flow and P of h = Nu(Re, Pr) k / d, with
+        Re ~ 1 / mu (#1631). It was the smooth duct's dh/dT, whose h this is
+        not, and no dh/dY."""
+        if not (d > 0.0 and mu > 0.0):
+            return 0.0, []
+        scale = self.Nu_multiplier / d
+        slopes = (-scale * k * dNu_dRe * Re / mu, scale * Nu, scale * k * dNu_dPr)
+        return (
+            _solver_tools.htc_dT_from_properties(T, P, X, *slopes),
+            list(_solver_tools.htc_dY_from_properties(T, P, X, *slopes)),
+        )
+
     def _impingement_result(
         self, T, P, X, velocity, diameter, length, T_hot, heating, flow_area: float | None = None
     ):
@@ -812,12 +839,13 @@ class ConvectiveSurface:
         dRe_j_dmdot = abs(Re_j / mdot) if mdot else 0.0
         dh_dmdot = jet.dNu_dRe_j * dRe_j_dmdot * (k / model.d_jet if model.d_jet > 0.0 else 0.0)
         dh_dmdot *= self.Nu_multiplier
-        # Temperature sensitivity of the correlation itself is not exposed;
-        # only the borrowed smooth-side contributes, the same documented gap
-        # ribs accepted for their own T-sensitivity.
-        dh_dT = smooth.dh_dT * self.Nu_multiplier
+        dh_dT, dh_dY = self._jet_property_slopes(
+            T, P, X, model.d_jet, mu, k, Re_j, jet.Nu, jet.dNu_dRe_j, jet.dNu_dPr
+        )
 
         return _ImpingementChannelResult(
+            dh_dY=dh_dY,
+            dT_aw_dY=list(smooth.dT_aw_dY),
             h=h * self.Nu_multiplier,
             Nu=jet.Nu,
             Re=Re_j,
@@ -877,9 +905,14 @@ class ConvectiveSurface:
         dRe_dmdot = abs(Re / mdot) if mdot else 0.0
         dh_dmdot = jet.dNu_dRe * dRe_dmdot * (k / model.d_jet if model.d_jet > 0.0 else 0.0)
         dh_dmdot *= self.Nu_multiplier
-        dh_dT = smooth.dh_dT * self.Nu_multiplier
+        # The correlation carries no Pr.
+        dh_dT, dh_dY = self._jet_property_slopes(
+            T, P, X, model.d_jet, mu, k, Re, jet.Nu, jet.dNu_dRe, 0.0
+        )
 
         return _ImpingementChannelResult(
+            dh_dY=dh_dY,
+            dT_aw_dY=list(smooth.dT_aw_dY),
             h=h * self.Nu_multiplier,
             Nu=jet.Nu,
             Re=Re,
@@ -1152,6 +1185,15 @@ class _ForwardsToResult:
         return getattr(self._r, name)
 
 
+def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
+    """(dh/dY, dT_aw/dY) a surface result gives. One it leaves empty beside the
+    other is zero: a jet's h moves with the composition at no flow too, the
+    smooth duct's T_aw beside it gives nothing there (#1631)."""
+    dh_Y = list(getattr(r, "dh_dY", None) or [])
+    dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+    return dh_Y or [0.0] * len(dTaw_Y), dTaw_Y or [0.0] * len(dh_Y)
+
+
 class _DuctHtc(_ForwardsToResult):
     """A surface result evaluated at a duct's own static state, its partials
     chained onto what the solver differentiates: the feed node's stagnation
@@ -1208,8 +1250,7 @@ class _DuctHtc(_ForwardsToResult):
         when the surface provides none (read as zero)."""
         if self._dY is None:
             r = self._r
-            dh_Y = list(getattr(r, "dh_dY", None) or [])
-            dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+            dh_Y, dTaw_Y = _composition_partials(r)
             if not dh_Y or self._ctx is None:
                 self._dY = ([], [])
             else:
@@ -1317,8 +1358,7 @@ class _ChamberHtc(_ForwardsToResult):
         self.dT_aw_dP = float(getattr(r, "dT_aw_dP", 0.0)) + dTaw_dT * c.dT_static_dP
         # Composition (#743): the surface's own, plus the static T moving
         # with it. Empty when the surface provides none.
-        dh_Y = list(getattr(r, "dh_dY", None) or [])
-        dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+        dh_Y, dTaw_Y = _composition_partials(r)
         dTs_Y = list(getattr(c, "dT_static_dY", None) or [0.0] * len(dh_Y))
         self.dh_dY = [a + dh_dT * t for a, t in zip(dh_Y, dTs_Y, strict=False)]
         self.dT_aw_dY = [a + dTaw_dT * t for a, t in zip(dTaw_Y, dTs_Y, strict=False)]
@@ -10286,6 +10326,16 @@ class _ImpingementPlateResult:
     eta_r: float = 0.0
     bypass_fraction: float = 0.0
     eta_r_extrapolated: bool = False
+    # (T, P, X, dh/dmu, dh/dk, dh/dPr): the composition slope is only read by
+    # the Jacobian's relay, so it is formed there.
+    property_slopes: tuple[Any, ...] | None = None
+
+    @property
+    def dh_dY(self) -> list[float]:
+        """dh/dY of the supply's composition at fixed flows (#1631)."""
+        if self.property_slopes is None:
+            return []
+        return list(_solver_tools.htc_dY_from_properties(*self.property_slopes))
 
 
 class ImpingementPlateElement(OrificeElement):
@@ -10409,9 +10459,7 @@ class ImpingementPlateElement(OrificeElement):
     is unscored. A row fed by a MomentumChamberNode drives from the
     chamber's Pt, unconverted, and refuses a ``supply_recovery``.
 
-    NOT MODELLED. The temperature sensitivity of the correlation's
-    properties (``dh_dT`` is 0, the same documented gap the channel
-    impingement path has), the self-heated crossflow's temperature beyond
+    NOT MODELLED. The self-heated crossflow's temperature beyond
     what Florschuetz's plenum-referenced h holds (only a bypass's share
     moves T_aw), and the jet plate's own heat pick-up.
 
@@ -10878,8 +10926,18 @@ class ImpingementPlateElement(OrificeElement):
             for e, n, m in back:
                 dT_aw_dsources[e] = -(temperatures[n] - T_aw) / M
                 dT_aw_dT_nodes[n] = dT_aw_dT_nodes.get(n, 0.0) + m / M
+        slopes = (
+            float(state.Tt),
+            float(state.P),
+            state.X,
+            row.dh_dmu * mult,
+            row.dh_dk * mult,
+            row.dh_dPr * mult,
+        )
         return _ImpingementPlateResult(
             h=row.h * mult,
+            dh_dT=_solver_tools.htc_dT_from_properties(*slopes),
+            property_slopes=slopes,
             Nu=row.Nu,
             Re=row.Re_j,
             Pr=tr.Pr,

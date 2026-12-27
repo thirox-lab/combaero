@@ -464,6 +464,35 @@ transport_mass_gradients(double T, double P, const std::vector<double> &X) {
           combaero::mole_gradient_to_mass(X, tx.dk_dX)};
 }
 
+double htc_dT_from_properties(double T, double P, const std::vector<double> &X,
+                              double dh_dmu, double dh_dk, double dh_dPr) {
+  const double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));
+  const double dTeff_dT = (T > 10.0) ? 1.0 : 0.1;
+  const combaero::TransportDerivatives tr = combaero::transport_and_dT(T_eff, P, X);
+  const double dlnPr_dT = combaero::dcp_dT(T_eff, X) / combaero::cp(T_eff, X) +
+                          tr.dmu_dT / tr.mu - tr.dk_dT / tr.k;
+  const double Pr = combaero::cp_mass(T_eff, X) * tr.mu / tr.k;
+  return (dh_dmu * tr.dmu_dT + dh_dk * tr.dk_dT + dh_dPr * Pr * dlnPr_dT) * dTeff_dT;
+}
+
+std::vector<double> htc_dY_from_properties(double T, double P, const std::vector<double> &X,
+                                           double dh_dmu, double dh_dk, double dh_dPr) {
+  const double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));
+  const auto tx = combaero::transport_and_dX(T_eff, P, X);
+  const double MW = combaero::mwmix(X) / 1000.0;  // kg/mol
+  const double cp = combaero::cp_mass(T_eff, X);
+  const double Pr = cp * tx.mu / tx.k;
+  std::vector<double> dh_dX(X.size(), 0.0);
+  for (std::size_t j = 0; j < X.size(); ++j) {
+    // cp and MW linear in X: d(cp_molar / MW) = (cp_j - cp MW_j) / MW.
+    const double dcp = (combaero::cp_species(j, T_eff) -
+                        cp * combaero::species_molar_mass(j) / 1000.0) / MW;
+    const double dlnPr = dcp / cp + tx.dmu_dX[j] / tx.mu - tx.dk_dX[j] / tx.k;
+    dh_dX[j] = dh_dmu * tx.dmu_dX[j] + dh_dk * tx.dk_dX[j] + dh_dPr * Pr * dlnPr;
+  }
+  return combaero::mole_gradient_to_mass(X, dh_dX);
+}
+
 std::tuple<double, double> enthalpy_and_jacobian(double T,
                                                   const std::vector<double> &X) {
   double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));

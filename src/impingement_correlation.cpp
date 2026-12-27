@@ -200,10 +200,12 @@ JetArrayImpingementResult jet_array_impingement_nu(
   const double crossflow_safe = smooth_magnitude(crossflow_arg, CROSSFLOW_ARG_FLOOR);
   const double bracket = 1.0 - B * std::pow(crossflow_safe, n);
 
-  const double Pr_term = (Pr > 0.0 && std::isfinite(Pr)) ? std::cbrt(Pr) : 1.0;
+  const bool has_Pr = Pr > 0.0 && std::isfinite(Pr);
+  const double Pr_term = has_Pr ? std::cbrt(Pr) : 1.0;
 
   out.Nu = A * Re_term * bracket * Pr_term;
   out.dNu_dRe_j = re_derivative_factor(out.Nu, m, Re_j, Re_j_safe);
+  out.dNu_dPr = has_Pr ? out.Nu / (3.0 * Pr) : 0.0;
   // d(bracket)/d(Gc_Gj) = -B n s^(n-1) ds/dGc_Gj, ds/dGc_Gj = z_d^2 Gc_Gj / s.
   out.dNu_dGc_Gj = A * Re_term * Pr_term * (-B * n * std::pow(crossflow_safe, n - 1.0)) *
                    (z_d * crossflow_arg / crossflow_safe);
@@ -269,13 +271,16 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
                                             geom.xn_d, geom.yn_d, geom.z_d);
   out.extrapolated = jet.extrapolated;
   double Nu_j = 0.0, dNu_j_dm = 0.0, dNu_j_dmc = 0.0;
+  double dNu_j_dRe = 0.0, dNu_j_dPr = 0.0;  // at fixed Gc/Gj
   if (m_jet > 0.0 && jet.Nu > 0.0) {
     const double Re_s = smooth_magnitude(out.Re_j, RE_FLOOR);
     const double w = out.Re_j / Re_s;
     Nu_j = w * jet.Nu;
+    dNu_j_dRe =
+        w * jet.dNu_dRe_j + jet.Nu * RE_FLOOR * RE_FLOOR / (Re_s * Re_s * Re_s);
+    dNu_j_dPr = w * jet.dNu_dPr;
     // Re_j is linear in m_jet; Gc/Gj = c m_c / m_jet.
-    dNu_j_dm = w * (jet.dNu_dRe_j * dRe_dm - jet.dNu_dGc_Gj * out.Gc_Gj / m_jet) +
-               jet.Nu * RE_FLOOR * RE_FLOOR / (Re_s * Re_s * Re_s) * dRe_dm;
+    dNu_j_dm = dNu_j_dRe * dRe_dm - w * jet.dNu_dGc_Gj * out.Gc_Gj / m_jet;
     dNu_j_dmc = w * jet.dNu_dGc_Gj * c / m_jet;
   }
 
@@ -299,6 +304,11 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   out.h = out.Nu * scale;
   out.dh_dm_jet = scale * g_j * dNu_j_dm;
   out.dh_dm_crossflow = scale * (g_j * dNu_j_dmc + g_c * dNu_c_dmc);
+  // Both Reynolds numbers go as 1 / mu; Gc/Gj reads no property.
+  out.dh_dmu =
+      -scale / mu * (g_j * dNu_j_dRe * out.Re_j + g_c * channel.dNu_dRe * to_d * Re_c);
+  out.dh_dk = out.Nu / geom.d;
+  out.dh_dPr = scale * (g_j * dNu_j_dPr + g_c * channel.dNu_dPr * to_d);
   // eta_r: a row without jets is crossflow-controlled. It runs to 1 as the
   // jets starve and stays there reversed, where no supply gas enters the gap.
   // The signed ratio sent a reversed jet to eta_r = 0 (T_aw = T_j), a jump of

@@ -321,10 +321,10 @@ def test_a_row_running_backwards_reads_the_gas_in_the_gap() -> None:
         ends = solver._flow_ends(g.elements[f"ia__p{i}"], np.array(r["__x_solution__"]))
         assert ends == ("supply", f"ia__c{i}")
     x = np.array(r["__x_solution__"])
-    # The rows feed the supply here, and h leaves out how its properties move
-    # with the supply's temperature (dh_dT = 0): 7e-6.
+    # The rows feed the supply here, whose temperature moves their h: 7e-6
+    # without that slope (#1631).
     J = solver._residuals_and_jacobian(x)[1].toarray()
-    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-5
+    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-6
 
 
 @pytest.mark.parametrize("bypass", [0.02, None])
