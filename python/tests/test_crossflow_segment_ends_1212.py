@@ -201,8 +201,16 @@ def test_the_head_at_a_hot_merge_chamber_has_exact_slopes(reverse: bool, ribbed:
     with the merging flows."""
     g = FlowNetwork()
     far = 1.04e5 if reverse else 1.0e5
-    for n, P, T in (("M", 1.02e5, 300.0), ("S", 1.05e5, 1500.0), ("X", far, 700.0)):
-        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    # A ribbed wall's friction carries no composition slope, a documented gap
+    # of 3e-5 here: air throughout there.
+    w = 0.0 if ribbed else 0.2
+    fuel = (1.0 - w) * np.array(_AIR) + w * np.array(cb.species.pure_species("CH4"))
+    for n, P, T, Y in (
+        ("M", 1.02e5, 300.0, _AIR),
+        ("S", 1.05e5, 1500.0, list(fuel)),
+        ("X", far, 700.0, _AIR),
+    ):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=Y))
     g.add_node(MomentumChamberNode("C", main_inlet="m", regime="incompressible"))
     g.add_node(PlenumNode("n"))
     d = float(np.sqrt(4.0 * _AREA / np.pi))
