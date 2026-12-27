@@ -1853,6 +1853,9 @@ double crossflow_to_jet_ratio_at_row(double yn_d, double z_d, double C_D,
 // One row from NETWORK flows (#465): the generic core of a jet-plate row.
 // Gc/Gj = (m_crossflow/m_jet)(pi/4)/((yn/d)(z/d)), Re_j = 4 m_jet/(n pi d mu).
 // Which flows count as crossflow is the caller's configuration.
+// Nu = (max(Nu_jet, 0)^4 + Nu_channel^4)^(1/4) (#1624): the jet correlation, and the
+// crossflow as a smooth channel of height z (Gnielinski at Dh = 2 z). Positive and
+// continuous for every pair of flows; a row with reversed flow has no jets.
 struct JetRowGeometry { double d, xn_d, yn_d, z_d, n_holes; };
 struct JetRowHeatTransfer {
     double h, Nu, Re_j, Gc_Gj;

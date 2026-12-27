@@ -241,9 +241,21 @@ double crossflow_to_jet_ratio_at_row(double yn_d, double z_d, double C_D,
 //
 //   n holes in parallel, Re_j = 4 m_jet / (n pi d mu)
 //   Gc/Gj = (m_crossflow / m_jet) (pi/4) / ((yn/d)(z/d))
-//   h     = Nu(Re_j, Gc/Gj, Pr) k / d
+//   Nu_j  = Nu(Re_j, Gc/Gj, Pr)
 //
 // Gc is on the channel cross-section z * (n yn d), Gj on the hole area.
+//
+// THE CROSSFLOW COOLS TOO (#1624). Florschuetz's crossflow term, 1 - B (z/d
+// Gc/Gj)^n, takes from the jets alone and was measured to Gc/Gj 0.8. Past
+// that it fell to half the measured Nu (Gc/Gj 2-6) and below zero (from 1.6
+// at 5/4/3), where the rigs keep the heat transfer of a channel flow. So the
+// row blends the jets with that flow, a smooth channel of height z
+// (nusselt_channel_gnielinski_and_derivative at Dh = 2 z, no fitted factor):
+//
+//   Nu = (max(Nu_j, 0)^p + Nu_c^p)^(1/p),   h = Nu k / d
+//
+// h is positive and continuous for every pair of flows. A row whose flow is
+// reversed draws gas out of the channel and has no jets: Nu_j = 0.
 struct JetRowGeometry {
   double d = 0.0;        // hole diameter [m]
   double xn_d = 0.0;     // streamwise pitch / d [-]
@@ -253,7 +265,7 @@ struct JetRowGeometry {
 };
 
 struct JetRowHeatTransfer {
-  double h = 0.0;      // target-side coefficient [W/(m^2 K)]
+  double h = 0.0;      // target-side coefficient, jets and crossflow [W/(m^2 K)]
   double Nu = 0.0;     // h d / k [-]
   double Re_j = 0.0;   // per-hole jet Reynolds number [-]
   double Gc_Gj = 0.0;  // crossflow-to-jet mass velocity ratio [-]
@@ -261,10 +273,10 @@ struct JetRowHeatTransfer {
   double dh_dm_crossflow = 0.0;  // [W/(m^2 K)/(kg/s)]
   bool extrapolated = false;
   // Crossflow temperature influence factor (Florschuetz and Su 1985, see
-  // impingement_eta_r) at c m_crossflow / |m_jet|, and its derivatives with
-  // respect to both flows. A starved or reversed jet row is crossflow-
-  // controlled: eta_r -> 1 from either side of m_jet = 0 (flagged, past the
-  // data's Gc/Gj), where the signed Gc_Gj above would give 0.
+  // impingement_eta_r) at c m_crossflow / m_jet, and its derivatives with
+  // respect to both flows. A starved jet row is crossflow-controlled: eta_r
+  // -> 1 as m_jet -> 0 and stays 1 reversed (flagged, past the data's Gc/Gj),
+  // where the signed Gc_Gj above would give 0.
   double eta_r = 0.0;                 // [-]
   double deta_r_dm_jet = 0.0;         // [1/(kg/s)]
   double deta_r_dm_crossflow = 0.0;   // [1/(kg/s)]
@@ -274,14 +286,22 @@ struct JetRowHeatTransfer {
 // (pi/4) / ((yn/d)(z/d)): Gc/Gj per unit m_crossflow/m_jet.
 double jet_row_gc_gj_per_flow_ratio(double yn_d, double z_d);
 
-// mu, k, Pr: coolant properties at the jet supply state. Below a jet flow of
-// JET_ROW_MDOT_FLOOR the crossflow ratio is undefined and is taken as 0.
+// mu, k, Pr: coolant properties at the jet supply state. Gc_Gj reads 0 at
+// exactly no jet flow, where the ratio is undefined.
 JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
                                          const JetRowGeometry &geom,
                                          double m_jet, double m_crossflow,
                                          double mu, double k, double Pr);
 
-constexpr double JET_ROW_MDOT_FLOOR = 1e-12;  // [kg/s]
+// p of the blend of jets and channel flow above. RMS error of Nu per row at
+// Gc/Gj >= 0.5, NASA CR-3936 App. A (223 rows) / CR-3630 D.2 (187): p 2 14.7 /
+// 21.2 %, 3 14.5 / 14.7, 4 15.9 / 13.5, 5 17.0 / 13.4, 6 17.6 / 13.5, 8 18.4 /
+// 13.8, the larger of the two parts 19.5 / 14.4. Chosen on these rows: CR-3630
+// is flat from 3 up, CR-3936 rises slowly from its best, 2.5 (13.9); below 3 the
+// channel adds to jets that do not need it. Leaving out one geometry at a time
+// scores as p = 4 does (14.9). Neither table fitted the jets or the channel;
+// test_impingement_crossflow_channel_1624 holds the choice.
+constexpr double JET_ROW_BLEND_EXPONENT = 4.0;
 
 // ---------------------------------------------------------------
 // Crossflow temperature influence factor eta_r (#467)

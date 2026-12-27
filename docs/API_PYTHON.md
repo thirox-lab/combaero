@@ -4569,8 +4569,9 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   where the authors' own constant-Cd model misses by up to 1.2 (the hole Cd
   falls with crossflow there, and wall shear matters). P/P0 mean error
   0.007.
-- **Heat transfer:** Florschuetz et al. (1981) at the local Gc/Gj, which is
-  CR-3630's own usage. A bypass at another temperature moves each row's
+- **Heat transfer:** Florschuetz et al. (1981) at the local Gc/Gj, CR-3630's
+  own usage, blended with the crossflow's channel flow, which takes over where
+  the crossflow outweighs the jets (#1624, below). A bypass at another temperature moves each row's
   reference temperature (Florschuetz and Su 1985, NASA CR-3936):
   `T_aw = T_j + eta_r phi_0 (T_0 - T_j)`, with `phi_0` the bypass share of
   the crossflow approaching the row and `eta_r` from `cb.impingement_eta_r`,
@@ -4587,10 +4588,10 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   crossflow chain resolves: their flows come out alternating in sign from
   row to row. `rows_unresolved` (1.0 per row) and `n_rows_unresolved` mark
   a row whose plate total-pressure drop is below 1% of the gap's dynamic
-  head (`UNRESOLVED_ROW_DPT_FRACTION`). Read its flow, `Nu` and `eta_r` as
-  unresolved: the surface there is cooled by the gap's channel flow, which
-  the jet correlation does not model. On Table D.2 the flag marks exactly
-  the 8 rows the jet Nu misses by -94%, and no other row.
+  head (`UNRESOLVED_ROW_DPT_FRACTION`). Read its flow as
+  unresolved. Its `Nu` does not hang on it: the surface there is cooled by the
+  gap's channel flow (#1624; on Table D.2 the 11 starved rows read +13 %, before
+  -81 %), and the wall's heat goes to the gas in the gap whatever the holes do.
 
 Spent air leaving through the target (#468) is a different configuration,
 with its own element to come. The building blocks below are public for
@@ -4641,6 +4642,23 @@ The physics is C++'s `cb.jet_row_heat_transfer(set, cb.JetRowGeometry(...),
 m_jet, m_crossflow, mu, k, Pr)`, which returns `h` and its analytic
 derivatives with respect to both flows; the element only decides which flows
 are crossflow.
+**The crossflow cools too (#1624).** Florschuetz's crossflow term takes from the
+jets alone and was measured to Gc/Gj 0.8; `Nu` blends the jets with the
+crossflow as a smooth channel of the gap's height,
+`(max(Nu_jet, 0)^4 + Nu_channel^4)^(1/4)`. An array's own crossflow stays below
+Gc/Gj ~0.9: over the correlation's range of geometry and Re_j `Nu` rises by 1 % or
+less on four rows of five and by 14 % at most (closed-form Gc/Gj, rows 1-10); with
+a bypass the channel decides. Per row against NASA
+CR-3936 and CR-3630 (cross-source), RMS error 9 % and 14 % at Gc/Gj 2-6, where
+the jets alone gave 60 % and 50 % and, further out, a negative `h`. A row whose
+flow is reversed draws gas from the gap and has the channel part alone.
+`surface_extrapolated` still marks a row outside the jet correlation's range.
+The target faces the gap, so a `ThermalWall` on the plate exchanges with all the
+gas arriving at `to_node`, jets and crossflow, and heats that node whichever way the
+holes flow (`wall_gas_node`). The heat is at most what brings that gas, as warm as it
+arrives, to the other side's temperature. A row whose holes run backwards takes its
+reference temperature from the gas arriving in the gap: the crossflow from above and
+what runs back from further down or from the exit, mixed by flow.
 - Hole Cd (`hole_cd=HoleCd(correlation=..., Cd=...)`): default `'fixed'` at Florschuetz's 0.79 (measured 0.73-0.85), what an unset `Cd` takes; a `Cd` given with a correlation raises (#872);
   alternatives `'IdelchikThick'`, `'Lichtarowicz'` (long hole, l/d 2-10)
   and `'McGreehanSchotsch'` (supply-side `U1/Vi = 0`, never Gc/Gj).

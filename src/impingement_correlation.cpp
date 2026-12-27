@@ -1,8 +1,11 @@
 #include "impingement_correlation.h"
+#include "heat_transfer.h"
 
 #include "input_validation.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -255,30 +258,60 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   const double c = jet_row_gc_gj_per_flow_ratio(geom.yn_d, geom.z_d);
   const double dRe_dm = 4.0 / (geom.n_holes * M_PI * geom.d * mu);
   out.Re_j = dRe_dm * m_jet;
-  const bool has_jet = std::abs(m_jet) > JET_ROW_MDOT_FLOOR;
+  const bool has_jet = m_jet != 0.0;
   out.Gc_Gj = has_jet ? c * m_crossflow / m_jet : 0.0;
 
+  // The jets, Florschuetz's product where it is positive. A row that draws
+  // gas from the channel does not impinge. Re_j / (its floored magnitude)
+  // takes RE_FLOOR's remainder to 0 at no flow, so the part ends there
+  // continuously; it is 1 to 1e-7 at the correlation's lowest Re_j.
   const auto jet = jet_array_impingement_nu(set, out.Re_j, out.Gc_Gj, Pr,
                                             geom.xn_d, geom.yn_d, geom.z_d);
-  const double scale = k / geom.d;
-  out.Nu = jet.Nu;
-  out.h = jet.Nu * scale;
   out.extrapolated = jet.extrapolated;
-  // Re_j is linear in m_jet; Gc/Gj = c m_c / m_jet.
-  if (has_jet) {
-    out.dh_dm_jet = scale * (jet.dNu_dRe_j * dRe_dm -
-                             jet.dNu_dGc_Gj * out.Gc_Gj / m_jet);
-    out.dh_dm_crossflow = scale * jet.dNu_dGc_Gj * c / m_jet;
-  } else {
-    out.dh_dm_jet = scale * jet.dNu_dRe_j * dRe_dm;
+  double Nu_j = 0.0, dNu_j_dm = 0.0, dNu_j_dmc = 0.0;
+  if (m_jet > 0.0 && jet.Nu > 0.0) {
+    const double Re_s = smooth_magnitude(out.Re_j, RE_FLOOR);
+    const double w = out.Re_j / Re_s;
+    Nu_j = w * jet.Nu;
+    // Re_j is linear in m_jet; Gc/Gj = c m_c / m_jet.
+    dNu_j_dm = w * (jet.dNu_dRe_j * dRe_dm - jet.dNu_dGc_Gj * out.Gc_Gj / m_jet) +
+               jet.Nu * RE_FLOOR * RE_FLOOR / (Re_s * Re_s * Re_s) * dRe_dm;
+    dNu_j_dmc = w * jet.dNu_dGc_Gj * c / m_jet;
   }
-  // eta_r on the crossflow over the jet's MAGNITUDE: a starved or reversed
-  // jet row is crossflow-controlled, eta_r -> 1 from either side of m_jet = 0.
+
+  // The crossflow, a smooth channel of height z: Re_c = Gc 2 z / mu with Gc
+  // on the section z (n yn d), and Nu on the hole diameter.
+  const double dRe_c_dm = 2.0 / (geom.n_holes * geom.yn_d * geom.d * mu);
+  const double Re_c = dRe_c_dm * std::abs(m_crossflow);
+  const auto f = friction_turbulent_and_derivative(Re_c, 0.0);
+  const auto channel = nusselt_channel_gnielinski_and_derivative(Re_c, Pr, f.f, f.df_dRe,
+                                                                 NU_LAMINAR_CONST_Q);
+  const double to_d = 1.0 / (2.0 * geom.z_d);
+  const double Nu_c = channel.Nu * to_d;
+  const double dNu_c_dmc =
+      std::copysign(channel.dNu_dRe * dRe_c_dm * to_d, m_crossflow);
+
+  const double p = JET_ROW_BLEND_EXPONENT;
+  out.Nu = std::pow(std::pow(Nu_j, p) + std::pow(Nu_c, p), 1.0 / p);
+  const double g_j = std::pow(Nu_j / out.Nu, p - 1.0);
+  const double g_c = std::pow(Nu_c / out.Nu, p - 1.0);
+  const double scale = k / geom.d;
+  out.h = out.Nu * scale;
+  out.dh_dm_jet = scale * g_j * dNu_j_dm;
+  out.dh_dm_crossflow = scale * (g_j * dNu_j_dmc + g_c * dNu_c_dmc);
+  // eta_r: a row without jets is crossflow-controlled. It runs to 1 as the
+  // jets starve and stays there reversed, where no supply gas enters the gap.
   // The signed ratio sent a reversed jet to eta_r = 0 (T_aw = T_j), a jump of
   // the whole bypass share across zero jet flow, unflagged (CR-3630 D.2,
-  // B(5,4,1) at mc/mj 0.5 and 1.0: the first rows starve).
-  const double gc_eta = has_jet ? c * m_crossflow / std::abs(m_jet) : 0.0;
-  if (!has_jet && m_crossflow > 0.0) {
+  // B(5,4,1) at mc/mj 0.5 and 1.0: the first rows starve); its magnitude let
+  // supply gas back in as the reversed flow grew (#1624).
+  // No crossflow approaching (or one leaving): the jets set the temperature.
+  // Capped where m_jet -> 0 overflows the ratio, long past where eta_r is 1.
+  const double gc_eta = m_jet > 0.0 && m_crossflow > 0.0
+                            ? std::min(c * m_crossflow / m_jet,
+                                       std::numeric_limits<double>::max())
+                            : 0.0;
+  if (!(m_jet > 0.0) && m_crossflow > 0.0) {
     out.eta_r = 1.0;  // the closure's Gc/Gj -> infinity limit, zero slope
     out.eta_r_extrapolated = true;
     return out;
@@ -286,10 +319,10 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   const auto eta = impingement_eta_r(gc_eta, geom.xn_d, geom.yn_d, geom.z_d);
   out.eta_r = eta.eta;
   out.eta_r_extrapolated = eta.extrapolated;
-  if (has_jet) {
-    // d(c m_c / |m_jet|)/dm_jet = -gc_eta / m_jet.
+  if (gc_eta > 0.0) {
+    // d(c m_c / m_jet)/dm_jet = -gc_eta / m_jet.
     out.deta_r_dm_jet = -eta.deta_dGc_Gj * gc_eta / m_jet;
-    out.deta_r_dm_crossflow = eta.deta_dGc_Gj * c / std::abs(m_jet);
+    out.deta_r_dm_crossflow = eta.deta_dGc_Gj * c / m_jet;
   }
   return out;
 }
@@ -321,9 +354,11 @@ ImpingementEtaR impingement_eta_r(double Gc_Gj, double xn_d, double yn_d,
       FLORSCHUETZ_SU_1985_ETA_A * Gc_Gj * std::pow(z_d, FLORSCHUETZ_SU_1985_ETA_R);
   const double Xn = std::pow(X, n);
   const double denom = 1.0 + Xn;
-  out.eta = Xn / denom;
-  // d/dG [X^n/(1+X^n)] = n X^n / (G (1+X^n)^2), X proportional to G.
-  out.deta_dGc_Gj = n * Xn / (Gc_Gj * denom * denom);
+  // d/dG [X^n/(1+X^n)] = n X^n / (G (1+X^n)^2), X proportional to G. The
+  // limit, 1 and flat, where the square overflows.
+  const bool finite = std::isfinite(denom * denom);
+  out.eta = finite ? Xn / denom : 1.0;
+  out.deta_dGc_Gj = finite ? n * Xn / (Gc_Gj * denom * denom) : 0.0;
   return out;
 }
 

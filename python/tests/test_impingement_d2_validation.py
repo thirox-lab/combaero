@@ -261,10 +261,15 @@ def test_the_jet_heat_transfer() -> None:
     - with it, inside the correlation's range, 197 rows: -2.7%, 21.5%;
     - with it, flagged outside the range (surface_extrapolated), 103 rows:
       -17.9%, 35.4%. Among them the 11 starved rows (network jet reversed or
-      Gc/Gj past 4.44), at -81%: the surface is cooled by the crossflow and
-      the jet correlation has no channel-flow floor (CR-3936 conclusion 6;
-      the open #467 item). Pinned so a floor shows here. The crossflow Cd
-      weakens the starved jets, so more rows pass Gc/Gj 4.44 (8 -> 11).
+      Gc/Gj past 4.44), at -81%. The crossflow Cd weakens the starved jets,
+      so more rows pass Gc/Gj 4.44 (8 -> 11).
+
+    2026-12-27 (#1624): the crossflow's own channel flow joins the jets (CR-3936
+    conclusion 6: Nu rises toward channel flow), the same rows:
+
+    - no initial crossflow: +6.3%, 9.0%;
+    - inside: -0.8%, 21.0%;
+    - outside: +7.3%, 13.6%; the starved rows +12.7%, 14.4%.
 
     #802 to #800 (constant Cd): inside 196, outside 104 at -16.9% / 35.1%,
     starved 8 at -95%.
@@ -312,8 +317,8 @@ def test_the_jet_heat_transfer() -> None:
     assert n_unresolved == 2
     assert abs(stats["none"][0]) < 0.07 and stats["none"][1] < 0.09
     assert abs(stats["inside"][0]) < 0.04 and stats["inside"][1] < 0.23
-    assert stats["outside"][0] < -0.10 and stats["outside"][1] < 0.37
-    assert stats["starved"][0] < -0.75
+    assert abs(stats["outside"][0]) < 0.09 and stats["outside"][1] < 0.15
+    assert abs(stats["starved"][0]) < 0.15 and stats["starved"][1] < 0.17
 
 
 @pytest.mark.parametrize("seed", range(6))

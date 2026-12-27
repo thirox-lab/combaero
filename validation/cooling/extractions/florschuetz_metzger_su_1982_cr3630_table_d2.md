@@ -90,8 +90,19 @@ no D.1 test (no P0) and is left out: 40 tests, 400 rows.
   | of which starved rows (jet reversed or Gc/Gj > 4.44) | 8 | -93.8% | 93.9% |
 
   The miss outside the range is the under-prediction CR-3936 expects where
-  the crossflow dominates (Nu rising toward channel flow, its conclusion 6).
-  The jet correlation has no channel-flow floor; that is the open #467 item.
+  the crossflow dominates (Nu rising toward channel flow, its conclusion 6):
+  the jet correlation alone has no channel flow in it.
+
+  Since #1624 (2026-12-27) the row adds it, a smooth channel of the gap's
+  height with no fitted factor. The same rig, end to end (the crossflow Cd of
+  #800 in both columns):
+
+  | subset | n | jets alone, bias / RMS | jets and channel |
+  |---|---|---|---|
+  | no initial crossflow | 100 | +5.8% / 8.4% | +6.3% / 9.0% |
+  | inside the range | 197 | -2.7% / 21.5% | -0.8% / 21.0% |
+  | flagged outside | 103 | -17.9% / 35.4% | +7.3% / 13.6% |
+  | of which starved | 11 | -81% | +12.7% / 14.4% |
 
 ## Review log
 

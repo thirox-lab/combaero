@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "heat_transfer.h"
 #include "impingement_correlation.h"
 #include "math_constants.h"
 
@@ -276,10 +277,11 @@ TEST(JetArrayImpingement, AnalyticGcGjDerivativeMatchesFiniteDifference) {
   }
 }
 
-// jet_row_heat_transfer (#465): the network row core. It must equal the
-// correlation at the row's own Re_j and Gc/Gj, and its two flow derivatives
-// must match central differences, including the Gc/Gj ~ 1/m_jet term.
-TEST(JetRowHeatTransfer, IsTheCorrelationAtTheRowsOwnReAndGc) {
+// jet_row_heat_transfer (#465): the network row core. It must blend the jet
+// correlation at the row's own Re_j and Gc/Gj with the crossflow's channel
+// flow (#1624), and its two flow derivatives must match central differences,
+// including the Gc/Gj ~ 1/m_jet term.
+TEST(JetRowHeatTransfer, BlendsTheJetsWithTheCrossflowsChannelFlow) {
   combaero::cooling::JetRowGeometry g;
   g.d = 0.00254;
   g.xn_d = 5.0;
@@ -293,8 +295,14 @@ TEST(JetRowHeatTransfer, IsTheCorrelationAtTheRowsOwnReAndGc) {
   const double G = (M_PI / 4.0) / (4.0 * 2.0) * 0.012 / 0.004;
   EXPECT_NEAR(r.Re_j, Re, Re * 1e-12);
   EXPECT_NEAR(r.Gc_Gj, G, G * 1e-12);
-  const double nu = jet_array_impingement_nu(set, Re, G, Pr, 5.0, 4.0, 2.0).Nu;
-  EXPECT_NEAR(r.h, nu * k / g.d, nu * k / g.d * 1e-12);
+  const double nu_j = jet_array_impingement_nu(set, Re, G, Pr, 5.0, 4.0, 2.0).Nu;
+  // Gc on the section z (n yn d), Dh = 2 z.
+  const double Re_c = 0.012 / (12.0 * 4.0 * 2.0 * g.d * g.d) * 2.0 * 2.0 * g.d / mu;
+  EXPECT_GT(Re_c, 1e4);
+  const double nu_c = combaero::nusselt_gnielinski(Re_c, Pr) / (2.0 * 2.0);
+  const double nu = std::pow(std::pow(nu_j, 4.0) + std::pow(nu_c, 4.0), 0.25);
+  EXPECT_NEAR(r.Nu, nu, nu * 1e-6);
+  EXPECT_NEAR(r.h, r.Nu * k / g.d, r.h * 1e-12);
 }
 
 TEST(JetRowHeatTransfer, FlowDerivativesMatchCentralDifferences) {
@@ -316,9 +324,6 @@ TEST(JetRowHeatTransfer, FlowDerivativesMatchCentralDifferences) {
       const double fd_c = (h(mj, mc + e) - h(mj, mc - e)) / (2 * e);
       EXPECT_NEAR(r.dh_dm_jet, fd_j, std::abs(fd_j) * 1e-5 + 1e-6) << mc;
       EXPECT_NEAR(r.dh_dm_crossflow, fd_c, std::abs(fd_c) * 1e-5 + 1e-6) << mc;
-      if (mc > 0.0) {
-        EXPECT_LT(r.dh_dm_crossflow, 0.0);
-      }
     }
   }
 }
@@ -333,12 +338,70 @@ TEST(JetRowHeatTransfer, NoJetFlowMeansNoCrossflowRatio) {
   const auto r = combaero::cooling::jet_row_heat_transfer(florschuetz_1981_inline(), g, 0.0,
                                                           0.01, 1.85e-5, 0.026, 0.71);
   EXPECT_EQ(r.Gc_Gj, 0.0);
-  EXPECT_TRUE(std::isfinite(r.h));
-  EXPECT_EQ(r.dh_dm_crossflow, 0.0);
+  EXPECT_GT(r.h, 0.0);
+  EXPECT_EQ(r.dh_dm_jet, 0.0);
+  EXPECT_GT(r.dh_dm_crossflow, 0.0);
   g.n_holes = 0.0;
   EXPECT_THROW(combaero::cooling::jet_row_heat_transfer(florschuetz_1981_inline(), g, 0.01,
                                                         0.0, 1.85e-5, 0.026, 0.71),
                std::invalid_argument);
+}
+
+TEST(JetRowHeatTransfer, IsPositiveAndContinuousThroughDeadAndReversedJets) {
+  // Before #1624: -26,105 W/(m^2 K) at 1.01e-12 kg/s and +2.2 at 0.99e-12.
+  combaero::cooling::JetRowGeometry g;
+  g.d = 0.00254;
+  g.xn_d = 5.0;
+  g.yn_d = 4.0;
+  g.z_d = 3.0;
+  g.n_holes = 18.0;
+  const auto set = florschuetz_1981_inline();
+  for (double mc : {-0.02, 0.0, 1e-3, 0.02}) {
+    auto h = [&](double mj) {
+      return combaero::cooling::jet_row_heat_transfer(set, g, mj, mc, 1.85e-5, 0.026, 0.71).h;
+    };
+    const double dead = h(0.0);
+    EXPECT_GT(dead, 0.0);
+    // Drawing gas out of the channel is no impingement.
+    EXPECT_EQ(h(-1e-3), dead);
+    for (double mj : {5e-324, 1e-300, 0.99e-12, 1.01e-12, 1e-9}) {
+      EXPECT_NEAR(h(mj), dead, dead * 1e-9) << mc << " " << mj;
+    }
+    for (double mj = 1e-7; mj < 0.1; mj *= 1.5) EXPECT_GE(h(mj), dead * (1.0 - 1e-12));
+  }
+}
+
+TEST(JetRowHeatTransfer, TheChannelReadsTheCrossflowsMagnitude) {
+  combaero::cooling::JetRowGeometry g;
+  g.d = 0.00254;
+  g.xn_d = 5.0;
+  g.yn_d = 4.0;
+  g.z_d = 3.0;
+  g.n_holes = 18.0;
+  const double mu = 1.85e-5, k = 0.026, Pr = 0.71;
+  auto row = [&](double mj, double mc) {
+    return combaero::cooling::jet_row_heat_transfer(florschuetz_1981_inline(), g, mj, mc, mu, k,
+                                                    Pr);
+  };
+  // No jets: laminar at a small crossflow, 4.36 on Dh = 2 z; the same either way.
+  EXPECT_NEAR(row(0.0, 1e-4).Nu, 4.36 / (2.0 * g.z_d), 1e-12);
+  EXPECT_EQ(row(0.0, -0.02).h, row(0.0, 0.02).h);
+  EXPECT_LT(row(0.0, -0.02).dh_dm_crossflow, 0.0);
+  EXPECT_EQ(row(0.0, -0.02).dh_dm_crossflow, -row(0.0, 0.02).dh_dm_crossflow);
+  // At Re_j of a few the floor's weight still moves: its slope counts.
+  const double mj = 3.0 * g.n_holes * M_PI * g.d * mu / 4.0, e = mj * 1e-5;
+  const double fd = (row(mj + e, 0.0).h - row(mj - e, 0.0).h) / (2.0 * e);
+  EXPECT_NEAR(row(mj, 0.0).dh_dm_jet, fd, std::abs(fd) * 1e-6);
+}
+
+TEST(JetRowHeatTransfer, EtaRRunsToItsLimitAsTheJetVanishes) {
+  using combaero::cooling::impingement_eta_r;
+  for (double G : {1e12, 1e150, 1e300, 1.7e308}) {
+    const auto e = impingement_eta_r(G, 5.0, 4.0, 3.0);
+    EXPECT_NEAR(e.eta, 1.0, 1e-15) << G;
+    EXPECT_TRUE(std::isfinite(e.deta_dGc_Gj)) << G;
+  }
+  EXPECT_LT(impingement_eta_r(1e2, 5.0, 4.0, 3.0).eta, 1.0 - 1e-4);
 }
 
 // impingement_eta_r (#467): the closure fitted to CR-3936 Appendix A.
@@ -422,8 +485,9 @@ TEST(JetRowHeatTransfer, EtaRFlowDerivativesMatchCentralDifferences) {
 }
 
 TEST(JetRowHeatTransfer, AStarvedOrReversedJetIsCrossflowControlled) {
-  // eta_r -> 1 from both sides of zero jet flow (the signed Gc/Gj sent a
-  // reversed jet to 0), flagged, and its partials still match differences.
+  // eta_r -> 1 as the jet starves, and stays 1 reversed, where no supply gas
+  // enters the gap (the signed Gc/Gj sent it to 0, its magnitude let it fall
+  // as the reversed flow grew, #1624); flagged, partials match differences.
   combaero::cooling::JetRowGeometry g;
   g.d = 0.00254;
   g.xn_d = 5.0;
@@ -439,14 +503,16 @@ TEST(JetRowHeatTransfer, AStarvedOrReversedJetIsCrossflowControlled) {
     const auto r = row(mj, mc);
     EXPECT_GT(r.eta_r, 0.99) << mj;
     EXPECT_TRUE(r.eta_r_extrapolated) << mj;
-    EXPECT_NEAR(r.eta_r, row(-mj, mc).eta_r, 1e-15) << mj;
     const double e = 1e-10;
     const double fd_j = (row(mj + e, mc).eta_r - row(mj - e, mc).eta_r) / (2 * e);
     const double fd_c = (row(mj, mc + e).eta_r - row(mj, mc - e).eta_r) / (2 * e);
     EXPECT_NEAR(r.deta_r_dm_jet, fd_j, std::abs(fd_j) * 1e-5) << mj;
     EXPECT_NEAR(r.deta_r_dm_crossflow, fd_c, std::abs(fd_c) * 1e-5) << mj;
   }
-  EXPECT_EQ(row(0.0, mc).eta_r, 1.0);
+  for (double mj : {0.0, -1e-300, -1e-4, -0.01}) {
+    EXPECT_EQ(row(mj, mc).eta_r, 1.0) << mj;
+    EXPECT_EQ(row(mj, mc).deta_r_dm_jet, 0.0) << mj;
+  }
   EXPECT_TRUE(row(0.0, mc).eta_r_extrapolated);
   // No crossflow approaching (or a reversed one): the jets set it.
   EXPECT_EQ(row(-1e-4, 0.0).eta_r, 0.0);
