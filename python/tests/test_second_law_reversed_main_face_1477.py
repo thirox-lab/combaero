@@ -89,12 +89,13 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
 
 
 def test_a_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
-    """#1131's path, on a neighbour of its liner (pitch 14 mm): the cold
+    """#1131's path, on a neighbour of its liner (pitch 17 mm; 14 mm solves
+    cold since #1634): the cold
     attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
     the second law and seeds the compressible solve, whose root passes too."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = NetworkSolver(_liner_into_chamber(3.27e-3, 14.0e-3)).solve(timeout=60.0)
+        r = NetworkSolver(_liner_into_chamber(3.27e-3, 17.0e-3)).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert r["duct.m_dot"] < 0.0 and not r.get("__second_law_failures__")
     assert "warm-start auto-retry" in str(r["__message__"])
