@@ -21,6 +21,7 @@ adiabatic_T_equilibrium_and_jacobians_from_streams = (
 channel_residuals_and_jacobian = _core.channel_residuals_and_jacobian
 combustor_residuals_and_jacobians = _core.combustor_residuals_and_jacobians
 density_and_jacobians = _core.density_and_jacobians
+density_mass_gradient = _core._density_mass_gradient
 ejector_cd_nozzle_mass_flow_and_jacobian = _core.ejector_cd_nozzle_mass_flow_and_jacobian
 ejector_cd_nozzle_exit_static_and_jacobian = _core.ejector_cd_nozzle_exit_static_and_jacobian
 ejector_choked_mass_flow_and_jacobian = _core.ejector_choked_mass_flow_and_jacobian
@@ -67,6 +68,7 @@ sonic_static_pressure = _core.sonic_static_pressure
 pressure_loss_and_jacobian = _core.pressure_loss_and_jacobian
 viscosity_and_jacobians = _core.viscosity_and_jacobians
 viscosity_mass_gradient = _core._viscosity_mass_gradient
+transport_mass_gradients = _core._transport_mass_gradients
 wall_coupling_and_jacobian = _core.wall_coupling_and_jacobian
 wall_coupling_and_jacobian_multilayer = _core.wall_coupling_and_jacobian_multilayer
 wall_exchange_and_jacobian = _core.wall_exchange_and_jacobian
@@ -87,6 +89,7 @@ __all__ = [
     "channel_residuals_and_jacobian",
     "combustor_residuals_and_jacobians",
     "density_and_jacobians",
+    "density_mass_gradient",
     "ejector_cd_nozzle_mass_flow_and_jacobian",
     "ejector_cd_nozzle_exit_static_and_jacobian",
     "ejector_choked_mass_flow_and_jacobian",
@@ -124,6 +127,7 @@ __all__ = [
     "pressure_loss_and_jacobian",
     "viscosity_and_jacobians",
     "viscosity_mass_gradient",
+    "transport_mass_gradients",
     "wall_coupling_and_jacobian",
     "wall_coupling_and_jacobian_multilayer",
     "wall_exchange_and_jacobian",

@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "state.h"
@@ -564,12 +565,25 @@ std::tuple<double, double> enthalpy_and_jacobian(double T,
 std::tuple<double, double, double>
 viscosity_and_jacobians(double T, double P, const std::vector<double> &X);
 
+// d(rho)/dY_k [kg/m^3 per unit mass fraction] at fixed (T, P), analytic
+// (ideal gas rho = P MW / (R_u T), drho/dX_j = rho W_j / MW chained to the
+// mass fractions), at the same T >= 10 K and P >= 1 Pa leaky floors as
+// density_and_jacobians (#1619). X are the mole fractions of the state whose
+// mass fractions are differentiated.
+std::vector<double> density_mass_gradient(double T, double P, const std::vector<double> &X);
+
 // d(mu)/dY_k [Pa*s per unit mass fraction] at fixed (T, P), analytic (Wilke's
 // rule, combaero::viscosity_dX chained to the mass fractions), at the same
 // T >= 10 K leaky floor as viscosity_and_jacobians (#964). X are the mole
 // fractions of the state whose mass fractions are differentiated. For the
 // Re-dependent orifice Cd: Re ~ 1/mu, so dRe/dY = -Re dmu/dY / mu.
 std::vector<double> viscosity_mass_gradient(double T, double P, const std::vector<double> &X);
+
+// (d(mu)/dY_k [Pa*s], d(k)/dY_k [W/(m*K)]) per unit mass fraction at fixed
+// (T, P), analytic (transport_and_dX chained to the mass fractions), at the
+// same T >= 10 K leaky floor as viscosity_and_jacobians (#1619).
+std::pair<std::vector<double>, std::vector<double>>
+transport_mass_gradients(double T, double P, const std::vector<double> &X);
 
 // -----------------------------------------------------------------------------
 // 5. Stagnation State Conversions

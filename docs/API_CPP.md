@@ -3376,10 +3376,21 @@ OrificeResult orifice_residuals_and_jacobian(
     const std::vector<double>& Y_up, double P_static_down, double Cd,
     double area, double beta, double P_rho_ref = -1.0);
 
+// d(rho)/dY_k [kg/m^3] at fixed (T, P), analytic (ideal gas chained to the
+// mass fractions; X the state's mole fractions), at the same T >= 10 K and
+// P >= 1 Pa leaky floors as density_and_jacobians (#1619).
+std::vector<double> density_mass_gradient(double T, double P, const std::vector<double>& X);
+
 // d(mu)/dY_k [Pa*s] at fixed (T, P), analytic (Wilke's rule chained to the
 // mass fractions; X the state's mole fractions): the composition column of a
 // Reynolds-dependent orifice Cd, Re ~ 1 / mu (#964).
 std::vector<double> viscosity_mass_gradient(double T, double P, const std::vector<double>& X);
+
+// (d(mu)/dY_k [Pa*s], d(k)/dY_k [W/(m*K)]) at fixed (T, P), analytic
+// (transport_and_dX chained to the mass fractions), at the same T >= 10 K
+// leaky floor as viscosity_and_jacobians (#1619).
+std::pair<std::vector<double>, std::vector<double>>
+transport_mass_gradients(double T, double P, const std::vector<double>& X);
 
 // Channel flow with Darcy friction; exit_head_lost adds the exit dynamic
 // head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588)

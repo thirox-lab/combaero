@@ -141,5 +141,272 @@ def test_user_f_multiplier_scales_the_drop_and_its_derivative() -> None:
     assert j_scaled == pytest.approx(2.0 * j_plain, rel=1e-9)
 
 
+@pytest.mark.parametrize("surface_kind", ["ribbed", "pin_fin"])
+@pytest.mark.parametrize("species", ["CH4", "H2O", "CO2", "H2"])
+@pytest.mark.parametrize("T", [300.0, 1500.0])
+@pytest.mark.parametrize("P", [1.0e5, 30.0e5])
+def test_surface_drop_composition_slope_matches_fd_1619(
+    surface_kind: str, species: str, T: float, P: float
+) -> None:
+    """#1619: ribbed and pin-fin d(dP)/dY at fixed mdot, T, P match central
+    differences to < 1e-6 for CH4, H2O, CO2, and H2 in air across Re regimes
+    and both flow directions."""
+    import math
+
+    import numpy as np
+
+    from combaero.network.components import PinFinModel
+
+    y_air = list(cb.species.dry_air_mass())
+    i_sp = cb.species_index_from_name(species)
+    i_n2 = cb.species_index_from_name("N2")
+    Y0 = np.array([0.9 * y for y in y_air], dtype=float)
+    Y0[i_sp] += 0.1
+    Y0 /= Y0.sum()
+    d = np.zeros_like(Y0)
+    d[i_sp], d[i_n2] = 1.0, -1.0
+    h = 1e-6
+
+    D = 0.02
+    A = math.pi * D * D / 4.0
+    mu0 = cb.viscosity(T, P, list(cb.mass_to_mole(list(Y0))))
+    if surface_kind == "ribbed":
+        model = RibbedModel(e_D=0.05, p_e=10.0)
+        # Re_ch values across low, mid, and high flow
+        mdots = [re * mu0 * A / D for re in (1500.0, 10000.0, 40000.0)]
+    else:
+        model = PinFinModel()
+        # Pin-fin Re_D in lower (<8000), blend (8000..12500), and upper (>12500)
+        a_min = A * cb.pin_fin_amin_over_afrontal(model.geometry())
+        mdots = [re_d * mu0 * a_min / model.pin_diameter for re_d in (3000.0, 10000.0, 30000.0)]
+
+    el = ChannelElement(
+        "ch", "A", "B", length=0.1, diameter=D, surface=ConvectiveSurface(area=0.01, model=model)
+    )
+    for m_base in mdots:
+        for sign in (1.0, -1.0):
+            m = sign * m_base
+            src_id = "A" if m >= 0.0 else "B"
+
+            def drop(Yv: np.ndarray, m_val: float = m) -> tuple[float, dict[str, float]]:
+                s_in = NetworkMixtureState(P=P, Pt=P, Tt=T, m_dot=m_val, Y=list(Yv))
+                s_out = NetworkMixtureState(P=P, Pt=P, Tt=T, m_dot=m_val, Y=list(Yv))
+                res, jac = el.residuals(s_in, s_out)
+                return -res[0], jac[0]
+
+            _, jac0 = drop(Y0)
+            g_an = sum(-jac0.get(f"{src_id}.Y[{k}]", 0.0) * d[k] for k in range(len(Y0)))
+            g_fd = (drop(Y0 + h * d)[0] - drop(Y0 - h * d)[0]) / (2.0 * h)
+            assert abs(g_an - g_fd) / max(abs(g_fd), 1e-12) < 1e-6
+
+
+@pytest.mark.parametrize("surface_kind", ["ribbed", "pin_fin"])
+@pytest.mark.parametrize("heated", [False, True])
+def test_merge_chamber_surface_segments_jacobian_1619(surface_kind: str, heated: bool) -> None:
+    """Issue #1619 reproducer: merge chamber (300 K air + 1500 K 20% CH4 side
+    stream) feeding two ribbed or pin-fin crossflow segments, adiabatic and
+    with a heated wall. Scaled error of all rows must stay below 1e-6."""
+    import math
+    import warnings
+
+    import numpy as np
+    from _fd_jacobian import fd_jacobian, scaled_error
+
+    from combaero.network import (
+        CrossflowSegmentElement,
+        FlowNetwork,
+        MomentumChamberNode,
+        NetworkSolver,
+        OrificeElement,
+        PinFinModel,
+        PlenumNode,
+        PressureBoundary,
+        ThermalWall,
+        WallLayer,
+    )
+
+    y_air = list(cb.species.dry_air_mass())
+    y_mix = [0.8 * y for y in y_air]
+    y_mix[cb.species_index_from_name("CH4")] += 0.2
+
+    g = FlowNetwork()
+    d = math.sqrt(4.0 * 5e-4 / math.pi)
+    g.add_node(PressureBoundary("main_in", Pt=1.02e5, Tt=300.0, Y=y_air))
+    g.add_node(PressureBoundary("side_in", Pt=1.05e5, Tt=1500.0, Y=y_mix))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=y_air))
+    g.add_node(MomentumChamberNode("mc", main_inlet="main_ch", area=5e-4))
+    g.add_node(PlenumNode("mid"))
+    g.add_element(ChannelElement("main_ch", "main_in", "mc", length=0.1, diameter=d))
+    g.add_element(
+        OrificeElement("side_or", "side_in", "mc", diameter=0.01, Cd=0.7, correlation="fixed")
+    )
+
+    def make_surface() -> ConvectiveSurface:
+        model = RibbedModel(e_D=0.05, p_e=10.0) if surface_kind == "ribbed" else PinFinModel()
+        return ConvectiveSurface(area=0.01, model=model)
+
+    seg1 = CrossflowSegmentElement(
+        "seg1", "mc", "mid", length=0.05, area=5e-4, to_kappa=0.0, next_seg="seg2"
+    )
+    seg1.surface = make_surface()
+    seg2 = CrossflowSegmentElement(
+        "seg2", "mid", "out", length=0.05, area=5e-4, from_kappa=0.0, prev_seg="seg1"
+    )
+    seg2.surface = make_surface()
+    g.add_element(seg1)
+    g.add_element(seg2)
+
+    if heated:
+        g.add_node(PressureBoundary("hi", Pt=1.2e5, Tt=1800.0, Y=y_air))
+        g.add_node(PressureBoundary("ho", Pt=1.0e5, Tt=1800.0, Y=y_air))
+        g.add_element(
+            ChannelElement(
+                "hot",
+                "hi",
+                "ho",
+                length=0.1,
+                diameter=0.02,
+                surface=ConvectiveSurface(area=0.01, model=SmoothModel()),
+            )
+        )
+        g.add_wall(ThermalWall("w1", "hot", "seg1", layers=[WallLayer(0.002, 20.0)]))
+
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve()
+    assert r["__success__"], r.get("__message__")
+    x = np.array(r["__x_solution__"])
+    _, J = s._residuals_and_jacobian(x)
+    err = scaled_error(J, fd_jacobian(s, x), x)
+    assert float(err.max()) < 1e-6, f"{surface_kind} heated={heated}: max err {err.max():.3e}"
+
+
+@pytest.mark.parametrize("surface_kind", ["ribbed", "pin_fin"])
+@pytest.mark.parametrize("flip", [False, True])
+def test_plenum_fed_surface_channel_composition_jacobian_1619(
+    surface_kind: str, flip: bool
+) -> None:
+    """#1619: ChannelElement leaving a mixing plenum (rest-feed static state)
+    in both forward and reversed flow must have scaled_error < 1e-6."""
+    import warnings
+
+    import numpy as np
+    from _fd_jacobian import fd_jacobian, scaled_error
+
+    from combaero.network import (
+        FlowNetwork,
+        NetworkSolver,
+        OrificeElement,
+        PinFinModel,
+        PlenumNode,
+        PressureBoundary,
+    )
+
+    y_air = list(cb.species.dry_air_mass())
+    y_mix = [0.8 * y for y in y_air]
+    y_mix[cb.species_index_from_name("CH4")] += 0.2
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=1.05e5, Tt=300.0, Y=y_air))
+    g.add_node(PressureBoundary("b", Pt=1.06e5, Tt=1500.0, Y=y_mix))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=y_air))
+    g.add_node(PlenumNode("m"))
+    g.add_element(OrificeElement("oa", "a", "m", diameter=0.01, Cd=0.7, correlation="fixed"))
+    g.add_element(OrificeElement("ob", "b", "m", diameter=0.008, Cd=0.7, correlation="fixed"))
+    model = RibbedModel(e_D=0.05, p_e=10.0) if surface_kind == "ribbed" else PinFinModel()
+    if flip:
+        g.add_element(
+            OrificeElement("drain", "m", "out", diameter=0.002, Cd=0.7, correlation="fixed")
+        )
+        ends = ("out", "m")
+    else:
+        ends = ("m", "out")
+    g.add_element(
+        ChannelElement(
+            "ch",
+            *ends,
+            length=0.2,
+            diameter=0.02,
+            surface=ConvectiveSurface(area=0.02, model=model),
+        )
+    )
+
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve()
+    assert r["__success__"], r.get("__message__")
+    x = np.array(r["__x_solution__"])
+    _, J = s._residuals_and_jacobian(x)
+    err = scaled_error(J, fd_jacobian(s, x), x)
+    assert float(err.max()) < 1e-6, f"{surface_kind} flip={flip}: max err {err.max():.3e}"
+
+
+@pytest.mark.parametrize(
+    ("p_drive", "re_band"),
+    [
+        (1.05e5, "lower"),
+        (1.25e5, "blend"),
+        (2.0e5, "upper"),
+    ],
+)
+def test_pin_fin_network_across_re_regimes_1619(p_drive: float, re_band: str) -> None:
+    """#1619: pin-fin network behind a mixing plenum across lower (<8000),
+    blend (8000..12500), and upper (>12500) Re_D regimes."""
+    import warnings
+
+    import numpy as np
+    from _fd_jacobian import fd_jacobian, scaled_error
+
+    from combaero.network import (
+        FlowNetwork,
+        NetworkSolver,
+        OrificeElement,
+        PinFinModel,
+        PlenumNode,
+        PressureBoundary,
+    )
+
+    y_air = list(cb.species.dry_air_mass())
+    y_mix = [0.8 * y for y in y_air]
+    y_mix[cb.species_index_from_name("CH4")] += 0.2
+
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=p_drive, Tt=300.0, Y=y_air))
+    g.add_node(PressureBoundary("b", Pt=p_drive + 0.05 * (p_drive - 1.0e5), Tt=1500.0, Y=y_mix))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=y_air))
+    g.add_node(PlenumNode("m"))
+    g.add_element(OrificeElement("oa", "a", "m", diameter=0.015, Cd=0.7, correlation="fixed"))
+    g.add_element(OrificeElement("ob", "b", "m", diameter=0.012, Cd=0.7, correlation="fixed"))
+    g.add_element(
+        ChannelElement(
+            "ch",
+            "m",
+            "out",
+            length=0.1,
+            diameter=0.02,
+            surface=ConvectiveSurface(area=0.01, model=PinFinModel()),
+        )
+    )
+
+    s = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = s.solve()
+    assert r["__success__"], r.get("__message__")
+    re_s = r["ch.Re_surface"]
+    if re_band == "lower":
+        assert re_s < 8000.0, f"expected lower Re_D regime, got {re_s}"
+    elif re_band == "blend":
+        assert 8000.0 < re_s < 12500.0, f"expected blend Re_D regime, got {re_s}"
+    else:
+        assert re_s > 12500.0, f"expected upper Re_D regime, got {re_s}"
+    x = np.array(r["__x_solution__"])
+    _, J = s._residuals_and_jacobian(x)
+    err = scaled_error(J, fd_jacobian(s, x), x)
+    assert float(err.max()) < 1e-6, f"band={re_band} Re_D={re_s}: max err {err.max():.3e}"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

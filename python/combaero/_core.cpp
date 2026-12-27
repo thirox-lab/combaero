@@ -9248,10 +9248,20 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "Returns: tuple(mu [Pa*s], d_mu_d_T [(Pa*s)/K], d_mu_d_P "
         "[(Pa*s)/Pa])");
 
+  m.def("_density_mass_gradient", &solver::density_mass_gradient, py::arg("T"),
+        py::arg("P"), py::arg("X"),
+        "Internal (#1619): d(rho)/dY_k [kg/m^3] at fixed (T, P), analytic "
+        "(ideal gas chained to the mass fractions). X: mole fractions of the state.");
+
   m.def("_viscosity_mass_gradient", &solver::viscosity_mass_gradient, py::arg("T"),
         py::arg("P"), py::arg("X"),
         "Internal (#964): d(mu)/dY_k [Pa*s] at fixed (T, P), analytic (Wilke's "
         "rule chained to the mass fractions). X: mole fractions of the state.");
+
+  m.def("_transport_mass_gradients", &solver::transport_mass_gradients, py::arg("T"),
+        py::arg("P"), py::arg("X"),
+        "Internal (#1619): (d(mu)/dY_k [Pa*s], d(k)/dY_k [W/(m*K)]) at fixed "
+        "(T, P), analytic (transport_and_dX chained to the mass fractions).");
 
   m.def(
       "equivalence_ratio",

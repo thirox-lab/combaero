@@ -437,10 +437,31 @@ density_and_jacobians(double T, double P, const std::vector<double> &X) {
   return {rho, d_rho_d_T, d_rho_d_P};
 }
 
+std::vector<double> density_mass_gradient(double T, double P,
+                                          const std::vector<double> &X) {
+  const double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));
+  const double P_eff = (P > 1.0) ? P : (1.0 + 0.1 * (P - 1.0));
+  const double rho = combaero::density(T_eff, P_eff, X);
+  const double mw = combaero::mwmix(X);
+  std::vector<double> drho_dX(X.size(), 0.0);
+  for (std::size_t j = 0; j < X.size(); ++j) {
+    drho_dX[j] = rho * combaero::species_molar_mass(j) / mw;
+  }
+  return combaero::mole_gradient_to_mass(X, drho_dX);
+}
+
 std::vector<double> viscosity_mass_gradient(double T, double P,
                                             const std::vector<double> &X) {
   const double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));
   return combaero::mole_gradient_to_mass(X, combaero::viscosity_dX(T_eff, P, X));
+}
+
+std::pair<std::vector<double>, std::vector<double>>
+transport_mass_gradients(double T, double P, const std::vector<double> &X) {
+  const double T_eff = (T > 10.0) ? T : (10.0 + 0.1 * (T - 10.0));
+  const auto tx = combaero::transport_and_dX(T_eff, P, X);
+  return {combaero::mole_gradient_to_mass(X, tx.dmu_dX),
+          combaero::mole_gradient_to_mass(X, tx.dk_dX)};
 }
 
 std::tuple<double, double> enthalpy_and_jacobian(double T,
