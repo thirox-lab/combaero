@@ -14,6 +14,7 @@ from __future__ import annotations
 import csv
 from collections import defaultdict
 from functools import cache
+from typing import Any
 
 import numpy as np
 import pytest
@@ -31,6 +32,7 @@ from combaero.network import (
     PressureBoundary,
     WallLayer,
 )
+from combaero.network.components import NetworkMixtureState
 from combaero.network.second_law import SecondLawReport
 from validation.cooling import jet_array_runner
 from validation.cooling.schema import DATA_ROOT, load_dataset
@@ -259,3 +261,102 @@ def test_the_wall_heat_of_starved_rows_has_exact_slopes(
         x[solver.unknown_names.index("ia__p4.m_dot")] = dead_row
     J = solver._residuals_and_jacobian(x)[1].toarray()
     assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-5
+
+
+def _creeping_array() -> FlowNetwork:
+    """Ten rows of 0.8 mm holes at Re_j 70 to 470 under 1500 K gas: far more
+    wall than the gas in the gap can take heat from."""
+    air = cb.species.dry_air_mass()
+    d, n = 8e-4, 10
+    span, pitch = 48 * d, 15.0 * d
+    g = FlowNetwork()
+    for name, P, T in (
+        ("supply", 1.001e5, 300.0),
+        ("exit", 1.0e5, 300.0),
+        ("hot_in", 1.05e5, 1500.0),
+        ("hot_out", 1.0e5, 1500.0),
+    ):
+        g.add_node(PressureBoundary(name, Pt=P, Tt=T, Y=air))
+    hot = ConvectiveSurface(area=n * pitch * span)
+    g.add_element(
+        ChannelElement("hot", "hot_in", "hot_out", length=n * pitch, diameter=0.1, surface=hot)
+    )
+    a = ImpingementArray(
+        "ia", n_rows=n, d_jet=d, xn_d=15.0, yn_d=8.0, z_d=1.0, span=span, plate_thickness=d
+    )
+    a.add_to(g, "supply", "exit")
+    a.add_wall(g, "w", "hot", [WallLayer(thickness=0.001, conductivity=20.0)])
+    return g
+
+
+def test_the_gap_gas_never_passes_the_hot_gas() -> None:
+    """Each row takes heat with all the gas in the gap. With the supply's
+    temperature as that gas's inlet, every row heated it again from 300 K, to
+    2243 K under 1500 K gas."""
+    r = NetworkSolver(_creeping_array()).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    gap = [r[f"ia__c{i}.Tt"] for i in range(1, 11)]
+    assert max(gap) > 1400.0  # the limit is at work
+    assert max(gap) < 1500.0
+
+
+def test_a_row_running_backwards_reads_the_gas_in_the_gap() -> None:
+    """Supply below the gap, a 700 K bypass: gas leaves through every hole and
+    no supply gas enters. T_aw read 749 K, above every gas there."""
+    g = _starved_array(0.03)
+    g.nodes["feed"].Pt = 0.98e5
+    g.nodes["bypass_in"].Tt = 700.0
+    solver = NetworkSolver(g)
+    r = solver.solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    for i in range(1, _ROWS + 1):
+        assert r[f"ia__p{i}.m_dot"] < 0.0
+        assert r[f"w__r{i}.T_aw_b"] == pytest.approx(700.0, abs=1e-6), i
+        assert r[f"ia__p{i}.eta_r"] == 1.0
+        assert r[f"ia__p{i}.bypass_fraction"] == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("bypass", [0.02, None])
+@pytest.mark.parametrize("row", [1, 4, 8])
+def test_the_capacity_of_the_gap_gas_and_its_slopes(bypass: float | None, row: int) -> None:
+    """C (T_other - T_aw) = the most the arriving streams can take up, with
+    slopes by every flow, node temperature and T_aw: rows starved, reversed and
+    blowing, and a gap running backwards."""
+    solver = NetworkSolver(_starved_array(bypass))
+    r = solver.solve(timeout=60.0)
+    x = np.array(r["__x_solution__"])
+    eid, gap = f"ia__p{row}", f"ia__c{row}"
+    air = cb.species.dry_air_mass()
+    T0 = {n: float(r.get(f"{n}.Tt", 300.0)) for n in solver.network.nodes}
+    T0["hot_in"] = 1200.0
+
+    def capacity(x: np.ndarray, T: dict[str, float], T_aw: float = 305.0) -> Any:
+        def read(n: str) -> NetworkMixtureState:
+            return NetworkMixtureState(P=1e5, Pt=1e5, Tt=T[n], m_dot=0.0, Y=list(air))
+
+        return solver._wall_capacity(
+            eid, ("supply", read("supply"), T_aw), ("hot_in", T["hot_in"]), x, read
+        )
+
+    cap = capacity(x, T0)
+    streams = solver._flows_arriving(gap, x)
+    X = cb.species.dry_air()
+    most = sum(m * (cb.h_mass(1200.0, X) - cb.h_mass(T0[n], X)) for m, _, _, n in streams)
+    taken = cap.C * (1200.0 - 305.0)
+    assert taken == pytest.approx(most, rel=1e-9)
+    assert cap.sign == 1.0
+    assert set(cap.dm) == {i for _, i, _, _ in streams}
+    for i, d in cap.dm.items():
+        e = abs(x[i]) * 1e-4
+        up, dn = x.copy(), x.copy()
+        up[i] += e
+        dn[i] -= e
+        assert d == pytest.approx((capacity(up, T0).C - capacity(dn, T0).C) / (2 * e), rel=1e-7)
+    for n, d in cap.dT.items():
+        C = [capacity(x, {**T0, n: T0[n] + s * 0.01}).C for s in (1.0, -1.0)]
+        assert d == pytest.approx((C[0] - C[1]) / 0.02, rel=1e-5, abs=1e-9 * cap.C), n
+    C = [capacity(x, T0, 305.0 + s * 0.01).C for s in (1.0, -1.0)]
+    assert cap.dT_aw == pytest.approx((C[0] - C[1]) / 0.02, rel=1e-6)
+    # Gas already past the other side's temperature takes up nothing.
+    assert capacity(x, {**T0, "hot_in": min(T0.values()) - 1.0}, 200.0).C == 0.0
+    assert "supply" not in solver._wall_coupled_nodes

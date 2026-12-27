@@ -10827,17 +10827,21 @@ class ImpingementPlateElement(OrificeElement):
             T_0 = float(temperatures.get(self._bypass_node, T_j))
         m_b = float(flows.get(self._bypass_segment, 0.0)) if self._bypass_segment else 0.0
         dT0 = T_0 - T_j
+        # Past 1 where reversed rows have drained gap gas before this one: the
+        # gas left is all bypass, and its share stays 1 (#1624).
         has_share = m_b > 0.0 and m_c > 0.0
-        phi = m_b / m_c if has_share else 0.0
+        drained = m_b >= m_c > 0.0
+        phi = min(m_b / m_c, 1.0) if has_share else 0.0
         eta = float(row.eta_r)
         dT_aw_dsources: dict[str, float] = {}
         if has_share and dT0 != 0.0:
             # d/dm_s of eta(G) m_b / m_c over every crossflow source s, and
             # d/dm_b on the bypass lead-in (one and the same at row 1).
-            d_src = (row.deta_r_dm_crossflow * phi - eta * m_b / (m_c * m_c)) * dT0
+            d_phi = 0.0 if drained else eta / m_c * dT0
+            d_src = row.deta_r_dm_crossflow * phi * dT0 - phi * d_phi
             dT_aw_dsources = dict.fromkeys(self._crossflow_sources, d_src)
             dT_aw_dsources[self._bypass_segment] = (
-                dT_aw_dsources.get(self._bypass_segment, 0.0) + eta / m_c * dT0
+                dT_aw_dsources.get(self._bypass_segment, 0.0) + d_phi
             )
         return _ImpingementPlateResult(
             h=row.h * mult,

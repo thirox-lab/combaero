@@ -299,18 +299,19 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   out.h = out.Nu * scale;
   out.dh_dm_jet = scale * g_j * dNu_j_dm;
   out.dh_dm_crossflow = scale * (g_j * dNu_j_dmc + g_c * dNu_c_dmc);
-  // eta_r on the crossflow over the jet's MAGNITUDE: a starved or reversed
-  // jet row is crossflow-controlled, eta_r -> 1 from either side of m_jet = 0.
+  // eta_r: a row without jets is crossflow-controlled. It runs to 1 as the
+  // jets starve and stays there reversed, where no supply gas enters the gap.
   // The signed ratio sent a reversed jet to eta_r = 0 (T_aw = T_j), a jump of
   // the whole bypass share across zero jet flow, unflagged (CR-3630 D.2,
-  // B(5,4,1) at mc/mj 0.5 and 1.0: the first rows starve).
+  // B(5,4,1) at mc/mj 0.5 and 1.0: the first rows starve); its magnitude let
+  // supply gas back in as the reversed flow grew (#1624).
   // No crossflow approaching (or one leaving): the jets set the temperature.
   // Capped where m_jet -> 0 overflows the ratio, long past where eta_r is 1.
-  const double gc_eta = has_jet && m_crossflow > 0.0
-                            ? std::min(c * m_crossflow / std::abs(m_jet),
+  const double gc_eta = m_jet > 0.0 && m_crossflow > 0.0
+                            ? std::min(c * m_crossflow / m_jet,
                                        std::numeric_limits<double>::max())
                             : 0.0;
-  if (!has_jet && m_crossflow > 0.0) {
+  if (!(m_jet > 0.0) && m_crossflow > 0.0) {
     out.eta_r = 1.0;  // the closure's Gc/Gj -> infinity limit, zero slope
     out.eta_r_extrapolated = true;
     return out;
@@ -319,9 +320,9 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   out.eta_r = eta.eta;
   out.eta_r_extrapolated = eta.extrapolated;
   if (gc_eta > 0.0) {
-    // d(c m_c / |m_jet|)/dm_jet = -gc_eta / m_jet.
+    // d(c m_c / m_jet)/dm_jet = -gc_eta / m_jet.
     out.deta_r_dm_jet = -eta.deta_dGc_Gj * gc_eta / m_jet;
-    out.deta_r_dm_crossflow = eta.deta_dGc_Gj * c / std::abs(m_jet);
+    out.deta_r_dm_crossflow = eta.deta_dGc_Gj * c / m_jet;
   }
   return out;
 }

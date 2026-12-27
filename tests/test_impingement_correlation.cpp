@@ -485,8 +485,9 @@ TEST(JetRowHeatTransfer, EtaRFlowDerivativesMatchCentralDifferences) {
 }
 
 TEST(JetRowHeatTransfer, AStarvedOrReversedJetIsCrossflowControlled) {
-  // eta_r -> 1 from both sides of zero jet flow (the signed Gc/Gj sent a
-  // reversed jet to 0), flagged, and its partials still match differences.
+  // eta_r -> 1 as the jet starves, and stays 1 reversed, where no supply gas
+  // enters the gap (the signed Gc/Gj sent it to 0, its magnitude let it fall
+  // as the reversed flow grew, #1624); flagged, partials match differences.
   combaero::cooling::JetRowGeometry g;
   g.d = 0.00254;
   g.xn_d = 5.0;
@@ -502,14 +503,16 @@ TEST(JetRowHeatTransfer, AStarvedOrReversedJetIsCrossflowControlled) {
     const auto r = row(mj, mc);
     EXPECT_GT(r.eta_r, 0.99) << mj;
     EXPECT_TRUE(r.eta_r_extrapolated) << mj;
-    EXPECT_NEAR(r.eta_r, row(-mj, mc).eta_r, 1e-15) << mj;
     const double e = 1e-10;
     const double fd_j = (row(mj + e, mc).eta_r - row(mj - e, mc).eta_r) / (2 * e);
     const double fd_c = (row(mj, mc + e).eta_r - row(mj, mc - e).eta_r) / (2 * e);
     EXPECT_NEAR(r.deta_r_dm_jet, fd_j, std::abs(fd_j) * 1e-5) << mj;
     EXPECT_NEAR(r.deta_r_dm_crossflow, fd_c, std::abs(fd_c) * 1e-5) << mj;
   }
-  EXPECT_EQ(row(0.0, mc).eta_r, 1.0);
+  for (double mj : {0.0, -1e-300, -1e-4, -0.01}) {
+    EXPECT_EQ(row(mj, mc).eta_r, 1.0) << mj;
+    EXPECT_EQ(row(mj, mc).deta_r_dm_jet, 0.0) << mj;
+  }
   EXPECT_TRUE(row(0.0, mc).eta_r_extrapolated);
   // No crossflow approaching (or a reversed one): the jets set it.
   EXPECT_EQ(row(-1e-4, 0.0).eta_r, 0.0);
