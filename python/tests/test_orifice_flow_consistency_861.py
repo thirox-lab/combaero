@@ -111,8 +111,8 @@ def test_the_row_is_m_minus_a_root(model: str) -> None:
     seen = []
     orig = components.OrificeElement._flow_consistent_residuals
 
-    def spy(self, si, so, flows, cd, reverse):
-        res, jac = orig(self, si, so, flows, cd, reverse)
+    def spy(self, si, so, flows, cd, reverse, *args, **kwargs):
+        res, jac = orig(self, si, so, flows, cd, reverse, *args, **kwargs)
         seen.append((copy.copy(si), copy.copy(so), flows, cd, reverse, res[0]))
         return res, jac
 

@@ -7061,6 +7061,21 @@ class OrificeElement(NetworkElement):
         now["_area_source"] = "" if self.area is None else "user"
         given_now(self, "diameter", "area", "_area_source")
 
+    def _hole_viscosity(self, state_in: "NetworkMixtureState") -> float:
+        """The viscosity the hole Reynolds number reads."""
+        mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
+        return 1.8e-5 if mu <= 0.0 else mu
+
+    def _hole_reynolds_at(self, m_dot: float, mu: float) -> float:
+        """_hole_reynolds at a flow and a viscosity already known."""
+        d = self._orifice_geom.d if self._orifice_geom is not None else 0.0
+        if d <= 0.0:
+            return 1.0e5
+        m_dot_hole = abs(m_dot) / self._hole_count()
+        # No flow yet: a mid-range seed, not the top of the table, so the
+        # first Newton step starts on a responsive part of the curve.
+        return 1.0e4 if m_dot_hole <= 1e-12 else (4.0 * m_dot_hole) / (math.pi * d * mu)
+
     def _hole_reynolds(self, state_in: "NetworkMixtureState") -> float:
         """Reynolds number of the flow through ONE hole, based on its diameter.
 
@@ -7069,18 +7084,9 @@ class OrificeElement(NetworkElement):
         orifice there is one hole carrying all the flow; EffusionPlateElement
         overrides this to divide by the hole count.
         """
-        d = self._orifice_geom.d if self._orifice_geom is not None else 0.0
-        if d <= 0.0:
+        if self._orifice_geom is None or self._orifice_geom.d <= 0.0:
             return 1.0e5
-        mu = cb.transport_state(state_in.Tt, state_in.P, state_in.X).mu
-        if mu <= 0.0:
-            mu = 1.8e-5
-        m_dot_hole = abs(state_in.m_dot) / self._hole_count()
-        if m_dot_hole <= 1e-12:
-            # No flow yet: a mid-range seed, not the top of the table, so the
-            # first Newton step starts on a responsive part of the curve.
-            return 1.0e4
-        return (4.0 * m_dot_hole) / (math.pi * d * mu)
+        return self._hole_reynolds_at(state_in.m_dot, self._hole_viscosity(state_in))
 
     def _hole_count(self) -> float:
         """Holes carrying the element's mass flow in parallel. One, here."""
@@ -7161,7 +7167,7 @@ class OrificeElement(NetworkElement):
         state_in: "NetworkMixtureState",
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None = None,
-    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+    ) -> tuple[list[float], MutableMapping[int, dict[str, float]]]:
 
         if self.closed:
             # Closed (#1024): a wall, m = 0. Exact and linear, so the Jacobian
@@ -7182,29 +7188,36 @@ class OrificeElement(NetworkElement):
                 self._pass_through_exit_head_spec(False),
             )
 
-        w, dw = self._hole_cd.flow_weight(state_in, state_out, flows)
+        pair = self._hole_cd.drive_pair(state_in, state_out, flows)
+        w, dw = self._hole_cd._flow_weight_on(state_in, state_out, pair)
         if w == 1.0:
-            return self._one_way_residuals(state_in, state_out, flows, reverse=False)
+            return self._one_way_residuals(state_in, state_out, flows, reverse=False, pair=pair)
         if w == 0.0:
-            return self._one_way_residuals(state_in, state_out, flows, reverse=True)
+            return self._one_way_residuals(state_in, state_out, flows, reverse=True, pair=pair)
         # Between the nodes' Pt, within ~3 Pa of equal: the two directions'
         # rows, each solved with its own Cd, weighted. Blending the Cd and then
         # the kernels gave each direction part of the other's Cd (#1535). The
         # direction comes from the pressures, so m_calc does not jump as m
         # crosses zero (#554).
-        (f_f,), jac_f = self._one_way_residuals(state_in, state_out, flows, reverse=False)
-        (f_r,), jac_r = self._one_way_residuals(state_in, state_out, flows, reverse=True)
-        d_f, d_r = jac_f[0], jac_r[0]
-        # dict.fromkeys, not a set union: a set of str iterates in hash order,
-        # randomised per process, and the key order sets how assemble() sums
-        # coinciding terms -- a 1-ulp Jacobian change that moved the path.
-        row = {
-            k: w * d_f.get(k, 0.0) + (1.0 - w) * d_r.get(k, 0.0)
-            for k in dict.fromkeys([*d_f, *d_r])
-        }
-        for name, c in dw.items():
-            row[name] = row.get(name, 0.0) + (f_f - f_r) * c
-        return [w * f_f + (1.0 - w) * f_r], {0: row}
+        (f_f,), jac_f = self._one_way_residuals(
+            state_in, state_out, flows, reverse=False, pair=pair
+        )
+        (f_r,), jac_r = self._one_way_residuals(state_in, state_out, flows, reverse=True, pair=pair)
+
+        def jacobian() -> dict[int, dict[str, float]]:
+            d_f, d_r = jac_f[0], jac_r[0]
+            # dict.fromkeys, not a set union: a set of str iterates in hash order,
+            # randomised per process, and the key order sets how assemble() sums
+            # coinciding terms -- a 1-ulp Jacobian change that moved the path.
+            row = {
+                k: w * d_f.get(k, 0.0) + (1.0 - w) * d_r.get(k, 0.0)
+                for k in dict.fromkeys([*d_f, *d_r])
+            }
+            for name, c in dw.items():
+                row[name] = row.get(name, 0.0) + (f_f - f_r) * c
+            return {0: row}
+
+        return [w * f_f + (1.0 - w) * f_r], LazyJacobian(jacobian)
 
     def _one_way_residuals(
         self,
@@ -7212,10 +7225,11 @@ class OrificeElement(NetworkElement):
         state_out: "NetworkMixtureState",
         flows: dict[str, float] | None,
         reverse: bool,
-    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        pair: Any,
+    ) -> tuple[list[float], MutableMapping[int, dict[str, float]]]:
         """The row for flow in the declared direction, or against it."""
         m_dot = state_in.m_dot
-        effective_cd = self._effective_Cd(state_in, state_out, flows, reverse)
+        own_cd = self._cd_follows_own_flow()
 
         # A discharge-hole Cd rises with the hole Reynolds number, which is
         # linear in the flow. Evaluated at the solver's iterate, the row
@@ -7230,42 +7244,46 @@ class OrificeElement(NetworkElement):
         # ran BACKWARDS wherever 0 < Pt - p2 < q_pipe: the row's slope in Pt
         # flipped and Newton walked away from the root. Solved out the same
         # way, m* = m_calc(m*, x) has the sign of the stagnation drive.
-        if self._approach_reads_flow():
-            return self._flow_consistent_residuals(
-                state_in, state_out, flows, effective_cd, reverse
+        if self._approach_reads_flow() or (own_cd and self._flow_nonlinear_in_cd()):
+            # _self_consistent_residuals takes m = Cd K (#582); Jobson's flow
+            # is not linear in Cd, so solve m* = m_calc(m*) on the kernel's
+            # own d(m)/d(Cd) instead (#854).
+            cd_eval = (
+                None
+                if own_cd
+                else self._hole_cd._evaluate_on(state_in, state_out, flows, reverse, pair)
             )
-        if self._cd_follows_own_flow():
-            if self._flow_nonlinear_in_cd():
-                # _self_consistent_residuals takes m = Cd K (#582); Jobson's
-                # flow is not linear in Cd, so solve m* = m_calc(m*) on the
-                # kernel's own d(m)/d(Cd) instead (#854).
-                return self._flow_consistent_residuals(
-                    state_in, state_out, flows, effective_cd, reverse
-                )
+            cd_it = 0.0 if cd_eval is None else float(cd_eval[0].Cd)
+            return self._flow_consistent_residuals(
+                state_in, state_out, flows, cd_it, reverse, pair=pair, cd_eval=cd_eval
+            )
+        if own_cd:
             return self._self_consistent_residuals(
-                state_in, state_out, flows, effective_cd, reverse
+                state_in, state_out, flows, 0.0, reverse, pair=pair
             )
 
-        m_calc, partials = self._flow_and_partials(
-            state_in, state_out, effective_cd, flows, reverse
+        r_iter, ctx_iter = self._hole_cd._evaluate_on(state_in, state_out, flows, reverse, pair)
+        effective_cd = float(r_iter.Cd)
+        m_calc, partials = self._flow_with_pair(
+            state_in, state_out, effective_cd, pair, flows, reverse
         )
         dm_dcd = partials.pop(_DM_DCD, 0.0)
-        res = [m_dot - m_calc]
 
-        # Assemble Jacobian with respect to all node and element unknowns
-        jac: dict[int, dict[str, float]] = {0: {f"{self.id}.m_dot": 1.0}}
-        for name, d in partials.items():
-            jac[0][name] = jac[0].get(name, 0.0) - d
+        def jacobian() -> dict[int, dict[str, float]]:
+            jac: dict[int, dict[str, float]] = {0: {f"{self.id}.m_dot": 1.0}}
+            for name, d in partials.items():
+                jac[0][name] = jac[0].get(name, 0.0) - d
+            # The Cd moves with the flow (Re) and, duct-fed, with the crossflow
+            # (U1/Vi): d(m_calc)/d(x) += d(m_calc)/d(Cd) dCd/dx. That is
+            # m_calc/Cd where m_calc is linear in Cd; into a pipe k(beta, C)
+            # adds to it.
+            if effective_cd > 0.0:
+                for name, dcd in self._hole_cd._dcd_by_name(r_iter, ctx_iter).items():
+                    name = _own_flow_key(name, self.id)
+                    jac[0][name] = jac[0].get(name, 0.0) - dm_dcd * dcd
+            return jac
 
-        # The Cd moves with the flow (Re) and, duct-fed, with the crossflow
-        # (U1/Vi): d(m_calc)/d(x) += d(m_calc)/d(Cd) dCd/dx. That is m_calc/Cd
-        # where m_calc is linear in Cd; into a pipe k(beta, C) adds to it.
-        if effective_cd > 0.0:
-            for name, dcd in self._dCd_dnames(state_in, state_out, flows, reverse=reverse).items():
-                name = _own_flow_key(name, self.id)
-                jac[0][name] = jac[0].get(name, 0.0) - dm_dcd * dcd
-
-        return res, jac
+        return [m_dot - m_calc], LazyJacobian(jacobian)
 
     def _flow_nonlinear_in_cd(self) -> bool:
         """True when m_calc is not linear in Cd even without a recovering
@@ -7560,6 +7578,17 @@ class OrificeElement(NetworkElement):
             out[name] = out.get(name, 0.0) + dP_dbeta * c
         return float(a.P), out
 
+    def _flow_with_pair(
+        self, si: Any, so: Any, cd: float, pair: Any, flows: dict[str, float] | None, reverse: bool
+    ) -> tuple[float, dict[str, float]]:
+        """_flow_and_partials for a row that has its drive pair."""
+        if pair is not None:
+            return self._flow_on_drive_pair(si, so, cd, pair, flows, reverse)
+        if not reverse:
+            return self._kernel_from(si, so, self.from_node, self.to_node, cd, flows)
+        m, d = self._kernel_from(so, si, self.to_node, self.from_node, cd, flows)
+        return -m, {k: -v for k, v in d.items()}
+
     def _flow_and_partials(
         self,
         state_in: "NetworkMixtureState",
@@ -7586,12 +7615,7 @@ class OrificeElement(NetworkElement):
         (_flow_on_drive_pair); every other orifice evaluates as before.
         """
         pair = self._hole_cd.drive_pair(state_in, state_out, flows)
-        if pair is not None:
-            return self._flow_on_drive_pair(state_in, state_out, cd, pair, flows, reverse)
-        if not reverse:
-            return self._kernel_from(state_in, state_out, self.from_node, self.to_node, cd, flows)
-        m, d = self._kernel_from(state_out, state_in, self.to_node, self.from_node, cd, flows)
-        return -m, {k: -v for k, v in d.items()}
+        return self._flow_with_pair(state_in, state_out, cd, pair, flows, reverse)
 
     def _flow_on_drive_pair(
         self,
@@ -7673,7 +7697,9 @@ class OrificeElement(NetworkElement):
         flows: dict[str, float] | None,
         cd_iterate: float,
         reverse: bool,
-    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        *,
+        pair: Any = None,
+    ) -> tuple[list[float], MutableMapping[int, dict[str, float]]]:
         """Row m - m*(x), with m* = Cd(Re(m*)) K(x) solved here (#582).
 
         K = m_calc / Cd from C++ (m_calc is linear in Cd). Newton on the
@@ -7683,27 +7709,24 @@ class OrificeElement(NetworkElement):
           dm*/dx = (dm_calc/dx|_Cd + K dCd/dx) / (1 - K dCd/dm).
         """
         m_dot = float(state_in.m_dot)
-        cd0 = max(cd_iterate, 1e-4)
-        K = self._flow_and_partials(state_in, state_out, cd0, flows, reverse)[0] / cd0
+        r_iter, ctx, eval_at = self._hole_cd._for_own_flow(
+            state_in, state_out, flows, reverse, pair
+        )
+        cd0 = max(cd_iterate if cd_iterate > 0.0 else float(r_iter.Cd), 1e-4)
+        K = self._flow_with_pair(state_in, state_out, cd0, pair, flows, reverse)[0] / cd0
         sgn = 1.0 if K >= 0.0 else -1.0
         aK = abs(K)
-        probe = copy.copy(state_in)
         m_key = f"{self.id}.m_dot"
-
-        def cd_and_slope(a: float, continued: bool = True) -> tuple[float, float]:
-            probe.m_dot = a
-            cd = self._effective_Cd(probe, state_out, flows, reverse)
-            if not a > 0:
-                return cd, 0.0
-            d = self._dCd_dnames(probe, state_out, flows, continued, reverse)
-            return cd, d.get(m_key, 0.0)
 
         a = aK * cd0
         lo: float | None = None  # an a with g(a) < 0
         hi: float | None = None  # an a with g(a) > 0
         done = False
+        a_last, r_last, slope_last = math.nan, None, 0.0
         for _ in range(50):
-            cd, slope = cd_and_slope(a)
+            r_last, slope = eval_at(a, True)
+            cd = float(r_last.Cd)
+            a_last, slope_last = a, slope
             g = a - cd * aK
             if g < 0.0:
                 lo = a
@@ -7724,7 +7747,7 @@ class OrificeElement(NetworkElement):
             # 50 steps end up to 1.7% short of the root (#861). g(0) < 0 and,
             # with Cd <= 1, g(|K|) >= 0, so the root is bracketed.
             a = _root_on_bracket(
-                lambda t: t - cd_and_slope(t)[0] * aK,
+                lambda t: t - float(eval_at(t, True)[0].Cd) * aK,
                 a,
                 lo,
                 hi,
@@ -7732,26 +7755,35 @@ class OrificeElement(NetworkElement):
             )
         # The search above may lean on C++'s slope continued below the Re
         # floor; the sensitivities below are of the HELD value (#760).
-        cd_star, cd_m = cd_and_slope(a, continued=False)
+        if done and a == a_last and not r_last.re_held:
+            r_star, cd_m = r_last, slope_last
+        else:
+            r_star, cd_m = eval_at(a, False)
+        probe = copy.copy(state_in)
         probe.m_dot = sgn * a
-        m_star, partial = self._flow_and_partials(probe, state_out, cd_star, flows, reverse)
+        m_star, partial = self._flow_with_pair(
+            probe, state_out, float(r_star.Cd), pair, flows, reverse
+        )
         # Linear in Cd here: with a pipe on either side the row solves its
         # flow on the kernel (_flow_consistent_residuals), so K above is exact
         # and d(m)/d(Cd) = K.
         partial.pop(_DM_DCD, None)
-        denom = 1.0 - aK * cd_m
-        # Cd's other dependencies (a duct-fed hole's U1/Vi), at m*.
-        # The exit-crossflow term's chamber through-flow reads the ITERATE's
-        # own m_dot, not m*: an ordinary column here (_DCD_DM_VIA_CHAMBER).
-        for name, dcd in self._dCd_dnames(probe, state_out, flows, reverse=reverse).items():
-            if name != m_key:
-                name = _own_flow_key(name, self.id)
-                partial[name] = partial.get(name, 0.0) + K * dcd
 
-        row: dict[str, float] = {m_key: 1.0}
-        for name, d in partial.items():
-            row[name] = row.get(name, 0.0) - d / denom
-        return [m_dot - m_star], {0: row}
+        def jacobian() -> dict[int, dict[str, float]]:
+            denom = 1.0 - aK * cd_m
+            # Cd's other dependencies (a duct-fed hole's U1/Vi), at m*.
+            # The exit-crossflow term's chamber through-flow reads the ITERATE's
+            # own m_dot, not m*: an ordinary column here (_DCD_DM_VIA_CHAMBER).
+            for name, dcd in self._hole_cd._dcd_by_name(r_star, ctx).items():
+                if name != m_key:
+                    name = _own_flow_key(name, self.id)
+                    partial[name] = partial.get(name, 0.0) + K * dcd
+            row: dict[str, float] = {m_key: 1.0}
+            for name, d in partial.items():
+                row[name] = row.get(name, 0.0) - d / denom
+            return {0: row}
+
+        return [m_dot - m_star], LazyJacobian(jacobian)
 
     def _approach_reads_flow(self) -> bool:
         """Does m_calc read this element's own flow through the approach
@@ -7765,7 +7797,10 @@ class OrificeElement(NetworkElement):
         flows: dict[str, float] | None,
         cd_iterate: float,
         reverse: bool,
-    ) -> tuple[list[float], dict[int, dict[str, float]]]:
+        *,
+        pair: Any,
+        cd_eval: tuple[Any, Any] | None,
+    ) -> tuple[list[float], MutableMapping[int, dict[str, float]]]:
         """Row m - m*(x), with m* = m_calc(m*, x) solved here (#651).
 
         m_calc reads the element's own flow through the approach pipe's static
@@ -7783,32 +7818,42 @@ class OrificeElement(NetworkElement):
         """
         m_key = f"{self.id}.m_dot"
         own_cd = self._cd_follows_own_flow()
+        if own_cd:
+            _, cd_ctx, eval_cd = self._hole_cd._for_own_flow(
+                state_in, state_out, flows, reverse, pair
+            )
         p_in, p_out = copy.copy(state_in), copy.copy(state_out)
 
         def evaluate(
-            a: float,
+            a_val: float,
             continued: bool = True,
-        ) -> tuple[float, float, dict[str, float], float, dict[str, float]]:
-            p_in.m_dot = a
-            p_out.m_dot = a
-            cd = self._effective_Cd(p_in, p_out, flows, reverse) if own_cd else cd_iterate
-            m, part = self._flow_and_partials(p_in, p_out, cd, flows, reverse)
+        ) -> tuple[float, float, dict[str, float], float, float, Any]:
+            p_in.m_dot = a_val
+            p_out.m_dot = a_val
+            if own_cd:
+                r_cd, raw_slope = eval_cd(a_val, continued)
+                cd = float(r_cd.Cd)
+                dcd_m = raw_slope if cd > 0.0 else 0.0
+            else:
+                r_cd, cd, dcd_m = None, cd_iterate, 0.0
+            m, part = self._flow_with_pair(p_in, p_out, cd, pair, flows, reverse)
             dm_dcd = part.pop(_DM_DCD, 0.0)
-            dcd = (
-                self._dCd_dnames(p_in, p_out, flows, continued, reverse)
-                if (own_cd and cd > 0.0)
-                else {}
-            )
-            slope = part.get(m_key, 0.0) + dm_dcd * dcd.get(m_key, 0.0)
-            return m, slope, part, dm_dcd, dcd
+            slope = part.get(m_key, 0.0) + dm_dcd * dcd_m
+            return m, slope, part, dm_dcd, cd, r_cd
 
-        a = evaluate(float(state_in.m_dot))[0]
+        a0 = float(state_in.m_dot)
+        ev0 = evaluate(a0)
+        a = ev0[0]
         # The signs of h(a) = a - m_calc(a) seen on the way bracket the root.
         lo: float | None = None  # an a with h(a) < 0
         hi: float | None = None  # an a with h(a) > 0
         done = False
-        for _ in range(60):
-            m, slope, _, _, _ = evaluate(a)
+        a_last = math.nan
+        last_eval: tuple[float, float, dict[str, float], float, float, Any] | None = None
+        for it in range(60):
+            ev = ev0 if (it == 0 and a == a0) else evaluate(a)
+            m, slope = ev[0], ev[1]
+            a_last, last_eval = a, ev
             h = a - m
             if h < 0.0:
                 lo = a
@@ -7840,29 +7885,32 @@ class OrificeElement(NetworkElement):
 
             a = _root_on_bracket(h_of, a, lo, hi, probes)
         # Sensitivities of the HELD Cd below its Re floor (#760).
-        m_star, slope, part, dm_dcd, dcd = evaluate(a, continued=False)
-        hp = 1.0 - slope
-        part.pop(m_key, None)
-        if own_cd:
-            cd_cols: dict[str, float] = {}
-            for k, v in dcd.items():
-                if k != m_key:
-                    k = _own_flow_key(k, self.id)
-                    cd_cols[k] = cd_cols.get(k, 0.0) + v
+        if done and a == a_last and (not own_cd or not last_eval[5].re_held):
+            m_star, slope, part, dm_dcd, cd_star, r_star = last_eval
         else:
-            cd_cols = (
-                self._dCd_dnames(state_in, state_out, flows, reverse=reverse)
-                if cd_iterate > 0.0
-                else {}
-            )
-        row: dict[str, float] = {m_key: 1.0}
-        for name, d in part.items():
-            name = _own_flow_key(name, self.id)
-            row[name] = row.get(name, 0.0) - d / hp
-        for name, dc in cd_cols.items():
-            name = _own_flow_key(name, self.id)
-            row[name] = row.get(name, 0.0) - dm_dcd * dc / hp
-        return [float(state_in.m_dot) - m_star], {0: row}
+            m_star, slope, part, dm_dcd, cd_star, r_star = evaluate(a, continued=False)
+
+        def jacobian() -> dict[int, dict[str, float]]:
+            hp = 1.0 - slope
+            part.pop(m_key, None)
+            cd_cols: dict[str, float] = {}
+            if own_cd and cd_star > 0.0:
+                for k, v in self._hole_cd._dcd_by_name(r_star, cd_ctx).items():
+                    if k != m_key:
+                        k = _own_flow_key(k, self.id)
+                        cd_cols[k] = cd_cols.get(k, 0.0) + v
+            elif not own_cd and cd_iterate > 0.0 and cd_eval is not None:
+                cd_cols = self._hole_cd._dcd_by_name(*cd_eval)
+            row: dict[str, float] = {m_key: 1.0}
+            for name, d in part.items():
+                name = _own_flow_key(name, self.id)
+                row[name] = row.get(name, 0.0) - d / hp
+            for name, dc in cd_cols.items():
+                name = _own_flow_key(name, self.id)
+                row[name] = row.get(name, 0.0) - dm_dcd * dc / hp
+            return {0: row}
+
+        return [float(state_in.m_dot) - m_star], LazyJacobian(jacobian)
 
     def n_equations(self) -> int:
         return 1

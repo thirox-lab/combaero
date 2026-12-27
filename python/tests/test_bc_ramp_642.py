@@ -50,6 +50,11 @@ def test_a_draw_the_homotopy_left_is_rescued_by_the_ramp() -> None:
     net, _ = FAMILIES["random"](321)
     s = NetworkSolver(net)
     s.homotopy_retry = True
+    # Random 321 solves in homotopy if given enough wall-clock time (~2.5-3 s),
+    # so leaving the default 3 s budget makes this test race CPU speed (#1565).
+    # Zero budget makes homotopy yield deterministically so the ramp path is
+    # always exercised on the same draw.
+    s.homotopy_budget = 0.0
     s.bc_ramp_retry = True
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
