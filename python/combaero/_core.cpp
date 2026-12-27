@@ -711,6 +711,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly(
           "dNu_dGc_Gj",
           &combaero::cooling::JetArrayImpingementResult::dNu_dGc_Gj)
+      .def_readonly("dNu_dPr",
+                    &combaero::cooling::JetArrayImpingementResult::dNu_dPr)
       .def_readonly(
           "extrapolated",
           &combaero::cooling::JetArrayImpingementResult::extrapolated);
@@ -778,6 +780,9 @@ PYBIND11_MODULE(_core, m) {
                     &combaero::cooling::JetRowHeatTransfer::dh_dm_jet)
       .def_readonly("dh_dm_crossflow",
                     &combaero::cooling::JetRowHeatTransfer::dh_dm_crossflow)
+      .def_readonly("dh_dmu", &combaero::cooling::JetRowHeatTransfer::dh_dmu)
+      .def_readonly("dh_dk", &combaero::cooling::JetRowHeatTransfer::dh_dk)
+      .def_readonly("dh_dPr", &combaero::cooling::JetRowHeatTransfer::dh_dPr)
       .def_readonly("extrapolated",
                     &combaero::cooling::JetRowHeatTransfer::extrapolated)
       .def_readonly("eta_r", &combaero::cooling::JetRowHeatTransfer::eta_r)
@@ -9292,6 +9297,15 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         py::arg("P"), py::arg("X"),
         "Internal (#1619): (d(mu)/dY_k [Pa*s], d(k)/dY_k [W/(m*K)]) at fixed "
         "(T, P), analytic (transport_and_dX chained to the mass fractions).");
+
+  m.def("_htc_dT_from_properties", &solver::htc_dT_from_properties, py::arg("T"),
+        py::arg("P"), py::arg("X"), py::arg("dh_dmu"), py::arg("dh_dk"), py::arg("dh_dPr"),
+        "Internal (#1631): dh/dT at fixed flow and P from h's slopes by mu, k "
+        "and Pr.");
+  m.def("_htc_dY_from_properties", &solver::htc_dY_from_properties, py::arg("T"),
+        py::arg("P"), py::arg("X"), py::arg("dh_dmu"), py::arg("dh_dk"), py::arg("dh_dPr"),
+        "Internal (#1631): dh/dY_k at fixed flow, T and P from h's slopes by "
+        "mu, k and Pr.");
 
   m.def(
       "equivalence_ratio",

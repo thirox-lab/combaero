@@ -1861,6 +1861,7 @@ struct JetRowHeatTransfer {
     double h, Nu, Re_j, Gc_Gj;
     double dh_dm_jet;        // analytic, includes the Gc/Gj ~ 1/m_jet term
     double dh_dm_crossflow;  // analytic
+    double dh_dmu, dh_dk, dh_dPr;  // by the properties at fixed flows
     bool extrapolated;
     double eta_r;                // impingement_eta_r at this Gc/Gj
     double deta_r_dm_jet, deta_r_dm_crossflow;  // analytic, through Gc/Gj
@@ -3407,6 +3408,13 @@ std::vector<double> viscosity_mass_gradient(double T, double P, const std::vecto
 // leaky floor as viscosity_and_jacobians (#1619).
 std::pair<std::vector<double>, std::vector<double>>
 transport_mass_gradients(double T, double P, const std::vector<double>& X);
+
+// dh/dT and dh/dY of a heat transfer coefficient at fixed flow and P, from its
+// slopes by mu, k and Pr
+double htc_dT_from_properties(double T, double P, const std::vector<double>& X,
+                              double dh_dmu, double dh_dk, double dh_dPr);
+std::vector<double> htc_dY_from_properties(double T, double P, const std::vector<double>& X,
+                                           double dh_dmu, double dh_dk, double dh_dPr);
 
 // Channel flow with Darcy friction; exit_head_lost adds the exit dynamic
 // head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588)

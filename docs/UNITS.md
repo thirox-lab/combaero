@@ -152,28 +152,30 @@ All functions use consistent units to avoid conversion errors.
 
 #### Transport Properties
 
-| Function                       | Input Units                           | Output Unit                              |
-|--------------------------------|---------------------------------------|------------------------------------------|
-| `density_mass_gradient`        | T: K, P: Pa, X: mol/mol               | kg/m^3 (per unit mass fraction)          |
-| `viscosity`                    | T: K, P: Pa, X: mol/mol               | Pa*s                                     |
-| `viscosity_dX`                 | T: K, P: Pa, X: mol/mol               | Pa*s (per species)                       |
-| `viscosity_mass_gradient`      | T: K, P: Pa, X: mol/mol               | Pa*s (per unit mass fraction)            |
-| `transport_mass_gradients`     | T: K, P: Pa, X: mol/mol               | (Pa*s, W/(m*K)) (per unit mass fraction) |
-| `transport_and_dT`             | T: K, P: Pa, X: mol/mol               | TransportDerivatives                     |
-| `TransportDerivatives::mu`     | -                                     | Pa*s                                     |
-| `TransportDerivatives::dmu_dT` | -                                     | Pa*s/K                                   |
-| `TransportDerivatives::k`      | -                                     | W/(m*K)                                  |
-| `TransportDerivatives::dk_dT`  | -                                     | W/(m*K^2)                                |
-| `omega22_and_derivative`       | T_star: -, delta_star: -              | Omega22Result                            |
-| `Omega22Result::omega`         | -                                     | -                                        |
-| `Omega22Result::domega_dTstar` | -                                     | -                                        |
-| `thermal_conductivity`         | T: K, P: Pa, X: mol/mol               | W/(m*K)                                  |
-| `prandtl`                      | T: K, P: Pa, X: mol/mol               | - (Pr)                                   |
-| `kinematic_viscosity`          | T: K, P: Pa, X: mol/mol               | m^2/s                                    |
-| `thermal_diffusivity`          | T: K, P: Pa, X: mol/mol               | m^2/s                                    |
-| `reynolds`                     | T: K, P: Pa, X: mol/mol, V: m/s, L: m | - (Re)                                   |
-| `reynolds_from_state`          | rho: kg/m^3, v: m/s, L: m, mu: Pa*s   | - (Re)                                   |
-| `peclet`                       | T: K, P: Pa, X: mol/mol, V: m/s, L: m | - (Pe)                                   |
+| Function                       | Input Units                                                                      | Output Unit                              |
+|--------------------------------|----------------------------------------------------------------------------------|------------------------------------------|
+| `density_mass_gradient`        | T: K, P: Pa, X: mol/mol                                                          | kg/m^3 (per unit mass fraction)          |
+| `viscosity`                    | T: K, P: Pa, X: mol/mol                                                          | Pa*s                                     |
+| `viscosity_dX`                 | T: K, P: Pa, X: mol/mol                                                          | Pa*s (per species)                       |
+| `viscosity_mass_gradient`      | T: K, P: Pa, X: mol/mol                                                          | Pa*s (per unit mass fraction)            |
+| `transport_mass_gradients`     | T: K, P: Pa, X: mol/mol                                                          | (Pa*s, W/(m*K)) (per unit mass fraction) |
+| `htc_dT_from_properties`       | T: K, P: Pa, X: mol/mol, dh_dmu: W/(m^2*K)/(Pa*s), dh_dk: 1/m, dh_dPr: W/(m^2*K) | W/(m^2*K^2)                              |
+| `htc_dY_from_properties`       | T: K, P: Pa, X: mol/mol, dh_dmu: W/(m^2*K)/(Pa*s), dh_dk: 1/m, dh_dPr: W/(m^2*K) | W/(m^2*K) (per unit mass fraction)       |
+| `transport_and_dT`             | T: K, P: Pa, X: mol/mol                                                          | TransportDerivatives                     |
+| `TransportDerivatives::mu`     | -                                                                                | Pa*s                                     |
+| `TransportDerivatives::dmu_dT` | -                                                                                | Pa*s/K                                   |
+| `TransportDerivatives::k`      | -                                                                                | W/(m*K)                                  |
+| `TransportDerivatives::dk_dT`  | -                                                                                | W/(m*K^2)                                |
+| `omega22_and_derivative`       | T_star: -, delta_star: -                                                         | Omega22Result                            |
+| `Omega22Result::omega`         | -                                                                                | -                                        |
+| `Omega22Result::domega_dTstar` | -                                                                                | -                                        |
+| `thermal_conductivity`         | T: K, P: Pa, X: mol/mol                                                          | W/(m*K)                                  |
+| `prandtl`                      | T: K, P: Pa, X: mol/mol                                                          | - (Pr)                                   |
+| `kinematic_viscosity`          | T: K, P: Pa, X: mol/mol                                                          | m^2/s                                    |
+| `thermal_diffusivity`          | T: K, P: Pa, X: mol/mol                                                          | m^2/s                                    |
+| `reynolds`                     | T: K, P: Pa, X: mol/mol, V: m/s, L: m                                            | - (Re)                                   |
+| `reynolds_from_state`          | rho: kg/m^3, v: m/s, L: m, mu: Pa*s                                              | - (Re)                                   |
+| `peclet`                       | T: K, P: Pa, X: mol/mol, V: m/s, L: m                                            | - (Pe)                                   |
 
 ---
 
@@ -708,6 +710,9 @@ All functions use consistent units to avoid conversion errors.
 | `JetRowHeatTransfer::Gc_Gj`                      | -                                                                                                                              | -                               |
 | `JetRowHeatTransfer::dh_dm_jet`                  | W/(m^2*K)/(kg/s)                                                                                                               | W/(m^2*K)/(kg/s)                |
 | `JetRowHeatTransfer::dh_dm_crossflow`            | W/(m^2*K)/(kg/s)                                                                                                               | W/(m^2*K)/(kg/s)                |
+| `JetRowHeatTransfer::dh_dmu`                     | W/(m^2*K)/(Pa*s)                                                                                                               | W/(m^2*K)/(Pa*s)                |
+| `JetRowHeatTransfer::dh_dk`                      | 1/m                                                                                                                            | 1/m                             |
+| `JetRowHeatTransfer::dh_dPr`                     | W/(m^2*K)                                                                                                                      | W/(m^2*K)                       |
 | `JetRowHeatTransfer::extrapolated`               | -                                                                                                                              | -                               |
 | `JetRowHeatTransfer::eta_r`                      | -                                                                                                                              | -                               |
 | `JetRowHeatTransfer::deta_r_dm_jet`              | 1/(kg/s)                                                                                                                       | 1/(kg/s)                        |
@@ -1026,6 +1031,7 @@ All functions use consistent units to avoid conversion errors.
 | `JetArrayImpingementResult::Nu`                  | -                                                                                                                              | -                               |
 | `JetArrayImpingementResult::dNu_dRe_j`           | -                                                                                                                              | -                               |
 | `JetArrayImpingementResult::dNu_dGc_Gj`          | -                                                                                                                              | -                               |
+| `JetArrayImpingementResult::dNu_dPr`             | -                                                                                                                              | -                               |
 | `JetArrayImpingementResult::extrapolated`        | -                                                                                                                              | -                               |
 | `SingleJetImpingementResult::Nu`                 | -                                                                                                                              | -                               |
 | `SingleJetImpingementResult::dNu_dRe`            | -                                                                                                                              | -                               |

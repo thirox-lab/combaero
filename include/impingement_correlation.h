@@ -174,6 +174,7 @@ struct JetArrayImpingementResult {
   // even though the bracket's exponent n is below 1. Needed when Gc/Gj comes
   // from the network's crossflow rather than the closed form (#465).
   double dNu_dGc_Gj = 0.0;
+  double dNu_dPr = 0.0;  // Nu ~ Pr^(1/3)
   bool extrapolated = false;  // outside the set's advisory validity
 };
 
@@ -271,6 +272,11 @@ struct JetRowHeatTransfer {
   double Gc_Gj = 0.0;  // crossflow-to-jet mass velocity ratio [-]
   double dh_dm_jet = 0.0;        // [W/(m^2 K)/(kg/s)], includes Gc/Gj ~ 1/m_jet
   double dh_dm_crossflow = 0.0;  // [W/(m^2 K)/(kg/s)]
+  // By the properties at fixed flows (#1631): the caller chains them to the
+  // supply's temperature and composition.
+  double dh_dmu = 0.0;  // [W/(m^2 K)/(Pa s)]
+  double dh_dk = 0.0;   // [1/m]
+  double dh_dPr = 0.0;  // [W/(m^2 K)]
   bool extrapolated = false;
   // Crossflow temperature influence factor (Florschuetz and Su 1985, see
   // impingement_eta_r) at c m_crossflow / m_jet, and its derivatives with

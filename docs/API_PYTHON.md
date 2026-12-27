@@ -4707,8 +4707,7 @@ what runs back from further down or from the exit, mixed by flow.
 - `cb.impingement_eta_r(Gc_Gj, xn_d, yn_d, z_d)` returns `eta`,
   `deta_dGc_Gj` and `extrapolated`; the constants are
   `cb.FLORSCHUETZ_SU_1985_ETA_A/R/N`.
-- Not modelled: the temperature sensitivity of the correlation's properties
-  (`dh_dT = 0`) and the self-heated crossflow's own temperature beyond what
+- Not modelled: the self-heated crossflow's own temperature beyond what
   Florschuetz's h holds.
 
 **`ImpingementCrossflowElement`** is a `ChannelElement` (area `height *
