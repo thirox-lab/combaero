@@ -86,7 +86,8 @@ SCENARIOS = [
     ("#1514 x86 runner point", _heated(1e3, heated._X_RUNNER_MARGINAL), "7+108", (5, 3)),  # noqa: SLF001
     ("#1514 second runner point", _heated(1e3, heated._X_RUNNER_FLAT), "7+108", (5, 3)),  # noqa: SLF001
     ("#1505 loop below 0 K", _heated(-500.0, heated._X_BELOW_0_K), "17+21", (5, 3)),  # noqa: SLF001
-    ("#1494 random 37, slow", _r37(tear._X_R37_SLOW), "49+61", (8, 6)),  # noqa: SLF001
+    # 8 plain passes before #1631 ordered the nodes by what walls read too.
+    ("#1494 random 37, slow", _r37(tear._X_R37_SLOW), "49+61", (9, 6)),  # noqa: SLF001
     ("#1494 random 37, moving rate", _r37(tear._X_R37_MOVING), "184+184", (7, 7)),  # noqa: SLF001
     ("#1504 random 37, period 2", _r37(tear._X_R37_STATES_MOVING), "282+282", (8, 6)),  # noqa: SLF001
     ("#1510 chamber at 0.05", lambda: _chamber(0.05), "11+15", (18, 5)),

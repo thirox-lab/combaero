@@ -4695,15 +4695,13 @@ class NetworkSolver:
         before the pass had derived it, and almost every network took a second
         pass. A node that takes a wall's heat comes after the nodes the wall
         reads (``_wall_reads``): a hot duct's outlet waits for the gap nodes of
-        the walls along the duct (#1631). In a loop that wall reads close, the
-        streams hold and the node that waits for the fewest reads goes first."""
+        the walls along the duct (#1631). Among the nodes that are ready, the
+        one that waits for the fewest reads goes first: in a loop that wall
+        reads close, fewer nodes are then read ahead."""
         streams = self._stream_sources(reversed_ids, reversed_junctions or {})
         place = {n: i for i, n in enumerate(streams)}
         loop = self._loops(streams)
-        before = {
-            b: {a for a in feeds if loop[a] != loop[b] or place[a] < place[b]}
-            for b, feeds in streams.items()
-        }
+        before = {b: {a for a in feeds if loop[a] != loop[b]} for b, feeds in streams.items()}
         reads = wall_reads or {}
         if reads:
             loop = self._loops({n: streams[n] | reads.get(n, set()) for n in streams})
@@ -4712,7 +4710,7 @@ class NetworkSolver:
         left, done, order = list(streams), set(), []
         while left:
             ready = (n for n in left if before[n] <= done)
-            n = min(ready, key=lambda n: (len(reads.get(n, set()) - done - {n}), place[n]))
+            n = min(ready, key=lambda n: (len(reads.get(n, set()) - done), place[n]))
             order.append(n)
             done.add(n)
             left.remove(n)

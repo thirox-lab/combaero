@@ -91,13 +91,19 @@ def test_only_a_loop_is_read_ahead(family: str, monkeypatch: pytest.MonkeyPatch)
 
 def test_few_nodes_of_a_loop_are_read_ahead(monkeypatch: pytest.MonkeyPatch) -> None:
     """In a loop of wall reads the node that waits for the fewest goes first:
-    124 nodes read ahead over these points, 144 in network order. Each costs the
-    later passes a column."""
-    ahead = 0
+    118 nodes read ahead over these points, 144 in network order. Each costs the
+    later passes a column. Counting only what a node still waits for matters in
+    a gap run backwards: 66 against 95 with every read counted, and a solve
+    there takes 9 to 18 % longer."""
+    ahead = backwards = 0
     for seed in range(20):
         s = NetworkSolver(FAMILIES["impingement"](seed)[0])
         ahead += sum(len(_passes(s, x, monkeypatch)[0]) for x in _points(s, seed))
-    assert ahead < 134
+    s = NetworkSolver(_gap_run_backwards())
+    for seed in range(10):
+        backwards += sum(len(_passes(s, x, monkeypatch)[0]) for x in _points(s, seed)[1:])
+    assert backwards < 80
+    assert ahead < 131
 
 
 def test_a_row_reads_only_gas_that_reaches_it() -> None:
