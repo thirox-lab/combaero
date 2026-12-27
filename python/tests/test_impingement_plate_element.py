@@ -75,7 +75,7 @@ def test_gc_gj_is_florschuetz_mass_velocity_ratio() -> None:
     assert r.Gc_Gj == pytest.approx(Gc / Gj, rel=1e-12)
 
 
-def test_h_is_the_correlation_at_the_rows_own_re_and_gc() -> None:
+def test_h_is_the_row_kernel_at_the_rows_own_flows() -> None:
     p = _plate()
     p._crossflow_sources = ["x0"]
     r = p.htc_and_T(_state(0.004), flows={"x0": 0.012})
@@ -84,7 +84,14 @@ def test_h_is_the_correlation_at_the_rows_own_re_and_gc() -> None:
         cb.florschuetz_1981_inline(), r.Re, r.Gc_Gj, tr.Pr, 5.0, 4.0, 2.0
     )
     assert r.Re == pytest.approx(4.0 * 0.004 / (p.n_holes * math.pi * D * tr.mu), rel=1e-9)
-    assert r.h == pytest.approx(jet.Nu * tr.k / D, rel=1e-9)
+    g = cb.JetRowGeometry(D, 5.0, 4.0, 2.0, p.n_holes)
+    row = cb.jet_row_heat_transfer(
+        cb.florschuetz_1981_inline(), g, 0.004, 0.012, tr.mu, tr.k, tr.Pr
+    )
+    assert r.h == pytest.approx(row.h, rel=1e-12)
+    # The jets, with a little of the crossflow's own cooling (#1624).
+    assert r.h == pytest.approx(jet.Nu * tr.k / D, rel=1e-3)
+    assert r.h > jet.Nu * tr.k / D
     assert r.T_aw == 300.0
 
 

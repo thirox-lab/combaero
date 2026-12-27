@@ -4641,6 +4641,16 @@ The physics is C++'s `cb.jet_row_heat_transfer(set, cb.JetRowGeometry(...),
 m_jet, m_crossflow, mu, k, Pr)`, which returns `h` and its analytic
 derivatives with respect to both flows; the element only decides which flows
 are crossflow.
+**The crossflow cools too (#1624).** Florschuetz's crossflow term takes from the
+jets alone and was measured to Gc/Gj 0.8; `Nu` blends the jets with the
+crossflow as a smooth channel of the gap's height,
+`(max(Nu_jet, 0)^4 + Nu_channel^4)^(1/4)`. An array's own crossflow stays below
+Gc/Gj ~0.9 and hardly notices (1 % or less in nine rows of ten of CR-3630, 7 %
+at most); with a bypass it decides. Per row against NASA
+CR-3936 and CR-3630 (cross-source), RMS error 9 % and 14 % at Gc/Gj 2-6, where
+the jets alone gave 60 % and 50 % and, further out, a negative `h`. A row whose
+flow is reversed draws gas from the gap and has the channel part alone.
+`surface_extrapolated` still marks a row outside the jet correlation's range.
 - Hole Cd (`hole_cd=HoleCd(correlation=..., Cd=...)`): default `'fixed'` at Florschuetz's 0.79 (measured 0.73-0.85), what an unset `Cd` takes; a `Cd` given with a correlation raises (#872);
   alternatives `'IdelchikThick'`, `'Lichtarowicz'` (long hole, l/d 2-10)
   and `'McGreehanSchotsch'` (supply-side `U1/Vi = 0`, never Gc/Gj).

@@ -1922,12 +1922,12 @@ documents:
   status: fidelity
   verdict: 'The authors'' own data for the bypass configuration: Table D.1 scores the network''s flow
     split (Eq. 8 incompressible bias -0.0%, RMS 3.4%) and Table D.2 the array heat transfer (#730), both
-    fidelity; it also fixes the documented Eq. 8 range (P/P0 >= ~0.7). No new closure: heat transfer stays
-    Florschuetz 1981 at local Gc/Gj.'
+    fidelity; it also fixes the documented Eq. 8 range (P/P0 >= ~0.7). Its rows past Gc/Gj 0.8 are the evidence
+    for the channel-flow part of the row Nu (#1624, cross-source, not fitted but for the blend exponent).'
   read_for: ['#474 Eq. 8 pressure range', '#467 bypass flow distribution', '#467 bypass heat transfer
       (D.2)', '#713 eta_r reference temperature', '#729 starved/reversed rows', '#799/#800 Table 4.1 C_D
       with crossflow behind the D.1 reduction']
-  issues: [467, 474, 683, 705, 706, 709, 721, 728, 729, 730, 734, 782, 799, 800, 802]
+  issues: [467, 474, 683, 705, 706, 709, 721, 728, 729, 730, 734, 782, 799, 800, 802, 1624]
   records: [validation/cooling/extractions/florschuetz_metzger_su_1982_cr3630.md, validation/cooling/extractions/florschuetz_metzger_su_1982_cr3630_table_d2.md,
     validation/cooling/data/florschuetz_metzger_su1982/]
   code: ['python/combaero/network/impingement_array.py: bypass configuration (docstring cites CR-3630)',
@@ -1958,9 +1958,10 @@ documents:
   status: implemented
   verdict: Basis of the shipped eta_r closure (our fit X^n/(1+X^n), X = a (Gc/Gj)(z/d)^r, fitted to Appendix
     A; RMSE 0.079, LOGO 0.083) and of the bypass reference temperature T_aw. The closure is ours, labelled
-    fitted, not the authors'.
-  read_for: ['#467 bypass at another temperature (eta_r)', '#713 eta_r closure form']
-  issues: [467, 705, 710, 713]
+    fitted, not the authors'. Its Nu_r rows and conclusion 6 (Nu rises toward channel flow where the crossflow
+    dominates) support the channel-flow part of the row Nu (#1624), scored cross-source.
+  read_for: ['#467 bypass at another temperature (eta_r)', '#713 eta_r closure form', '#1624 row Nu at large Gc/Gj']
+  issues: [467, 705, 710, 713, 1624]
   records: [validation/cooling/extractions/florschuetz_su_1985_cr3936.md, validation/cooling/data/florschuetz_su1985/appendix_a_row.csv]
   code: ['include/impingement_correlation.h: impingement_eta_r, FLORSCHUETZ_SU_1985_ETA_A/R/N', 'src/impingement_correlation.cpp:
       eta_r on |m_jet|']
