@@ -201,10 +201,7 @@ def test_the_head_at_a_hot_merge_chamber_has_exact_slopes(reverse: bool, ribbed:
     with the merging flows."""
     g = FlowNetwork()
     far = 1.04e5 if reverse else 1.0e5
-    # A ribbed wall's friction carries no composition slope, a documented gap
-    # of 3e-5 here: air throughout there.
-    w = 0.0 if ribbed else 0.2
-    fuel = (1.0 - w) * np.array(_AIR) + w * np.array(cb.species.pure_species("CH4"))
+    fuel = 0.8 * np.array(_AIR) + 0.2 * np.array(cb.species.pure_species("CH4"))
     for n, P, T, Y in (
         ("M", 1.02e5, 300.0, _AIR),
         ("S", 1.05e5, 1500.0, list(fuel)),
