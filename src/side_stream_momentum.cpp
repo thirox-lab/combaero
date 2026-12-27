@@ -121,6 +121,12 @@ StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
   const double s = std::max(m_a, 0.0) - std::max(-m_b, 0.0);
   const double ds_da = m_a >= 0.0 ? 1.0 : 0.0;
   const double ds_db = m_b < 0.0 ? 1.0 : 0.0;
+  // Only a side stream that LEAVES takes the channel's axial momentum with it;
+  // one that enters has none of it (#1184). C0 at m_a = m_b, whose partials
+  // are the entering side's.
+  if (!(m_a > m_b)) {
+    kappa = 0.0;
+  }
   // Written so that forward flow (s = m_a, ds_da = 1, ds_db = 0) evaluates the
   // same operations as the m_a form it replaces, bit for bit.
   const double f = m_b * m_b - m_a * m_a + kappa * s * (m_a - m_b);

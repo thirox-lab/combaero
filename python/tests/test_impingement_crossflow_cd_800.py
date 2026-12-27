@@ -98,11 +98,15 @@ def test_table_4_1_solves_cold_from_the_constant_cd_stage() -> None:
     _, cold, _ = _b541(0.99, "florschuetz_metzger_su_1982")
     assert "run first for the Table 4.1 Cd" in cold["__message__"]
     _, rh, _ = _b541(0.99, "rogers_hersh_1976")
-    _, warm, _ = _b541(
+    _, warm, arr = _b541(
         0.99, "florschuetz_metzger_su_1982", np.array(rh["__x_solution__"], dtype=float)
     )
     x, w = np.array(cold["__x_solution__"]), np.array(warm["__x_solution__"])
-    assert np.max(np.abs(x - w) / np.maximum(np.abs(w), 1e-12)) < 1e-6
+    # Flows against the mean jet's: row 1 passes 2.3e-4 kg/s at a pascal of
+    # drive, 6e-10 apart between two solves that both stop at |F| < 1e-6.
+    s_flow = float(np.mean(np.abs(_jets(warm, arr))))
+    scale = np.where(np.abs(w) > 1e3, np.abs(w), np.maximum(np.abs(w), s_flow))
+    assert np.max(np.abs(x - w) / scale) < 1e-6
     # The default law keeps its cold path: no constant-Cd stage.
     assert "constant-Cd" not in rh["__message__"]
 

@@ -4695,8 +4695,9 @@ the segments either side, so each crossflow node holds the static pressure at
 its row centre. **Without this term every row sees the same pressure
 difference and the supply stays uniform.** That puts Gc/Gj at twice Eq. 8 on
 Florschuetz's strongest-crossflow geometry. The term is C++'s
-`cb.station_half_drop` with `kappa = 0`, each station at the density of its
-own node (see `CrossflowSegmentElement` below).
+`cb.station_half_drop`, each station at the density of its own node (see
+`CrossflowSegmentElement` below). A row that runs backwards draws from the gap
+and takes 0.75 of its axial velocity along, as a bleed does (#1184).
 `bypass_inlet=True, entry_K=0.0` makes it the lead-in of an initial
 crossflow (#467): a station with nothing injected when another gap's segment
 arrives at its `from_node` (the stream continues; the cross-sections must
@@ -4717,10 +4718,18 @@ signed velocity times rho A (#1178): `m_a` forward, `m_b` reversed,
 dividing-flow data), 0 where nothing arrives. The drop is mirror symmetric
 for every `kappa` and continuous across each sign change (its slope is not).
 
-| `kappa` | station | source |
+`kappa` belongs to a side stream that LEAVES (m_a > m_b). One that enters
+brings none of the channel's axial momentum, whatever the station's `kappa`
+(#1184), so a hole that turns round is treated as what it then does. Give
+every station with holes in its wall 0.75. The side stream is the station's
+net one: with a jet and a bleed at one node only their difference counts
+(#1609).
+
+| side stream | `kappa` | source |
 |---|---|---|
-| `cb.STATION_KAPPA_MERGE_NORMAL` = 0 | jets merging normally (impingement) | Florschuetz's P + G^2/rho = const |
-| `cb.STATION_KAPPA_BLEED_BASSETT` = 0.75 | bleed through the wall (effusion holes) | Bassett et al. (2001) K2/K5, Eq. 15, reproduced for every split |
+| enters (jets merging, impingement) | 0, always | Florschuetz's P + G^2/rho = const |
+| leaves (bleed through the wall, effusion holes) | `cb.STATION_KAPPA_BLEED_BASSETT` = 0.75 | Bassett et al. (2001) K2/K5, Eq. 15, reproduced for every split |
+| none at the station | 0, always | the two flows are equal |
 
 **Joining jets bring their own axial momentum (#813).** Every element that
 discharges INTO a station declares it, the hook a merge chamber reads:
@@ -4728,8 +4737,7 @@ discharges INTO a station declares it, the hook a merge chamber reads:
 stagnation state to the station's static pressure, theta its
 `injection_angle_deg` (an `EffusionPlateElement`'s `angle_deg`). It enters the
 station as `- J / A`, half on each segment. Normal jets (90 deg, the default,
-and every impingement row) bring none, so `kappa = 0` stations are unchanged;
-`kappa` stays the receiving duct's own coefficient (Bassett's bleed). The
+and every impingement row) bring none. The
 second-law ledger counts a hole whose jet brings momentum as part of the
 chain's control volume, entering at its supply's Pt.
 

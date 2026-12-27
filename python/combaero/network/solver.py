@@ -30,6 +30,7 @@ from .components import (
     CrossflowSegmentElement,
     EnergyBoundary,
     FuelBoundary,
+    ImpingementCrossflowElement,
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
@@ -7806,6 +7807,16 @@ class NetworkSolver:
         first with every plate at its own constant Cd (the full retry chain),
         then the exact problem from that root. None if either stage fails.
 
+        The first stage runs with the axial momentum that a reversed row takes
+        from its gap (#1184), and where that route fails without it. Each
+        finds roots the other misses. The constant Cd turns stagnant rows
+        round, where the term starts at a corner: CR-3630 B(5,4,1) at mc/mj
+        1.01 solved from 3 of 12 starts 1e-11 apart with the term, from all
+        without. An array that does run backwards needs it: without it the
+        stage's root breaks the second law or lies too far off. The other
+        order solves as many of 400 reversed arrays and rig points (365) in
+        13 % more evaluations.
+
         A retry, not a stage of every solve: a network that converges cold
         keeps its path. CR-3630 D.2 B(5,4,1) at mc/mj 1.01 with a 20 K
         heated bypass stalled cold at |F| 1.8e-2 (Jacobian exact there to
@@ -7821,31 +7832,45 @@ class NetworkSolver:
         def left() -> float | None:
             return None if timeout is None else max(timeout - (time.time() - t0), 1.0)
 
-        if timeout is not None and timeout - (time.time() - t0) <= 1.0:
-            return None
+        gaps = [
+            el
+            for el in self.network.elements.values()
+            if isinstance(el, ImpingementCrossflowElement)
+        ]
         saved = self._snapshot_solve_state()
-        self._in_constant_cd_stage = True
-        was = [el._cd_crossflow_suspended for el in plates]
-        try:
-            for el in plates:
-                el._cd_crossflow_suspended = True
-            seed = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac)
-        finally:
-            for el, flag in zip(plates, was, strict=True):
-                el._cd_crossflow_suspended = flag
-            self._in_constant_cd_stage = False
-        if not seed.get("__success__", False) or seed.get("__x_solution__") is None:
+        sol: dict[str, Any] = {}
+        for suspend in (False, True):
+            if timeout is not None and timeout - (time.time() - t0) <= 1.0:
+                return None
+            self._in_constant_cd_stage = True
+            plates_were = [el._cd_crossflow_suspended for el in plates]
+            gaps_were = [el._bleed_momentum_suspended for el in gaps]
+            try:
+                for el in plates:
+                    el._cd_crossflow_suspended = True
+                for el in gaps:
+                    el._bleed_momentum_suspended = suspend
+                seed = self.solve(method=method, timeout=left(), options=options, use_jac=use_jac)
+            finally:
+                # Put back, not cleared: a wall-free seed's solver runs its
+                # own stage on these elements inside this one.
+                for el, flag in zip(plates, plates_were, strict=True):
+                    el._cd_crossflow_suspended = flag
+                for el, flag in zip(gaps, gaps_were, strict=True):
+                    el._bleed_momentum_suspended = flag
+                self._in_constant_cd_stage = False
+            if seed.get("__success__", False) and seed.get("__x_solution__") is not None:
+                sol = self.solve(
+                    method=method,
+                    timeout=left(),
+                    options=options,
+                    use_jac=use_jac,
+                    x0=np.asarray(seed["__x_solution__"]),
+                )
+                if sol.get("__success__", False):
+                    break
             self._restore_solve_state(saved)
-            return None
-        sol = self.solve(
-            method=method,
-            timeout=left(),
-            options=options,
-            use_jac=use_jac,
-            x0=np.asarray(seed["__x_solution__"]),
-        )
         if not sol.get("__success__", False):
-            self._restore_solve_state(saved)
             return None
         primary_msg = str(failed.get("__message__", "")).strip()
         why = (

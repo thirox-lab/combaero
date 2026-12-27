@@ -30,6 +30,7 @@ import math
 from collections import defaultdict
 from functools import cache
 
+import numpy as np
 import pytest
 
 import combaero as cb
@@ -313,3 +314,23 @@ def test_the_jet_heat_transfer() -> None:
     assert abs(stats["inside"][0]) < 0.04 and stats["inside"][1] < 0.23
     assert stats["outside"][0] < -0.10 and stats["outside"][1] < 0.37
     assert stats["starved"][0] < -0.75
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_starved_array_solves_whatever_the_last_bits(
+    seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B(5,4,1) at mc/mj 1.01 has a reversed row and four near zero flow, and
+    needs the solver's fallback through the constant-Cd root. With the gap's
+    momentum loss (#1184) kept on in that stage it solved from 3 of 12 starts
+    1e-11 apart: here on one platform and not on another (#1606)."""
+    build = NetworkSolver._build_x0
+    rng = np.random.default_rng(seed)
+
+    def nudged(self: NetworkSolver, *a: object, **k: object) -> np.ndarray:
+        x = np.array(build(self, *a, **k))
+        return x * (1.0 + 1e-11 * rng.standard_normal(x.size))
+
+    monkeypatch.setattr(NetworkSolver, "_build_x0", nudged)
+    rows = _solve.__wrapped__((5, 4, 1, 1.01, 10.2))
+    assert len(rows) == N_ROWS

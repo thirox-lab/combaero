@@ -13879,8 +13879,10 @@ class CrossflowSegmentElement(ChannelElement):
     (``s = m_a`` forward, ``m_b`` reversed, ``m_a + m_b`` where the flows
     meet, 0 where nothing arrives; C++ ``station_half_drop``).
 
-    * ``kappa = 0``: normal injection (impingement jets). Florschuetz's
-      P + G^2/rho = const.
+    ``kappa`` is that of a side stream that LEAVES (#1184); one that enters
+    brings none of the channel's axial momentum, Florschuetz's P + G^2/rho =
+    const, and a station with no side stream takes 0.
+
     * ``kappa = 0.75`` (``cb.STATION_KAPPA_BLEED_BASSETT``): bleed through the
       wall. Bassett, Winterbone & Pearson's (2001) separating straight-run
       coefficient K2/K5 (Eq. 15), theta- and psi-independent, reproduced for
@@ -14068,6 +14070,9 @@ class CrossflowSegmentElement(ChannelElement):
         self._given_area_to = area_to
         self._prev: NetworkElement | None = None
         self._next: NetworkElement | None = None
+        self._bleed_momentum_suspended = False
+        self._from_side_stream = True
+        self._to_side_stream = True
 
     def _size_check(self, name: str) -> None:
         if name != "Dh" and vars(self).get("_given_area_to") is not None:
@@ -14090,6 +14095,27 @@ class CrossflowSegmentElement(ChannelElement):
         self._elements = graph.elements
         self._station_error = self._station_node_error(graph)
         self._register_stations(graph)
+        self._from_side_stream = self._has_side_stream(graph, self.from_node, self._prev)
+        self._to_side_stream = self._has_side_stream(graph, self.to_node, self._next)
+
+    def _has_side_stream(self, graph: "FlowNetwork", nid: str, neighbour: Any) -> bool:
+        """Whether anything but the chain itself is open at a station.
+
+        Without it the mass balance holds the station's two flows equal, the
+        very point where the kappa term starts (#1184): its one-sided slope
+        there would sit in every root. Such a station takes kappa 0."""
+        return any(
+            e is not self and e is not neighbour and not _is_closed_restriction(e)
+            for e in (*graph.get_upstream_elements(nid), *graph.get_downstream_elements(nid))
+        )
+
+    def _station_kappa(self, kappa: float, side_stream: bool) -> float:
+        """The leaving stream's coefficient; 0 at a station with nothing
+        beside it, and in the solver's simplified first stage
+        (``NetworkSolver._solve_constant_cd_staged``)."""
+        if self._bleed_momentum_suspended or not side_stream:
+            return cb.STATION_KAPPA_MERGE_NORMAL
+        return kappa
 
     def _register_stations(self, graph: "FlowNetwork") -> None:
         """Register this segment's stations on their nodes (_CrossflowStation).
@@ -14279,9 +14305,8 @@ class CrossflowSegmentElement(ChannelElement):
         if self.from_kappa is not None:
             m_a = flows.get(self._prev.id, 0.0) if self._prev is not None else 0.0
             st = _moving_static_T(state_in, 0.5 * (m_a + m), self.area_from, incompressible)
-            r = cb.station_half_drop(
-                m_a, m, state_in.P, st.T, state_in.X, self.area_from, self.from_kappa
-            )
+            kappa = self._station_kappa(self.from_kappa, self._from_side_stream)
+            r = cb.station_half_drop(m_a, m, state_in.P, st.T, state_in.X, self.area_from, kappa)
             t_from = _StaticChainedDrop(r, st, True)
             self._with_jets(t_from, getattr(self, "_upstream_node", None), state_in, self.area_from)
             terms.append(
@@ -14297,9 +14322,8 @@ class CrossflowSegmentElement(ChannelElement):
         if to_station:
             m_b = flows.get(self._next.id, m)
             st = _moving_static_T(state_out, 0.5 * (m + m_b), self.area_to, incompressible)
-            r = cb.station_half_drop(
-                m, m_b, state_out.P, st.T, state_out.X, self.area_to, self.to_kappa
-            )
+            kappa = self._station_kappa(self.to_kappa, self._to_side_stream)
+            r = cb.station_half_drop(m, m_b, state_out.P, st.T, state_out.X, self.area_to, kappa)
             t_to = _StaticChainedDrop(r, st, True)
             self._with_jets(t_to, getattr(self, "_downstream_node", None), state_out, self.area_to)
             terms.append((t_to, self.to_node, "a", self.to_node, self._next, "to"))
@@ -14843,13 +14867,14 @@ class CrossflowSegmentElement(ChannelElement):
 class ImpingementCrossflowElement(CrossflowSegmentElement):
     """The crossflow channel between a jet plate and its target, one row pitch (#465).
 
-    A ``CrossflowSegmentElement`` with normal-injection stations
-    (``kappa = 0``): the jets that merge at each row arrive with NO
-    streamwise momentum, so the crossflow must accelerate them -- the
+    A ``CrossflowSegmentElement`` with a station at every row: the jets that
+    merge there arrive with NO streamwise momentum, so the crossflow must accelerate them -- the
     momentum equation behind Florschuetz, Truman and Metzger's (1981) flow
     distribution (Eqs. 7-8), P + G_c^2/rho = const. Without it every row sees
     the same pressure difference and the supply stays uniform; with it the
-    downstream rows draw more. Area ``height * span``.
+    downstream rows draw more. Area ``height * span``. A row that runs
+    backwards draws from the gap and takes 0.75 of its axial velocity along,
+    Bassett's bleed (#1184).
 
     Chain it with plenum crossflow nodes, one per row:
 
@@ -14925,8 +14950,8 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
             roughness=roughness,
             regime=regime,
             friction_model=friction_model,
-            from_kappa=None if bypass_inlet else cb.STATION_KAPPA_MERGE_NORMAL,
-            to_kappa=cb.STATION_KAPPA_MERGE_NORMAL,
+            from_kappa=None if bypass_inlet else cb.STATION_KAPPA_BLEED_BASSETT,
+            to_kappa=cb.STATION_KAPPA_BLEED_BASSETT,
             entry_K=entry_K if bypass_inlet else None,
         )
         self.height = height
@@ -14960,7 +14985,7 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
             # Continuing an upstream gap: a station with nothing injected, so
             # the arriving stream keeps its momentum. Otherwise a reservoir.
             continues = bool(prev)
-            self.from_kappa = cb.STATION_KAPPA_MERGE_NORMAL if continues else None
+            self.from_kappa = cb.STATION_KAPPA_BLEED_BASSETT if continues else None
             self.entry_K = None if continues else self.bypass_entry_K
             if continues and abs(prev[0].area / self.area - 1.0) > 1e-9:
                 self._inlet_error = (

@@ -57,12 +57,23 @@ namespace combaero {
 // flow: a merge in a reversed chain RAISED the static pressure along the flow,
 // and a split station had no physical root.
 //
-// A side stream that ENTERS (m_a - m_b < 0) at a station built with kappa != 0
-// still carries kappa u_in of axial momentum here, where a normal jet brings
-// none (kappa = 0): an open issue, #1184.
+// kappa is the coefficient of a side stream that LEAVES (m_a > m_b). One that
+// enters brings none of the channel's axial momentum, whatever the kappa
+// (#1184): Florschuetz's P + G^2/rho = const, the #465 impingement term. So a
+// hole that turns round takes the other coefficient with it. Until #1184 the
+// station kept its own: gas entering a bleed station pushed the channel flow
+// along, and gas leaving an impingement gap (kappa = 0) left its momentum in
+// it, whose total pressure then rose along the flow. C0 at m_a = m_b (its
+// slope jumps by kappa s). A smooth onset over a fraction 1e-4 to 3e-2 of the
+// arriving flow was scanned on 540 rigs, arrays, liners and bleed chains: 497
+// to 499 solved, 498 without it, within 5 % of the evaluations. Not worth a
+// constant.
 //
-//   kappa = 0     normal injection (merge): the jets bring no axial momentum.
-//                 Florschuetz's P + G^2/rho = const; the #465 impingement term.
+// m_a - m_b is the station's NET side flow. Where one hole feeds the channel
+// and another draws from it at one node, only the net part is counted (#1609).
+//
+//   kappa = 0     a stream that leaves without axial momentum, and a station
+//                 with no side stream at all.
 //   kappa = 0.75  bleed through the wall: Bassett, Winterbone & Pearson (2001)
 //                 separating straight-run coefficient K2/K5, Eq. (15),
 //                 K = q^2 - 1.5 q + 0.5 (q = m_b/m_a), theta- and
