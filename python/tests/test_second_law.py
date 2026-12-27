@@ -176,6 +176,170 @@ def test_a_chain_is_one_control_volume_ending_at_its_boundary() -> None:
     assert v[chain[0]]["verdict"] == "pass"
 
 
+def _two_station_chain(regime: str = "incompressible") -> FlowNetwork:
+    """Two-station crossflow chain in -> c0 -> c1 -> out."""
+    from combaero.network import CrossflowSegmentElement
+
+    area = math.pi * 0.04**2 / 4.0
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=2.0e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PressureBoundary("out", Pt=1.5e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PlenumNode("c0"))
+    g.add_node(PlenumNode("c1"))
+    g.add_element(
+        CrossflowSegmentElement(
+            "s0",
+            "in",
+            "c0",
+            length=0.1,
+            area=area,
+            roughness=0.0,
+            regime=regime,
+            to_kappa=0.0,
+            next_seg="s1",
+            entry_K=0.0,
+        )
+    )
+    g.add_element(
+        CrossflowSegmentElement(
+            "s1",
+            "c0",
+            "c1",
+            length=0.1,
+            area=area,
+            roughness=0.0,
+            regime=regime,
+            from_kappa=0.0,
+            prev_seg="s0",
+            to_kappa=0.0,
+            next_seg="s2",
+        )
+    )
+    g.add_element(
+        CrossflowSegmentElement(
+            "s2",
+            "c1",
+            "out",
+            length=0.1,
+            area=area,
+            roughness=0.0,
+            regime=regime,
+            from_kappa=0.0,
+            prev_seg="s1",
+        )
+    )
+    return g
+
+
+@pytest.mark.parametrize("regime", ["incompressible", "compressible"])
+def test_chain_bridge_hole_books_both_ends_and_closes_mass(regime: str) -> None:
+    """A hole bridging two stations of the same chain must be booked at both
+    ends, each with its own state, so mass closes to round-off and the
+    declared direction does not change sigma_norm (#1614)."""
+    from combaero.network.second_law import SecondLawReport
+
+    sigmas: dict[str, float] = {}
+    for direction, (u, v) in (("c0->c1", ("c0", "c1")), ("c1->c0", ("c1", "c0"))):
+        g = _two_station_chain(regime)
+        g.add_element(OrificeElement("bridge", u, v, Cd=0.7, diameter=0.02, correlation="fixed"))
+        solver = NetworkSolver(g)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = solver.solve()
+        assert r["__success__"], (regime, direction, r["__message__"])
+        sl = r["__second_law__"]
+        assert sl["s0"]["verdict"] == "pass"
+        assert sl["bridge"]["verdict"] == "pass"
+        sigmas[direction] = sl["s0"]["sigma_norm"]
+
+        # Mass entering and leaving the chain's control volume cancels to round-off.
+        cv = SecondLawReport(solver, solver._last_x, r)._chain(["s0", "s1", "s2"])
+        assert not isinstance(cv, str)
+        m_in = sum(st.m for st in cv.inflows)
+        m_out = sum(st.m for st in cv.outflows)
+        assert abs(m_in - m_out) < 1e-12 * m_in
+
+        # Total entropy generation of chain + bridge equals the end-to-end drop.
+        m_ext = abs(r["s0.m_dot"])
+        R_gas = float(cb.specific_gas_constant(cb.mass_to_mole(Y_AIR)))
+        sigma_total = -m_ext * R_gas * math.log(1.5e5 / 2.0e5)
+        assert sl["s0"]["sigma"] + sl["bridge"]["sigma"] == pytest.approx(sigma_total, rel=1e-9)
+
+    assert abs(sigmas["c0->c1"] - sigmas["c1->c0"]) < 1e-9
+
+
+def test_chain_multiport_tee_books_each_station_port() -> None:
+    """A legacy tee with ports on two stations of one chain books each port's
+    own flow at its own station node so the chain's control volume closes
+    (#1614)."""
+    from combaero.network import TeeJunctionElement
+    from combaero.network.second_law import SecondLawReport
+
+    g = _two_station_chain("incompressible")
+    g.add_node(PressureBoundary("ext", Pt=2.1e5, Tt=500.0, Y=Y_AIR))
+    g.add_node(PlenumNode("t_ext"))
+    g.add_element(
+        OrificeElement("feed", "ext", "t_ext", Cd=0.7, diameter=0.015, correlation="fixed")
+    )
+    g.add_element(
+        TeeJunctionElement(
+            "tee",
+            common_node="t_ext",
+            straight_node="c0",
+            branch_node="c1",
+            theta=math.pi / 2.0,
+            F_C=2e-4,
+            F_branch=2e-4,
+            tee_type="branching",
+        )
+    )
+    solver = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = solver.solve()
+    assert r["__success__"], r["__message__"]
+    assert r["__second_law__"]["s0"]["verdict"] == "pass"
+    assert r["__second_law__"]["tee"]["verdict"] == "pass"
+    cv = SecondLawReport(solver, solver._last_x, r)._chain(["s0", "s1", "s2"])
+    assert not isinstance(cv, str)
+    m_in = sum(st.m for st in cv.inflows)
+    m_out = sum(st.m for st in cv.outflows)
+    assert abs(m_in - m_out) < 1e-12 * m_in
+
+
+def test_chain_internal_momentum_jet_bridge_closes() -> None:
+    """An inclined jet bridging two stations of the same chain is a member of
+    the chain's control volume and does not cross its boundary (#1614)."""
+    from combaero.network.second_law import SecondLawReport
+
+    g = _two_station_chain("incompressible")
+    g.add_element(
+        OrificeElement(
+            "jet",
+            "c0",
+            "c1",
+            Cd=0.7,
+            diameter=0.02,
+            correlation="fixed",
+            injection_angle_deg=30.0,
+        )
+    )
+    solver = NetworkSolver(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = solver.solve()
+    assert r["__success__"], r["__message__"]
+    sl = r["__second_law__"]
+    assert sl["s0"]["verdict"] == "pass"
+    assert sl["s0"]["sigma_norm"] == pytest.approx(-math.log(1.5e5 / 2.0e5), rel=1e-9)
+    rep = SecondLawReport(solver, solver._last_x, r)
+    cv = rep._chain(["s0", "s1", "s2"], rep._momentum_jets(["s0", "s1", "s2"]))
+    assert not isinstance(cv, str)
+    m_in = sum(st.m for st in cv.inflows)
+    m_out = sum(st.m for st in cv.outflows)
+    assert abs(m_in - m_out) < 1e-12 * m_in
+
+
 def test_the_legacy_tee_is_checked_as_a_junction() -> None:
     """The legacy tee is a three-port control volume like the #517 junctions
     (#1231): a leg into it at its port node's state, a leg out of it at the

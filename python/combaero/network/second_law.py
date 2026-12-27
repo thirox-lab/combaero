@@ -400,6 +400,27 @@ class SecondLawReport:
             cv.heat.append(self._heat_entropy(m, inflow.Tt, Tt_out, inflow.Y, M_in, M_out))
         return cv
 
+    def _port_stream(
+        self,
+        pid: str,
+        m_out: float,
+        nodes: list[str],
+        flows: list[float],
+        dflows: list[dict[int, float]],
+    ) -> _Stream:
+        """Stream at junction port ``pid``, ``m_out`` positive leaving the
+        junction."""
+        st = self._stream_at(pid, abs(m_out))
+        if m_out > 0.0:
+            streams = [
+                cb.MassStream(m, float(self._state(src).Tt), 0.0, list(self._state(src).Y))
+                for src, m, _ in self.solver._junction_streams(pid, nodes, flows, dflows)
+            ]
+            if streams:
+                mix = _solver_tools.mixer_from_streams_and_jacobians(streams, Q=0.0, fraction=0.0)
+                st.Tt, st.Y = float(mix.Tt_mix), list(mix.Y_mix)
+        return st
+
     def _ports(self, nodes: list[str], flows: list[float]) -> _Volume | str:
         """A junction's control volume, ``flows`` positive leaving it.
 
@@ -420,23 +441,23 @@ class SecondLawReport:
         for pid, m_out in zip(nodes, flows, strict=True):
             if m_out == 0.0:
                 continue
-            st = self._stream_at(pid, abs(m_out))
-            if m_out > 0.0:
-                streams = [
-                    cb.MassStream(m, float(self._state(src).Tt), 0.0, list(self._state(src).Y))
-                    for src, m, _ in self.solver._junction_streams(pid, nodes, flows, dflows)
-                ]
-                if streams:
-                    mix = _solver_tools.mixer_from_streams_and_jacobians(
-                        streams, Q=0.0, fraction=0.0
-                    )
-                    st.Tt, st.Y = float(mix.Tt_mix), list(mix.Y_mix)
+            st = self._port_stream(pid, m_out, nodes, flows, dflows)
             (cv.outflows if m_out > 0.0 else cv.inflows).append(st)
         if sum(st.m for st in cv.inflows) < cb.MIXER_HEAT_MDOT_FLOOR:
             return "no flow"
         return cv
 
-    def _junction(self, element: Any) -> _Volume | str:
+    def _junction_flows(self, eid: str, element: Any) -> tuple[list[str], list[float]] | str:
+        """Port nodes and signed flows (positive leaving the junction) for a
+        multi-port junction or legacy tee."""
+        from .components import TeeJunctionElement
+
+        if isinstance(element, TeeJunctionElement):
+            ind = self.solver._unknown_indices.get(eid, [])
+            if len(ind) < 2:
+                return "no solved flow"
+            nodes, flows, _, _ = element.port_flows(self.x, ind)
+            return nodes, flows
         flows = []
         for i, pid in enumerate(element.port_nodes):
             outer = element._port_element_ids[i]
@@ -444,16 +465,17 @@ class SecondLawReport:
             if m is None:
                 return f"port {pid} has no solved flow"
             flows.append(float(element._port_signs[i]) * m)  # > 0 leaves the junction
-        return self._ports(list(element.port_nodes), flows)
+        return list(element.port_nodes), flows
+
+    def _junction(self, element: Any) -> _Volume | str:
+        pf = self._junction_flows(element.id, element)
+        return pf if isinstance(pf, str) else self._ports(*pf)
 
     def _tee(self, eid: str, element: Any) -> _Volume | str:
         """The legacy TeeJunctionElement (#1231): its three legs as a
         junction's ports."""
-        ind = self.solver._unknown_indices.get(eid, [])
-        if len(ind) < 2:
-            return "no solved flow"
-        nodes, flows, _, _ = element.port_flows(self.x, ind)
-        return self._ports(nodes, flows)
+        pf = self._junction_flows(eid, element)
+        return pf if isinstance(pf, str) else self._ports(*pf)
 
     def _momentum_jets(self, members: list[str]) -> list[str]:
         """Holes at the chain's stations whose jets join it with axial
@@ -474,11 +496,32 @@ class SecondLawReport:
     def _chain(self, members: list[str], jets: list[str] | None = None) -> _Volume | str:
         """A crossflow chain: its stations are the nodes its members declare.
         ``jets`` enter at their supply's total pressure (``_momentum_jets``)."""
+        from .components import MultiPortChamberBase, TeeJunctionElement
+
         els = self.net.elements
         stations = self._stations(members)
         jets = jets or []
         cv = _Volume()
         for eid, element in els.items():
+            if isinstance(element, (TeeJunctionElement, MultiPortChamberBase)):
+                ports = (
+                    [element.common_node, element.straight_node, element.branch_node]
+                    if isinstance(element, TeeJunctionElement)
+                    else list(element.port_nodes)
+                )
+                if not any(n in stations for n in ports):
+                    continue
+                pf = self._junction_flows(eid, element)
+                if isinstance(pf, str):
+                    return f"element {eid} at a station: {pf}"
+                nodes, flows = pf
+                dflows: list[dict[int, float]] = [{} for _ in nodes]
+                for pid, m_out in zip(nodes, flows, strict=True):
+                    if pid not in stations or m_out == 0.0:
+                        continue
+                    st = self._port_stream(pid, m_out, nodes, flows, dflows)
+                    (cv.inflows if m_out > 0.0 else cv.outflows).append(st)
+                continue
             touches = [n for n in (element.from_node, element.to_node) if n in stations]
             if not touches:
                 continue
@@ -505,29 +548,41 @@ class SecondLawReport:
                         cv.heat.append(
                             self._heat_entropy(stream.m, T0_in, stream.Tt, stream.Y, M_in, M_out)
                         )
+                if stream.m:
+                    (cv.inflows if into_chain else cv.outflows).append(stream)
             else:
-                # a hole (or any other element) at a station
-                station = touches[0]
-                into_chain = (m >= 0.0) == (element.to_node == station)
+                if eid in jets and len(touches) == 2:
+                    # A momentum jet is a member of the chain's control volume
+                    # (group = chain + jets): when both ends are stations of
+                    # this chain it is wholly internal and does not cross the
+                    # control-volume boundary.
+                    continue
+                # A hole (or any other two-port) at one station, or bridging
+                # two stations of the same chain (#1614): book every end that
+                # touches a station, each with its own state, so the control
+                # volume closes in mass and the declared direction does not
+                # decide the verdict.
                 src = element.from_node if m >= 0.0 else element.to_node
-                at = src if eid in jets else station
-                Pt = self._state(at).Pt
-                pair = self._drive_pair(element) if at == element.from_node else None
-                if pair is not None and (pair.supply or pair.conv is not None):
-                    # A duct-fed hole at its drive pair (#1087): it draws at
-                    # the duct's total, and a reversed jet discharges at
-                    # p_rev (the total, or the station static where a
-                    # converted static-referenced Cd recovers no head, a
-                    # MomentumChamberNode station's included).
-                    Pt = pair.p_up if m >= 0.0 else pair.p_rev
-                stream = self._stream_at(
-                    src if into_chain else station,
-                    abs(m),
-                    Pt=Pt,
-                    pt_node=at,
-                )
-            if stream.m:
-                (cv.inflows if into_chain else cv.outflows).append(stream)
+                for station in touches:
+                    into_chain = (m >= 0.0) == (element.to_node == station)
+                    at = src if eid in jets else station
+                    Pt = self._state(at).Pt
+                    pair = self._drive_pair(element) if at == element.from_node else None
+                    if pair is not None and (pair.supply or pair.conv is not None):
+                        # A duct-fed hole at its drive pair (#1087): it draws at
+                        # the duct's total, and a reversed jet discharges at
+                        # p_rev (the total, or the station static where a
+                        # converted static-referenced Cd recovers no head, a
+                        # MomentumChamberNode station's included).
+                        Pt = pair.p_up if m >= 0.0 else pair.p_rev
+                    stream = self._stream_at(
+                        src if into_chain else station,
+                        abs(m),
+                        Pt=Pt,
+                        pt_node=at,
+                    )
+                    if stream.m:
+                        (cv.inflows if into_chain else cv.outflows).append(stream)
         for nid in stations:
             node = self.net.nodes[nid]
             wall_q = (
