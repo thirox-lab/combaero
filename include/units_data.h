@@ -751,9 +751,11 @@ inline constexpr Entry function_units[] = {
     // -------------------------------------------------------------------------
     // transport.h - Transport Properties
     // -------------------------------------------------------------------------
+    {"density_mass_gradient", "T: K, P: Pa, X: mol/mol", "kg/m^3 (per unit mass fraction)"},
     {"viscosity", "T: K, P: Pa, X: mol/mol", "Pa*s"},
     {"viscosity_dX", "T: K, P: Pa, X: mol/mol", "Pa*s (per species)"},
     {"viscosity_mass_gradient", "T: K, P: Pa, X: mol/mol", "Pa*s (per unit mass fraction)"},
+    {"transport_mass_gradients", "T: K, P: Pa, X: mol/mol", "(Pa*s, W/(m*K)) (per unit mass fraction)"},
     {"transport_and_dT", "T: K, P: Pa, X: mol/mol", "TransportDerivatives"},
     {"TransportDerivatives::mu", "-", "Pa*s"},
     {"TransportDerivatives::dmu_dT", "-", "Pa*s/K"},
@@ -1677,6 +1679,7 @@ inline constexpr Entry function_units[] = {
     {"ChannelResult::dq_dT_hot", "-", "W/(m^2*K)"},
     {"ChannelResult::dh_dY", "-", "W/(m^2*K) (per species)"},
     {"ChannelResult::dT_aw_dY", "-", "K (per species)"},
+    {"ChannelResult::ddP_dY", "-", "Pa (per species)"},
 
     // -------------------------------------------------------------------------
     // heat_transfer.h - Channel flow functions (HTC + pressure drop)

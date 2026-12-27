@@ -225,3 +225,59 @@ def test_channel_smooth_is_c1_and_its_jacobian_exact_through_transition(
     assert abs(base.dh_dmdot - dh_dmdot_fd) / scale < 1e-5, (
         f"dh_dmdot {base.dh_dmdot:.6e} vs central difference {dh_dmdot_fd:.6e}"
     )
+
+
+@pytest.mark.parametrize("species", ["CH4", "H2O", "CO2", "H2"])
+@pytest.mark.parametrize("T", [300.0, 1500.0])
+@pytest.mark.parametrize("P", [1.0e5, 30.0e5])
+def test_channel_smooth_ddP_dY_and_property_mass_gradients_1619(
+    species: str, T: float, P: float
+) -> None:
+    """#1619: ChannelResult.ddP_dY (at fixed mdot, T, P across laminar,
+    transition, and turbulent Re), density_mass_gradient, and
+    transport_mass_gradients match central differences to < 1e-6."""
+    from combaero import _solver_tools
+
+    y_air = list(cb.species.dry_air_mass())
+    i_sp = cb.species_index_from_name(species)
+    i_n2 = cb.species_index_from_name("N2")
+    Y0 = np.array([0.9 * y for y in y_air], dtype=float)
+    Y0[i_sp] += 0.1
+    Y0 /= Y0.sum()
+    d = np.zeros_like(Y0)
+    d[i_sp], d[i_n2] = 1.0, -1.0
+    h = 1e-6
+
+    X0 = list(cb.mass_to_mole(list(Y0)))
+    Xp = list(cb.mass_to_mole(list(Y0 + h * d)))
+    Xm = list(cb.mass_to_mole(list(Y0 - h * d)))
+
+    # Density and transport mass gradients at fixed (T, P)
+    g_rho = float(np.dot(_solver_tools.density_mass_gradient(T, P, X0), d))
+    fd_rho = (cb.density(T, P, Xp) - cb.density(T, P, Xm)) / (2.0 * h)
+    assert abs(g_rho - fd_rho) / max(abs(fd_rho), 1e-12) < 1e-6
+
+    dmu_dY, dk_dY = _solver_tools.transport_mass_gradients(T, P, X0)
+    g_mu = float(np.dot(dmu_dY, d))
+    fd_mu = (cb.viscosity(T, P, Xp) - cb.viscosity(T, P, Xm)) / (2.0 * h)
+    assert abs(g_mu - fd_mu) / max(abs(fd_mu), 1e-12) < 1e-6
+
+    g_k = float(np.dot(dk_dY, d))
+    fd_k = (cb.thermal_conductivity(T, P, Xp) - cb.thermal_conductivity(T, P, Xm)) / (2.0 * h)
+    assert abs(g_k - fd_k) / max(abs(fd_k), 1e-12) < 1e-6
+
+    # channel_smooth ddP_dY at fixed mdot, T, P across laminar / transition / turbulent
+    D, L = 0.02, 0.5
+    A = np.pi * D * D / 4.0
+    mu0 = cb.viscosity(T, P, X0)
+    for target_re in (1000.0, 2650.0, 30000.0):
+        m = target_re * mu0 * A / D
+
+        def run(X: list[float], m_fixed: float = m):
+            v = m_fixed / (cb.density(T, P, X) * A)
+            return cb.channel_smooth(T, P, X, v, D, L, flow_area=A)
+
+        r0 = run(X0)
+        g_an = float(np.dot(r0.ddP_dY, d))
+        g_fd = (run(Xp).dP - run(Xm).dP) / (2.0 * h)
+        assert abs(g_an - g_fd) / max(abs(g_fd), 1e-12) < 1e-6

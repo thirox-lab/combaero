@@ -1550,7 +1550,9 @@ tube = ThermalWall(
 along the wall, `Q = eps(NTU, C_r) C_min (T_aw,a - T_aw,b)` at each stream's
 inlet, with `NTU = UA / C_min` and `C = |m| cp` (cp the secant over the inlet
 span, `cb.cp_secant_mass_and_jacobian`, so `C_min dT` is the exact maximum). Behind a combustor the side's composition moves with the unknowns too:
-`ChannelResult.dh_dY` and `dT_aw_dY` (smooth channels) and
+`ChannelResult.dh_dY`, `dT_aw_dY` and `ddP_dY` (smooth channels; ribbed and
+pin-fin surfaces carry the same `dh_dY`, `dT_aw_dY` and pressure-drop
+composition slopes, #1619) and
 `cb.cp_secant_mass_dY` carry h, T_aw and C to the relay (#717).
 `cb.specific_gas_constant_dY(X)` and `cb.isentropic_expansion_coefficient_dT_dY(T, X)`
 (`(dgamma/dT, dgamma/dY)`) carry a node's R and gamma the same way (#1231).

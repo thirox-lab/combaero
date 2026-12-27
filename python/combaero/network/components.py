@@ -472,6 +472,8 @@ class _PinFinChannelResult:
     dT_aw_dmdot: float = 0.0
     dT_aw_dT: float = 0.0
     dT_aw_dP: float = 0.0
+    dh_dY: list[float] = field(default_factory=list)
+    dT_aw_dY: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -505,6 +507,8 @@ class _RibbedChannelResult:
     dT_aw_dmdot: float = 0.0
     dT_aw_dT: float = 0.0
     dT_aw_dP: float = 0.0
+    dh_dY: list[float] = field(default_factory=list)
+    dT_aw_dY: list[float] = field(default_factory=list)
 
 
 ChannelModel = (
@@ -694,12 +698,34 @@ class ConvectiveSurface:
         dh_ribbed_dT = (rib.dSt_dRe * dRe_dT * cp + rib.St_r * dcp_dT) * G_abs
         dh_dT = (frac_ribbed * dh_ribbed_dT + frac_smooth * smooth.dh_dT) * self.Nu_multiplier
 
+        # Composition at fixed flow, T and P (#1619): same chain as dh_dT,
+        # Re = G D / mu moves with mu alone and h_r = St(Re) G cp with cp.
+        dh_dY: list[float] = []
+        dT_aw_dY: list[float] = []
+        if smooth.dh_dY:
+            dmu_dY = _solver_tools.viscosity_mass_gradient(T, P, X)
+            dcp_dY = cb.cp_secant_mass_dY(T, T, X)
+            inv_mu = 1.0 / mu if mu > 0.0 else 0.0
+            dh_dY = [
+                (
+                    frac_ribbed
+                    * (rib.dSt_dRe * (-Re * dmu_k * inv_mu) * cp + rib.St_r * dcp_k)
+                    * G_abs
+                    + frac_smooth * sm_k
+                )
+                * self.Nu_multiplier
+                for dmu_k, dcp_k, sm_k in zip(dmu_dY, dcp_dY, smooth.dh_dY, strict=True)
+            ]
+            dT_aw_dY = list(smooth.dT_aw_dY)
+
         return _RibbedChannelResult(
             dh_dmdot=dh_dmdot,
             dh_dT=dh_dT,
             dT_aw_dmdot=smooth.dT_aw_dmdot,
             dT_aw_dT=smooth.dT_aw_dT,
             dT_aw_dP=smooth.dT_aw_dP,
+            dh_dY=dh_dY,
+            dT_aw_dY=dT_aw_dY,
             h=h_avg * self.Nu_multiplier,
             h_ribbed=h_ribbed,
             h_smooth=smooth.h,
@@ -966,6 +992,24 @@ class ConvectiveSurface:
         dh_array_dT = ((dNu * dRe_dT + dNu_dPr * dPr_dT) * k + Nu * tr.dk_dT) / D
         dh_dT = dh_eff_dh * dh_array_dT * self.Nu_multiplier
 
+        # Composition at fixed flow, T and P (#1619): same chain as dh_dT,
+        # Re = G_max D / mu through mu, Pr = cp mu / k, h_array = Nu k / D.
+        dh_dY: list[float] = []
+        dT_aw_dY: list[float] = []
+        if smooth.dh_dY:
+            dmu_dY, dk_dY = _solver_tools.transport_mass_gradients(T, P, X)
+            dcp_dY = cb.cp_secant_mass_dY(T, T, X)
+            cp_val = cs.thermo.cp
+            inv_mu = 1.0 / mu if mu > 0.0 else 0.0
+            inv_k = 1.0 / k if k > 0.0 else 0.0
+            inv_cp = 1.0 / cp_val if cp_val > 0.0 else 0.0
+            scale_h = dh_eff_dh * self.Nu_multiplier / D
+            for dmu_k, dk_k, dcp_k in zip(dmu_dY, dk_dY, dcp_dY, strict=True):
+                dRe_k = -Re * dmu_k * inv_mu
+                dPr_k = Pr * (dcp_k * inv_cp + dmu_k * inv_mu - dk_k * inv_k)
+                dh_dY.append(scale_h * ((dNu * dRe_k + dNu_dPr * dPr_k) * k + Nu * dk_k))
+            dT_aw_dY = list(smooth.dT_aw_dY)
+
         dP = 2.0 * rho * v_max * abs(v_max) * model.N_rows * f
 
         return _PinFinChannelResult(
@@ -984,6 +1028,8 @@ class ConvectiveSurface:
             dT_aw_dmdot=smooth.dT_aw_dmdot,
             dT_aw_dT=smooth.dT_aw_dT,
             dT_aw_dP=smooth.dT_aw_dP,
+            dh_dY=dh_dY,
+            dT_aw_dY=dT_aw_dY,
         )
 
     def htc_and_T(
@@ -12785,37 +12831,52 @@ class ChannelElement(NetworkElement):
 
         ``dP`` depends on the upstream state through ``rho`` (``-dP/rho``,
         #378) and through ``mu`` in Re, both from analytic property
-        derivatives (``density_and_jacobians``, ``viscosity_and_jacobians``).
-        Composition sensitivity at fixed (T, P) remains the accepted gap
-        every channel-friction path here shares.
+        derivatives (``density_and_jacobians``, ``viscosity_and_jacobians``,
+        and composition gradients ``density_mass_gradient``,
+        ``viscosity_mass_gradient``, #1619).
 
         Where the channel leaves a node at rest (a plenum or a boundary
         reservoir), rho and mu are the duct's own static state there, not the
         node's (#926, ``_surface_rest_feed``): they then move with m_dot and
-        the node's Tt and Pt (and its Y, through the static state).
+        the node's Tt and Pt (and its Y, both through the static state and
+        directly at fixed static T, P).
         """
         area = float(self.area or 0.0)
         f_mult = self.surface.f_multiplier
         feed = self._surface_rest_feed(src, m_dot, area, forward=src_id == self.from_node)
         T, P = (src.Tt, src.P) if feed is None else (feed.T, feed.P)
         mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T, P, src.X)
+        dmu_dY = _solver_tools.viscosity_mass_gradient(T, P, src.X)
         if feed is None:
             rho_raw, drho_raw_dT, drho_raw_dP = _solver_tools.density_and_jacobians(T, P, src.X)
+            drho_raw_dY = _solver_tools.density_mass_gradient(T, P, src.X)
             rho, drho_draw = _safe_rho(rho_raw)
             drho = {
                 f"{src_id}.Tt": drho_draw * drho_raw_dT,
                 f"{src_id}.P": drho_draw * drho_raw_dP,
             }
+            for i, v in enumerate(drho_raw_dY):
+                if v != 0.0:
+                    drho[f"{src_id}.Y[{i}]"] = drho_draw * float(v)
             dmu = {f"{src_id}.Tt": dmu_dT, f"{src_id}.P": dmu_dP}
+            for i, v in enumerate(dmu_dY):
+                if v != 0.0:
+                    dmu[f"{src_id}.Y[{i}]"] = float(v)
         else:
             # The duct's own static state at a reservoir end (#926), T and P
             # both functions of the feed's Tt, Pt, the flux and the composition.
+            # feed.drho already carries d(rho)/dY (total); dmu needs the direct
+            # viscosity composition gradient at fixed (T, P) on top of dT, dP.
             rho, drho_draw = _safe_rho(feed.rho)
             drho = {k: drho_draw * v for k, v in feed.drho.items()}
             dmu = {
                 k: dmu_dT * feed.dT.get(k, 0.0) + dmu_dP * feed.dP.get(k, 0.0)
                 for k in dict.fromkeys([*feed.dT, *feed.dP])
             }
+            for i, v in enumerate(dmu_dY):
+                if v != 0.0:
+                    key = f"{src_id}.Y[{i}]"
+                    dmu[key] = dmu.get(key, 0.0) + float(v)
         K, D_c, A_c, factor = friction
         dRe_dmdot = D_c / (A_c * mu) if mu > 0.0 else 0.0
         Re = m_dot * dRe_dmdot
