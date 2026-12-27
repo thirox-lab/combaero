@@ -4248,6 +4248,14 @@ class NetworkElement(ABC):
         """Called automatically by FlowNetwork to resolve neighbors."""
         pass
 
+    @property
+    def wall_gas_node(self) -> str | None:
+        """The node whose gas washes the element's wall, where that is not the
+        element's own stream (#1624); None where it is. The wall's heat goes
+        there whichever way the element's flow runs, and the flow arriving
+        there carries it."""
+        return None
+
     def meets_chamber_side(self, node: Any) -> bool:
         """Whether the element meets ``node`` as a merge chamber's side
         (``MergeChamberSide``, #1545): it is a side stream there and does not
@@ -10315,9 +10323,11 @@ class ImpingementPlateElement(OrificeElement):
     An INITIAL crossflow (flow entering upstream of row 1, #467) enters
     through an ``ImpingementCrossflowElement(bypass_inlet=True)`` and counts
     in ``m_c`` like any other. The flow distribution is checked against
-    Florschuetz, Metzger and Su (1982, NASA CR-3630) Table D.1. The heat
-    transfer stays Florschuetz et al. (1981), who had none, at the local
-    Gc/Gj -- CR-3630's own usage. A bypass at ANOTHER temperature moves the
+    Florschuetz, Metzger and Su (1982, NASA CR-3630) Table D.1. The jets'
+    heat transfer stays Florschuetz et al. (1981), who had none, at the local
+    Gc/Gj, CR-3630's own usage; the crossflow adds that of a channel flow in
+    the gap, which takes over where it outweighs the jets (#1624, C++
+    ``jet_row_heat_transfer``). A bypass at ANOTHER temperature moves the
     target's reference temperature (Florschuetz and Su 1985, NASA CR-3936,
     Eq. 2.11; see "THE TARGET" below). ``Gc/Gj`` beyond 0.8 is
     flagged by the set's own range check.
@@ -10337,7 +10347,8 @@ class ImpingementPlateElement(OrificeElement):
     bypass, or one at T_j, T_aw is T_j exactly. ``eta_r_extrapolated`` in
     the diagnostics flags geometry or Gc/Gj outside the inline data; a
     staggered array is outside it too (the summary says so). The heat
-    leaves the wall into ``to_node``: the spent air carries it downstream.
+    leaves the wall into ``to_node``, whichever way the holes flow, and all
+    the gas arriving there takes it up (``wall_gas_node``, #1624).
 
     DISCHARGE COEFFICIENT. The hole's own Cd: default ``'fixed'`` at
     Florschuetz's 0.79 (measured 0.73-0.85 across their plates), the value
@@ -10432,6 +10443,11 @@ class ImpingementPlateElement(OrificeElement):
 
     # htc_and_T's dh_dmdot comes from C++ in the signed jet flow (#481).
     _htc_dmdot_is_signed = True
+
+    @property
+    def wall_gas_node(self) -> str | None:
+        """The target faces the gap, not the holes."""
+        return self.to_node
 
     _selects_compressible_model = False  # keeps the nozzle (#861)
     # The deprecated hole-Cd keywords (HoleCd replaces them): not serialized.

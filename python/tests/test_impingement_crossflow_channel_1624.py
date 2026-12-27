@@ -3,8 +3,8 @@ NASA CR-3936 Appendix A and CR-3630 Table D.2 (#1624).
 
 CROSS-SOURCE: accuracy, not fidelity (docs/VALIDATION_POLICY.md). The jets are
 Florschuetz et al. (1981), measured to Gc/Gj 0.8, the channel Gnielinski's
-smooth duct; neither saw these rows, and the blend adds one exponent. Each row
-is evaluated at its own printed Re_j and Gc/Gj, D.2's taken from the D.1 test
+smooth duct; neither saw these rows. The blend's one exponent was chosen on
+them (JET_ROW_BLEND_EXPONENT). Each row is evaluated at its own printed Re_j and Gc/Gj, D.2's taken from the D.1 test
 of the same geometry and nearest mc/mj (that report's extraction record). The
 rig solved as a network is test_impingement_d2_validation.py.
 """
@@ -17,14 +17,30 @@ from functools import cache
 
 import numpy as np
 import pytest
+from _fd_jacobian import fd_jacobian, scaled_error
 
 import combaero as cb
-from validation.cooling.schema import DATA_ROOT
+from combaero.network import (
+    ChannelElement,
+    ConvectiveSurface,
+    FlowNetwork,
+    ImpingementArray,
+    MassFlowBoundary,
+    NetworkSolver,
+    PlenumNode,
+    PressureBoundary,
+    WallLayer,
+)
+from combaero.network.second_law import SecondLawReport
+from validation.cooling import jet_array_runner
+from validation.cooling.schema import DATA_ROOT, load_dataset
 
 _SETS = {"I": cb.florschuetz_1981_inline(), "S": cb.florschuetz_1981_staggered()}
 _D, _N, _MU, _K, _PR = 0.00254, 18.0, 1.85e-5, 0.026, 0.71
 
-Row = tuple[tuple[int, int, int], str, float, float, float]  # geometry, pattern, Re_j, Gc/Gj, Nu
+Row = tuple[
+    tuple[float, float, float], str, float, float, float
+]  # geometry, pattern, Re_j, Gc/Gj, Nu
 
 
 def _table(name: str) -> list[dict[str, str]]:
@@ -104,6 +120,23 @@ def test_nu_per_row(rows: object, lo: float, hi: float, n: int, bias: float, rms
     assert _rms([v - 1.0 for v in ratio]) < rms
 
 
+def test_the_authors_own_figure_through_the_row_kernel() -> None:
+    """FIDELITY of the jets with the channel added: Nu / Nu_1 of Florschuetz et
+    al. (1981) Fig. 6, 242 points. The correlation alone: RMS 9.6 %, bias
+    +3.7 %; with the channel 10.2 % and +5.0 %."""
+    e = []
+    for s in load_dataset():
+        if not jet_array_runner.owns(s) or s.figure != "6":
+            continue
+        geom = tuple(float(s.geometry[k]) for k in ("xn_d", "yn_d", "z_d"))
+        for r in jet_array_runner.run_series(s):
+            row, first = (_row((geom, "I", 1e4, G, 0.0)).Nu for G in (r.x, 0.0))
+            e.append(row / first / r.measured - 1.0)
+    assert len(e) == 242
+    assert _rms(e) < 0.105
+    assert abs(np.mean(e)) < 0.055
+
+
 def test_the_blend_exponent_sits_on_its_plateau() -> None:
     """RMS at Gc/Gj >= 0.5 over the exponent, the shipped one against a scan
     done here from the two parts."""
@@ -132,3 +165,97 @@ def test_the_blend_exponent_sits_on_its_plateau() -> None:
     # Off it: 2 adds the channel to jets that do not need it.
     assert score(2.0)[1] > shipped[1] + 0.05
     assert score(1.5)[0] > shipped[0] + 0.04
+
+
+_ROWS = 10
+
+
+def _starved_array(bypass: float | None) -> FlowNetwork:
+    """CR-3630's B(5,4,1) with a wall to 1200 K gas, its plenum fed through a
+    duct, and a bypass strong enough to starve and reverse the first rows. With
+    None the bypass end is an outlet below the exit: the gap runs backwards."""
+    air = cb.species.dry_air_mass()
+    span, pitch = 48 * _D, 5.0 * _D
+    g = FlowNetwork()
+    for n, P, T in (
+        ("feed", 1.032e5, 300.0),
+        ("exit", 1.0e5 if bypass is not None else 1.02e5, 300.0),
+        ("hot_in", 1.02e5, 1200.0),
+        ("hot_out", 1.0e5, 1200.0),
+    ):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=air))
+    if bypass is None:
+        g.add_node(PressureBoundary("bypass_in", Pt=1.0e5, Tt=300.0, Y=air))
+    else:
+        g.add_node(MassFlowBoundary("bypass_in", m_dot=bypass, Tt=300.0, Y=air))
+    g.add_node(PlenumNode("supply"))
+    g.add_node(PlenumNode("bypass"))
+    g.add_element(ChannelElement("sf", "feed", "supply", length=0.2, diameter=0.03))
+    g.add_element(ChannelElement("bf", "bypass_in", "bypass", length=0.2, diameter=0.05))
+    hot = ConvectiveSurface(area=_ROWS * pitch * span)
+    g.add_element(
+        ChannelElement("hot", "hot_in", "hot_out", length=_ROWS * pitch, diameter=0.05, surface=hot)
+    )
+    a = ImpingementArray(
+        "ia", n_rows=_ROWS, d_jet=_D, xn_d=5.0, yn_d=4.0, z_d=1.0, span=span, plate_thickness=_D
+    )
+    a.add_to(g, "supply", "exit", bypass="bypass")
+    a.add_wall(g, "w", "hot", [WallLayer(thickness=0.001, conductivity=20.0)])
+    return g
+
+
+@pytest.mark.parametrize("bypass", [0.01, 0.03])
+def test_a_starved_rows_wall_gives_its_heat_to_the_gap(bypass: float) -> None:
+    """Capped by its own jets, a row at 2e-8 kg/s with h 326 passed 0.3 W of
+    the 125 W its wall temperature stands for; and the reversed rows heated the
+    supply plenum, 300 K to 339 K at the stronger bypass."""
+    g = _starved_array(bypass)
+    solver = NetworkSolver(g)
+    r = solver.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    jets = [r[f"ia__p{i}.m_dot"] for i in range(1, _ROWS + 1)]
+    assert min(jets) < 0.0 < max(jets)
+    for i in range(1, _ROWS + 1):
+        w, plate = f"w__r{i}", g.elements[f"ia__p{i}"]
+        face = r[f"{w}.T_interface"][-1]
+        assert face < 0.7 * 1200.0
+        film = r[f"{w}.h_b"] * plate.surface.area * (face - r[f"{w}.T_aw_b"])
+        assert r[f"{w}.Q"] == pytest.approx(film, rel=0.01), i
+        assert r[f"{w}.h_b"] == pytest.approx(r[f"{plate.id}.htc"], rel=0.02), i
+    # What comes back through the reversed holes is gap gas, no wall heat.
+    assert r["supply.Tt"] < 301.0
+    # The gap carries it all.
+    Q = sum(r[f"w__r{i}.Q"] for i in range(1, _ROWS + 1))
+    m = r[f"ia__x{_ROWS}.m_dot"]
+    X = cb.species.dry_air()
+    rise = m * (cb.h_mass(r[f"ia__c{_ROWS}.Tt"], X) - cb.h_mass(300.0, X))
+    assert rise == pytest.approx(Q, rel=5e-3)
+    # The report books the heat on the gap's gas, not on a row's trickle.
+    assert {v["verdict"] for v in r["__second_law__"].values()} == {"pass"}
+    report = SecondLawReport(solver, solver._last_x, r)
+    for i in range(1, _ROWS + 1):
+        Q = r[f"w__r{i}.Q"]
+        lin, low, high = report._wall_side_entropy(f"ia__p{i}", Q)
+        assert low <= lin <= high
+        own = report._two_port(f"ia__p{i}", g.elements[f"ia__p{i}"])
+        assert own.heat == [] and own.inflows[0].Tt == own.outflows[0].Tt
+        # At the gap gas's temperature, warmed by a few kelvin on the way.
+        assert lin == pytest.approx(Q / r[f"ia__c{i}.Tt"], rel=0.08), i
+    assert r["__second_law__"]["ia__p1"]["sigma_norm"] < 1e-2
+
+
+@pytest.mark.parametrize(
+    ("bypass", "dead_row"), [(0.02, None), (0.02, 1e-5), (0.02, -1e-5), (None, None)]
+)
+def test_the_wall_heat_of_starved_rows_has_exact_slopes(
+    bypass: float | None, dead_row: float | None
+) -> None:
+    solver = NetworkSolver(_starved_array(bypass))
+    r = solver.solve(timeout=60.0)
+    assert r["__converged__"], r["__message__"]
+    assert (r["ia__x3.m_dot"] < 0.0) == (bypass is None)
+    x = np.array(r["__x_solution__"])
+    if dead_row is not None:
+        x[solver.unknown_names.index("ia__p4.m_dot")] = dead_row
+    J = solver._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-5

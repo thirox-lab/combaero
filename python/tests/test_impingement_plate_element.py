@@ -342,8 +342,9 @@ def test_global_jacobian_carries_the_neighbour_flow_sensitivity() -> None:
       existing approximations, untouched here.
     * The crossflow-source columns are where dh_dsources lives. Wherever the
       relay changes an entry it must move it toward the finite difference,
-      and an entry made of nothing BUT the relay (zero without it) must
-      match tightly. Disabling the relay fails this (falsified, see the PR).
+      and match it there. Disabling the relay fails this (falsified, see the
+      PR). No entry is the relay's alone since the crossflow also carries the
+      wall's heat (#1624).
     """
     solver = _wall_coupled_chain()
     res = solver.solve()
@@ -367,7 +368,7 @@ def test_global_jacobian_carries_the_neighbour_flow_sensitivity() -> None:
     assert rel.max() < 0.10, rel.max()
     assert rel.mean() < 0.02, rel.mean()
 
-    pure = 0
+    relayed = 0
     for j, name in enumerate(solver.unknown_names):
         if name not in ("x1.m_dot", "x2.m_dot"):
             continue
@@ -381,10 +382,9 @@ def test_global_jacobian_carries_the_neighbour_flow_sensitivity() -> None:
                 without[i, j],
                 fd[i, j],
             )
-            if without[i, j] == 0.0:
-                pure += 1
-                assert with_relay[i, j] == pytest.approx(fd[i, j], rel=1e-3)
-    assert pure > 0
+            relayed += 1
+            assert with_relay[i, j] == pytest.approx(fd[i, j], rel=1e-3)
+    assert relayed > 0
 
 
 def _hand_wired(extra) -> FlowNetwork:

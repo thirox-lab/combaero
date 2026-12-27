@@ -266,10 +266,9 @@ class ImpingementArray:
 
         ``rows_unresolved`` marks (1.0) a starved row: its plate drop is below
         ``UNRESOLVED_ROW_DPT_FRACTION`` of the gap's dynamic head, so its jet
-        flow -- sign included -- and the Nu and eta_r that follow from it are
-        below the crossflow model's resolution (#729). Such rows carry a tiny
-        share of the flow; their heat transfer is the gap's channel flow,
-        which the jet correlation does not model (#467).
+        flow, sign included, is below the crossflow model's resolution (#729).
+        Such rows carry a tiny share of the flow; their heat transfer is the
+        gap's channel flow, which the row's Nu holds (#1624).
         """
         n = int(self.n_rows)
         plates = [element_diag[self.plate_id(i)] for i in range(1, n + 1)]

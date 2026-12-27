@@ -95,6 +95,22 @@ class _Superseded(BaseException):
     on to the next."""
 
 
+@dataclass(frozen=True)
+class _WallCapacity:
+    """Capacity rate C [W/K] of the stream on one wall side and its partials:
+    ``dm`` by flow unknown index, ``dT_own`` and ``dT_other`` by the feed Tt of
+    this side and the other, ``dY`` by this side's feed composition (a callable,
+    evaluated only when the relay needs it). ``sign``: whether the stream runs
+    along the element's declared direction."""
+
+    C: float
+    dm: dict[int, float] = field(default_factory=dict)
+    dT_own: float = 0.0
+    dT_other: float = 0.0
+    sign: float = 1.0
+    dY: Callable[[], np.ndarray] | None = None
+
+
 def _never() -> bool:
     return False
 
@@ -3864,6 +3880,8 @@ class NetworkSolver:
             # flow goes into, which reverses with the flow (#481).
             if endpoint_id in self.network.elements:
                 e = self.network.elements[endpoint_id]
+                if e.wall_gas_node is not None:
+                    return [e.wall_gas_node]
                 return [e.to_node, e.from_node]
             if endpoint_id in self.network.nodes:
                 return [endpoint_id]
@@ -3903,34 +3921,72 @@ class NetworkSolver:
             "gas_b": (float(state_b.Tt), float(state_b.P), list(state_b.Y)),
         }
 
+    def _flows_arriving(self, nid: str, x: np.ndarray) -> tuple[float, dict[int, float]]:
+        """The flow arriving at node ``nid`` [kg/s] and its derivatives by
+        unknown index, from x alone (a wall side is read before its node's
+        turn in the propagation order)."""
+        two_port = self._two_port_mdot_indices()
+        total = 0.0
+        jac: dict[int, float] = {}
+        for e in self.network.get_upstream_elements(nid):
+            idx = self._unknown_indices.get(e.id, [])
+            m = e.flow_at_node(nid, x, idx) if idx else 0.0
+            if m >= 0.0:
+                total += m
+                for i, d in e.flow_jac_at_node(nid, idx).items() if idx else ():
+                    jac[i] = jac.get(i, 0.0) + d
+        for e in self.network.get_downstream_elements(nid):
+            i = two_port.get(e.id)
+            if i is not None and x[i] < 0.0:
+                total -= float(x[i])
+                jac[i] = jac.get(i, 0.0) - 1.0
+        return total, jac
+
     def _wall_capacity(
-        self, eid: str, state: NetworkMixtureState, T_other: float
-    ) -> tuple[float, float, float, float, float, Callable[[], np.ndarray] | None]:
-        """(C, dC/dm, dC/dT_own, dC/dT_other, flow sign, dC/dY_own) of one wall
-        side; dC/dY_own is a callable, evaluated only when the relay needs it.
+        self, eid: str, state: NetworkMixtureState, T_other: float, x: np.ndarray
+    ) -> _WallCapacity:
+        """The capacity rate of one wall side's stream.
 
         C = |m| cp [W/K] of the stream feeding it, cp the secant over the span
         from its own inlet T to the other side's (cb.cp_secant_mass_and_jacobian):
         the variable-property capacity, so C_min dT is the exact maximum heat
         and the weaker stream at most reaches the other's inlet T. cp at its
         own inlet let a 1600 K stream's high cp overstate what it gives up and
-        the parallel outlets cross by 43 K. dC/dm w.r.t. the element's own flow
-        unknown; the T partials w.r.t. the two feed nodes' T. A node side is a
-        well-mixed reservoir: C = inf (#627)."""
+        the parallel outlets cross by 43 K. A node side is a well-mixed
+        reservoir: C = inf (#627).
+
+        A wall washed by the gas of a node (``wall_gas_node``) gives its heat
+        to all that arrives there, not to the element's own flow alone: a
+        starved impingement row's wall is cooled by the gap flow (#1624), and
+        capped by its own jets it passed none."""
         if eid in self.network.nodes:
-            return math.inf, 0.0, 0.0, 0.0, 1.0, None
-        m = float(state.m_dot)
+            return _WallCapacity(math.inf)
+        nid = self.network.elements[eid].wall_gas_node
         X = list(cb.mass_to_mole(list(state.Y)))
         cp, dcp_own, dcp_other = cb.cp_secant_mass_and_jacobian(float(state.Tt), float(T_other), X)
-        sign = -1.0 if m < 0.0 else 1.0
-        a = abs(m)
+        if nid is None:
+            m = float(state.m_dot)
+            sign = -1.0 if m < 0.0 else 1.0
+            a = abs(m)
+            own = self._unknown_indices.get(eid, [])
+            da = {own[0]: sign} if own else {}
+        else:
+            sign = 1.0
+            a, da = self._flows_arriving(nid, x)
         # Its composition moves cp too (#717): on demand, for the relay.
         Tt = float(state.Tt)
 
         def dC_dY() -> np.ndarray:
             return np.asarray(cb.cp_secant_mass_dY(Tt, float(T_other), X)) * a
 
-        return a * cp, sign * cp, a * dcp_own, a * dcp_other, sign, dC_dY
+        return _WallCapacity(
+            C=a * cp,
+            dm={i: d * cp for i, d in da.items()},
+            dT_own=a * dcp_own,
+            dT_other=a * dcp_other,
+            sign=sign,
+            dY=dC_dY,
+        )
 
     @staticmethod
     def _wall_side_dQ_dY(
@@ -4051,12 +4107,8 @@ class NetworkSolver:
                 # The streams' exchange (epsilon-NTU): their capacity rates and
                 # whether they run counter along the wall, from the flow signs
                 # and the declared orientation (#627).
-                C_a, dCa_dm, dCa_dTa, dCa_dTb, sign_a, dCa_dYa = self._wall_capacity(
-                    elem_a_id, state_a, float(state_b.Tt)
-                )
-                C_b, dCb_dm, dCb_dTb, dCb_dTa, sign_b, dCb_dYb = self._wall_capacity(
-                    elem_b_id, state_b, float(state_a.Tt)
-                )
+                cap_a = self._wall_capacity(elem_a_id, state_a, float(state_b.Tt), x)
+                cap_b = self._wall_capacity(elem_b_id, state_b, float(state_a.Tt), x)
                 wall_result = wall.compute_coupling(
                     h_a,
                     T_aw_a,
@@ -4064,9 +4116,9 @@ class NetworkSolver:
                     h_b,
                     T_aw_b,
                     obj_b.surface.area,
-                    C_a,
-                    C_b,
-                    wall.is_counterflow(sign_a, sign_b),
+                    cap_a.C,
+                    cap_b.C,
+                    wall.is_counterflow(cap_a.sign, cap_b.sign),
                     **self._wall_gas(wall, state_a, state_b),
                 )
                 ctx.wall_results[wall.id] = wall_result
@@ -4085,7 +4137,7 @@ class NetworkSolver:
                         is_side_a,
                         ch_result_a,
                         ch_result_b,
-                        (dCa_dm, dCa_dTa, dCa_dTb, dCb_dm, dCb_dTb, dCb_dTa, dCa_dYa, dCb_dYb),
+                        (cap_a, cap_b),
                     )
                 )
                 processed_walls.add(wall.id)
@@ -4144,22 +4196,20 @@ class NetworkSolver:
         layout of ``_evaluate_walls_for_node``: side A's stream gives Q to
         the external reservoir (C++ ``wall_exchange_and_jacobian`` with
         C_b = inf), so the node takes -Q. Side B carries no unknowns: its
-        entries are None and its capacity partials zero."""
+        entries are None and its capacity a reservoir's."""
         ins = self._one_sided_wall_inputs(wall, x, ctx, nid=nid, pass_state=pass_state)
         if ins is None:
             return None
         obj_a, _feed_a, _target_a, state_a, ch_a = ins
         hl = wall.heat_loss
-        C_a, dCa_dm, dCa_dTa, _dCa_dText, _sign_a, dCa_dYa = self._wall_capacity(
-            wall.element_a, state_a, float(hl.T_ext)
-        )
+        cap_a = self._wall_capacity(wall.element_a, state_a, float(hl.T_ext), x)
         gas_a = (
             (float(state_a.Tt), float(state_a.P), list(state_a.Y))
             if wall.radiation_a is not None
             else None
         )
         wall_result = wall.heat_loss_coupling(
-            ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a
+            ch_a.h, ch_a.T_aw, obj_a.surface.area, cap_a.C, gas_a=gas_a
         )
         ctx.wall_results[wall.id] = wall_result
         return (
@@ -4171,7 +4221,7 @@ class NetworkSolver:
             True,
             ch_a,
             None,
-            (dCa_dm, dCa_dTa, 0.0, 0.0, 0.0, 0.0, dCa_dYa, None),
+            (cap_a, _WallCapacity(math.inf)),
         )
 
     def _report_one_sided_wall(
@@ -4200,7 +4250,7 @@ class NetworkSolver:
             res: Any = wall.adiabatic_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, gas_a)
             C_a = math.inf
         else:
-            C_a = self._wall_capacity(wall.element_a, state_a, float(hl.T_ext))[0]
+            C_a = self._wall_capacity(wall.element_a, state_a, float(hl.T_ext), x).C
             res = wall.heat_loss_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a)
         ctx.wall_results[wid] = res
         Q = float(res.Q)
@@ -4529,9 +4579,15 @@ class NetworkSolver:
 
     def _flow_ends(self, obj: Any, x: np.ndarray) -> tuple[str, str]:
         """(node feeding the flow, node it delivers into) of a wall endpoint:
-        a node is both; an element by the sign of its flow (#481)."""
+        a node is both; an element by the sign of its flow (#481), but one
+        whose wall is washed by a node's gas (``wall_gas_node``) gives that
+        node its heat whichever way its own flow runs (#1624): a reversed
+        impingement row heated the supply of all the others. Its coefficients
+        stay referenced to its supply, so they run through zero flow."""
         if obj.id in self.network.nodes:
             return obj.id, obj.id
+        if obj.wall_gas_node is not None:
+            return obj.from_node, obj.wall_gas_node
         i = self._two_port_mdot_indices().get(obj.id)
         if i is not None and x[i] < 0.0:
             return obj.to_node, obj.from_node
@@ -5073,9 +5129,18 @@ class NetworkSolver:
                 is_side_a,
                 ch_a,
                 ch_b,
-                (dCa_dm, dCa_dTa, dCa_dTb, dCb_dm, dCb_dTb, dCb_dTa, dCa_dYa, dCb_dYb),
+                (cap_a, cap_b),
             ) in wall_contributions:
                 sign = -1.0 if is_side_a else 1.0
+
+                # Each stream's capacity rate, by the flows it is made of.
+                for dQ_dC, cap in (
+                    (wall_result.dQ_dC_a, cap_a),
+                    (wall_result.dQ_dC_b, cap_b),
+                ):
+                    for idx, dC in cap.dm.items():
+                        nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
+                        nr["T"] += dTt_mix_dQ * sign * dQ_dC * dC
 
                 # Side A contributions
                 obj_a = self.network.elements.get(ea_id) or self.network.nodes.get(ea_id)
@@ -5090,8 +5155,8 @@ class NetworkSolver:
                         * (
                             wall_result.dQ_dT_aw_a * ch_a.dT_aw_dT
                             + wall_result.dQ_dh_a * ch_a.dh_dT
-                            + wall_result.dQ_dC_a * dCa_dTa
-                            + wall_result.dQ_dC_b * dCb_dTa
+                            + wall_result.dQ_dC_a * cap_a.dT_own
+                            + wall_result.dQ_dC_b * cap_b.dT_other
                         )
                     )
                     # And its composition (#717): h, T_aw and C move with Y.
@@ -5100,7 +5165,7 @@ class NetworkSolver:
                     if rad_T_a:
                         factor_T_a += dTt_mix_dQ * sign * rad_T_a
                     ups_a = up(from_a)
-                    factor_Y_a = self._wall_side_dQ_dY(wall_result, ch_a, dCa_dYa, side_a=True)
+                    factor_Y_a = self._wall_side_dQ_dY(wall_result, ch_a, cap_a.dY, side_a=True)
                     # and its fuel/air ratio, from the composition (#793)
                     rad_Y_a = getattr(wall_result, "rad_dQ_dY_a", None)
                     if rad_Y_a is not None:
@@ -5124,8 +5189,6 @@ class NetworkSolver:
                             + wall_result.dQ_dT_aw_a * ch_a.dT_aw_dmdot
                         )
                     )
-                    # The capacity rate |m| cp (signed in the unknown)
-                    factor_mdot_a += dTt_mix_dQ * sign * wall_result.dQ_dC_a * dCa_dm
                     nr = out.setdefault(idx_mdot_a, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += factor_mdot_a * dm_a
 
@@ -5182,8 +5245,8 @@ class NetworkSolver:
                         * (
                             wall_result.dQ_dT_aw_b * ch_b.dT_aw_dT
                             + wall_result.dQ_dh_b * ch_b.dh_dT
-                            + wall_result.dQ_dC_b * dCb_dTb
-                            + wall_result.dQ_dC_a * dCa_dTb
+                            + wall_result.dQ_dC_b * cap_b.dT_own
+                            + wall_result.dQ_dC_a * cap_a.dT_other
                         )
                     )
                     # The radiation's gas temperature, from the stream (#793)
@@ -5191,7 +5254,7 @@ class NetworkSolver:
                     if rad_T_b:
                         factor_T_b += dTt_mix_dQ * sign * rad_T_b
                     ups_b = up(from_b)
-                    factor_Y_b = self._wall_side_dQ_dY(wall_result, ch_b, dCb_dYb, side_a=False)
+                    factor_Y_b = self._wall_side_dQ_dY(wall_result, ch_b, cap_b.dY, side_a=False)
                     # and its fuel/air ratio, from the composition (#793)
                     rad_Y_b = getattr(wall_result, "rad_dQ_dY_b", None)
                     if rad_Y_b is not None:
@@ -5214,8 +5277,6 @@ class NetworkSolver:
                             + wall_result.dQ_dT_aw_b * ch_b.dT_aw_dmdot
                         )
                     )
-                    # The capacity rate |m| cp (signed in the unknown)
-                    factor_mdot_b += dTt_mix_dQ * sign * wall_result.dQ_dC_b * dCb_dm
                     nr = out.setdefault(idx_mdot_b, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += factor_mdot_b * dm_b
 
@@ -10563,13 +10624,9 @@ class NetworkSolver:
 
             if ch_result_a and ch_result_b:
                 # The same exchange as in the residual evaluation (#627)
-                C_a, _, _, _, sign_a, _ = self._wall_capacity(
-                    wall.element_a, state_a, float(state_b.Tt)
-                )
-                C_b, _, _, _, sign_b, _ = self._wall_capacity(
-                    wall.element_b, state_b, float(state_a.Tt)
-                )
-                counterflow = wall.is_counterflow(sign_a, sign_b)
+                cap_a = self._wall_capacity(wall.element_a, state_a, float(state_b.Tt), final_x)
+                cap_b = self._wall_capacity(wall.element_b, state_b, float(state_a.Tt), final_x)
+                counterflow = wall.is_counterflow(cap_a.sign, cap_b.sign)
                 wall_res = wall.compute_coupling(
                     ch_result_a.h,
                     ch_result_a.T_aw,
@@ -10577,8 +10634,8 @@ class NetworkSolver:
                     ch_result_b.h,
                     ch_result_b.T_aw,
                     obj_b.surface.area,
-                    C_a,
-                    C_b,
+                    cap_a.C,
+                    cap_b.C,
                     counterflow,
                     **self._wall_gas(wall, state_a, state_b),
                 )
@@ -10588,7 +10645,7 @@ class NetworkSolver:
                 sol_dict[f"{wid}.T_hot"] = float(wall_res.T_hot)
                 # The exchange: UA, NTU on the smaller capacity rate, and the
                 # effectiveness Q / (C_min dT) (0 between two reservoirs).
-                C_min = min(C_a, C_b)
+                C_min = min(cap_a.C, cap_b.C)
                 sol_dict[f"{wid}.UA"] = float(wall_res.UA)
                 sol_dict[f"{wid}.NTU"] = (
                     float(wall_res.UA) / C_min if 0.0 < C_min < math.inf else 0.0

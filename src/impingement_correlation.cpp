@@ -3,7 +3,9 @@
 
 #include "input_validation.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -303,10 +305,13 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
   // the whole bypass share across zero jet flow, unflagged (CR-3630 D.2,
   // B(5,4,1) at mc/mj 0.5 and 1.0: the first rows starve).
   // No crossflow approaching (or one leaving): the jets set the temperature.
-  const double gc_eta =
-      has_jet && m_crossflow > 0.0 ? c * m_crossflow / std::abs(m_jet) : 0.0;
-  if (m_crossflow > 0.0 && !(has_jet && gc_eta < JET_ROW_CROSSFLOW_ONLY)) {
-    out.eta_r = 1.0;  // the closure's value there, to the last digit
+  // Capped where m_jet -> 0 overflows the ratio, long past where eta_r is 1.
+  const double gc_eta = has_jet && m_crossflow > 0.0
+                            ? std::min(c * m_crossflow / std::abs(m_jet),
+                                       std::numeric_limits<double>::max())
+                            : 0.0;
+  if (!has_jet && m_crossflow > 0.0) {
+    out.eta_r = 1.0;  // the closure's Gc/Gj -> infinity limit, zero slope
     out.eta_r_extrapolated = true;
     return out;
   }
@@ -348,9 +353,11 @@ ImpingementEtaR impingement_eta_r(double Gc_Gj, double xn_d, double yn_d,
       FLORSCHUETZ_SU_1985_ETA_A * Gc_Gj * std::pow(z_d, FLORSCHUETZ_SU_1985_ETA_R);
   const double Xn = std::pow(X, n);
   const double denom = 1.0 + Xn;
-  out.eta = Xn / denom;
-  // d/dG [X^n/(1+X^n)] = n X^n / (G (1+X^n)^2), X proportional to G.
-  out.deta_dGc_Gj = n * Xn / (Gc_Gj * denom * denom);
+  // d/dG [X^n/(1+X^n)] = n X^n / (G (1+X^n)^2), X proportional to G. The
+  // limit, 1 and flat, where the square overflows.
+  const bool finite = std::isfinite(denom * denom);
+  out.eta = finite ? Xn / denom : 1.0;
+  out.deta_dGc_Gj = finite ? n * Xn / (Gc_Gj * denom * denom) : 0.0;
   return out;
 }
 

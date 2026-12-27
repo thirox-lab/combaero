@@ -296,13 +296,12 @@ JetRowHeatTransfer jet_row_heat_transfer(const JetArrayCorrelationSet &set,
 // p of the blend of jets and channel flow above. RMS error of Nu per row at
 // Gc/Gj >= 0.5, NASA CR-3936 App. A (223 rows) / CR-3630 D.2 (187): p 2 14.7 /
 // 21.2 %, 3 14.5 / 14.7, 4 15.9 / 13.5, 5 17.0 / 13.4, 6 17.6 / 13.5, 8 18.4 /
-// 13.8, the larger of the two parts 19.5 / 14.4. Flat from 3 to 6; below 3 the
-// channel adds to jets that do not need it. Neither table fitted the jets or
-// the channel; test_impingement_crossflow_channel_1624 holds the plateau.
+// 13.8, the larger of the two parts 19.5 / 14.4. Chosen on these rows: CR-3630
+// is flat from 3 up, CR-3936 rises slowly from its best, 2.5 (13.9); below 3 the
+// channel adds to jets that do not need it. Leaving out one geometry at a time
+// scores as p = 4 does (14.9). Neither table fitted the jets or the channel;
+// test_impingement_crossflow_channel_1624 holds the choice.
 constexpr double JET_ROW_BLEND_EXPONENT = 4.0;
-// Gc/Gj from which eta_r is 1: the closure's own value in double precision
-// (1 - 1e-16 already near 1e12), taken before m_jet -> 0 overflows the ratio.
-constexpr double JET_ROW_CROSSFLOW_ONLY = 1e12;
 
 // ---------------------------------------------------------------
 // Crossflow temperature influence factor eta_r (#467)

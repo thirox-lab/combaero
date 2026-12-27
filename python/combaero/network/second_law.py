@@ -220,7 +220,11 @@ class SecondLawReport:
         return float(self.sol.get(f"{nid}.mach", 0.0) or 0.0)
 
     def _wall_heat_into(self, eid: str) -> float:
-        """Heat the thermal walls give element ``eid`` [W] (Q > 0 runs A -> B)."""
+        """Heat the thermal walls give element ``eid``'s own stream [W] (Q > 0
+        runs A -> B); none where the wall heats a node's gas (#1624), which
+        books it."""
+        if self.net.elements[eid].wall_gas_node is not None:
+            return 0.0
         q = 0.0
         for wid, wall in self.net.walls.items():
             Q = self.sol.get(f"{wid}.Q")
@@ -836,6 +840,16 @@ class SecondLawReport:
         n_walls = sum(1 for w in self.net.walls.values() if eid in w.heated_endpoints)
         if n_walls > 1:
             raise ValueError(f"'{eid}' carries {n_walls} walls; their heat paths are shared")
+        if element.wall_gas_node is not None:
+            # The heat goes to the gas mixed at that node, which leaves at the
+            # node's Tt (#1624).
+            nid = element.wall_gas_node
+            m = sum(q for q, _, _ in self.solver._node_inflows(nid, self.ctx))
+            if m < cb.MIXER_HEAT_MDOT_FLOOR:
+                raise ValueError(f"'{nid}' has no solved flow")
+            out = self._stream_at(nid, m)
+            M = self._mach(nid)
+            return self._heat_entropy(m, self._heated(out, -Q_in), out.Tt, out.Y, M, M)
         m = self._flow(eid)
         if m is None or abs(m) < cb.MIXER_HEAT_MDOT_FLOOR:
             raise ValueError(f"'{eid}' has no solved flow")

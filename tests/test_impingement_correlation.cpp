@@ -371,6 +371,39 @@ TEST(JetRowHeatTransfer, IsPositiveAndContinuousThroughDeadAndReversedJets) {
   }
 }
 
+TEST(JetRowHeatTransfer, TheChannelReadsTheCrossflowsMagnitude) {
+  combaero::cooling::JetRowGeometry g;
+  g.d = 0.00254;
+  g.xn_d = 5.0;
+  g.yn_d = 4.0;
+  g.z_d = 3.0;
+  g.n_holes = 18.0;
+  const double mu = 1.85e-5, k = 0.026, Pr = 0.71;
+  auto row = [&](double mj, double mc) {
+    return combaero::cooling::jet_row_heat_transfer(florschuetz_1981_inline(), g, mj, mc, mu, k,
+                                                    Pr);
+  };
+  // No jets: laminar at a small crossflow, 4.36 on Dh = 2 z; the same either way.
+  EXPECT_NEAR(row(0.0, 1e-4).Nu, 4.36 / (2.0 * g.z_d), 1e-12);
+  EXPECT_EQ(row(0.0, -0.02).h, row(0.0, 0.02).h);
+  EXPECT_LT(row(0.0, -0.02).dh_dm_crossflow, 0.0);
+  EXPECT_EQ(row(0.0, -0.02).dh_dm_crossflow, -row(0.0, 0.02).dh_dm_crossflow);
+  // At Re_j of a few the floor's weight still moves: its slope counts.
+  const double mj = 3.0 * g.n_holes * M_PI * g.d * mu / 4.0, e = mj * 1e-5;
+  const double fd = (row(mj + e, 0.0).h - row(mj - e, 0.0).h) / (2.0 * e);
+  EXPECT_NEAR(row(mj, 0.0).dh_dm_jet, fd, std::abs(fd) * 1e-6);
+}
+
+TEST(JetRowHeatTransfer, EtaRRunsToItsLimitAsTheJetVanishes) {
+  using combaero::cooling::impingement_eta_r;
+  for (double G : {1e12, 1e150, 1e300, 1.7e308}) {
+    const auto e = impingement_eta_r(G, 5.0, 4.0, 3.0);
+    EXPECT_NEAR(e.eta, 1.0, 1e-15) << G;
+    EXPECT_TRUE(std::isfinite(e.deta_dGc_Gj)) << G;
+  }
+  EXPECT_LT(impingement_eta_r(1e2, 5.0, 4.0, 3.0).eta, 1.0 - 1e-4);
+}
+
 // impingement_eta_r (#467): the closure fitted to CR-3936 Appendix A.
 TEST(ImpingementEtaR, RunsFromTheJetsToTheCrossflow) {
   using combaero::cooling::impingement_eta_r;
