@@ -335,6 +335,18 @@ class SecondLawReport:
         face = self._chamber_face_Pt(eid, dn, m) if forward else None
         return float(self._state(dn).Pt) if face is None else face
 
+    def _segment_feed_Pt(self, element: Any) -> float:
+        """The total pressure a crossflow segment's gas enters it with. A
+        station node holds the duct's static, so its Pt lacks the segment's
+        dynamic head (#1617): the segment's own end state has it."""
+        st_in, st_out = self._state(element.from_node), self._state(element.to_node)
+        m = self._flow(element.id)
+        st_in, st_out = copy.copy(st_in), copy.copy(st_out)
+        st_in.m_dot = st_out.m_dot = m
+        terms = element._momentum_terms(st_in, st_out, self.solver._network_flows(element, self.x))
+        src, dst, _, _ = element._duct_ends(st_in, st_out, terms)
+        return float((src if m >= 0.0 else dst).Pt)
+
     # -- control volumes ---------------------------------------------------
 
     def _drive_pair(self, element: Any) -> Any:
@@ -536,7 +548,12 @@ class SecondLawReport:
                 far = outside[0]
                 into_chain = (m >= 0.0) == (element.from_node == far)
                 st_node = far if into_chain else touches[0]
-                stream = self._stream_at(st_node, abs(m), Pt=self._state(far).Pt, pt_node=far)
+                # At a merge chamber: its main face or side static, as in
+                # _two_port, not the mixed Pt (#1617).
+                Pt = self._chamber_face_Pt(eid, far, -abs(m) if into_chain else abs(m))
+                if Pt is None:
+                    Pt = self._state(far).Pt
+                stream = self._stream_at(st_node, abs(m), Pt=Pt, pt_node=far)
                 if not into_chain:
                     # its wall heat lands on the far node: add it on the way out
                     Q = self._wall_heat_into(eid)
@@ -681,6 +698,8 @@ class SecondLawReport:
         leaves at the chamber's mixed state, and the chamber's own heat is
         booked as a station's (_chain).
         """
+        from .components import CrossflowSegmentElement
+
         node = self.net.nodes[nid]
         cv = _Volume()
         side_q = 0.0  # wall heat of the side streams, in their own volumes
@@ -718,6 +737,8 @@ class SecondLawReport:
                 part = self._two_port(eid, element)
                 if isinstance(part, str):
                     return f"side stream {eid}: {part}"
+                if isinstance(element, CrossflowSegmentElement):
+                    part.inflows[0].Pt = self._segment_feed_Pt(element)
                 cv.inflows.extend(part.inflows)
                 cv.heat.extend(part.heat)
                 side_q += self._wall_heat_into(eid)
