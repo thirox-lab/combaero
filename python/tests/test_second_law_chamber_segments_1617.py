@@ -37,18 +37,20 @@ _FLOWS = {
 }
 
 
-def _net(segments: str, P: tuple[float, float, float]) -> FlowNetwork:
+def _net(segments: str, P: tuple[float, float, float], regime: str) -> FlowNetwork:
     """``segments``: which of the ducts m, s and x are two crossflow segments."""
     g = FlowNetwork()
     for n, p in zip("MSX", P, strict=True):
         g.add_node(PressureBoundary(n, Pt=p, Tt=300.0, Y=_AIR))
     main = "m1" if "m" in segments else "m"
-    g.add_node(MomentumChamberNode("C", main_inlet=main, regime="compressible"))
+    g.add_node(MomentumChamberNode("C", main_inlet=main, regime=regime))
     for name, a, b in (("m", "M", "C"), ("s", "S", "C"), ("x", "C", "X")):
         length, area = _DUCTS[name]
         if name not in segments:
             d = float(np.sqrt(4.0 * area / np.pi))
-            g.add_element(ChannelElement(name, a, b, length=length, diameter=d, roughness=0.0))
+            g.add_element(
+                ChannelElement(name, a, b, length=length, diameter=d, roughness=0.0, regime=regime)
+            )
             continue
         st = f"{name}_st"
         g.add_node(PlenumNode(st))
@@ -60,7 +62,14 @@ def _net(segments: str, P: tuple[float, float, float]) -> FlowNetwork:
         ):
             g.add_element(
                 CrossflowSegmentElement(
-                    f"{name}{i}", u, v, length=length / 2.0, area=area, roughness=0.0, **kw
+                    f"{name}{i}",
+                    u,
+                    v,
+                    length=length / 2.0,
+                    area=area,
+                    roughness=0.0,
+                    regime=regime,
+                    **kw,
                 )
             )
     return g
@@ -72,12 +81,13 @@ def _refused(solver: NetworkSolver, x: np.ndarray, sol: dict) -> set[str]:
     return {k[0] for k, w in v.items() if w["verdict"] == "fail"}
 
 
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
 @pytest.mark.parametrize("flow", list(_FLOWS))
-def test_segments_at_a_merge_chamber_are_judged_as_channels(flow: str) -> None:
+def test_segments_at_a_merge_chamber_are_judged_as_channels(flow: str, regime: str) -> None:
     lifts = (0.0, 200.0, 1000.0, 4000.0)
     verdicts = {}
     for segments in ("", "x", "s", "sx", "m", "mx", "ms", "msx"):
-        solver = NetworkSolver(_net(segments, _FLOWS[flow]))
+        solver = NetworkSolver(_net(segments, _FLOWS[flow], regime))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             r = solver.solve(timeout=30.0)
