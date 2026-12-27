@@ -4938,7 +4938,7 @@ the AVERAGE over the disc of radius `R = R_D d_jet` (Han's Eq. 4.1), so the
 convective area should be that disc.
 
 Both models expose the same wall-coupling derivatives (`dh_dmdot`, `dh_dT`,
-`dT_aw_dmdot`, `dT_aw_dT`) and an `extrapolated` flag (array only -- a single
+`dh_dY`, `dT_aw_dmdot`, `dT_aw_dT`, `dT_aw_dY`) and an `extrapolated` flag (array only -- a single
 jet has no stated validity range to be outside of), matching `RibbedModel`'s
 contract.
 

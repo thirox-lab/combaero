@@ -1185,6 +1185,15 @@ class _ForwardsToResult:
         return getattr(self._r, name)
 
 
+def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
+    """(dh/dY, dT_aw/dY) a surface result gives. One it leaves empty beside the
+    other is zero: a jet's h moves with the composition at no flow too, the
+    smooth duct's T_aw beside it gives nothing there (#1631)."""
+    dh_Y = list(getattr(r, "dh_dY", None) or [])
+    dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+    return dh_Y or [0.0] * len(dTaw_Y), dTaw_Y or [0.0] * len(dh_Y)
+
+
 class _DuctHtc(_ForwardsToResult):
     """A surface result evaluated at a duct's own static state, its partials
     chained onto what the solver differentiates: the feed node's stagnation
@@ -1241,8 +1250,7 @@ class _DuctHtc(_ForwardsToResult):
         when the surface provides none (read as zero)."""
         if self._dY is None:
             r = self._r
-            dh_Y = list(getattr(r, "dh_dY", None) or [])
-            dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+            dh_Y, dTaw_Y = _composition_partials(r)
             if not dh_Y or self._ctx is None:
                 self._dY = ([], [])
             else:
@@ -1350,8 +1358,7 @@ class _ChamberHtc(_ForwardsToResult):
         self.dT_aw_dP = float(getattr(r, "dT_aw_dP", 0.0)) + dTaw_dT * c.dT_static_dP
         # Composition (#743): the surface's own, plus the static T moving
         # with it. Empty when the surface provides none.
-        dh_Y = list(getattr(r, "dh_dY", None) or [])
-        dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
+        dh_Y, dTaw_Y = _composition_partials(r)
         dTs_Y = list(getattr(c, "dT_static_dY", None) or [0.0] * len(dh_Y))
         self.dh_dY = [a + dh_dT * t for a, t in zip(dh_Y, dTs_Y, strict=False)]
         self.dT_aw_dY = [a + dTaw_dT * t for a, t in zip(dTaw_Y, dTs_Y, strict=False)]
