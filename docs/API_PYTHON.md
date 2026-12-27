@@ -4636,7 +4636,7 @@ the solver relays it into the Jacobian (the `network_flow_inputs()` opt-in).
 `T_aw` is the supply plenum temperature, Florschuetz's own reference, moved
 by a bypass at another temperature through CR-3936's eta_r (see
 `ImpingementArray` above): the element reads the bypass node's temperature
-(`network_temperature_inputs()`) and the lead-in's flow, and returns
+(`network_temperature_inputs(m_dot, flows)`) and the lead-in's flow, and returns
 `dT_aw_dsources` / `dT_aw_dT_nodes` for the solver to relay.
 The physics is C++'s `cb.jet_row_heat_transfer(set, cb.JetRowGeometry(...),
 m_jet, m_crossflow, mu, k, Pr)`, which returns `h` and its analytic

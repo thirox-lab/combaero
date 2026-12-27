@@ -10840,11 +10840,31 @@ class ImpingementPlateElement(OrificeElement):
             out.extend((eid, self.from_node) for _, eid in self._crossflow_station.segments)
         return out
 
-    def network_temperature_inputs(self) -> list[str]:
-        """Nodes whose total temperature ``htc_and_T`` reads: the bypass's, and
-        the next one along the gap (#1624)."""
-        nodes = [self._bypass_node] if self._bypass_node is not None else []
-        return nodes + [far for _, far in self._gap_outlets]
+    def _crossflow_and_bypass(self, flows: dict[str, float]) -> tuple[float, float]:
+        """(crossflow from above, the bypass's part of it) [kg/s], signed."""
+        m_c = float(sum(flows.get(eid, 0.0) for eid in self._crossflow_sources))
+        m_b = float(flows.get(self._bypass_segment, 0.0)) if self._bypass_segment else 0.0
+        return m_c, m_b
+
+    def _gas_running_back(
+        self, m_dot: float, flows: dict[str, float]
+    ) -> list[tuple[str, str, float]]:
+        """(segment, node it comes from, flow [kg/s]) of the gas that reaches a
+        row drawing out of the gap from further down or from the exit; none
+        for a row that blows (#1624)."""
+        if m_dot >= 0.0:
+            return []
+        back = [(e, far, -float(flows.get(e, 0.0))) for e, far in self._gap_outlets]
+        return [q for q in back if q[2] > 0.0]
+
+    def network_temperature_inputs(self, m_dot: float, flows: dict[str, float]) -> list[str]:
+        """Nodes whose total temperature ``htc_and_T`` reads at these flows:
+        the bypass's, where some of it arrives, and those gas runs back from
+        (#1624). One without weight is left out: read ahead of the propagation
+        order, it cost passes and changed nothing."""
+        m_c, m_b = self._crossflow_and_bypass(flows)
+        nodes = [self._bypass_node] if self._bypass_node and m_b > 0.0 and m_c > 0.0 else []
+        return nodes + [far for _, far, _ in self._gas_running_back(m_dot, flows)]
 
     def residuals(
         self,
@@ -10875,7 +10895,7 @@ class ImpingementPlateElement(OrificeElement):
         flows = flows or {}
         cs = cb.complete_state(state.Tt, state.P, state.X)
         tr = cs.transport
-        m_c = float(sum(flows.get(eid, 0.0) for eid in self._crossflow_sources))
+        m_c, m_b = self._crossflow_and_bypass(flows)
         row = cb.jet_row_heat_transfer(
             self.correlation_set, self._row_geometry, float(state.m_dot), m_c, tr.mu, tr.k, tr.Pr
         )
@@ -10886,7 +10906,6 @@ class ImpingementPlateElement(OrificeElement):
         T_0 = T_j
         if self._bypass_node is not None and temperatures:
             T_0 = float(temperatures.get(self._bypass_node, T_j))
-        m_b = float(flows.get(self._bypass_segment, 0.0)) if self._bypass_segment else 0.0
         dT0 = T_0 - T_j
         # Past 1 where reversed rows have drained gap gas before this one: the
         # gas left is all bypass, and its share stays 1 (#1624).
@@ -10910,8 +10929,7 @@ class ImpingementPlateElement(OrificeElement):
         # crossflow above, and with its flow as weight the gas that runs back
         # to it from further down or from the exit (#1624). Read as supply gas,
         # 900 K from the exit was 300 K to the wall.
-        back = [(e, far, -flows.get(e, 0.0)) for e, far in self._gap_outlets]
-        back = [q for q in back if q[2] > 0.0] if float(state.m_dot) < 0.0 and temperatures else []
+        back = self._gas_running_back(float(state.m_dot), flows) if temperatures else []
         w_up = 1.0
         if back:
             m_up = max(m_c, 0.0)

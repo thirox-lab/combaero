@@ -3337,10 +3337,10 @@ class NetworkSolver:
                     if f"{outer_id}.m_dot" in self._name_to_index
                 }
 
-        # Pre-compute topological order for forward state propagation
-        self._topological_order = (
-            self._torn_order(tears) if tears else self._compute_topological_order()
-        )
+        # The propagation order while every flow runs as declared
+        if tears:
+            self._cut_tear_edges(tears)
+        self._topological_order = self._propagation_order(set())
 
         # Identify the nodes that can receive thermal-wall heat (topology-only;
         # per-evaluation wall heat lives in EvalContext.wall_Q, #1460).
@@ -3670,46 +3670,20 @@ class NetworkSolver:
         order = list(self.network.nodes)
         return sorted(tears, key=order.index)
 
-    def _torn_order(self, tears: list[str]) -> list[str]:
-        """Propagation order with each tear node's edges to the nodes of its
-        own cycle cut (``_tear_cut_edges``, in both directions): those readers
-        take its Tt unknown and may come first. Kahn's order on what is left, in network order;
-        any node still in a cycle follows in network order."""
-        succ = self._flow_digraph()
+    def _cut_tear_edges(self, tears: list[str]) -> None:
+        """Cut each tear node's edges to the nodes of its own cycle out of the
+        propagation order (``_tear_cut_edges``): those readers take its Tt
+        unknown and may come first."""
         comp_of: dict[str, int] = {}
-        for i, comp in enumerate(self._strong_components(succ)):
+        for i, comp in enumerate(self._strong_components(self._flow_digraph())):
             for n in comp:
                 comp_of[n] = i
         # Every edge from a tear to a node of its own cycle is cut, whichever
         # way the flow runs: a loop whose flows all reverse (a trial point of
-        # #1451 ran N1 -> N3 -> N2 -> N1) still reads its tear's Tt, and the
-        # signed order (_signed_order) cuts the same edges.
+        # #1451 ran N1 -> N3 -> N2 -> N1) still reads its tear's Tt.
         self._tear_cut_edges = {
             (a, b) for a in tears for b in comp_of if b != a and comp_of[b] == comp_of[a]
         }
-        nodes = list(self.network.nodes)
-        preds: dict[str, set[str]] = {n: set() for n in nodes}
-        out: dict[str, set[str]] = {n: set() for n in nodes}
-        for e in self.network.elements.values():
-            for a in e.all_source_nodes():
-                for b in e.all_sink_nodes():
-                    if a != b and (a, b) not in self._tear_cut_edges:
-                        preds[b].add(a)
-                        out[a].add(b)
-        order: list[str] = []
-        done: set[str] = set()
-        queue = [n for n in nodes if not preds[n]]
-        while queue:
-            n = queue.pop(0)
-            if n in done:
-                continue
-            done.add(n)
-            order.append(n)
-            for m in sorted(out[n], key=nodes.index):
-                if m not in done and preds[m] <= done:
-                    queue.append(m)
-        order += [n for n in nodes if n not in done]
-        return order
 
     def _seed_tears(self, x0: np.ndarray) -> None:
         """Start each tear's Tt unknown at the Tt the first pass derives at its
@@ -3840,7 +3814,9 @@ class NetworkSolver:
             x0[self._name_to_index[name]] = q if abs(q) >= floor else math.copysign(floor, q)
 
     def _compute_topological_order(self) -> list[str]:
-        """Simple topological sort starting from boundary nodes."""
+        """Simple topological sort starting from boundary nodes, outlets
+        included: the start guess's order (``_propagate_mdot_guess``), not the
+        propagation's (``_propagation_order``)."""
         order = []
         visited = set()
         queue = []
@@ -4650,20 +4626,14 @@ class NetworkSolver:
             return obj.to_node, obj.from_node
         return obj.from_node, obj.to_node
 
-    def _signed_order(
+    def _stream_sources(
         self,
         reversed_ids: set[str],
-        reversed_junctions: dict[str, tuple[list[str], list[float], list[dict[int, float]]]]
-        | None = None,
-    ) -> list[str]:
-        """Propagation order with each reversed element pointing the way its
-        flow goes; nodes left in a cycle follow in network order. A junction
-        with a reversed port points from the ports that supply it to the
-        ports it supplies."""
-        nodes = list(self.network.nodes)
-        preds: dict[str, set[str]] = {n: set() for n in nodes}
-        succ: dict[str, set[str]] = {n: set() for n in nodes}
-        reversed_junctions = reversed_junctions or {}
+        reversed_junctions: dict[str, tuple[list[str], list[float], list[dict[int, float]]]],
+    ) -> dict[str, set[str]]:
+        """{node: the nodes its streams come from}, each element pointing the
+        way its flow goes; a tear's cut edges (#1451) left out."""
+        preds: dict[str, set[str]] = {n: set() for n in self.network.nodes}
         for e in self.network.elements.values():
             if e.id in reversed_junctions:
                 ports, flows, _ = reversed_junctions[e.id]
@@ -4673,25 +4643,89 @@ class NetworkSolver:
                 srcs, sinks = [e.to_node], [e.from_node]
             else:
                 srcs, sinks = e.all_source_nodes(), e.all_sink_nodes()
-            for a in srcs:
-                for b in sinks:
-                    if a != b and (a, b) not in self._tear_cut_edges:
-                        preds[b].add(a)
-                        succ[a].add(b)
-        order: list[str] = []
-        done: set[str] = set()
-        queue = [n for n in nodes if not preds[n]]
-        while queue:
-            n = queue.pop(0)
-            if n in done:
+            for b in sinks:
+                preds[b].update(a for a in srcs if a != b and (a, b) not in self._tear_cut_edges)
+        return preds
+
+    def _wall_reads(self, x: np.ndarray) -> dict[str, set[str]]:
+        """{node that takes a wall's heat: the nodes that wall reads}, by the
+        signs of the flows in x: what ``_evaluate_walls_for_node`` asks of the
+        propagation for the node. A read missing here costs a pass, not
+        accuracy: it lags, and the passes settle it."""
+        out: dict[str, set[str]] = {}
+        two_port = self._two_port_mdot_indices()
+        for wall in self.network.walls.values():
+            if wall.one_sided and wall.heat_loss is None:
                 continue
-            done.add(n)
+            targets: list[str] = []
+            reads: set[str] = set()
+            for eid in (wall.element_a, wall.element_b):
+                obj = self.network.elements.get(eid) or self.network.nodes.get(eid)
+                if obj is None:
+                    continue
+                feed, target = self._flow_ends(obj, x)
+                targets.append(target)
+                reads.add(feed)
+                if getattr(obj, "wall_gas_node", None) is not None:
+                    reads.update(src for *_, src in self._flows_arriving(target, x))
+                inputs = getattr(obj, "network_temperature_inputs", None)
+                if inputs is not None and eid in two_port:
+                    reads.update(inputs(float(x[two_port[eid]]), self._network_flows(obj, x) or {}))
+                if wall.film is not None and wall.film_side_id == eid:
+                    sources = film_sources(self.network.film_provider(wall.film))
+                    reads.update(s.supply_node for s in sources)
+            for t in targets:
+                out.setdefault(t, set()).update(reads)
+        return out
+
+    def _propagation_order(
+        self,
+        reversed_ids: set[str],
+        reversed_junctions: dict[str, tuple[list[str], list[float], list[dict[int, float]]]]
+        | None = None,
+        wall_reads: dict[str, set[str]] | None = None,
+    ) -> list[str]:
+        """Each node after the nodes its streams come from, each reversed
+        element pointing the way its flow goes; the nodes of a loop in network
+        order. A junction with a reversed port points from the ports that
+        supply it to the ports it supplies.
+
+        A boundary that receives gas is no exception: placed first with the
+        others (``_compute_topological_order``), an outlet read its supplier
+        before the pass had derived it, and almost every network took a second
+        pass. A node that takes a wall's heat comes after the nodes the wall
+        reads (``_wall_reads``): a hot duct's outlet waits for the gap nodes of
+        the walls along the duct (#1631). In a loop that wall reads close, the
+        streams hold and the node that waits for the fewest reads goes first."""
+        streams = self._stream_sources(reversed_ids, reversed_junctions or {})
+        place = {n: i for i, n in enumerate(streams)}
+        loop = self._loops(streams)
+        before = {
+            b: {a for a in feeds if loop[a] != loop[b] or place[a] < place[b]}
+            for b, feeds in streams.items()
+        }
+        reads = wall_reads or {}
+        if reads:
+            loop = self._loops({n: streams[n] | reads.get(n, set()) for n in streams})
+            for n, r in reads.items():
+                before[n] |= {a for a in r if loop[a] != loop[n]}
+        left, done, order = list(streams), set(), []
+        while left:
+            ready = (n for n in left if before[n] <= done)
+            n = min(ready, key=lambda n: (len(reads.get(n, set()) - done - {n}), place[n]))
             order.append(n)
-            for m in sorted(succ[n], key=nodes.index):
-                if m not in done and preds[m] <= done:
-                    queue.append(m)
-        order += [n for n in nodes if n not in done]
+            done.add(n)
+            left.remove(n)
         return order
+
+    def _loops(self, sources: dict[str, set[str]]) -> dict[str, int]:
+        """{node: the number of its loop} in the graph {node: its sources};
+        a node on no loop has a number of its own."""
+        succ: dict[str, set[str]] = {n: set() for n in sources}
+        for b, feeds in sources.items():
+            for a in feeds:
+                succ[a].add(b)
+        return {n: i for i, comp in enumerate(self._strong_components(succ)) for n in comp}
 
     def _propagate_states(
         self,
@@ -4773,11 +4807,12 @@ class NetworkSolver:
         reversed_ids = self._reversed_elements(x)
         ctx.rev_junctions = self._reversed_junctions(x)
         pass_state.mixing = self._mixing_boundaries(reversed_ids, ctx.rev_junctions)
-        order = (
-            self._signed_order(reversed_ids, ctx.rev_junctions)
-            if reversed_ids or ctx.rev_junctions
-            else self._topological_order
-        )
+        if self.network.thermal_coupling_enabled and self.network.walls:
+            order = self._propagation_order(reversed_ids, ctx.rev_junctions, self._wall_reads(x))
+        elif reversed_ids or ctx.rev_junctions:
+            order = self._propagation_order(reversed_ids, ctx.rev_junctions)
+        else:
+            order = self._topological_order
         relay: dict = {}
         wall_nodes = self._wall_endpoint_nodes()
         change = math.inf
@@ -6075,7 +6110,9 @@ class NetworkSolver:
         pass_state: _PassState | None = None,
     ) -> Any:
         flows = self._network_flows(obj, x)
-        temps = self._network_temperatures(obj, x, lagged, ctx=ctx, pass_state=pass_state)
+        temps = self._network_temperatures(
+            obj, float(state.m_dot), flows, x, lagged, ctx=ctx, pass_state=pass_state
+        )
         if flows is None:
             return obj.htc_and_T(state)
         if temps is None:
@@ -6085,6 +6122,8 @@ class NetworkSolver:
     def _network_temperatures(
         self,
         obj: Any,
+        m_dot: float,
+        flows: dict[str, float] | None,
         x: np.ndarray,
         lagged: bool = True,
         *,
@@ -6094,9 +6133,10 @@ class NetworkSolver:
         """Node temperatures an element's htc reads, or None if it reads none.
 
         Opt-in, like ``network_flow_inputs``: an element that defines
-        ``network_temperature_inputs()`` -- node ids -- gets each node's total
-        temperature as ``temperatures=``. ImpingementPlateElement reads its
-        bypass node's (#467). ``lagged`` reads a node not yet derived this
+        ``network_temperature_inputs(m_dot, flows)`` -- the node ids it reads
+        at its own flow and the ``network_flow_inputs`` ones -- gets each
+        node's total temperature as ``temperatures=``. ImpingementPlateElement
+        reads its bypass node's (#467). ``lagged`` reads a node not yet derived this
         pass from the previous one, as the wall reads do; the T_aw
         sensitivity comes back as ``dT_aw_dT_nodes``, relayed by
         ``_relay_reference_inputs``.
@@ -6105,7 +6145,7 @@ class NetworkSolver:
         if inputs is None:
             return None
         out: dict[str, float] = {}
-        for nid in inputs():
+        for nid in inputs(m_dot, flows or {}):
             node = self.network.nodes[nid]
             if lagged:
                 assert pass_state is not None
@@ -10622,7 +10662,14 @@ class NetworkSolver:
                             end_state.Y = arrival[1]
                     self._chamber_face(element, self.network.nodes[element.to_node], state_out)
                     flows = self._network_flows(element, final_x)
-                    temps = self._network_temperatures(element, final_x, lagged=False, ctx=ctx_root)
+                    temps = self._network_temperatures(
+                        element,
+                        float(state_in.m_dot),
+                        flows,
+                        final_x,
+                        lagged=False,
+                        ctx=ctx_root,
+                    )
                     diag_kw: dict[str, Any] = {}
                     if flows is not None:
                         diag_kw["flows"] = flows

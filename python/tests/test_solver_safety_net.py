@@ -118,7 +118,8 @@ def test_a_code_bug_always_raises(monkeypatch: pytest.MonkeyPatch, bug: type[Exc
 def test_rejected_probes_are_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial point that raises was rejected before, silently; now it is
     in the record, with where and why, while the solve still converges."""
-    _raise_on_calls(monkeypatch, {3})
+    # One call per evaluation: the start is the first, a trial point the next.
+    _raise_on_calls(monkeypatch, {2})
     with pytest.warns(RuntimeWarning, match="unphysical intermediate state"):
         r = NetworkSolver(_chain()).solve(auto_retry=False)
     assert r["__success__"]
