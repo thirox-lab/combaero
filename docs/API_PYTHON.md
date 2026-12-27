@@ -4766,9 +4766,12 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 - **Taper (#812).** `area` is the from-end's section; `area_to` (default: the
   same) the to-end's. Each end's station half-drop, joining jets and
   static-to-total closure use its own section, friction the mean; Pt carries
-  across bar friction (an isentropic area change). Incompressible, a from-end
-  station adds Bernoulli's `cb.segment_area_change_drop` (m^2/(2 rho)
-  (1/A_to^2 - 1/A_from^2), even in m). The incompressible regime stops
+  across bar friction (an isentropic area change). The pressure-form row
+  (incompressible, or a ribbed / pin-fin surface) adds Bernoulli's
+  `cb.segment_area_change_drop` (m^2/(2 rho) (1/A_to^2 - 1/A_from^2), even in
+  m) wherever it holds the static at the from-end: a station, a momentum
+  chamber, or an end without a station that the reversed gas leaves by
+  (#1153). The incompressible regime stops
   holding where the dynamic head is a sizeable fraction of P (a 2:1 taper
   reversed at M ~0.55 has no root there; compressible solves it).
 - **Centred.** A segment carries half of the station at each end, each at its
@@ -4821,7 +4824,9 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   dynamic heads in its end closures, so it reports the station halves and
   the entry loss K q alone (the halves as static shifts; their effect on the
   ends' Pt differs by O(M^2)). No `entry_K` and `entry_K = 0` give the same
-  row and report the same, and the two regimes differ by the entry head q.
+  row and report the same (to O(M^2) at a momentum chamber, whose head is
+  taken at another section and pressure than an entry's), and the two regimes
+  differ by the entry head q.
   Before, the compressible report added the entry's full (1 + K) q, a head the row never
   added: 1759 Pa for `entry_K = 0` against 4e-14 Pa with no `entry_K`.
 - **Bleed scored on Bassett's own measured K5** (Fig. 7c, 43 points): MAE

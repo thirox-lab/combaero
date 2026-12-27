@@ -22,12 +22,15 @@ import pytest
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
     ConvectiveSurface,
     CrossflowSegmentElement,
     FlowNetwork,
+    ImpingementCrossflowElement,
     LosslessConnectionElement,
     MomentumChamberNode,
     NetworkSolver,
+    OrificeElement,
     PlenumNode,
     PressureBoundary,
     RibbedModel,
@@ -172,3 +175,72 @@ def test_a_pressure_form_row_reports_no_duct_it_does_not_solve() -> None:
     for ribbed in (False, True):
         _, r, _ = _solve(_net(("boundary", "boundary"), "compressible", ribbed=ribbed))
         assert ("M_in_duct" in r["__element_diag__"]["x"]) != ribbed
+
+
+@pytest.mark.parametrize("ribbed", [False, True])
+@pytest.mark.parametrize("area_to", [3e-4, 8e-4])
+@pytest.mark.parametrize("regime", ["incompressible", "compressible"])
+def test_a_bare_taper_runs_the_same_both_ways(regime: str, area_to: float, ribbed: bool) -> None:
+    """A segment with no station runs Pt to Pt: no area change of its own,
+    whichever way the gas goes."""
+    m = []
+    for hi, lo in ((1.02e5, 1.0e5), (1.0e5, 1.02e5)):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("P1", Pt=hi, Tt=300.0, Y=_AIR))
+        g.add_node(PressureBoundary("P2", Pt=lo, Tt=300.0, Y=_AIR))
+        g.add_element(_seg("x", "P1", "P2", regime, ribbed, area_to=area_to))
+        m.append(_solve(g)[1]["x.m_dot"])
+    assert m[1] == pytest.approx(-m[0], rel=1e-9)
+
+
+@pytest.mark.parametrize("ribbed", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_head_at_a_hot_merge_chamber_has_exact_slopes(reverse: bool, ribbed: bool) -> None:
+    """The head is taken at the gas the segment carries: the chamber's mixed
+    one forward, the far end's reversed. Its temperature and composition move
+    with the merging flows."""
+    g = FlowNetwork()
+    far = 1.04e5 if reverse else 1.0e5
+    for n, P, T in (("M", 1.02e5, 300.0), ("S", 1.05e5, 1500.0), ("X", far, 700.0)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    g.add_node(MomentumChamberNode("C", main_inlet="m", regime="incompressible"))
+    g.add_node(PlenumNode("n"))
+    d = float(np.sqrt(4.0 * _AREA / np.pi))
+    g.add_element(ChannelElement("m", "M", "C", length=0.1, diameter=d, regime="incompressible"))
+    g.add_element(OrificeElement("s", "S", "C", diameter=0.01, Cd=0.7, correlation="fixed"))
+    g.add_element(_seg("x", "C", "n", "incompressible", ribbed, to_kappa=_BLEED, next_seg="y"))
+    g.add_element(_seg("y", "n", "X", "incompressible", ribbed, from_kappa=_BLEED, prev_seg="x"))
+    s = NetworkSolver(g)
+    r = s.solve(timeout=30.0)
+    assert r["__converged__"], r["__message__"]
+    assert (r["x.m_dot"] < 0.0) == reverse
+    x = np.array(r["__x_solution__"])
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+    # The gas the head reads, against the closed form.
+    el = g.elements["x"]
+    ctx = s._last_solve_ctx
+    si, so = (s._get_node_state(g.nodes[n], x, ctx) for n in ("C", "n"))
+    si.m_dot = so.m_dot = r["x.m_dot"]
+    head = next(
+        t for t in el._momentum_terms(si, so, s._network_flows(el, x)) if t[5] == "from_head"
+    )
+    gas = so if reverse else si
+    rho = float(cb.density(float(gas.Tt), float(si.P), list(gas.X)))
+    assert head[0].dP == pytest.approx(r["x.m_dot"] ** 2 / (2.0 * rho * _AREA**2), rel=1e-9)
+
+
+def test_the_refusal_at_a_bypass_inlet_names_what_can_be_changed() -> None:
+    """Its entry_K has a default, so it cannot be left out."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("P1", Pt=1.02e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("P2", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("st"))
+    g.add_element(_seg("s0", "P1", "st", "compressible", False, to_kappa=_BLEED, next_seg="by"))
+    g.add_element(
+        ImpingementCrossflowElement(
+            "by", "st", "P2", length=0.02, height=0.01, span=0.05, bypass_inlet=True
+        )
+    )
+    with pytest.raises(ValueError, match=r"Let 's0' end there without a station\.$"):
+        NetworkSolver(g).solve()

@@ -14111,10 +14111,12 @@ class CrossflowSegmentElement(ChannelElement):
     same) the to-end's -- a tapering annulus or a growing liner. Each end's
     station half-drop, joining jets and static-to-total closure read its own
     section; friction runs on the mean. Compressible, the ends' closures carry
-    the area change (Pt continuous bar friction); incompressible, a from-end
-    station adds Bernoulli's m^2/(2 rho)(1/A_to^2 - 1/A_from^2) (C++
-    ``segment_area_change_drop``; a reservoir entry already accelerates to
-    the to-end's section). Two segments meeting at a station with different
+    the area change (Pt continuous bar friction); the pressure-form row
+    (incompressible, ribbed, pin-fin) adds Bernoulli's m^2/(2 rho)(1/A_to^2 -
+    1/A_from^2) (C++ ``segment_area_change_drop``) wherever it holds the
+    from-end's static: a station, a moving chamber, or a terminal end the
+    reversed gas leaves by (#1153; a forward entry from rest already
+    accelerates to the to-end's section). Two segments meeting at a station with different
     sections are a sudden area change at the station, each half at its own.
 
     FRICTION follows ``ChannelElement``: Darcy-Weisbach on the
@@ -14428,8 +14430,9 @@ class CrossflowSegmentElement(ChannelElement):
             raise ValueError(
                 f"{type(self).__name__} {self.id!r}: entry_K declares its from_node "
                 f"{self.from_node!r} a reservoir, but segment {arriving!r} makes that node a "
-                "station (its to_kappa and next_seg), where the gas already moves. Leave "
-                f"entry_K out, or let {arriving!r} end there without a station."
+                "station (its to_kappa and next_seg), where the gas already moves. "
+                f"Let {arriving!r} end there without a station"
+                + ("." if getattr(self, "bypass_inlet", False) else ", or leave entry_K out.")
             )
 
     def _station_jets(
@@ -14643,13 +14646,18 @@ class CrossflowSegmentElement(ChannelElement):
         if (
             pressure_form
             and self.area_from != self.area_to
-            and (self._station_end("from") or m < 0.0 or (from_moving and self.entry_K is None))
+            and (
+                self._station_end("from")
+                or (self._terminal_end("from") and m < 0.0)
+                or (from_moving and self.entry_K is None)
+            )
         ):
             # Bernoulli between the two end statics (#812), wherever the row
             # holds the static at the from-end's own section: a station, a
-            # moving chamber, and any end the reversed gas leaves by (#1153,
-            # -35 % at a 0.6 taper without it). A forward entry from rest
-            # already accelerates to the to-end's section.
+            # moving chamber, and a terminal end the reversed gas leaves by
+            # (#1153, -35 % at a 0.6 taper without it). A forward entry from
+            # rest already accelerates to the to-end's section. A bare
+            # segment runs Pt to Pt: no static to change.
             # In the mass-flow row the ends' closures carry it (``_duct_ends``).
             up_id, up = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
             st = _moving_static_T(up, m, self.area_from, True)
