@@ -241,7 +241,8 @@ NEIGHBOUR_VS_OWN = {
 def test_a_neighbours_station_is_a_station(layout: str, reversed_: bool, regime: str) -> None:
     """A segment whose only station is a neighbour's flows the one whose
     station is its own (no side stream, so no half-drop either way): to
-    4e-15 incompressible and 1.4e-9 compressible. Its end at that station
+    4e-15 incompressible and, compressible, to where the solver stops from
+    another start (4.3e-8, #1634). Its end at that station
     takes the node's P as the duct static, closed to its moving Pt. With
     only the gate flipped, that end still read the node's P as a reservoir
     Pt and B1 forward charged the head twice: 9.34e-3 against 1.28e-2
@@ -249,7 +250,8 @@ def test_a_neighbours_station_is_a_station(layout: str, reversed_: bool, regime:
     neighbour, own = NEIGHBOUR_VS_OWN[layout]
     m = _x(neighbour(regime, reversed_))
     m_own = _x(own(regime, reversed_))
-    assert abs(m - m_own) <= 1e-8 * abs(m_own), (m, m_own)
+    tol = 1e-7 if regime == "compressible" else 1e-8
+    assert abs(m - m_own) <= tol * abs(m_own), (m, m_own)
 
 
 # Main's flows (ad5b4159) for a segment that sets entry_K = 0.5: unchanged.
@@ -266,9 +268,11 @@ ENTRY_HALF = {
 def test_a_set_entry_K_is_unchanged(regime: str, reversed_: bool) -> None:
     """A segment that sets entry_K keeps its own entry: no second head on
     top (its residuals are main's bit for bit, the PR's hash check). To the
-    solver's stop: 1.2e-9 apart compressible reversed."""
+    solver's stop, which moves with the start: 3.4e-8 apart compressible
+    reversed (#1634)."""
     m = _x(_selfst(regime, reversed_, 0.5))
-    assert abs(m - ENTRY_HALF[(regime, reversed_)]) <= 1e-8 * abs(m), m
+    tol = 1e-7 if regime == "compressible" else 1e-8
+    assert abs(m - ENTRY_HALF[(regime, reversed_)]) <= tol * abs(m), m
 
 
 def test_the_one_predicate() -> None:

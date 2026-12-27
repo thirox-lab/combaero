@@ -89,17 +89,19 @@ def _solve(g: FlowNetwork) -> dict:
 
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])
 def test_a_reversed_chain_is_its_mirror(regime: str) -> None:
-    """Compressible: identical to round-off. Incompressible: to 0.5%, the
+    """Compressible: to where the solver stops from another start (4e-9,
+    #1634; round-off from mirrored ones). Incompressible: to 0.5%, the
     reservoir end's density reference (the entry's at the station, the
     reversed inflow's at the reservoir). Under m|m| the mirror ran 1.7x the
     flow with the stations below the exit pressure."""
     fwd = _solve(_chain(False, regime))
     mir = _solve(_chain(True, regime))
-    tol = 1e-9 if regime == "compressible" else 6e-3
+    tol = 1e-8 if regime == "compressible" else 6e-3
     for i in range(3):
         assert -float(mir[f"s{i}.m_dot"]) == pytest.approx(float(fwd[f"s{i}.m_dot"]), rel=tol)
     for n in ("b1", "b2"):
-        assert float(mir[f"{n}.P"]) == pytest.approx(float(fwd[f"{n}.P"]), rel=tol * 1e-2)
+        rel = 1e-9 if regime == "compressible" else 6e-5
+        assert float(mir[f"{n}.P"]) == pytest.approx(float(fwd[f"{n}.P"]), rel=rel)
 
 
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])

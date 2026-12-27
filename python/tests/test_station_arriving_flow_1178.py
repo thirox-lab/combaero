@@ -131,12 +131,14 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict]:
 
 @pytest.mark.parametrize("regime", ["compressible", "incompressible"])
 def test_a_reversed_bleed_chain_is_its_mirror(regime: str) -> None:
-    """To round-off in both regimes (measured 1e-13 and 2e-16). Under the m_a
+    """To where the solver stops (2e-9): the two start apart, since the start
+    guess spends its velocity head on the first declared segment (#1634). From
+    mirrored starts it was round-off, 1e-13 and 2e-16. Under the m_a
     form the mirror's flows differed by 4.7e-4 (compressible) and 5.1e-4
     (incompressible), its stations by 4.5 Pa."""
     _, fwd = _solve(_bleed_chain(False, regime))
     _, mir = _solve(_bleed_chain(True, regime))
-    tol = 1e-9
+    tol = 1e-8
     for i in range(3):
         assert float(fwd[f"s{i}.m_dot"]) > 0.0
         assert -float(mir[f"s{i}.m_dot"]) == pytest.approx(float(fwd[f"s{i}.m_dot"]), rel=tol)

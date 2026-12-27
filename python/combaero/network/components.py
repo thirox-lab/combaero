@@ -14908,14 +14908,21 @@ class CrossflowSegmentElement(ChannelElement):
         return None
 
     def _seed_exit_head(self) -> bool:
-        """Whether the start guess charges one exit head: wherever the exit
-        loses it by static continuity (``_exit_head_lost``). An exit with no
-        to-station into a MomentumChamberNode, but as a side stream, carries
-        its head into the chamber, so it is not charged. Before topology is resolved the head
-        is charged, as it always was."""
+        """Whether the start guess charges one velocity head: a duct of
+        segments pays one, where the gas is accelerated from rest to its first
+        station. The stations hold the static pressure, so a segment that
+        leaves one pays friction alone. Charged on every segment, a liner of 15
+        started at an eighth of its duct flow and did not solve (#1634). Half a
+        head at each end instead, the same whichever way the duct runs, takes
+        twice the evaluations on random liners: it turns the last segments
+        round. An exit with no to-station into a MomentumChamberNode, but as a
+        side stream, carries its head into the chamber. Before topology is
+        resolved the head is charged, as it always was."""
         if not hasattr(self, "_downstream_node"):
             return True
-        to_station = self.to_kappa is not None and getattr(self, "_next", None) is not None
+        if self.from_kappa is not None and self._prev is not None:
+            return False
+        to_station = self.to_kappa is not None and self._next is not None
         return to_station or self._terminal_at_rest(self._downstream_node)
 
     @staticmethod
@@ -15319,6 +15326,16 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
     # bypass inlet fed from a reservoir); the argument is ``bypass_entry_K``
     # (#1099).
     _init_kwarg_attrs = {"entry_K": "bypass_entry_K"}
+
+    def _seed_exit_head(self) -> bool:
+        """Every row, where a bleeding duct pays none: the jets join at rest
+        and are brought up to the gap's speed, so its pressure falls from
+        station to station beyond friction. Without it the impingement stress
+        families take 9 and 20 % more evaluations."""
+        if not hasattr(self, "_downstream_node"):
+            return True
+        to_station = self.to_kappa is not None and self._next is not None
+        return to_station or self._terminal_at_rest(self._downstream_node)
 
     def __init__(
         self,

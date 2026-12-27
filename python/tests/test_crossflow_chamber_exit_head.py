@@ -321,7 +321,7 @@ def test_hot_merge_chamber_exit_jacobian(p_sup: float, p_exit: float, perturb: f
 
 @pytest.mark.parametrize("kind", ["plenum", "boundary", "chamber", "station"])
 def test_seed_charges_the_head_only_where_the_exit_loses_it(kind: str) -> None:
-    """The start guess charges one exit head wherever the exit loses it, not
+    """The start guess charges one head from rest to rest or to a station, not
     into a MomentumChamberNode, which takes it with the exit total."""
     g = _bleed_chain("incompressible", 1.02e5, 1.0e5)
     if kind != "chamber":

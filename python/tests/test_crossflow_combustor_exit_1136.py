@@ -178,11 +178,13 @@ def test_combustor_exit_terms_and_terminal(regime: str, m: float) -> None:
             assert d_out == {"nd.Pt": 1.0}
 
 
-def test_seed_charges_the_head_into_a_combustor() -> None:
+def test_seed_charges_the_chain_one_head() -> None:
+    """On the way to the station; from there to the combustor friction alone."""
     g = _chain("combustor", "incompressible", P0 + 2000.0, P0)
     for el in g.elements.values():
         el.resolve_topology(g)
-    assert g.elements["s1x"]._seed_exit_head() is True
+    assert g.elements["s0x"]._seed_exit_head() is True
+    assert g.elements["s1x"]._seed_exit_head() is False
 
 
 def test_combustor_station_is_refused() -> None:
