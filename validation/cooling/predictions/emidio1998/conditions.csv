@@ -1,0 +1,10 @@
+# Emidio's hot multiperforated plates (PhD, Univ. Pau 1998), as tabulated by Arroyo-Callejo, PhD 2016, tel-01434141, tables 7.1 (plates) and 7.2 (conditions); test matrix table 7.3. Lengths in m, angles in deg, dT in K, dP in Pa, mass fluxes in kg/m2/s. pitch_s spanwise, pitch_p between rows, staggered. G_hot = (rho V)c hot channel, G_cold = (rho V)f COLD channel (f = froid), not the holes. M = hole flux / G_hot. T_hot, T_cold are DERIVED here from DR and dT (T_cold = dT/(DR-1)), not printed. Pressure atmospheric (section 6.3.1). Infrared camera window on the COLD side (section 6.3): the measured wall is the cold face. M_paper, SR_paper: the same conditions as printed in the author's 2015 ASME paper bound into the thesis (its table 2), other definition of the hole flux. G_hot_alt: OUR inference for AT5, 12 printed; 9.8 makes both printings give the hole flux of AT2 (same dP, dT). Measured results are deliberately not in this file.
+case,plate,condition,d,pitch_s,pitch_p,thickness,rows_rig,rows_cfd,alpha,dT,dP,G_hot,G_cold,M,DR,SR,T_hot,T_cold,M_paper,SR_paper,G_hot_alt
+G2_AT2,G2,AT2,0.0005,0.00337,0.00292,0.0008,18,15,30,800,4800,31,66,1.6,3.4,1.1,1133,333,2.1,0.79,31
+G2_AT3,G2,AT3,0.0005,0.00337,0.00292,0.0008,18,15,30,1050,4800,17,53,2.9,4.3,0.9,1368,318,3.7,0.68,17
+G2_AT4,G2,AT4,0.0005,0.00337,0.00292,0.0008,18,15,30,800,8100,17,53,4.1,3.4,0.6,1133,333,5.7,0.47,17
+G2_AT5,G2,AT5,0.0005,0.00337,0.00292,0.0008,18,15,30,800,4800,12,63,5.0,3.4,1.1,1133,333,6.8,0.78,9.8
+G1_AT4,G1,AT4,0.0003,0.003369,0.002919,0.00048,35,16,30,800,8100,17,53,4.1,3.4,0.6,1133,333,5.7,0.47,17
+G1_AT5,G1,AT5,0.0003,0.003369,0.002919,0.00048,35,16,30,800,4800,12,63,5.0,3.4,1.1,1133,333,6.8,0.78,9.8
+G3_AT4,G3,AT4,0.0007,0.003157,0.002919,0.00112,,14,30,800,8100,17,53,4.1,3.4,0.6,1133,333,5.7,0.47,17
+G3_AT5,G3,AT5,0.0007,0.003157,0.002919,0.00112,,14,30,800,4800,12,63,5.0,3.4,1.1,1133,333,6.8,0.78,9.8
