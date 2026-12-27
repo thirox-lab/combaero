@@ -106,11 +106,11 @@ def test_the_fixed_point_derivative_is_exact() -> None:
     p = [1600.0, 500.0, 900.0, 300.0]
     r = _fixed_point(p, t, kfun)
     prof = cb.wall_temperature_profile(*p, r, 1e-4)[0]
-    dr = []
+    dr_half = []
     for i in range(3):
         Tm = 0.5 * (prof[i] + prof[i + 1])
-        dr.append(-t[i] * dkfun[i](Tm) / kfun[i](Tm) ** 2)
-    got = _solver_tools.wall_resistance_fixed_point_derivatives(*p, r, 1e-4, dr)
+        dr_half.append(-0.5 * t[i] * dkfun[i](Tm) / kfun[i](Tm) ** 2)
+    got = _solver_tools.wall_resistance_fixed_point_derivatives(*p, r, 1e-4, dr_half, dr_half)
     for j in range(4):
         e = 1e-6 * p[j]
         hi, lo = list(p), list(p)
@@ -120,7 +120,9 @@ def test_the_fixed_point_derivative_is_exact() -> None:
         assert got[j] == pytest.approx(fd, rel=1e-6), j
     # A constant-k stack has none.
     assert (
-        list(_solver_tools.wall_resistance_fixed_point_derivatives(*p, r, 1e-4, [0.0] * 3))
+        list(
+            _solver_tools.wall_resistance_fixed_point_derivatives(*p, r, 1e-4, [0.0] * 3, [0.0] * 3)
+        )
         == [0.0] * 4
     )
 

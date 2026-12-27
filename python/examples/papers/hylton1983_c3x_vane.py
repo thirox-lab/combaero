@@ -160,24 +160,24 @@ FUEL_T = 300.0  # [K]
 # Gas-side Nu multipliers fitted to run 158's measured Tw (``--tune``
 # regenerates them; test_paper_examples pins that they still reproduce it).
 TUNED = {
-    "PS0_h2": 1.9902,
-    "PS1_h3": 1.7070,
-    "PS2_h4": 1.3156,
-    "PS3_h5": 1.3571,
-    "PS4_h6": 1.1390,
-    "PS5_h7": 1.3566,
+    "PS0_h2": 1.9904,
+    "PS1_h3": 1.7090,
+    "PS2_h4": 1.3165,
+    "PS3_h5": 1.3577,
+    "PS4_h6": 1.1391,
+    "PS5_h7": 1.3567,
     "PS6_h8": 1.2718,
     "PS7_h9": 0.9613,
     "PS8_h10": 0.8286,
     "SS0_h2": 1.9359,
     "SS1_h1": 0.7743,
-    "SS2_h3": 1.0897,
-    "SS3_h4": 0.9948,
+    "SS2_h3": 1.0900,
+    "SS3_h4": 0.9949,
     "SS4_h5": 1.0739,
     "SS5_h6": 0.9723,
     "SS6_h7": 1.0500,
     "SS7_h8": 1.0162,
-    "SS8_h9": 0.8716,
+    "SS8_h9": 0.8717,
     "SS9_h10": 0.7359,
 }
 

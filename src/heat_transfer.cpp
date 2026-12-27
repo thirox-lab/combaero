@@ -1363,14 +1363,17 @@ WallCouplingResult wall_exchange_and_jacobian(
 std::array<double, 4> wall_resistance_fixed_point_derivatives(
     double T_hot, double T_cold, double h_hot, double h_cold,
     const std::vector<double> &t_over_k, double R_fouling,
-    const std::vector<double> &dr_dTm) {
+    const std::vector<double> &dr_dT_a,
+    const std::vector<double> &dr_dT_b) {
   const std::size_t n = t_over_k.size();
-  if (dr_dTm.size() != n) {
+  if (dr_dT_a.size() != n || dr_dT_b.size() != n) {
     throw std::invalid_argument(
-        "wall_resistance_fixed_point_derivatives: dr_dTm needs one entry per layer");
+        "wall_resistance_fixed_point_derivatives: dr_dT_a and dr_dT_b need one entry per layer");
   }
   std::array<double, 4> out{0.0, 0.0, 0.0, 0.0};
-  if (std::all_of(dr_dTm.begin(), dr_dTm.end(), [](double g) { return g == 0.0; })) {
+  const auto is_zero = [](double g) { return g == 0.0; };
+  if (std::all_of(dr_dT_a.begin(), dr_dT_a.end(), is_zero) &&
+      std::all_of(dr_dT_b.begin(), dr_dT_b.end(), is_zero)) {
     return out;
   }
   double q = 0.0;
@@ -1380,31 +1383,39 @@ std::array<double, 4> wall_resistance_fixed_point_derivatives(
   for (double r : t_over_k) {
     R_total += r;
   }
-  // c_i: the resistance from the hot fluid to layer i's middle.
-  std::vector<double> c(n);
+  // r_a[i]: resistance from the hot fluid to layer i's side-A face T_i;
+  // layer i's side-B face T_{i+1} sits at r_a[i] + t_over_k[i].
+  std::vector<double> r_a(n);
   double acc = 1.0 / h_hot;
   for (std::size_t i = 0; i < n; ++i) {
-    c[i] = acc + 0.5 * t_over_k[i];
+    r_a[i] = acc;
     acc += t_over_k[i];
   }
-  // Augmented system [I - G M | G P], M = dTm/dr (n x n), P = dTm/dp (n x 4).
+  // Augmented system [I - J_r | J_p], where
+  //   dr_i = ga_i dT_i + gb_i dT_{i+1},
+  //   dT_k = dT_hot - q (sum_{j<k} dr_j) - a_k dq,
+  //   dq = (dT_hot - dT_cold)/R_total
+  //        - (q/R_total)(sum_j dr_j - dh_hot/h_hot^2 - dh_cold/h_cold^2).
   const std::size_t cols = n + 4;
   std::vector<double> a(n * cols, 0.0);
   const double hh2 = h_hot * h_hot;
   const double hc2 = h_cold * h_cold;
   for (std::size_t i = 0; i < n; ++i) {
-    const double g = dr_dTm[i];
+    const double ga = dr_dT_a[i];
+    const double gb = dr_dT_b[i];
+    const double g = ga + gb;
+    const double w = ga * r_a[i] + gb * (r_a[i] + t_over_k[i]);
+    const double wf = w / R_total;
     double *row = &a[i * cols];
     for (std::size_t j = 0; j < n; ++j) {
-      const double dc = j < i ? 1.0 : (j == i ? 0.5 : 0.0);
-      const double M_ij = -q * dc + q * c[i] / R_total;  // dq/dr_j = -q / R_total
-      row[j] = (i == j ? 1.0 : 0.0) - g * M_ij;
+      const double dg = j < i ? g : (j == i ? gb : 0.0);
+      const double J_ij = -q * dg + q * wf;  // dq/dr_j = -q / R_total
+      row[j] = (i == j ? 1.0 : 0.0) - J_ij;
     }
-    const double f = c[i] / R_total;
-    row[n + 0] = g * (1.0 - f);                    // dTm_i/dT_hot
-    row[n + 1] = g * f;                            // dTm_i/dT_cold
-    row[n + 2] = g * (q / hh2) * (1.0 - f);        // dTm_i/dh_hot
-    row[n + 3] = g * (-q * f / hc2);               // dTm_i/dh_cold
+    row[n + 0] = g - wf;                           // ga dT_i/dT_hot + gb dT_{i+1}/dT_hot
+    row[n + 1] = wf;                               // ga dT_i/dT_cold + gb dT_{i+1}/dT_cold
+    row[n + 2] = (q / hh2) * (g - wf);             // wrt h_hot
+    row[n + 3] = (-q / hc2) * wf;                  // wrt h_cold
   }
   // Gaussian elimination with partial pivoting (n is the layer count).
   for (std::size_t k = 0; k < n; ++k) {

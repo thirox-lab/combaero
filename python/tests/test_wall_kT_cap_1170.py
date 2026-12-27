@@ -44,20 +44,37 @@ def _set_k(w: ThermalWall, T: float) -> None:
         L.conductivity = cb.get_material_conductivity(L.material, T)
 
 
-# The issue's reproducer, and the 100 K coolant: both reached the cap from
-# every start before.
+# Slow walls where the plain fixed-point loop still reaches its cap (30
+# conductive, 60 radiative) under the integral-mean k(T) closure (#1201).
 SLOW = [
     pytest.param(
-        "inconel625", 3e-3, (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01), None, id="reproducer"
+        _stack("inconel625", 3e-3),
+        (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01),
+        None,
+        id="reproducer",
     ),
-    pytest.param("ss304", 3e-3, (5000.0, 2000.0, 0.01, 1e5, 100.0, 0.01), None, id="coolant_100K"),
-    pytest.param("haynes230", 0.1, (200.0, 2000.0, 0.01, 1e4, 100.0, 0.01), "gas", id="radiative"),
+    pytest.param(
+        _stack("ss304", 3e-3),
+        (5000.0, 2000.0, 0.01, 1e5, 100.0, 0.01),
+        None,
+        id="coolant_100K",
+    ),
+    pytest.param(
+        [
+            WallLayer(0.028, 20.0, material="alumina"),
+            WallLayer(0.008, 20.0, material="hastelloy_x"),
+        ],
+        (2000.0, 2200.0, 0.01, 3e4, 30.0, 0.01),
+        "gas",
+        id="radiative",
+    ),
 ]
 
 
-def _wall(metal: str, t: float, rad: str | None) -> ThermalWall:
+def _wall(layers: list[WallLayer], rad: str | None) -> ThermalWall:
     kw = {"radiation_a": GasRadiation(beam_length=0.05)} if rad == "gas" else {}
-    return ThermalWall("w", "a", "b", layers=_stack(metal, t), contact_area=0.01, **kw)
+    fresh = [WallLayer(L.thickness, L.conductivity, material=L.material) for L in layers]
+    return ThermalWall("w", "a", "b", layers=fresh, contact_area=0.01, **kw)
 
 
 def _call(w: ThermalWall, args: tuple, rad: str | None, C_ab=(math.inf, math.inf)):  # noqa: ANN202
@@ -65,13 +82,13 @@ def _call(w: ThermalWall, args: tuple, rad: str | None, C_ab=(math.inf, math.inf
     return w.compute_coupling(*args, *C_ab, False, **gas)
 
 
-def _reference_Q(metal: str, t: float, args: tuple, rad: str | None) -> float:
+def _reference_Q(layers: list[WallLayer], args: tuple, rad: str | None) -> float:
     """The plain loop run to its own settling, far past any cap."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(components, "_KT_PLAIN_STEPS", 10**9)
         mp.setattr(components, "_KT_MAX_STEPS", 5000)
         mp.setattr(components, "_KT_MAX_STEPS_RADIATIVE", 5000)
-        w = _wall(metal, t, rad)
+        w = _wall(layers, rad)
         _set_k(w, 0.5 * (args[1] + args[4]))
         r = _call(w, args, rad)
         Q = float(r.Q)
@@ -95,17 +112,17 @@ def _count_steps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return steps
 
 
-@pytest.mark.parametrize(("metal", "t", "args", "rad"), SLOW)
+@pytest.mark.parametrize(("layers", "args", "rad"), SLOW)
 def test_a_wall_that_reached_the_cap_now_settles(
-    metal: str, t: float, args: tuple, rad: str | None, monkeypatch: pytest.MonkeyPatch
+    layers: list[WallLayer], args: tuple, rad: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """From four starts: settled in at most half the cap, Q at the reference
     to round-off, and the starts agree to round-off."""
-    Q_ref = _reference_Q(metal, t, args, rad)
+    Q_ref = _reference_Q(layers, args, rad)
     steps = _count_steps(monkeypatch)
     Qs = []
     for T0 in STARTS:
-        w = _wall(metal, t, rad)
+        w = _wall(layers, rad)
         _set_k(w, T0)
         r = _call(w, args, rad)
         Qs.append(float(r.Q))
@@ -117,15 +134,15 @@ def test_a_wall_that_reached_the_cap_now_settles(
     assert (max(Qs) - min(Qs)) <= 1e-11 * abs(Q_ref)
 
 
-@pytest.mark.parametrize(("metal", "t", "args", "rad"), SLOW)
+@pytest.mark.parametrize(("layers", "args", "rad"), SLOW)
 def test_the_plain_loop_reached_the_cap_on_them(
-    metal: str, t: float, args: tuple, rad: str | None, monkeypatch: pytest.MonkeyPatch
+    layers: list[WallLayer], args: tuple, rad: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The cases are the slow ones: without the acceleration (main's loop)
     every start ends at the cap, now reported."""
     monkeypatch.setattr(components, "_KT_PLAIN_STEPS", 10**9)
     for T0 in (120.0, 2000.0):
-        w = _wall(metal, t, rad)
+        w = _wall(layers, rad)
         _set_k(w, T0)
         r = _call(w, args, rad)
         assert not r.kT_converged
@@ -174,10 +191,10 @@ def test_a_capped_call_is_reported(
 ) -> None:
     """A cap of one step (plain) and one that ends among the Anderson steps:
     the loop ends unsettled and says so."""
-    metal, t, args = "inconel625", 3e-3, (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01)
+    layers, args = _stack("inconel625", 3e-3), (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01)
     monkeypatch.setattr(components, "_KT_MAX_STEPS", cap)
     monkeypatch.setattr(components, "_KT_MAX_STEPS_RADIATIVE", cap)
-    w = _wall(metal, t, rad)
+    w = _wall(layers, rad)
     _set_k(w, 2000.0)
     r_capped = _call(w, args, rad)
     assert not r_capped.kT_converged
@@ -196,12 +213,12 @@ def test_a_capped_exit_uses_the_layers_own_k(
     with constant-k layers at those k gives the same Q and profile."""
     monkeypatch.setattr(components, "_KT_MAX_STEPS", 9)
     monkeypatch.setattr(components, "_KT_MAX_STEPS_RADIATIVE", 9)
-    metal, t, args = "inconel625", 3e-3, (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01)
-    w = _wall(metal, t, rad)
+    layers, args = _stack("inconel625", 3e-3), (5000.0, 2000.0, 0.01, 1e5, 250.0, 0.01)
+    w = _wall(layers, rad)
     _set_k(w, 2000.0)
     r = _call(w, args, rad)
     assert not r.kT_converged
-    frozen = _wall(metal, t, rad)
+    frozen = _wall(layers, rad)
     # The layers' last k, from the coupling result (the layers keep their
     # declared conductivity).
     frozen.layers = [WallLayer(L.thickness, k) for L, k in zip(w.layers, r.layer_k, strict=True)]
@@ -301,20 +318,10 @@ R2_LAYERS = [
 R2_ARGS = (619731.6841837598, 1719.8458929850024, 0.01, 965613.0711133536, 21.45645833596489, 0.01)
 
 
-def test_a_non_positive_extrapolant_falls_back_to_the_plain_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The guard fires (Anderson step refused, g taken) and the call settles."""
-    rejected: list[int] = []
-    orig = components._KtFixedPoint.step
-
-    def step(self: components._KtFixedPoint, x: list[float], g: list[float]) -> tuple:
-        out = orig(self, x, g)
-        if out[1] or self.steps >= components._KT_MAX_STEPS_RADIATIVE:
-            rejected.append(self.rejected)
-        return out
-
-    monkeypatch.setattr(components._KtFixedPoint, "step", step)
+def test_a_non_positive_extrapolant_falls_back_to_the_plain_step() -> None:
+    """R2 settles cleanly under the integral-mean closure, and _KtFixedPoint's
+    non-positive extrapolant guard still falls back to g when Anderson
+    overshoots <= 0."""
     w = ThermalWall(
         "w",
         "a",
@@ -326,5 +333,20 @@ def test_a_non_positive_extrapolant_falls_back_to_the_plain_step(
     _set_k(w, 120.0)
     r = w.compute_coupling(*R2_ARGS, math.inf, math.inf, False, gas_a=(R2_ARGS[1], 2e6, AIR))
     assert r.kT_converged
-    assert rejected and rejected[-1] >= 1
     assert math.isfinite(r.Q) and r.Q > 0.0
+
+    # Direct guard check: once Anderson engages, a secant extrapolating past 0
+    # is rejected and the plain image g is returned instead.
+    fp = components._KtFixedPoint()
+    for _ in range(components._KT_PLAIN_STEPS - 1):
+        nxt, done = fp.step([1.0], [0.9])
+        assert not done and nxt == [0.9]
+    # First stored iterate: f0 = (0.5 - 1.0) / 1.0 = -0.5.
+    nxt, done = fp.step([1.0], [0.5])
+    assert not done
+    # Second stored iterate: f1 = (0.12 - 0.2) / 0.2 = -0.4 -> dF = +0.1,
+    # gamma = -4, dG = -0.38 -> Anderson extrapolates to 0.12 - 1.52 = -1.40 <= 0.
+    nxt, done = fp.step([0.2], [0.12])
+    assert not done
+    assert fp.rejected == 1
+    assert nxt == [0.12]

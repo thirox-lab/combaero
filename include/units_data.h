@@ -131,6 +131,9 @@ inline constexpr Entry function_units[] = {
     {"get_material_conductivity_and_slope",
      "name: str, T: K, extrapolate: bool (default False)",
      "tuple: k [W/(m*K)], dk_dT [W/(m*K^2)]"},
+    {"get_material_conductivity_mean",
+     "name: str, T1: K, T2: K, extrapolate: bool (default False)",
+     "tuple: k_mean [W/(m*K)], dk_dT1 [W/(m*K^2)], dk_dT2 [W/(m*K^2)]"},
     {"get_material_info", "name: str",
      "dict: T_min, T_max, T_solidus, T_envelope_min, T_envelope_max [K]; source, notes, solidus_source"},
     {"material_in_range", "name: str, T: K", "bool"},
@@ -1113,7 +1116,7 @@ inline constexpr Entry function_units[] = {
      "T_hot: K, T_cold: K, h_hot, h_cold: W/(m^2*K), t_over_k: m^2*K/W",
      "K (vector)"},
     {"wall_resistance_fixed_point_derivatives",
-     "T_hot: K, T_cold: K, h_hot, h_cold: W/(m^2*K), t_over_k: m^2*K/W, R_fouling: m^2*K/W, dr_dTm: m^2/W",
+     "T_hot: K, T_cold: K, h_hot, h_cold: W/(m^2*K), t_over_k: m^2*K/W, R_fouling: m^2*K/W, dr_dT_a: m^2/W, dr_dT_b: m^2/W",
      "dR_wall/d(T_hot, T_cold) [m^2/W], /d(h_hot, h_cold) [m^4*K^2/W^2]"},
     {"WallCouplingResult::dQ_dR_wall", "-", "W^2/(m^2*K)"},
     // Liner radiation (#793), Lefebvre & Ballal Ch. 8
