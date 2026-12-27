@@ -737,24 +737,28 @@ WallCouplingResult wall_exchange_and_jacobian(
     bool counterflow);
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
-// sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(Tm_i(r, p)) (#932):
-// each layer's resistance evaluated at its mean temperature Tm_i, the mean of
-// its two faces in wall_temperature_profile(T_hot, T_cold, h_hot, h_cold, r,
-// R_fouling), p = (T_hot, T_cold, h_hot, h_cold). Implicit differentiation:
-//   (I - G dTm/dr) dr/dp = G dTm/dp,   G = diag(dg_i/dTm_i),
-// with the profile's derivatives analytic (q = (T_hot - T_cold) / R_total,
-// Tm_i = T_hot - q c_i, c_i = 1/h_hot + sum_{j<i} r_j + r_i/2).
+// sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),
+// T_{i+1}(r, p)) (#932, #1201): each layer's resistance evaluated over its
+// two face temperatures T_i (side A) and T_{i+1} (side B) in
+// wall_temperature_profile(T_hot, T_cold, h_hot, h_cold, r, R_fouling),
+// p = (T_hot, T_cold, h_hot, h_cold). Implicit differentiation:
+//   (I - (G_a dT_a/dr + G_b dT_b/dr)) dr/dp = G_a dT_a/dp + G_b dT_b/dp,
+// with G_a = diag(dg_i/dT_i), G_b = diag(dg_i/dT_{i+1}), and the profile's
+// derivatives analytic (q = (T_hot - T_cold) / R_total, T_i = T_hot - q a_i,
+// a_i = 1/h_hot + sum_{j<i} r_j, a_{i+1} = a_i + r_i).
 //   t_over_k : the converged r_i [m^2*K/W]
-//   dr_dTm   : dg_i/dTm_i [m^2/W], e.g. -t_i (dk_i/dT) / k_i^2; 0 for a
-//              constant-k layer
+//   dr_dT_a  : dg_i/dT_i [m^2/W], e.g. -t_i (dk_mean_i/dT_i) / k_mean_i^2;
+//              0 for a constant-k layer
+//   dr_dT_b  : dg_i/dT_{i+1} [m^2/W]; 0 for a constant-k layer
 // Returns d(R_wall)/d(T_hot, T_cold, h_hot, h_cold) [m^2/W, m^2/W,
-// m^4*K^2/W^2, m^4*K^2/W^2]. All zero when every dr_dTm is 0. Throws as
-// wall_temperature_profile does, or when (I - G dTm/dr) is singular (no
-// isolated fixed point).
+// m^4*K^2/W^2, m^4*K^2/W^2]. All zero when every dr_dT_a and dr_dT_b is 0.
+// Throws as wall_temperature_profile does, or when the fixed-point matrix is
+// singular (no isolated fixed point).
 std::array<double, 4> wall_resistance_fixed_point_derivatives(
     double T_hot, double T_cold, double h_hot, double h_cold,
     const std::vector<double> &t_over_k, double R_fouling,
-    const std::vector<double> &dr_dTm);
+    const std::vector<double> &dr_dT_a,
+    const std::vector<double> &dr_dT_b);
 
 // -------------------------------------------------------------
 // High-level channel functions -- each returns a ChannelResult

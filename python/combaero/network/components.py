@@ -1378,6 +1378,19 @@ class WallLayer:
             )
         return float(self.conductivity)
 
+    def k_mean(self, T1: float, T2: float) -> float:
+        """The layer's integral-mean conductivity over its face span [T1, T2]
+        [W/(m K)] (#1201): (theta(T1) - theta(T2)) / (T1 - T2) for a database
+        material (exact 1-D steady conduction), or ``conductivity`` for a
+        'custom' layer."""
+        if self.material.lower() not in ("generic", "custom"):
+            return float(
+                cb.get_material_conductivity_mean(
+                    self.material, T1, T2, extrapolate=self.extrapolate
+                )[0]
+            )
+        return float(self.conductivity)
+
     def _r_at(self, k: float) -> float:
         """Thermal resistance per unit area at conductivity k [m^2*K/W]."""
         return self.thickness / max(1e-3, k)
@@ -2246,7 +2259,7 @@ class ThermalWall:
             fp = _KtFixedPoint()
             for _ in range(_KT_MAX_STEPS):
                 for i, layer in enumerate(self.layers):
-                    ks[i] = layer.k_at(0.5 * (prof[i] + prof[i + 1]))
+                    ks[i] = layer.k_mean(prof[i], prof[i + 1])
                 t_over_k_layers, done = fp.step(t_over_k_layers, resistances())
                 prof = profile(t_over_k_layers)
                 if done:
@@ -2256,30 +2269,35 @@ class ThermalWall:
                 t_over_k_layers = resistances()
                 prof = profile(t_over_k_layers)
             kT_converged = fp.converged
-            # Whether each layer's k came from its material's sourced range at
-            # its mean temperature in the profile just placed (#882).
+            # Whether each layer's entire temperature span [T_i, T_{i+1}] lies
+            # inside its material's sourced range (#882, #1201).
             for i, layer in enumerate(self.layers):
                 if layer.material.lower() not in ("generic", "custom"):
                     layers_in_range[i] = bool(
-                        cb.material_in_range(layer.material, 0.5 * (prof[i] + prof[i + 1]))
+                        cb.material_in_range(layer.material, prof[i])
+                        and cb.material_in_range(layer.material, prof[i + 1])
                     )
-            # The Jacobian through k(T) (#932): Q moves with each layer's
-            # t/k, and t/k with the layer's mean temperature, itself a
-            # function of the inputs and of every t/k. The C++ side
-            # differentiates the fixed point; here only each layer's
-            # d(t/k)/dT = -t (A_a/A_m) (dk/dT) / k^2 from the material's
-            # analytic slope (envelope included), 0 for a constant k.
-            dr_dTm: list[float] = []
+            # The Jacobian through k(T) (#932, #1201): Q moves with each
+            # layer's t/k_mean(T_i, T_{i+1}), and both faces move with the
+            # inputs and every t/k. The C++ side differentiates the fixed
+            # point; here each layer supplies d(t/k)/dT_i and d(t/k)/dT_{i+1}
+            # from the exact conductivity integral (envelope included), 0 for
+            # a constant k.
+            dr_dT_a: list[float] = []
+            dr_dT_b: list[float] = []
             for i, (layer, f) in enumerate(zip(self.layers, layer_scale, strict=True)):
                 if layer.material.lower() in ("generic", "custom"):
-                    dr_dTm.append(0.0)
+                    dr_dT_a.append(0.0)
+                    dr_dT_b.append(0.0)
                     continue
-                k, dk = cb.get_material_conductivity_and_slope(
-                    layer.material, 0.5 * (prof[i] + prof[i + 1]), extrapolate=layer.extrapolate
+                k, dk1, dk2 = cb.get_material_conductivity_mean(
+                    layer.material, prof[i], prof[i + 1], extrapolate=layer.extrapolate
                 )
-                dr_dTm.append(-float(layer.thickness) * f * dk / (k * k))
+                scale_r = -float(layer.thickness) * f / (k * k)
+                dr_dT_a.append(scale_r * dk1)
+                dr_dT_b.append(scale_r * dk2)
             dR = _solver_tools.wall_resistance_fixed_point_derivatives(
-                T_aw_a, T_aw_b, h_pa, h_pb, t_over_k_layers, self.R_fouling, dr_dTm
+                T_aw_a, T_aw_b, h_pa, h_pb, t_over_k_layers, self.R_fouling, dr_dT_a, dr_dT_b
             )
             # The profile saw h at the WALL_HTC_KNEE floor: flat below it.
             kT = (
@@ -2387,7 +2405,7 @@ class ThermalWall:
             fp = _KtFixedPoint()
             for _ in range(_KT_MAX_STEPS_RADIATIVE):
                 for i, layer in enumerate(self.layers):
-                    ks[i] = layer.k_at(0.5 * (prof[i] + prof[i + 1]))
+                    ks[i] = layer.k_mean(prof[i], prof[i + 1])
                 t_over_k_layers, done = fp.step(t_over_k_layers, resistances())
                 rad = solve(sum(t_over_k_layers) + self.R_fouling)
                 prof = profile(rad, t_over_k_layers)
@@ -2401,21 +2419,33 @@ class ThermalWall:
             for i, layer in enumerate(self.layers):
                 if layer.material.lower() not in ("generic", "custom"):
                     layers_in_range[i] = bool(
-                        cb.material_in_range(layer.material, 0.5 * (prof[i] + prof[i + 1]))
+                        cb.material_in_range(layer.material, prof[i])
+                        and cb.material_in_range(layer.material, prof[i + 1])
                     )
-            dr_dTm: list[float] = []
+            dr_dT_a_rad: list[float] = []
+            dr_dT_b_rad: list[float] = []
             for i, (layer, f) in enumerate(zip(self.layers, layer_scale, strict=True)):
                 if layer.material.lower() in ("generic", "custom"):
-                    dr_dTm.append(0.0)
+                    dr_dT_a_rad.append(0.0)
+                    dr_dT_b_rad.append(0.0)
                     continue
-                k, dk = cb.get_material_conductivity_and_slope(
-                    layer.material, 0.5 * (prof[i] + prof[i + 1]), extrapolate=layer.extrapolate
+                k, dk1, dk2 = cb.get_material_conductivity_mean(
+                    layer.material, prof[i], prof[i + 1], extrapolate=layer.extrapolate
                 )
-                dr_dTm.append(-float(layer.thickness) * f * dk / (k * k))
+                scale_r = -float(layer.thickness) * f / (k * k)
+                dr_dT_a_rad.append(scale_r * dk1)
+                dr_dT_b_rad.append(scale_r * dk2)
             # dR_wall/d(T_hot, T_cold, h_hot, h_cold) at fixed effective sides.
             kT_dR = list(
                 _solver_tools.wall_resistance_fixed_point_derivatives(
-                    rad.T_a, rad.T_b, rad.H_a, rad.H_b, t_over_k_layers, self.R_fouling, dr_dTm
+                    rad.T_a,
+                    rad.T_b,
+                    rad.H_a,
+                    rad.H_b,
+                    t_over_k_layers,
+                    self.R_fouling,
+                    dr_dT_a_rad,
+                    dr_dT_b_rad,
                 )
             )
 

@@ -4197,11 +4197,14 @@ k_tbc = cb.k_tbc_ysz(T)
 # ramped linearly to 0 over 100 K, then flat, from 200 K (or T_min, if lower) to
 # the solidus (1533.15 K where none is printed; T_max for alumina and ysz),
 # held beyond. Not sourced: material_in_range says which part is data, and a
-# wall reports "<wall>.material_in_range" (0 when any layer is outside).
-# A WallLayer keeps the conductivity it was given; layer.k_at(T) is its k at T
-# (its material's k(T), or the declared value for "custom"). A solved wall's
-# layer temperatures are "<wall>.T_interface", so a layer's operating k is
-# layer.k_at(0.5 * (T_interface[i] + T_interface[i + 1])) (#1460).
+# wall checks BOTH faces of each layer (#1201) -- reporting
+# "<wall>.material_in_range" as 0 when either face of any layer lies outside
+# its material's sourced range.
+# A WallLayer keeps the conductivity it was given; layer.k_at(T) is its k at T,
+# and layer.k_mean(T1, T2) is its integral-mean k over [T1, T2] (used by
+# ThermalWall for exact 1-D steady conduction, #1201). A solved wall's layer
+# face temperatures are "<wall>.T_interface", so a layer's operating k is
+# layer.k_mean(T_interface[i], T_interface[i + 1]) (#1460, #1201).
 k = cb.k_hastelloy_x(1400.0, extrapolate=True)
 k = cb.get_material_conductivity("hastelloy_x", 1400.0)                    # envelope: 29.70
 k = cb.get_material_conductivity("hastelloy_x", 1400.0, extrapolate=True)  # end slope: 31.24
@@ -4209,6 +4212,8 @@ cb.material_in_range("hastelloy_x", 1400.0)                                 # Fa
 # k and its analytic dk/dT [W/(m*K^2)] on the same paths (#932): the table
 # segment's slope in range, the envelope's fade outside, 0 where it holds.
 k, dk_dT = cb.get_material_conductivity_and_slope("ss310", 900.0)
+# Integral-mean k over [T1, T2] and its exact partial derivatives wrt T1, T2 (#1201):
+k_mean, dk_dT1, dk_dT2 = cb.get_material_conductivity_mean("alumina", 1800.0, 300.0)
 
 # The record (dict): keys "name", "T_min", "T_max", "source", "notes",
 # "T_solidus" (NaN where none printed), "solidus_source",

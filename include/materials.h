@@ -18,6 +18,16 @@ struct ConductivityAndSlope {
     double dk_dT;
 };
 
+// Integral-mean conductivity k_mean = (theta(T1) - theta(T2)) / (T1 - T2)
+// [W/(m*K)] over a layer's temperature span [T1, T2] (k(T) where T1 == T2),
+// with theta(T) = integral k(T) dT, and its exact face partial derivatives
+// dk_dT1, dk_dT2 [W/(m*K^2)] (#1201).
+struct ConductivityMeanAndDerivatives {
+    double k;
+    double dk_dT1;
+    double dk_dT2;
+};
+
 // Material thermal property data structure
 struct ThermalMaterial {
     std::string name;                           // Material identifier
@@ -71,6 +81,18 @@ double material_conductivity(const std::string& name, double T, bool extrapolate
 // bit-identical to material_conductivity's. Same refusals.
 ConductivityAndSlope material_conductivity_and_slope(const std::string& name, double T,
                                                      bool extrapolate);
+
+// Integral-mean thermal conductivity over [T1, T2] [W/(m*K)] and its analytic
+// partial derivatives wrt T1 and T2 [W/(m*K^2)] (#1201):
+//   k_mean = (1 / (T1 - T2)) * integral_{T2}^{T1} k(T) dT
+// Closed form per table interval inside [T_min, T_max], and exact for the
+// #882 envelope (quadratic fade + flat hold, extrapolate = false) or linear
+// continuation (extrapolate = true) outside it. Symmetric in (T1, T2); at
+// T1 == T2 returns {k(T1), 0.5 * dk/dT, 0.5 * dk/dT}. Same refusals as
+// material_conductivity (non-finite T, T <= 0, or continued k <= 0).
+ConductivityMeanAndDerivatives material_conductivity_mean(const std::string& name,
+                                                          double T1, double T2,
+                                                          bool extrapolate = false);
 
 // The envelope's ends [K]: min(ENVELOPE_T_LOW, T_min), and the solidus, the
 // generic metal cap, or T_max (hot_cap_at_data_end), never below T_max.

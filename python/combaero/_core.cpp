@@ -7668,6 +7668,27 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       "printed point), the #882 envelope's fade, 0 where it holds or the\n"
       "1e-3 floor acts, the end slope with extrapolate=True.");
 
+  m.def(
+      "get_material_conductivity_mean",
+      [](const std::string &name, double T1, double T2, bool extrapolate) {
+        const auto r =
+            combaero::materials::material_conductivity_mean(name, T1, T2, extrapolate);
+        // The same floor as get_material_conductivity; flat where it acts.
+        if (!(r.k > 1e-3)) {
+          return std::make_tuple(1e-3, 0.0, 0.0);
+        }
+        return std::make_tuple(r.k, r.dk_dT1, r.dk_dT2);
+      },
+      py::arg("name"), py::arg("T1"), py::arg("T2"), py::arg("extrapolate") = false,
+      "(k_mean [W/(m*K)], dk/dT1 [W/(m*K^2)], dk/dT2 [W/(m*K^2)]) of a named\n"
+      "material averaged over its temperature span [T1, T2] (#1201):\n"
+      "  k_mean = (theta(T1) - theta(T2)) / (T1 - T2),  theta(T) = int k dT,\n"
+      "with k(T) and (0.5 dk/dT, 0.5 dk/dT) where T1 == T2. Closed form per\n"
+      "table interval inside [T_min, T_max], and exact for the #882 envelope\n"
+      "(extrapolate=False) or linear continuation (extrapolate=True) outside.\n"
+      "Symmetric in (T1, T2); floored at 1e-3; same refusals as\n"
+      "get_material_conductivity.");
+
   // The hot end #882 gives a metal whose source prints no solidus: the lowest
   // sourced solidus in the database. An effusion plate with no material
   // named is judged against it (#998).
@@ -7677,7 +7698,9 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         py::arg("T"),
         "Whether T [K] lies in the material's sourced conductivity range\n"
         "[T_min, T_max] (#882). Outside it, get_material_conductivity follows the\n"
-        "envelope. Raises ValueError for an unknown material or a non-finite T.");
+        "envelope. A ThermalWall checks both faces of each layer (#1201), since\n"
+        "its conductivity mean integrates over the whole span. Raises ValueError\n"
+        "for an unknown material or a non-finite T.");
 
   m.def(
       "get_material_info",
@@ -8686,13 +8709,15 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
   m.def("wall_resistance_fixed_point_derivatives",
         &wall_resistance_fixed_point_derivatives, py::arg("T_hot"),
         py::arg("T_cold"), py::arg("h_hot"), py::arg("h_cold"),
-        py::arg("t_over_k"), py::arg("R_fouling"), py::arg("dr_dTm"),
+        py::arg("t_over_k"), py::arg("R_fouling"), py::arg("dr_dT_a"),
+        py::arg("dr_dT_b"),
         "Total derivatives of a k(T) wall's R_wall = sum t_i/k_i at its fixed\n"
-        "point (#932): each layer's t/k at its mean temperature in\n"
-        "wall_temperature_profile(T_hot, T_cold, h_hot, h_cold, t_over_k,\n"
-        "R_fouling), dr_dTm the layers' d(t/k)/dT [m^2/W] there (0 for a\n"
-        "constant k). Returns dR_wall/d(T_hot, T_cold, h_hot, h_cold) by\n"
-        "implicit differentiation; analytic.");
+        "point (#932, #1201): each layer's t/k evaluated over its two face\n"
+        "temperatures (T_i, T_{i+1}) in wall_temperature_profile(T_hot,\n"
+        "T_cold, h_hot, h_cold, t_over_k, R_fouling), with dr_dT_a and dr_dT_b\n"
+        "the layers' partial derivatives d(t/k)_i/dT_i and d(t/k)_i/dT_{i+1}\n"
+        "[m^2/W] (0 for a constant k). Returns dR_wall/d(T_hot, T_cold, h_hot,\n"
+        "h_cold) by implicit differentiation; analytic.");
 
   // -----------------------------------------------------------------
   // Liner radiation (#793): Lefebvre & Ballal Ch. 8, Eqs. 8.7-8.17

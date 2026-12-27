@@ -2224,18 +2224,21 @@ WallCouplingResult wall_exchange_and_jacobian(
     double R_fouling, bool counterflow);
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
-// A k(T) wall (#932): each layer's t/k at its mean temperature in
-// wall_temperature_profile, iterated to a fixed point by the caller. The total
-// derivatives of R_wall = sum t/k through that fixed point, by implicit
-// differentiation, dr_dTm = d(t/k)_i/dTm_i (0 for a constant k):
+// A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face
+// temperatures (T_i, T_{i+1}) in wall_temperature_profile, iterated to a
+// fixed point by the caller. The total derivatives of R_wall = sum t/k
+// through that fixed point, by implicit differentiation, with dr_dT_a =
+// d(t/k)_i/dT_i and dr_dT_b = d(t/k)_i/dT_{i+1} (0 for a constant k):
 std::array<double, 4> wall_resistance_fixed_point_derivatives(
     double T_hot, double T_cold, double h_hot, double h_cold,
     const std::vector<double>& t_over_k, double R_fouling,
-    const std::vector<double>& dr_dTm);  // dR_wall/d(T_hot, T_cold, h_hot, h_cold)
+    const std::vector<double>& dr_dT_a,
+    const std::vector<double>& dr_dT_b);  // dR_wall/d(T_hot, T_cold, h_hot, h_cold)
 
 // materials.h (namespace combaero::materials): k(T) database and envelope helpers
 namespace materials {
 struct ConductivityAndSlope { double k; double dk_dT; };
+struct ConductivityMeanAndDerivatives { double k; double dk_dT1; double dk_dT2; };
 struct ThermalMaterial {
     std::string name;
     std::function<ConductivityAndSlope(double)> kd_func;
@@ -2252,6 +2255,11 @@ std::vector<std::string> list_materials();
 double material_conductivity(const std::string& name, double T, bool extrapolate);
 ConductivityAndSlope material_conductivity_and_slope(
     const std::string& name, double T, bool extrapolate);
+// Integral-mean k over [T1, T2] [W/(m*K)] and its exact partial derivatives
+// wrt T1 and T2 [W/(m*K^2)] (#1201): (theta(T1) - theta(T2)) / (T1 - T2),
+// closed form per table interval and on the #882 envelope / continuation.
+ConductivityMeanAndDerivatives material_conductivity_mean(
+    const std::string& name, double T1, double T2, bool extrapolate = false);
 double envelope_T_min(const ThermalMaterial& mat);
 double envelope_T_max(const ThermalMaterial& mat);
 bool material_in_range(const std::string& name, double T);

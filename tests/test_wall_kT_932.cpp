@@ -106,12 +106,13 @@ TEST(WallKT, FixedPointDerivativesMatchCentralDifferences) {
   const std::array<double, 4> p = {1600.0, 500.0, 900.0, 300.0};
   const auto r = fixed_point(p);
   const auto prof = wall_temperature_profile(p[0], p[1], p[2], p[3], r, kRf);
-  std::vector<double> dr(kT.size());
+  std::vector<double> dr_half(kT.size());
   for (std::size_t i = 0; i < kT.size(); ++i) {
     const auto k = kd(i, 0.5 * (prof[i] + prof[i + 1]));
-    dr[i] = -kT[i] * k[1] / (k[0] * k[0]);
+    dr_half[i] = -0.5 * kT[i] * k[1] / (k[0] * k[0]);
   }
-  const auto got = wall_resistance_fixed_point_derivatives(p[0], p[1], p[2], p[3], r, kRf, dr);
+  const auto got =
+      wall_resistance_fixed_point_derivatives(p[0], p[1], p[2], p[3], r, kRf, dr_half, dr_half);
   for (std::size_t j = 0; j < 4; ++j) {
     const double e = 1e-6 * p[j];
     auto hi = p;
@@ -122,7 +123,8 @@ TEST(WallKT, FixedPointDerivativesMatchCentralDifferences) {
     EXPECT_NEAR(got[j], fd, 1e-6 * std::abs(fd)) << j;
   }
   const auto none = wall_resistance_fixed_point_derivatives(
-      p[0], p[1], p[2], p[3], r, kRf, std::vector<double>(kT.size(), 0.0));
+      p[0], p[1], p[2], p[3], r, kRf, std::vector<double>(kT.size(), 0.0),
+      std::vector<double>(kT.size(), 0.0));
   for (double v : none) {
     EXPECT_EQ(v, 0.0);
   }
