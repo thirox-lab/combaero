@@ -162,23 +162,18 @@ def test_channel_smooth_multipliers():
 
 
 def test_channel_smooth_zero_velocity():
-    """Verify Jacobians are zero when velocity is zero."""
-    T = 500.0
-    P = 1e5
+    """At rest the flow slope of a laminar h is zero and every other slope is
+    the vanishing stream's (#1633: they all read zero, pinned here)."""
     X = cb.species.dry_air()
-    velocity = 0.0
-    diameter = 0.01
-    length = 0.5
+    rest = cb.channel_smooth(500.0, 1e5, X, 0.0, 0.01, 0.5, T_hot=700.0)
+    small = cb.channel_smooth(500.0, 1e5, X, 1e-12, 0.01, 0.5, T_hot=700.0)
 
-    result = cb.channel_smooth(T, P, X, velocity, diameter, length)
-
-    # All Jacobians should be zero at zero velocity
-    assert result.dh_dmdot == 0.0
-    assert result.dh_dT == 0.0
-    assert result.ddP_dmdot == 0.0
-    assert result.ddP_dT == 0.0
-    assert result.dq_dmdot == 0.0
-    assert result.dq_dT == 0.0
+    assert rest.dh_dmdot == 0.0
+    assert rest.ddP_dT == 0.0
+    assert rest.dq_dmdot == 0.0
+    for k in ("dh_dT", "dT_aw_dT", "dq_dT", "dq_dT_hot", "ddP_dmdot"):
+        assert getattr(rest, k) == pytest.approx(getattr(small, k), rel=1e-9), k
+        assert getattr(rest, k) != 0.0, k
 
 
 if __name__ == "__main__":

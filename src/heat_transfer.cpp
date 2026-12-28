@@ -1047,8 +1047,9 @@ channel_smooth(double T, double P, const std::vector<double> &X,
 
   ChannelResult result = make_channel_result(h, Nu, Re, Pr, f, dP, M, T_aw, T_hot);
 
-  // Only compute Jacobians if flow exists
-  if (velocity > 0.0 && Re > 0.0) {
+  // At rest too: h (laminar) and T_aw = T move with the gas's state there as
+  // at any small flow (#1633). They were left at 0, dT_aw/dT included.
+  {
     // The flow area velocity was taken on: the caller's when given (a
     // non-circular channel), else circular (#463).
     double A_cross = (std::isfinite(flow_area) && flow_area > 0.0)
@@ -1103,8 +1104,12 @@ channel_smooth(double T, double P, const std::vector<double> &X,
     // dP = f * (L/D) * mdot^2 / (2 * rho * A^2)
     // d(dP)/dmdot = (df/dRe * dRe/dmdot) * (L/D) * mdot^2/(2*rho*A^2) + f*(L/D)*mdot/(rho*A^2)
     double dP_factor = (length / diameter) / (2.0 * rho * A_cross * A_cross);
-    result.ddP_dmdot = df_dRe * dRe_dmdot * dP_factor * mdot * mdot
-                     + f * (length / diameter) * mdot / (rho * A_cross * A_cross);
+    // At rest f = 64/Re is singular and dP = (f Re) mu mdot (L/D) / (2 rho A D)
+    // with f Re = 64: the one-sided slope, as the stream starts.
+    result.ddP_dmdot =
+        Re > 0.0 ? df_dRe * dRe_dmdot * dP_factor * mdot * mdot
+                       + f * (length / diameter) * mdot / (rho * A_cross * A_cross)
+                 : 64.0 * f_multiplier * dP_factor * mu * A_cross / diameter;
     // mdot = rho * velocity * A_cross at fixed rho, so d(mdot)/d(velocity) = rho * A_cross
     result.ddP_dvelocity = result.ddP_dmdot * rho * A_cross;
 
