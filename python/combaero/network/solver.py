@@ -516,10 +516,30 @@ _STALL_PROJ_FACTOR = 3.0
 _STALL_PROJ_HORIZON_S = 60.0
 # The stall rules are checked every this many evaluations of a solve.
 _STALL_CHECK_EVERY = 10
+# A propagation's lagged states are settled when a pass returns them to this:
+# T (relative), Y (absolute) and wall-node flow (relative).
+_LAGGED_SETTLE_TOL = 1e-13
 # A wall loop that overshot balances its heat at fixed coefficients until a
 # step moves no lagged Tt by more than this share, then goes on by Newton
-# (NetworkSolver._propagate_states, #1649).
+# (NetworkSolver._propagate_states, #1649). Scanned on 1,200 loops (15 wall
+# layouts, 1e-3 to 5 m^2, 1e-8 to 1e-4 kg/s): all settle from 0.5 to 1e-4, in
+# 14.9 / 15.0 / 15.0 / 15.1 / 15.2 / 15.4 / 16.1 thousand passes at 0.5 / 0.2 /
+# 0.1 / 0.05 / 0.02 / 0.005 / 1e-4. After a single balance step 404 instead of
+# 205 of 8,400 evaluations of random networks fail.
 _BALANCE_HANDOVER = 0.05
+# Such a loop is settled when its Newton step is, and its last pass came back
+# to what it read but for this (relative Tt): the rounding of a gain of up to
+# 1e5. Of 333 loops settled so the largest was 5e-10; a state 1.0 off, whose
+# step a slope of 1e14 made vanish, passed without it.
+_BALANCED_PASS_TOL = 1e-6
+
+
+def _balanced_loop_settled(change: float, step: float) -> bool:
+    """Whether a balanced loop is at its fixed point: by the Newton ``step``
+    from its last pass, whose own ``change`` need only be small."""
+    return change < _BALANCED_PASS_TOL and step < _LAGGED_SETTLE_TOL
+
+
 # Far from the root a phase also stalls when its best |F| improves by less
 # than _STALL_COUNT_MIN_REL over its last _STALL_COUNT_EVALS evaluations
 # (_stall_by_count, #1515). The time rules let a crawl run as many evaluations
@@ -4571,8 +4591,7 @@ class NetworkSolver:
     # at 3); random 12 from 10 to 30. 20 sits in the joint plateau;
     # test_lagged_loop_solve binds both edges.
     _PLAIN_PASS_BUDGET = 20.0
-    # Lagged T (relative), Y (absolute) and wall-node flow (relative).
-    _PROPAGATION_SETTLE_TOL = 1e-13
+    _PROPAGATION_SETTLE_TOL = _LAGGED_SETTLE_TOL
 
     def _two_port_mdot_indices(self) -> dict[str, int]:
         """element id -> index of its own m_dot, for plain 2-port elements
@@ -5123,7 +5142,11 @@ class NetworkSolver:
             # A NaN state never settles: stop now rather than run the cap.
             if change != change:
                 break
-            if change < self._PROPAGATION_SETTLE_TOL and (same or not with_relay):
+            if (
+                change < self._PROPAGATION_SETTLE_TOL
+                and (same or not with_relay)
+                and not pass_state.held  # its relay lacks the coefficients' part
+            ):
                 if not with_relay:
                     return {k: {} for k in relay}
                 return loop.substitute(relay, loop.slopes(relay), s_out)
@@ -5131,22 +5154,27 @@ class NetworkSolver:
             s_try = None
             if Gs is not None and not pass_state.held:
                 s_try = loop.newton_point(s_read, s_out, Gs)
-            if not balanced and (
-                loop.overshot(s_out, s_read) or (s_try is not None and loop.overshot(s_try, s_read))
+            walled = not self._wall_coupled_nodes.isdisjoint(pass_state.lagged_nodes)
+            if (
+                walled
+                and not balanced
+                and (
+                    loop.overshot(s_out, s_read)
+                    or (s_try is not None and loop.overshot(s_try, s_read))
+                )
             ):
                 # Off course (#1649). First the balance of the walls' heat, from
-                # the state this pass read: with every lagged node read at one
-                # state and the coefficients held (``_PassState.held``), the
-                # Newton point is a conduction network's solution, which lies
-                # between the temperatures of the gases that meet. With their
+                # the nodes' fallback Tt, wherever the loop ran off to: with
+                # every lagged node read at one state and the coefficients held
+                # (``_PassState.held``), the Newton point is a conduction
+                # network's solution, between the temperatures of the gases
+                # that meet (a flame or a fixed heat adds its own). With their
                 # slopes it can lie anywhere: a wall that heats a trickle
                 # moves more with the trickle's Tt, not less.
-                pass_state.held = frozenset(pass_state.lagged_nodes)
+                pass_state.held = frozenset(pass_state.lagged_nodes - pass_state.tears.keys())
                 newton = balanced = True
-                if s_read is None:
-                    s_read = loop.at_fallback(s_out)
                 pass_state.prev_nodes, pass_state.prev_film_inf = loop.with_vector(
-                    s_read, ctx.nodes, ctx.film_inf
+                    loop.at_fallback(s_out), ctx.nodes, ctx.film_inf
                 )
                 continue
             # The next pass reads the fixed point of this pass's linearisation
@@ -5162,13 +5190,17 @@ class NetworkSolver:
                     if loop.largest_step(s_next, s_read) < _BALANCE_HANDOVER:
                         pass_state.held = frozenset()
                 else:
+                    # No gas balances it (a fixed heat): on as a loop that did
+                    # not overshoot, from the state this pass read.
                     pass_state.held = frozenset()
+                    continue
             elif Gs is not None:
                 if (
                     balanced
                     and s_try is not None
-                    and self._lagged_change(loop, s_read, s_try, m_read, ctx)
-                    < self._PROPAGATION_SETTLE_TOL
+                    and _balanced_loop_settled(
+                        change, self._lagged_change(loop, s_read, s_try, m_read, ctx)
+                    )
                 ):
                     # A strong wall's loop has a gain of 1e3 and more: the
                     # pass returns the rounding of what it read that many
@@ -6706,15 +6738,14 @@ class NetworkSolver:
         """
         state = self._get_node_state(node, x, ctx)
         i_tear = pass_state.tears.get(node.id)
-        held = node.id in pass_state.held
-        if node.id in ctx.nodes and i_tear is not None and not held:
+        if node.id in ctx.nodes and i_tear is not None:
             # A tear's readers all take its unknown, those after it in the
             # order too (#1532): the order follows the signs of the flows, and
             # an unrelated element's reversal changed what a node read, 412 K
             # for 519 K at one point. The tear's own row holds the two equal.
             state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
             return state
-        if (node.id in ctx.nodes and not held) or (
+        if (node.id in ctx.nodes and node.id not in pass_state.held) or (
             node.is_flow_boundary and node.id not in pass_state.mixing
         ):
             # A boundary nothing flows into, and a PressureBoundary always,
@@ -6723,7 +6754,11 @@ class NetworkSolver:
             # any node: before, its set Tt stood in, and a loop through it
             # that a reversal creates never iterated (energy 0.25 to 0.97
             # relative).
-            if node.id in pass_state.lagged_nodes and not is_gas_Tt(state.Tt):
+            if (
+                node.id in pass_state.lagged_nodes
+                and node.id in self._wall_coupled_nodes
+                and not is_gas_Tt(state.Tt)
+            ):
                 # Out of the gases after a pass that read it ahead of itself: not
                 # settled (LaggedLoop.overshot), and no gas. The readers
                 # after it take what those before it read (#1649): in a loop

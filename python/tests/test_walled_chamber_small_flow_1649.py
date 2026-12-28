@@ -7,25 +7,33 @@ way (-60,000 K at 1e-5 kg/s and 0.05 m^2), which the loop's Newton steps
 correct. A combustor got there; a momentum chamber's own closure refused the
 value first, and every network with one failed at its starting point.
 
-Such a loop now balances the walls' heat first, at the heat transfer
-coefficients of the state it read: a conduction network, whose temperatures
-lie between those of the gases that meet, whether a wall cools the trickle or
-heats it. Newton takes over next to the answer.
+Such a loop now balances the walls' heat first, at fixed heat transfer
+coefficients: a conduction network, whose temperatures lie between those of
+the gases that meet, whether a wall cools the trickle or heats it. Newton
+takes over next to the answer.
 """
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
-from test_wall_heat_stagnant_node_1644 import _at, _net, _node, _states
+from test_film_inf_wall_heat_1169 import X_ROOT
+from test_film_inf_wall_heat_1169 import _net as _film_net
+from test_wall_heat_stagnant_node_1644 import FAMILIES, _at, _net, _node, _states
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
+    CombustorNode,
+    ConvectiveSurface,
     EnergyBoundary,
     FlowNetwork,
     NetworkSolver,
     OrificeElement,
+    PlenumNode,
     PressureBoundary,
     ThermalWall,
     WallLayer,
@@ -33,21 +41,26 @@ from combaero.network import (
 from combaero.network._eval_context import EvalContext
 from combaero.network._lagged_loop import LaggedLoop
 from combaero.network.components import GasRadiation, HeatLoss
+from combaero.network.solver import _balanced_loop_settled
 
 _AIR = list(cb.species.dry_air_mass())
 _X = list(cb.mass_to_mole(_AIR))
 
 
-def _walled(kind: str, area: float = 0.05, P_out: float = 2e5) -> NetworkSolver:
-    g = _net(kind, P_out)
+def _walled(
+    kind: str, area: float = 0.05, P_out: float = 2e5, k_first: bool = True
+) -> NetworkSolver:
+    g = _net(kind, P_out, k_first=k_first)
     g.walls["w"].contact_area = area
     return NetworkSolver(g)
 
 
-def _between(kind: str, area: float, T_k: float, T_c: float, P_out: float = 2e5) -> NetworkSolver:
+def _between(
+    kind: str, area: float, T_k: float, T_c: float, P_out: float = 2e5, k_first: bool = True
+) -> NetworkSolver:
     """The issue's network with k's stream at ``T_k`` and the wall's other
-    side fed at ``T_c``."""
-    s = _walled(kind, area, P_out)
+    side fed at ``T_c``; ``k_first``: k as the wall's side A."""
+    s = _walled(kind, area, P_out, k_first)
     s.network.nodes["hot"].Tt = T_k
     s.network.nodes["cold"].Tt = T_c
     return s
@@ -55,7 +68,9 @@ def _between(kind: str, area: float, T_k: float, T_c: float, P_out: float = 2e5)
 
 @pytest.mark.parametrize("relay", [False, True])
 @pytest.mark.parametrize("area", [1.0, 0.05, 5e-3, 5e-4])
-@pytest.mark.parametrize(("T_k", "T_c"), [(1000.0, 500.0), (300.0, 1000.0), (300.0, 1600.0)])
+@pytest.mark.parametrize(
+    ("T_k", "T_c"), [(1000.0, 500.0), (1000.0, 200.0), (300.0, 1000.0), (300.0, 1600.0)]
+)
 def test_a_chamber_is_at_the_combustors_temperature(
     T_k: float, T_c: float, area: float, relay: bool
 ) -> None:
@@ -288,3 +303,164 @@ def test_a_loop_that_settles_below_0_K_hands_on_that_state() -> None:
     taken = 0.01 * (cb.h_mass(ctx.nodes["cool"].Tt, X) - cb.h_mass(500.0, X))
     assert taken == pytest.approx(ctx.wall_Q["cool"], rel=1e-9)
     assert ctx.wall_Q["k"] == pytest.approx(-ctx.wall_Q["cool"], rel=1e-9)
+
+
+def _slopes_agree(s: NetworkSolver, x: np.ndarray, flows: list[str], nodes: list[str]) -> None:
+    """The relay's dT/d(ln m) of ``nodes`` against finite differences."""
+    ctx = EvalContext()
+    relay = s._propagate_states(x, with_relay=True, ctx=ctx)  # noqa: SLF001
+    assert ctx.propagation_settled
+    for eid in flows:
+        i = s._name_to_index[f"{eid}.m_dot"]  # noqa: SLF001
+        T = []
+        for h in (1e-5, -1e-5):
+            y = x.copy()
+            y[i] *= 1.0 + h
+            c = EvalContext()
+            s._propagate_states(y, with_relay=False, ctx=c)  # noqa: SLF001
+            T.append([c.nodes[n].Tt for n in nodes])
+        for n, up, dn in zip(nodes, *T, strict=True):
+            fd = (up - dn) / 2e-5
+            slope = relay[n].get(i, {"T": 0.0})["T"] * x[i]
+            assert slope == pytest.approx(fd, rel=1e-4, abs=1e-3), (eid, n)
+
+
+def _pair_of_ducts(g: FlowNetwork) -> dict[str, float]:
+    """A hot and a cold duct with a wall between them, and their flows."""
+    flows = {}
+    for name, T, m in (("a", 1200.0, 0.01), ("b", 400.0, 0.012)):
+        g.add_node(PressureBoundary(f"{name}_in", Pt=2.02e5, Tt=T, Y=_AIR))
+        g.add_node(PressureBoundary(f"{name}_out", Pt=2e5, Tt=300.0, Y=_AIR))
+        g.add_node(PlenumNode(f"{name}_end"))
+        surface = ConvectiveSurface(area=math.pi * 0.02)
+        ends = (f"{name}_in", f"{name}_end")
+        g.add_element(ChannelElement(name, *ends, length=1.0, diameter=0.02, surface=surface))
+        hole = {"Cd": 0.7, "diameter": 0.01, "correlation": "fixed"}
+        g.add_element(OrificeElement(f"{name}_x", f"{name}_end", f"{name}_out", **hole))
+        flows.update({name: m, f"{name}_x": m})
+    g.add_wall(ThermalWall("ab", "a", "b", layers=[WallLayer(1e-3, 20.0)]))
+    return flows
+
+
+def test_a_balance_pass_is_never_the_returned_one() -> None:
+    """A combustor whose own heat puts it at 24,600 K whatever it reads: one
+    balance lands on the fixed point exactly. Returned from there, every wall
+    of the network lost its coefficients' part of the slopes, 176 for 124 K
+    on this pair (the review of #1653)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("air", Pt=2.02e5, Tt=500.0, Y=_AIR))
+    g.add_node(PressureBoundary("out", Pt=2e5, Tt=300.0, Y=_AIR))
+    g.add_node(_node("k0", "chamber"))
+    k1 = _node("k1", "combustor")
+    k1.add_energy_boundary(EnergyBoundary("eb", Q=400.0))
+    g.add_node(k1)
+    for eid, a, b in (("rest", "k0", "out"), ("in", "air", "k1"), ("ex", "k1", "out")):
+        g.add_element(OrificeElement(eid, a, b, Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_wall(ThermalWall("w", "k1", "k0", layers=[WallLayer(1e-3, 20.0)], contact_area=0.015))
+    flows = _pair_of_ducts(g)
+    s = NetworkSolver(g)
+    x = _at(s, {"rest": 0.0, "in": 1e-5, "ex": 1e-5, **flows})
+    _slopes_agree(s, x, ["a", "b"], ["a_end", "b_end"])
+
+
+@pytest.mark.parametrize("k_first", [True, False])
+@pytest.mark.parametrize(("T_k", "T_c"), [(1000.0, 500.0), (300.0, 1000.0)])
+def test_a_balanced_loops_relay_is_exact(T_k: float, T_c: float, k_first: bool) -> None:
+    s = _between("chamber", 0.05, T_k, T_c, k_first=k_first)
+    flows = _pair_of_ducts(s.network)
+    s = NetworkSolver(s.network)
+    x = _at(s, {"in": 1e-5, "ex": 1e-5, "c1": 0.01, "c2": 0.01, **flows})
+    _slopes_agree(s, x, ["in", "c1", "a"], ["k", "cool", "a_end"])
+
+
+@pytest.mark.parametrize("k_first", [True, False])
+def test_the_walls_side_does_not_matter(monkeypatch: pytest.MonkeyPatch, k_first: bool) -> None:
+    """A square-metre wall that heats: the coefficients of either side held."""
+    seen = _passes(monkeypatch)
+    s = _between("chamber", 1.0, 300.0, 1000.0, k_first=k_first)
+    x = _at(s, {"in": 1e-6, "ex": 1e-6, "c1": 0.01, "c2": 0.01})
+    seen.clear()
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=True, ctx=ctx)  # noqa: SLF001
+    assert ctx.propagation_settled
+    assert len(seen) <= 10
+    assert ctx.nodes["k"].Tt == pytest.approx(999.8, abs=0.3)
+
+
+def test_a_runaway_node_does_not_stop_the_flame_behind_it() -> None:
+    """Heated beyond 6,000 K in a first pass, the trickle feeds a combustor,
+    whose chemistry has no such gas."""
+    fuel = cb.species.pure_species("CH4")
+    lean = [0.98 * a + 0.02 * f for a, f in zip(_AIR, fuel, strict=True)]
+    g = FlowNetwork()
+    for nid, Pt, Tt in (("air", 2.02e5, 300.0), ("hot", 2.02e5, 1600.0), ("out", 2e5, 300.0)):
+        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=lean if nid == "air" else _AIR))
+    g.add_node(PlenumNode("cool"))
+    g.add_node(_node("k", "chamber"))
+    g.add_node(CombustorNode("k2", method="equilibrium"))
+    surface = ConvectiveSurface(area=math.pi * 0.02)
+    g.add_element(ChannelElement("c1", "hot", "cool", length=1.0, diameter=0.02, surface=surface))
+    pairs = (("in", "air", "k"), ("ex", "k", "k2"), ("on", "k2", "out"), ("c2", "cool", "out"))
+    for eid, a, b in pairs:
+        g.add_element(OrificeElement(eid, a, b, Cd=0.7, diameter=0.01, correlation="fixed"))
+    g.add_wall(ThermalWall("w", "k", "c1", layers=[WallLayer(1e-3, 20.0)], contact_area=0.5))
+    s = NetworkSolver(g)
+    x = _at(s, {"in": 1e-5, "ex": 1e-5, "on": 1e-5, "c1": 0.01, "c2": 0.01})
+    for relay in (False, True):
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=relay, ctx=ctx)  # noqa: SLF001
+        assert ctx.propagation_settled
+        assert 1550.0 < ctx.nodes["k"].Tt < 1600.0
+        assert 300.0 < ctx.nodes["k2"].Tt - ctx.nodes["k"].Tt < 1000.0
+
+
+@pytest.mark.parametrize("m", [1e-6, 1e-5])
+def test_a_film_ahead_of_an_overshooting_node(m: float) -> None:
+    """The film's gas is a lagged state of its own, beside the node's."""
+    g = _film_net()
+    g.nodes["g"] = _node("g", "chamber")
+    g.add_wall(ThermalWall("wn", "g", "cold", layers=[WallLayer(1e-3, 20.0)], contact_area=0.05))
+    s = NetworkSolver(g)
+    s._build_x0()  # noqa: SLF001
+    x = np.array([X_ROOT.get(n, 2e5) for n in s.unknown_names], dtype=float)
+    for n, f in (("h0", 0.7), ("film", 0.3), ("hot", 1.0), ("ho", 1.0)):
+        x[s._name_to_index[f"{n}.m_dot"]] = f * m  # noqa: SLF001
+    T = []
+    for relay in (False, True):
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=relay, ctx=ctx)  # noqa: SLF001
+        assert ctx.propagation_settled
+        assert ctx.film_inf
+        T.append([float(ctx.nodes["g"].Tt), *(float(t) for t, _ in ctx.film_inf.values())])
+    assert T[1] == pytest.approx(T[0], rel=1e-9)
+    assert 400.0 < T[0][0] < 1500.0  # its coolant's and its gas's
+    assert T[0][1] > 0.0
+
+
+def test_a_loop_without_walls_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Heat goes round a recirculation past 6,000 K: no wall to balance, and
+    its passes are those it had. Balanced, a stress network was lost."""
+    run = NetworkSolver._propagate_pass  # noqa: SLF001
+    held, hottest = [], [0.0]
+
+    def spy(self: NetworkSolver, *a: object, **k: object) -> dict:
+        out = run(self, *a, **k)
+        held.append(bool(k["pass_state"].held))
+        lagged = k["pass_state"].lagged_nodes
+        hottest[0] = max([hottest[0], *(k["ctx"].nodes[n].Tt for n in lagged)])
+        return out
+
+    monkeypatch.setattr(NetworkSolver, "_propagate_pass", spy)
+    g = FAMILIES["random"](12)[0]
+    assert not g.walls
+    NetworkSolver(g).solve(timeout=5)
+    assert hottest[0] > 6000.0
+    assert not any(held)
+
+
+def test_a_vanishing_step_from_a_pass_that_moved_is_no_solution() -> None:
+    """At 1e13 K a slope of 1e14 made the step 3e-15 (the review of #1653)."""
+    assert _balanced_loop_settled(5e-10, 1e-15)
+    assert not _balanced_loop_settled(1.0, 3e-15)
+    assert not _balanced_loop_settled(1e-5, 3e-15)
+    assert not _balanced_loop_settled(5e-10, 1e-12)

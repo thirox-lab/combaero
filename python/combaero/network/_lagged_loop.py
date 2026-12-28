@@ -277,7 +277,7 @@ class LaggedLoop:
         )  # fmt: skip
 
     def at_fallback(self, s_out: np.ndarray) -> np.ndarray:
-        """What a first pass read: every node at the fallback Tt."""
+        """``s_out`` with every node at the fallback Tt, where a loop starts."""
         s = s_out.copy()
         for sl in self.slots:
             if sl.i_T is not None:
