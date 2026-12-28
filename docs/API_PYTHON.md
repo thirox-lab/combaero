@@ -1996,7 +1996,7 @@ bookkeeping keys. Five of them say what happened:
 | `__impossible__` | `list[dict]` | on a failed solve, what the network probably asks for in vain (#1579), read at the iterate it returns: `kind` `"heat"` (`node`, `Q_out_kW`, `Q_held_kW` the heat its gas gives up down to 0 K, `m_dot`) or `"sonic"` (`node` a momentum chamber, `m_dot`, `m_sonic` the sonic flow through its area at its total state). Also in `__message__`. An estimate: it decides nothing. Empty where the solve succeeds, neither applies, or the iterate says nothing about the node's flow |
 | `__outcome__` | `SolveOutcome` | why it ended, in one machine-readable value |
 | `__worst_residuals__` | `list[dict]` | the rows carrying the residual, largest first |
-| `__second_law__` | `dict[str, dict]` | per element, and per merge chamber (keyed by the chamber node, `group` `"chamber:<node>"`, #1480): `verdict` (`"pass"`, `"fail"`, `"not_checked"` with a `reason`), `sigma` [W/K], `sigma_norm` [-] and its band `sigma_norm_low`/`_high`; chain members carry their `group`. A control volume with a stream on the incompressible closure widens the band by that closure's own resolution, `sigma_norm_resolution` = sum of m x_i (x_max + x_i/2) over the inflow, x = (Pt - P)/P per stream (order M^4; absent on compressible ports): each port carries its energy at its own constant density, so a split lossless in its own model sits on the bound. A converged root with any element at `"fail"` (`sigma_norm_high < -SIGMA_TOL = -1e-8`: it creates flow work on its most favourable heat path) is reported INCONSISTENT (`__success__` False, #598), with the element named in `__message__`. |
+| `__second_law__` | `dict[str, dict]` | per element, and per merge chamber (keyed by the chamber node, `group` `"chamber:<node>"`, #1480): `verdict` (`"pass"`, `"fail"`, `"not_checked"` with a `reason`), `sigma` [W/K], `sigma_norm` [-] and its band `sigma_norm_low`/`_high`; chain members carry their `group`. A control volume with a stream on the incompressible closure widens the band by that closure's own resolution, `sigma_norm_resolution` = sum of m x_i (x_max + x_i/2) over the inflow, x = (Pt - P)/P per stream (order M^4; absent on compressible ports): each port carries its energy at its own constant density, so a split lossless in its own model sits on the bound. A converged root with any element at `"fail"` (`sigma_norm_high < -SIGMA_TOL = -1e-8`: it creates flow work even at the favourable end of its band) is reported INCONSISTENT (`__success__` False, #598), with the element named in `__message__`. |
 | `__second_law_failures__` | `list[str]` | ids (elements, merge-chamber nodes) whose verdict is `"fail"` |
 | `__second_law_walls__` | `dict[str, dict]` | per ThermalWall, the wall as its own control volume (#551): `verdict`, `sigma_wall` [W/K] = the entropy the heat carries into side B's stream minus what it took from side A's, each integrated along that stream's own temperature path; `sigma_wall_norm` (over the mean \|S\| of the two sides) and its band `_low`/`_high`. Negative when heat runs from the stream that is colder on average. A necessary condition only (end temperatures can cross while the path means do not). **Report only**: it never changes `__success__`. |
 | `__second_law_wall_failures__` | `list[str]` | wall ids whose verdict is `"fail"` |
@@ -2056,7 +2056,12 @@ element only its end Mach numbers are known, so the heat is evaluated along a
 linear Mach path and bracketed by constant-Mach paths at either end; a
 `"fail"` holds even for the most favourable one (`sigma_norm_high <
 -SIGMA_TOL`, `SIGMA_TOL = 1e-8`). A chain of crossflow segments is one control
-volume (a segment's momentum spans half of each station). A junction, the
+volume (a segment's momentum spans half of each station). What its holes bleed
+is the slow gas at the wall, so the rest keeps a higher mean total pressure:
+`sigma_norm_high` takes the bled gas at the total pressure that pays for that
+(Bassett's straight run at each station) and no more, `sigma_norm` at the hole's
+drive (#1635). A station kappa set below 0.75 recovers more than that, and may be
+refused. A junction, the
 legacy `TeeJunctionElement` included (#1231), is one control volume: a stream
 into it at its port node's state, a stream out of it at the mix it delivers
 there (a port chamber may also take other streams), at the port node's total
@@ -2667,7 +2672,10 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
     Pa of total pressure (1.4 to 5.2 % of q_a).
 
   The solver's check is per chain (a crossflow chain is one control volume,
-  above), and every chain passes, so no solve is demoted.
+  above). On those liners friction covers it; a duct that bleeds most of its
+  flow was refused for it. Since #1635 the check credits the bled gas with
+  what Bassett's straight run gives the rest at its station, and refuses only
+  a recovery beyond that. The drive itself is unchanged.
   `HoleCd(supply_drive="static")` or a station kappa of 1 removes it, but
   neither is physical alone. Taking the hole's total from Bassett's own
   lateral-branch relation does not fix it either: it fails the second law by
@@ -2869,8 +2877,8 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
     flowing chamber, 30 deg holes. It converges with the duct flow
     reversing, and every element passes the second-law check. If a solve
     does fail after a warm-start proxy root was refused by the second law,
-    its failure message names the element and its `sigma_norm`. Still open:
-    the forward-flow case in #1125.
+    its failure message names the element and its `sigma_norm`. The
+    forward-flow case (#1125) no longer refuses a solve (#1635).
   - **Known gaps.** Held data (cross-source) give f ~ 0 for normal holes and
     for holes leaning across the supply flow, and f ~ 1 for 30 deg holes
     leaning with it (one lab). So the default f = 0 misses co-aligned holes

@@ -199,11 +199,9 @@ HOLE_CD_EXIT_CROSSFLOW_MODELS = (
 #: supply_recovery given to any other hole element is refused -- a hole fed
 #: by a MomentumChamberNode's through-flow included (owner, 2026-11-13: it
 #: drives from the chamber's Pt, outside f).
-#: A liner whose duct flow REVERSES at a station (fed from both ends, or
-#: back-pressured) is demoted by the second-law check: booked at the duct
-#: total, the hole stream shows the station's reversed-flow model
-#: manufacturing total pressure (#1125). The solver's failure message names
-#: a warm-start proxy root refused for it (NetworkSolver, #1125).
+#: Booked at the duct total, the holes of a bleed station leave Bassett's
+#: straight-run regain unpaid (#1125); the second-law check credits them with
+#: it (#1635). A duct whose flow reverses at a station solves since #1178.
 #: Cd_supply_drive_head_fraction reports how much of the drive the supply
 #: head is; Cd_supply_recovery_q1 / _fraction / _ratio the head, the f
 #: applied and the conversion Cd_T / Cd_base.
@@ -349,8 +347,7 @@ class HoleCd:
         liner results, to be removed once the lean/recovery term (#1124) is
         settled by Gritsch 2001 or Rohde data. "static" is refused on every
         other hole, which drives from its supply node's Pt, and together
-        with a supply_recovery. A duct-flow reversal at a station is refused
-        by the second-law check (#1125). See HOLE_CD_SUPPLY_DRIVES.
+        with a supply_recovery. See HOLE_CD_SUPPLY_DRIVES.
     supply_recovery : float | None
         The recovered fraction f in [0, 1] of the supply's dynamic head q1 =
         Pt1 - P1 at a duct-fed hole whose base Cd is defined plenum-fed
