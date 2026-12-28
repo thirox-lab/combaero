@@ -20,13 +20,18 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CombustorNode,
     CompressorElement,
+    ConvectiveSurface,
     FlowNetwork,
     MassFlowBoundary,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
+    ThermalWall,
+    WallLayer,
 )
 from combaero.network._eval_context import EvalContext
 
@@ -380,3 +385,110 @@ def test_the_solution_stays_the_solvers_own(monkeypatch: pytest.MonkeyPatch) -> 
             again = NetworkSolver(_two_tanks()).solve(x0=np.asarray(new["__x_solution__"]))
             assert again["__success__"], again["__message__"]
             assert again["N1.Tt"] == new["N1.Tt"]
+
+
+@pytest.mark.parametrize("d", [0.005, 5e-4])
+def test_a_boundary_at_zero_that_gas_passes_through_is_no_shut_line(d: float) -> None:
+    """An injection at 0 kg/s, the first point of a sweep, in the line that
+    feeds the loop's node with 900 K gas. Taken for shut, the loop's node read
+    its outlet's 300 K."""
+    g = FlowNetwork()
+    _tank(g, "hot", 900.0, 2.1e5)
+    _tank(g, "out", 300.0, 1.9e5)
+    g.add_node(MassFlowBoundary("inject", m_dot=0.0, Tt=400.0, Y=_AIR))
+    _ring(g)
+    _orifice(g, "f", "hot", "inject", d)
+    _orifice(g, "i", "inject", "N1", d)
+    _orifice(g, "o", "N1", "out", d)
+    _orifice(g, "main", "hot", "out", 0.02)
+    _, r = _solve(g)
+    for n in ("N1", "N2", "N3"):
+        assert r[f"{n}.Tt"] == pytest.approx(900.0, rel=1e-6)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_dead_loop_on_its_own_torn_node_reports_that_nodes_gas(seed: int) -> None:
+    """The torn node carries the stream, the rest of the loop nothing: it read
+    the 300 K a node without inflow falls back to."""
+    g = FlowNetwork()
+    _tank(g, "hot", 900.0, 2.1e5)
+    _tank(g, "out", 300.0, 1.9e5)
+    _ring(g)
+    _orifice(g, "f", "hot", "N1", 0.005)
+    _orifice(g, "o", "N1", "out", 0.005)
+    s, r = _solve(g, seed, must=False)
+    assert list(s._tear_index) == ["N1"]  # noqa: SLF001
+    if r["__success__"]:
+        for n in ("N1", "N2", "N3"):
+            assert r[f"{n}.Tt"] == pytest.approx(900.0, rel=1e-6)
+
+
+def test_a_compressor_out_of_a_dead_loop_leaves_its_gas() -> None:
+    """Crossed against its direction it compresses nothing: the 500 K of the
+    tank it would deliver to, not 631 K."""
+    solved = 0
+    for seed in range(4):
+        g = FlowNetwork()
+        _tank(g, "tank", 500.0)
+        _ring(g)
+        g.add_element(CompressorElement("ex", "N2", "tank", pressure_ratio=2.0, eta_is=0.8))
+        _, r = _solve(g, seed, must=False)
+        if r["__success__"]:
+            solved += 1
+            assert r["N1.Tt"] == pytest.approx(500.0, rel=1e-9)
+    assert solved
+
+
+def test_a_walled_chamber_at_rest_is_left_as_solved() -> None:
+    """The solution's wall heat is from the gas it ended with; the report's
+    wall read another one's (#1644)."""
+    A = 1e-3
+    for seed in range(3):
+        g = FlowNetwork()
+        _tank(g, "tank", 500.0)
+        g.add_node(PlenumNode("N1"))
+        g.add_node(MomentumChamberNode("N2", area=A, Dh=0.03, surface=ConvectiveSurface(area=0.02)))
+        g.add_node(PlenumNode("N3"))
+        _orifice(g, "a", "N1", "N2")
+        _orifice(g, "b", "N2", "N3")
+        _orifice(g, "c", "N3", "N1")
+        _orifice(g, "feed", "tank", "N1", 0.005)
+        _tank(g, "hot", 1500.0, 2.05e5)
+        _tank(g, "out", 300.0)
+        g.add_node(PlenumNode("H"))
+        g.add_element(
+            ChannelElement(
+                "h", "hot", "H", length=1.0, diameter=0.02,
+                surface=ConvectiveSurface(area=0.06),
+            )
+        )  # fmt: skip
+        _orifice(g, "x", "H", "out")
+        g.add_wall(
+            ThermalWall(id="w", element_a="N2", element_b="h", layers=[WallLayer(0.001, 20.0)])
+        )
+        _, r = _solve(g, seed, must=False)
+        if not r["__success__"]:
+            continue
+        X = list(cb.mass_to_mole(_AIR))
+        lost = r["h.m_dot"] * (cb.h_mass(1500.0, X) - cb.h_mass(r["H.Tt"], X))
+        assert abs(r["w.Q"]) == pytest.approx(lost, rel=1e-3)
+
+
+def test_a_dead_loop_with_a_combustor_reports_its_unburned_gas() -> None:
+    solved = 0
+    for seed in range(4):
+        g = FlowNetwork()
+        _tank(g, "tank", 500.0)
+        g.add_node(CombustorNode("N1", method="complete"))
+        g.add_node(PlenumNode("N2"))
+        g.add_node(PlenumNode("N3"))
+        _orifice(g, "a", "N1", "N2")
+        _orifice(g, "b", "N2", "N3")
+        _orifice(g, "c", "N3", "N1")
+        _orifice(g, "feed", "tank", "N1", 0.005)
+        s, r = _solve(g, seed, must=False)
+        if r["__success__"]:
+            solved += 1
+            nd = s._last_solve_ctx.nodes["N1"]  # noqa: SLF001
+            assert (nd.Tt, nd.T_unburned, nd.T_burned) == (500.0, 500.0, 500.0)
+    assert solved

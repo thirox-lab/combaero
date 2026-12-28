@@ -3701,15 +3701,18 @@ class NetworkSolver:
         way; of several supplies equal parts. For the report alone: ``x``
         stays the root the solver found.
 
-        A region at rest spreads from a torn node through elements that carry
-        nothing: those without a drive (their ends' Pt agree to
-        _NO_DRIVE_PT_RTOL), those of a shut mass-flow boundary, and those that
-        alone join a part without any flow boundary to the rest (mass
-        conservation). It ends at its supplies: pressure boundaries, and nodes
-        some other element runs into or out of. With at most one such node, or
-        boundaries alone, no flow can pass through the region. With more, one
-        too small to show in the pressures may, and the region is left as
-        solved; so is one a tee or junction touches."""
+        A region at rest spreads from a torn node, or its neighbours where it
+        has flow itself, through elements that carry nothing: those without a
+        drive (their ends' Pt agree to _NO_DRIVE_PT_RTOL), those of a shut
+        mass-flow boundary, and those that alone join a part without any flow
+        boundary to the rest (mass conservation). It ends at its supplies:
+        pressure boundaries, and nodes some other element runs into or out of.
+        With at most one such node, or boundaries alone, no flow can pass
+        through the region. With more, one too small to show in the pressures
+        may, and the region is left as solved; so is one a tee or junction
+        touches, and one with a chamber that is itself a wall's side, whose
+        heat the solution has from the gas
+        it ended with (#1644)."""
         nodes = self.network.nodes
         elements = self.network.elements
         two = self._two_port_mdot_indices()
@@ -3734,8 +3737,19 @@ class NetworkSolver:
         if not tears:
             return {}
 
-        given = {n for n, node in nodes.items() if isinstance(node, MassFlowBoundary)}
-        shut = {n for n in given if self._boundary_m_dot(nodes[n], ctx) == 0.0}
+        # A mass-flow boundary at zero is shut at the end of a line, and a
+        # plain node where gas passes through it.
+        zero = {
+            n
+            for n, node in nodes.items()
+            if isinstance(node, MassFlowBoundary) and self._boundary_m_dot(node, ctx) == 0.0
+        }
+        shut = {n for n in zero if len(meets[n]) == 1}
+        boundaries = {n for n, node in nodes.items() if node.is_flow_boundary} - zero
+        given = {n for n in boundaries if isinstance(nodes[n], MassFlowBoundary)}
+        wall_sides = {
+            eid for w in self.network.walls.values() for eid in (w.element_a, w.element_b)
+        }
         live = {eid: ns for eid, ns in ends.items() if not shut.intersection(ns)}
 
         def closed_off(start: str, cut: str) -> bool:
@@ -3743,7 +3757,7 @@ class NetworkSolver:
             seen, stack = {start}, [start]
             while stack:
                 n = stack.pop()
-                if nodes[n].is_flow_boundary:
+                if n in boundaries:
                     return False
                 for eid in meets[n]:
                     if eid != cut and eid in live:
@@ -3759,29 +3773,43 @@ class NetworkSolver:
                 return True
             return not given.intersection(live[eid]) and no_drive(eid)
 
-        running = {n for eid, ns in live.items() if not at_rest(eid) for n in ns}
+        resting = {eid for eid in live if at_rest(eid)}
+        running = {n for eid, ns in live.items() if eid not in resting for n in ns}
+        # A torn node with flow may carry a loop that has none.
+        starts = [
+            n
+            for tear in tears
+            for n in (
+                [b for eid in meets[tear] if eid in resting for b in live[eid]]
+                if tear in running
+                else [tear]
+            )
+            if n not in running and n not in boundaries
+        ]
         out: dict[str, tuple[float, list[float]]] = {}
-        for tear in tears:
-            if tear in out or tear in running:
+        for start in starts:
+            if start in out:
                 continue
-            region, stack = [tear], [tear]
+            region, stack = [start], [start]
             supplies: dict[str, bool] = {}  # whether one is declared to feed it
             while stack:
                 n = stack.pop()
                 for eid in meets[n]:
                     for b in live.get(eid, ()):
-                        if b in running or nodes[b].is_flow_boundary:
+                        if b in running or b in boundaries:
                             feeds = b in elements[eid].all_source_nodes()
                             supplies[b] = supplies.get(b, False) or feeds
                         elif b not in region:
                             region.append(b)
                             stack.append(b)
-            tanks = [n for n in supplies if nodes[n].is_flow_boundary]
+            tanks = [n for n in supplies if n in boundaries]
             if not supplies or len(supplies) - len(tanks) + bool(tanks) > 1:
                 continue
+            if wall_sides.intersection(region):
+                continue
             fed = [n for n, feeds in supplies.items() if feeds] or list(supplies)
-            for n, gas in self._gas_reaching(region, sorted(fed), live, ctx).items():
-                out[n] = gas
+            gases = self._gas_reaching(region, sorted(fed), live, ctx)
+            out.update((n, gas) for n, gas in gases.items() if n not in zero)
         return out
 
     def _gas_reaching(
