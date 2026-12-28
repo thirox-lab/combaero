@@ -3711,8 +3711,7 @@ class NetworkSolver:
         through the region. With more, one too small to show in the pressures
         may, and the region is left as solved; so is one a tee or junction
         touches, and one with a chamber that is itself a wall's side, whose
-        heat the solution has from the gas
-        it ended with (#1644)."""
+        heat the solution has from the gas it ended with (#1644)."""
         nodes = self.network.nodes
         elements = self.network.elements
         two = self._two_port_mdot_indices()
@@ -3808,8 +3807,7 @@ class NetworkSolver:
             if wall_sides.intersection(region):
                 continue
             fed = [n for n, feeds in supplies.items() if feeds] or list(supplies)
-            gases = self._gas_reaching(region, sorted(fed), live, ctx)
-            out.update((n, gas) for n, gas in gases.items() if n not in zero)
+            out.update(self._gas_reaching(region, sorted(fed), live, ctx))
         return out
 
     def _gas_reaching(

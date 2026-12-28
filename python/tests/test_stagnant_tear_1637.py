@@ -244,7 +244,8 @@ def test_a_dead_loop_reports_its_supplys_gas(make, T: float, scale: tuple[float,
         if r["__success__"]:
             solved += 1
             for n, node in s.network.nodes.items():
-                if not node.is_flow_boundary:
+                # An injection at zero is a plain node of the line.
+                if not node.is_flow_boundary or n == "inject":
                     assert r[f"{n}.Tt"] == pytest.approx(T, rel=1e-9), (seed, n)
                     assert r[f"{n}.T"] == pytest.approx(T, rel=1e-9), (seed, n)
     assert solved or scale[0] > 1.0  # at 30 bar few starts solve at all
