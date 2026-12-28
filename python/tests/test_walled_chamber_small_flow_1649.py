@@ -464,3 +464,30 @@ def test_a_vanishing_step_from_a_pass_that_moved_is_no_solution() -> None:
     assert not _balanced_loop_settled(1.0, 3e-15)
     assert not _balanced_loop_settled(1e-5, 3e-15)
     assert not _balanced_loop_settled(5e-10, 1e-12)
+
+
+def test_a_balance_without_a_gas_lets_the_loop_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three kilowatts out of a gram a second: no gas balances that. The hold
+    is off after one pass, for good, and the loop goes on from the state that
+    pass read, not from the -1,934 K it made of it."""
+    run = NetworkSolver._propagate_pass  # noqa: SLF001
+    seen: list[tuple[bool, float | None]] = []
+
+    def spy(self: NetworkSolver, *a: object, **k: object) -> dict:
+        state = k["pass_state"]
+        read = state.prev_nodes.get("k")
+        seen.append((bool(state.held), None if read is None else float(read.Tt)))
+        return run(self, *a, **k)
+
+    monkeypatch.setattr(NetworkSolver, "_propagate_pass", spy)
+    g = _net("combustor", 2.0e5)
+    g.nodes["k"].add_energy_boundary(EnergyBoundary("eb", Q=-3000.0))
+    s = NetworkSolver(g)
+    x = _at(s, {"in": 1e-3, "ex": 1e-3, "c1": 0.01, "c2": 0.01})
+    seen.clear()
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    assert ctx.propagation_settled
+    assert seen[:3] == [(False, None), (True, 300.0), (False, 300.0)]
+    assert not any(held for held, _ in seen[2:])
+    assert len(seen) <= 8
