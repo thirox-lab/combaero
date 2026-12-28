@@ -19,7 +19,7 @@ from combaero import _solver_tools
 
 from . import _impossible_request, _other_starts
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
-from ._lagged_loop import LaggedLoop
+from ._lagged_loop import FALLBACK_TT, LaggedLoop, is_gas_Tt
 from ._other_starts import OtherStarts
 from .components import (
     FLOW_REVERSAL_M_SCALE,
@@ -516,6 +516,30 @@ _STALL_PROJ_FACTOR = 3.0
 _STALL_PROJ_HORIZON_S = 60.0
 # The stall rules are checked every this many evaluations of a solve.
 _STALL_CHECK_EVERY = 10
+# A propagation's lagged states are settled when a pass returns them to this:
+# T (relative), Y (absolute) and wall-node flow (relative).
+_LAGGED_SETTLE_TOL = 1e-13
+# A wall loop that overshot balances its heat at fixed coefficients until a
+# step moves no lagged Tt by more than this share, then goes on by Newton
+# (NetworkSolver._propagate_states, #1649). Scanned on 1,200 loops (15 wall
+# layouts, 1e-3 to 5 m^2, 1e-8 to 1e-4 kg/s): all settle from 0.5 to 1e-4, in
+# 14.9 / 15.0 / 15.0 / 15.1 / 15.2 / 15.4 / 16.1 thousand passes at 0.5 / 0.2 /
+# 0.1 / 0.05 / 0.02 / 0.005 / 1e-4. After a single balance step 404 instead of
+# 205 of 8,400 evaluations of random networks fail.
+_BALANCE_HANDOVER = 0.05
+# Such a loop is settled when its Newton step is, and its last pass came back
+# to what it read but for this (relative Tt): the rounding of a gain of up to
+# 1e5. Of 333 loops settled so the largest was 5e-10; a state 1.0 off, whose
+# step a slope of 1e14 made vanish, passed without it.
+_BALANCED_PASS_TOL = 1e-6
+
+
+def _balanced_loop_settled(change: float, step: float) -> bool:
+    """Whether a balanced loop is at its fixed point: by the Newton ``step``
+    from its last pass, whose own ``change`` need only be small."""
+    return change < _BALANCED_PASS_TOL and step < _LAGGED_SETTLE_TOL
+
+
 # Far from the root a phase also stalls when its best |F| improves by less
 # than _STALL_COUNT_MIN_REL over its last _STALL_COUNT_EVALS evaluations
 # (_stall_by_count, #1515). The time rules let a crawl run as many evaluations
@@ -4567,8 +4591,7 @@ class NetworkSolver:
     # at 3); random 12 from 10 to 30. 20 sits in the joint plateau;
     # test_lagged_loop_solve binds both edges.
     _PLAIN_PASS_BUDGET = 20.0
-    # Lagged T (relative), Y (absolute) and wall-node flow (relative).
-    _PROPAGATION_SETTLE_TOL = 1e-13
+    _PROPAGATION_SETTLE_TOL = _LAGGED_SETTLE_TOL
 
     def _two_port_mdot_indices(self) -> dict[str, int]:
         """element id -> index of its own m_dot, for plain 2-port elements
@@ -5055,6 +5078,7 @@ class NetworkSolver:
         # (Newton) from its second; a residual's passes stay plain while they
         # contract fast enough (_plain_passes_too_slow).
         newton = with_relay
+        balanced = False  # the loop overshot and had its heat balanced (#1649)
         prev_change = math.inf
         cap = self._MAX_LOOP_PASSES
         for n_pass in range(1, cap + 1):
@@ -5118,17 +5142,73 @@ class NetworkSolver:
             # A NaN state never settles: stop now rather than run the cap.
             if change != change:
                 break
-            if change < self._PROPAGATION_SETTLE_TOL and (same or not with_relay):
+            if (
+                change < self._PROPAGATION_SETTLE_TOL
+                and (same or not with_relay)
+                and not pass_state.held  # its relay lacks the coefficients' part
+            ):
                 if not with_relay:
                     return {k: {} for k in relay}
                 return loop.substitute(relay, loop.slopes(relay), s_out)
+            Gs = loop.slopes(relay) if same and s_read is not None else None
+            s_try = None
+            if Gs is not None and not pass_state.held:
+                s_try = loop.newton_point(s_read, s_out, Gs)
+            walled = not self._wall_coupled_nodes.isdisjoint(pass_state.lagged_nodes)
+            if (
+                walled
+                and not balanced
+                and (
+                    loop.overshot(s_out, s_read)
+                    or (s_try is not None and loop.overshot(s_try, s_read))
+                )
+            ):
+                # Off course (#1649). First the balance of the walls' heat, from
+                # the nodes' fallback Tt, wherever the loop ran off to: with
+                # every lagged node read at one state and the coefficients held
+                # (``_PassState.held``), the Newton point is a conduction
+                # network's solution, between the temperatures of the gases
+                # that meet (a flame or a fixed heat adds its own). With their
+                # slopes it can lie anywhere: a wall that heats a trickle
+                # moves more with the trickle's Tt, not less.
+                pass_state.held = frozenset(pass_state.lagged_nodes - pass_state.tears.keys())
+                newton = balanced = True
+                pass_state.prev_nodes, pass_state.prev_film_inf = loop.with_vector(
+                    loop.at_fallback(s_out), ctx.nodes, ctx.film_inf
+                )
+                continue
             # The next pass reads the fixed point of this pass's linearisation
             # (Newton); a pass that was not seeded with this loop's columns
             # has no slopes, and the next reads its states as they are.
             s_next = s_out
-            if same and s_read is not None:
-                Gs = loop.slopes(relay)
+            if pass_state.held:
+                if Gs is None:
+                    continue  # no slopes for this loop yet: read the same again
                 s_try = loop.newton_point(s_read, s_out, Gs)
+                if s_try is not None and loop.gas_point(s_try, s_read, s_read):
+                    s_next = loop.clean_composition(s_try)
+                    if loop.largest_step(s_next, s_read) < _BALANCE_HANDOVER:
+                        pass_state.held = frozenset()
+                else:
+                    # No gas balances it (a fixed heat): on as a loop that did
+                    # not overshoot, from the state this pass read.
+                    pass_state.held = frozenset()
+                    continue
+            elif Gs is not None:
+                if (
+                    balanced
+                    and s_try is not None
+                    and _balanced_loop_settled(
+                        change, self._lagged_change(loop, s_read, s_try, m_read, ctx)
+                    )
+                ):
+                    # A strong wall's loop has a gain of 1e3 and more: the
+                    # pass returns the rounding of what it read that many
+                    # times larger, and never the state to the last digit.
+                    # The Newton step takes the gain out.
+                    return (
+                        loop.substitute(relay, Gs, s_out) if with_relay else {k: {} for k in relay}
+                    )
                 if s_try is not None and loop.gas_point(s_try, s_read, s_out):
                     s_next = loop.clean_composition(s_try)
             elif not newton:
@@ -5455,6 +5535,10 @@ class NetworkSolver:
                 ch_b,
                 (cap_a, cap_b),
             ) in wall_contributions:
+                # A held pass (#1649) keeps the coefficients it read.
+                fixed_h = bool(pass_state is not None and pass_state.held)
+                dQ_dh_a = 0.0 if fixed_h else wall_result.dQ_dh_a
+                dQ_dh_b = 0.0 if fixed_h else wall_result.dQ_dh_b
                 other = cap_b if is_side_a else cap_a
                 sign = (-1.0 if is_side_a else 1.0) * other.share
                 for idx, dshare in other.dshare.items():
@@ -5508,9 +5592,7 @@ class NetworkSolver:
                 if from_a in relay:
                     # dQ/dT_aw_a * dT_aw_a/dT + dQ/dh_a * dh_a/dT
                     factor_T_a = (
-                        dTt_mix_dQ
-                        * sign
-                        * (dQ_dTaw_a * ch_a.dT_aw_dT + wall_result.dQ_dh_a * ch_a.dh_dT)
+                        dTt_mix_dQ * sign * (dQ_dTaw_a * ch_a.dT_aw_dT + dQ_dh_a * ch_a.dh_dT)
                     )
                     # And its composition (#717): h, T_aw and C move with Y.
                     # The radiation's gas temperature, from the stream (#793)
@@ -5518,7 +5600,7 @@ class NetworkSolver:
                     if rad_T_a:
                         factor_T_a += dTt_mix_dQ * sign * rad_T_a
                     ups_a = up(from_a)
-                    factor_Y_a = self._wall_side_dQ_dY(wall_result.dQ_dh_a, dQ_dTaw_a, ch_a)
+                    factor_Y_a = self._wall_side_dQ_dY(dQ_dh_a, dQ_dTaw_a, ch_a)
                     # and its fuel/air ratio, from the composition (#793)
                     rad_Y_a = getattr(wall_result, "rad_dQ_dY_a", None)
                     if rad_Y_a is not None:
@@ -5537,19 +5619,17 @@ class NetworkSolver:
                         dTt_mix_dQ
                         * sign
                         * self._htc_mdot_sign(obj_a, x)
-                        * (wall_result.dQ_dh_a * ch_a.dh_dmdot + dQ_dTaw_a * ch_a.dT_aw_dmdot)
+                        * (dQ_dh_a * ch_a.dh_dmdot + dQ_dTaw_a * ch_a.dT_aw_dmdot)
                     )
                     nr = out.setdefault(idx_mdot_a, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += factor_mdot_a * dm_a
 
                 # Neighbour flows the side-A htc reads (#465)
-                self._relay_flow_inputs(out, obj_a, ch_a, dTt_mix_dQ * sign * wall_result.dQ_dh_a)
+                self._relay_flow_inputs(out, obj_a, ch_a, dTt_mix_dQ * sign * dQ_dh_a)
                 # The film's provider flow and coolant temperature (#386)
                 self._relay_film(out, _wall, ch_a, dTt_mix_dQ * sign * dQ_dTaw_a, relay, up)
                 # and the film's own h on that side (#962)
-                self._relay_film_h(
-                    out, _wall, ch_a, dTt_mix_dQ * sign * wall_result.dQ_dh_a, relay, up
-                )
+                self._relay_film_h(out, _wall, ch_a, dTt_mix_dQ * sign * dQ_dh_a, relay, up)
                 # A reference temperature on neighbours' flows and T (#467)
                 self._relay_reference_inputs(
                     out, obj_a, ch_a, dTt_mix_dQ * sign * dQ_dTaw_a, relay, up
@@ -5559,9 +5639,9 @@ class NetworkSolver:
                 # node's static P at fixed flow (v ~ 1/rho); h does not.
                 # A momentum chamber's h does too, through its static T.
                 idx_P_a = self._name_to_index.get(f"{from_a}.P")
-                dQ_dP_a = dQ_dTaw_a * getattr(
-                    ch_a, "dT_aw_dP", 0.0
-                ) + wall_result.dQ_dh_a * getattr(ch_a, "dh_dP", 0.0)
+                dQ_dP_a = dQ_dTaw_a * getattr(ch_a, "dT_aw_dP", 0.0) + dQ_dh_a * getattr(
+                    ch_a, "dh_dP", 0.0
+                )
                 # The radiation's gas pressure (#793)
                 rad_P_a = getattr(wall_result, "rad_dQ_dP_a", 0.0)
                 if rad_P_a:
@@ -5572,9 +5652,9 @@ class NetworkSolver:
                 # A duct's T_aw moves with its feed's Pt instead (#636).
                 idx_Pt_a = self._name_to_index.get(f"{from_a}.Pt")
                 # and so does its h, through the duct's static T.
-                dQ_dPt_a = dQ_dTaw_a * getattr(
-                    ch_a, "dT_aw_dPt", 0.0
-                ) + wall_result.dQ_dh_a * getattr(ch_a, "dh_dPt", 0.0)
+                dQ_dPt_a = dQ_dTaw_a * getattr(ch_a, "dT_aw_dPt", 0.0) + dQ_dh_a * getattr(
+                    ch_a, "dh_dPt", 0.0
+                )
                 if idx_Pt_a is not None and dQ_dPt_a != 0.0:
                     nr = out.setdefault(idx_Pt_a, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += dTt_mix_dQ * sign * dQ_dPt_a
@@ -5588,16 +5668,14 @@ class NetworkSolver:
                 # Temperature coupling: dT_node/dT_upstream_b
                 if from_b in relay:
                     factor_T_b = (
-                        dTt_mix_dQ
-                        * sign
-                        * (dQ_dTaw_b * ch_b.dT_aw_dT + wall_result.dQ_dh_b * ch_b.dh_dT)
+                        dTt_mix_dQ * sign * (dQ_dTaw_b * ch_b.dT_aw_dT + dQ_dh_b * ch_b.dh_dT)
                     )
                     # The radiation's gas temperature, from the stream (#793)
                     rad_T_b = getattr(wall_result, "rad_dQ_dTt_b", 0.0)
                     if rad_T_b:
                         factor_T_b += dTt_mix_dQ * sign * rad_T_b
                     ups_b = up(from_b)
-                    factor_Y_b = self._wall_side_dQ_dY(wall_result.dQ_dh_b, dQ_dTaw_b, ch_b)
+                    factor_Y_b = self._wall_side_dQ_dY(dQ_dh_b, dQ_dTaw_b, ch_b)
                     # and its fuel/air ratio, from the composition (#793)
                     rad_Y_b = getattr(wall_result, "rad_dQ_dY_b", None)
                     if rad_Y_b is not None:
@@ -5615,17 +5693,15 @@ class NetworkSolver:
                         dTt_mix_dQ
                         * sign
                         * self._htc_mdot_sign(obj_b, x)
-                        * (wall_result.dQ_dh_b * ch_b.dh_dmdot + dQ_dTaw_b * ch_b.dT_aw_dmdot)
+                        * (dQ_dh_b * ch_b.dh_dmdot + dQ_dTaw_b * ch_b.dT_aw_dmdot)
                     )
                     nr = out.setdefault(idx_mdot_b, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += factor_mdot_b * dm_b
 
-                self._relay_flow_inputs(out, obj_b, ch_b, dTt_mix_dQ * sign * wall_result.dQ_dh_b)
+                self._relay_flow_inputs(out, obj_b, ch_b, dTt_mix_dQ * sign * dQ_dh_b)
                 self._relay_film(out, _wall, ch_b, dTt_mix_dQ * sign * dQ_dTaw_b, relay, up)
                 # and the film's own h on that side (#962)
-                self._relay_film_h(
-                    out, _wall, ch_b, dTt_mix_dQ * sign * wall_result.dQ_dh_b, relay, up
-                )
+                self._relay_film_h(out, _wall, ch_b, dTt_mix_dQ * sign * dQ_dh_b, relay, up)
                 # A reference temperature on neighbours' flows and T (#467)
                 self._relay_reference_inputs(
                     out, obj_b, ch_b, dTt_mix_dQ * sign * dQ_dTaw_b, relay, up
@@ -5635,9 +5711,9 @@ class NetworkSolver:
                 # node's static P at fixed flow (v ~ 1/rho); h does not.
                 # A momentum chamber's h does too, through its static T.
                 idx_P_b = self._name_to_index.get(f"{from_b}.P")
-                dQ_dP_b = dQ_dTaw_b * getattr(
-                    ch_b, "dT_aw_dP", 0.0
-                ) + wall_result.dQ_dh_b * getattr(ch_b, "dh_dP", 0.0)
+                dQ_dP_b = dQ_dTaw_b * getattr(ch_b, "dT_aw_dP", 0.0) + dQ_dh_b * getattr(
+                    ch_b, "dh_dP", 0.0
+                )
                 # The radiation's gas pressure (#793)
                 rad_P_b = getattr(wall_result, "rad_dQ_dP_b", 0.0)
                 if rad_P_b:
@@ -5648,9 +5724,9 @@ class NetworkSolver:
                 # A duct's T_aw moves with its feed's Pt instead (#636).
                 idx_Pt_b = self._name_to_index.get(f"{from_b}.Pt")
                 # and so does its h, through the duct's static T.
-                dQ_dPt_b = dQ_dTaw_b * getattr(
-                    ch_b, "dT_aw_dPt", 0.0
-                ) + wall_result.dQ_dh_b * getattr(ch_b, "dh_dPt", 0.0)
+                dQ_dPt_b = dQ_dTaw_b * getattr(ch_b, "dT_aw_dPt", 0.0) + dQ_dh_b * getattr(
+                    ch_b, "dh_dPt", 0.0
+                )
                 if idx_Pt_b is not None and dQ_dPt_b != 0.0:
                     nr = out.setdefault(idx_Pt_b, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                     nr["T"] += dTt_mix_dQ * sign * dQ_dPt_b
@@ -5686,7 +5762,7 @@ class NetworkSolver:
         current: list[str] = [""]
 
         def up(n: str) -> dict:
-            if n in done and n != current[0]:
+            if n in done and n != current[0] and n not in pass_state.held:
                 i_tear = pass_state.tears.get(n)
                 if i_tear is None:
                     return relay[n]
@@ -6669,13 +6745,26 @@ class NetworkSolver:
             # for 519 K at one point. The tear's own row holds the two equal.
             state.Tt = self._tear_Tt(node.id, x, i_tear, ctx)
             return state
-        if node.id in ctx.nodes or (node.is_flow_boundary and node.id not in pass_state.mixing):
+        if (node.id in ctx.nodes and node.id not in pass_state.held) or (
+            node.is_flow_boundary and node.id not in pass_state.mixing
+        ):
             # A boundary nothing flows into, and a PressureBoundary always,
             # is at its own state. A MassFlowBoundary that something flows
             # into is at the mix (#1496, #1263), so read ahead it lags like
             # any node: before, its set Tt stood in, and a loop through it
             # that a reversal creates never iterated (energy 0.25 to 0.97
             # relative).
+            if (
+                node.id in pass_state.lagged_nodes
+                and node.id in self._wall_coupled_nodes
+                and not is_gas_Tt(state.Tt)
+            ):
+                # Out of the gases after a pass that read it ahead of itself: not
+                # settled (LaggedLoop.overshot), and no gas. The readers
+                # after it take what those before it read (#1649): in a loop
+                # that does settle below 0 K the two are the same.
+                read = pass_state.prev_nodes.get(node.id)
+                state.Tt = FALLBACK_TT if read is None else float(read.Tt)
             return state
         pass_state.lagged_read = True
         pass_state.lagged_nodes.add(node.id)
@@ -7020,7 +7109,7 @@ class NetworkSolver:
         state_dict = {
             "P": 101325.0,
             "Pt": 101325.0,
-            "Tt": 300.0,
+            "Tt": FALLBACK_TT,
             "m_dot": 0.0,
             "Y": default_Y,
         }
