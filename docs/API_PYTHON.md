@@ -2060,7 +2060,8 @@ volume (a segment's momentum spans half of each station). What its holes bleed
 is the slow gas at the wall, so the rest keeps a higher mean total pressure:
 `sigma_norm_high` takes the bled gas at the total pressure that pays for that
 (Bassett's straight run at each station) and no more, `sigma_norm` at the hole's
-drive (#1635). A junction, the
+drive (#1635). A station kappa set below 0.75 recovers more than that, and may be
+refused. A junction, the
 legacy `TeeJunctionElement` included (#1231), is one control volume: a stream
 into it at its port node's state, a stream out of it at the mix it delivers
 there (a port chamber may also take other streams), at the port node's total

@@ -20,12 +20,16 @@ from combaero.network import (
     ChannelElement,
     CrossflowSegmentElement,
     EffusionLiner,
+    EffusionPlateElement,
     FlowNetwork,
+    HoleCd,
     ImpingementArray,
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
     NetworkSolver,
+    OrificeElement,
+    PlenumNode,
     PressureBoundary,
 )
 from combaero.network.second_law import SecondLawReport
@@ -189,3 +193,57 @@ def test_a_station_the_flow_meets_at_gets_no_credit() -> None:
         given[meeting] = report._bled_Pt(a.to_node, ids)  # noqa: SLF001
     assert given[True] is None
     assert given[False] is not None
+
+
+def _station(kappa: float, jet_area: float) -> FlowNetwork:
+    """One bleed station between two segments of 1 um (no friction) into a
+    flowing chamber, which keeps the duct's head; ``jet_area`` [m^2] of a
+    normal jet joins at the same station."""
+    A = 1e-3
+    g = FlowNetwork()
+    for nid, Pt in (("in", 1.3e5), ("ex", 1.3e5 - 600.0), ("gas", 1.1e5)):
+        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=333.0, Y=_AIR))
+    g.add_node(PlenumNode("b"))
+    g.add_node(MomentumChamberNode("mc", area=A))
+    g.add_element(
+        ChannelElement("tail", "mc", "ex", length=0.01, diameter=math.sqrt(4.0 * A / math.pi))
+    )
+    seg = {"length": 1e-6, "area": A, "regime": "incompressible"}
+    g.add_element(
+        CrossflowSegmentElement("s0", "in", "b", entry_K=0.0, to_kappa=kappa, next_seg="s1", **seg)
+    )
+    g.add_element(CrossflowSegmentElement("s1", "b", "mc", from_kappa=kappa, prev_seg="s0", **seg))
+    d, pitch = 1e-3, 4e-3
+    g.add_element(
+        EffusionPlateElement(
+            "holes", "b", "gas", hole_diameter=d, wall_thickness=1e-3, pitch=pitch,
+            panel_area=0.1 * A / (math.pi / 4.0 * d**2 / pitch**2), angle_deg=30.0,
+            hole_cd=HoleCd(correlation="McGreehanSchotsch"), crossflow_segments=("s0", "s1"),
+        )
+    )  # fmt: skip
+    if jet_area:
+        g.add_node(PressureBoundary("sup", Pt=1.31e5, Tt=333.0, Y=_AIR))
+        g.add_element(
+            OrificeElement(
+                "jet", "sup", "b", Cd=0.7, correlation="fixed",
+                diameter=math.sqrt(4.0 / math.pi * jet_area),
+            )
+        )  # fmt: skip
+    return g
+
+
+@pytest.mark.parametrize("jet_area", [0.0, 5e-5, 1e-4, 2e-4])
+def test_a_frictionless_station_passes_with_bassetts_recovery_only(jet_area: float) -> None:
+    """Nothing but the station's own balance here: 0.75 sits at zero, 0.5
+    recovers too much. A jet that joins at the same station pays for a part,
+    or all, of the regain (the review of #1639: credited in full, 0.5 passed
+    with 22 % jets)."""
+    r = NetworkSolver(_station(cb.STATION_KAPPA_BLEED_BASSETT, jet_area)).solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    v = r["__second_law__"]["s0"]
+    assert 0.0 <= v["sigma_norm_high"] < 4e-4
+    if v["sigma_norm"] > 0.0:
+        assert v["sigma_norm_high"] == v["sigma_norm"]
+    r = NetworkSolver(_station(0.5, jet_area)).solve(timeout=60)
+    assert not r["__success__"]
+    assert "second law" in r["__message__"]

@@ -8915,8 +8915,8 @@ class NetworkSolver:
         note = "; ".join(parts)
         if duct_fed:
             note += (
-                ": a channel with side-stream stations, which at this root gains more "
-                "total pressure than its bled gas gives up (#1125, #1635)"
+                ": a channel with side-stream stations, which at this root gains total "
+                "pressure beyond what its bled gas explains (#1125, #1635)"
             )
         return f"{str(message).strip()} [{note}]"
 

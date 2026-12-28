@@ -655,17 +655,21 @@ class SecondLawReport:
         """The total pressure of the gas a station bleeds that pays for what
         Bassett's straight run gives the rest there, and no more (#1635).
 
-        Of the arriving flow a share q stays. With kappa =
-        STATION_KAPPA_BLEED_BASSETT the momentum balance over the station
-        (side_stream_momentum.h) puts the arriving gas's static at
-        P - (1 - q)(1 + q - kappa) h, P the node's, at mid-station, and h the
-        arriving head, and moves the rest's total by 2 (1 - q)((1 + q) / 2 -
-        kappa) h. The two streams together keep their flow work where the
-        bled gas has P + (kappa (1 + q) - q) h: half a head for a small
-        bleed, the slow gas at the wall. Not a claim about where it sits:
-        the least the check has to grant for a recovery that is measured. One
-        beyond it still counts as created. None where no flow both arrives
-        along the duct and stays in it."""
+        In shares of the arriving flow, with h its head: q runs on, s leaves
+        through the side, the rest q - 1 + s joins there at the node's static
+        P (mid-station). The momentum balance (side_stream_momentum.h) moves
+        the static by (q^2 - 1 + kappa s) h on either side of the node, and
+        the flow work of all four streams balances where the bled gas has
+
+            P + (kappa (1 + q) - q (1 - q) / s) h,
+            kappa = STATION_KAPPA_BLEED_BASSETT,
+
+        half a head over P for a small bleed alone: the slow gas at the wall.
+        Not a claim about where it sits: the least the check has to grant for
+        a recovery that is measured. One beyond it still counts as created.
+        None where no flow both arrives along the duct and stays in it, or
+        where a tee or junction shares the station (its streams are not
+        read here)."""
         from .components import _moving_static_T
 
         station = getattr(self.net.nodes[nid], "_crossflow_station", None)
@@ -676,7 +680,17 @@ class SecondLawReport:
         if m_a * m_b <= 0.0:
             return None
         arriving, onward = (m_a, m_b) if m_a > 0.0 else (-m_b, -m_a)
-        q = min(onward / arriving, 1.0)
+        leaving = 0.0
+        for eid, e in self.net.elements.items():
+            if eid in members or nid not in {*e.all_source_nodes(), *e.all_sink_nodes()}:
+                continue
+            m = self._flow(eid)
+            if m is None or nid not in (e.from_node, e.to_node):
+                return None
+            leaving += max(m if e.from_node == nid else -m, 0.0)
+        if leaving <= 0.0:
+            return None
+        q, s = onward / arriving, leaving / arriving
         st = self._state(nid)
         seg = station.arriving or station.leaving
         T = _moving_static_T(
@@ -684,7 +698,8 @@ class SecondLawReport:
         ).T
         rho = float(cb.density(T, float(st.P), list(st.X)))
         head = (arriving / station.area) ** 2 / (2.0 * rho)
-        return float(st.P) + (cb.STATION_KAPPA_BLEED_BASSETT * (1.0 + q) - q) * head
+        kappa = cb.STATION_KAPPA_BLEED_BASSETT
+        return float(st.P) + (kappa * (1.0 + q) - q * (1.0 - q) / s) * head
 
     def _stations(self, members: list[str]) -> set[str]:
         """Nodes a member declares a station (``from_kappa`` / ``to_kappa``).
