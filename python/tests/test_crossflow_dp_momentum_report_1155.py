@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from combaero.network import ConvectiveSurface, NetworkSolver
+from combaero.network import ConvectiveSurface, CrossflowSegmentElement, NetworkSolver
 from combaero.network.components import RibbedModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,6 +63,14 @@ CASES = [
 ]
 
 
+@pytest.fixture
+def cold_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One and the same path to the root: the incompressible stand-in a chain
+    starts from (#1640) has a row of its own for ``entry_K``."""
+    monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
+
+
+@pytest.mark.usefixtures("cold_start")
 @pytest.mark.parametrize("reversed_", [False, True])
 @pytest.mark.parametrize(("regime", "feed", "bleed"), CASES)
 def test_no_entry_K_reports_entry_K_zero(

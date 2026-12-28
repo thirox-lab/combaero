@@ -9275,6 +9275,26 @@ class NetworkSolver:
                     seed = np.asarray(candidate, dtype=float)
             else:
                 self._record_proxy_refusal(f"{p_ref}-referenced", proxy_sol)
+            # A chain's stations once more, now at their moving gas's density
+            # (``CrossflowSegmentElement._station_at_T0``): closer to the
+            # compressible root. In one step from cold it is less robust.
+            chains = [
+                self.network.elements[eid]
+                for eid in overrides
+                if isinstance(self.network.elements[eid], CrossflowSegmentElement)
+            ]
+            if seed is not None and chains:
+                for e in chains:
+                    e._stations_moving = True
+                try:
+                    nearer = self._solve_impl(
+                        method="hybr", timeout=timeout, use_jac=use_jac, x0=seed.copy()
+                    )
+                finally:
+                    for e in chains:
+                        del e._stations_moving
+                if bool(nearer.get("__success__", False)):
+                    seed = np.asarray(self._last_x, dtype=float)
         except Exception as e:
             warnings.warn(
                 "Outlet-referenced incompressible proxy solve raised; "

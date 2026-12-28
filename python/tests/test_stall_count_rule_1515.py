@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from combaero.network import FlowNetwork, NetworkSolver
+from combaero.network import CrossflowSegmentElement, FlowNetwork, NetworkSolver
 from combaero.network import solver as solver_mod
 from combaero.network.solver import (
     _STALL_COUNT_EVALS,
@@ -128,12 +128,15 @@ def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     evaluations. With the rule the phase ends about N evaluations on, on every
     machine; the warm-start retry then converges to the same root. (effusion
     19, 3,629 evaluations, was the draw here until #1535, bleed_station 26,
-    1,253, until #1634: they no longer stall.)"""
+    1,253, until #1634: they no longer stall.) Started cold: since #1640 a chain
+    takes the proxy first, and never comes here."""
+    monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
     r, fired, counts = _solve_stress("effusion", 33, monkeypatch, frozen=True)
     assert r["__outcome__"] == "converged"
     assert fired and fired[0] <= 1.25 * _STALL_COUNT_EVALS  # 209 measured
     assert counts["F"] < 2 * _STALL_COUNT_EVALS, counts  # 243 measured
     monkeypatch.undo()
+    monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
     real, _, _ = _solve_stress("effusion", 33, monkeypatch, frozen=False)
     assert real["__outcome__"] == "converged"
     x, x_real = r["__x_solution__"], real["__x_solution__"]

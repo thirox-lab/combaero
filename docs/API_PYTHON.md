@@ -4773,6 +4773,20 @@ each cost 1000 Pa at a dynamic head of 5.7 kPa, which their net flow hides. The
 bleed draws from the arriving flow, as if it lay ahead of the jet.
 `ImpingementArray` rows drained through the target are still refused (#468).
 
+**Heated or mixed gas (#1640).** The formula above takes both flows at the
+node's own density. Where the gas changes at the station (heat on the node, a
+wall's heat, a jet of another temperature or composition) it changes its
+speed, and the arriving segment pays for that:
+
+    P_face + m^2 / (rho_arriving A^2) = P + m^2 / (rho_node A^2)
+
+the momentum balance of a merge chamber's main face
+(`cb.chamber_merge_face_state`), so a heated chain is Rayleigh flow. Before,
+its static pressure stayed flat and its total rose with the heat. A smooth
+compressible segment's own wall heat is in its duct's flow already; its end
+then takes its own exit T0. A pressure-form segment (incompressible, ribbed,
+pin-fin) that ends in a node at rest still leaves its own wall heat out there.
+
 | side stream | `kappa` | source |
 |---|---|---|
 | enters (jets merging, impingement) | 0, always | Florschuetz's P + G^2/rho = const |

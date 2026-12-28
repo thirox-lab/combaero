@@ -278,7 +278,7 @@ def test_the_jet_heat_transfer() -> None:
     starved 3; the other groups as at #802. Before #782 (2026-10-24): inside
     195 rows, outside 105 at -16.9% / 34.9%, starved 8.
 
-    The array summary marks only starved rows unresolved (#729): 2 of the 11
+    The array summary marks only starved rows unresolved (#729): 2 of the 9
     under the crossflow Cd (all 8 under a constant Cd).
     """
     groups: dict[str, list[float]] = defaultdict(list)
@@ -312,7 +312,7 @@ def test_the_jet_heat_transfer() -> None:
         "none": 100,
         "inside": 197,
         "outside": 103,
-        "starved": 11,
+        "starved": 9,
     }
     assert n_unresolved == 2
     assert abs(stats["none"][0]) < 0.07 and stats["none"][1] < 0.09

@@ -27,6 +27,7 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CrossflowSegmentElement,
     EffusionLiner,
     FlowNetwork,
     HoleCd,
@@ -88,13 +89,14 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
     assert r["__second_law__"]["duct"]["sigma_norm"] == pytest.approx(expected, rel=1e-6)
 
 
-def test_a_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
+def test_a_proxy_root_with_a_reversed_main_seeds_the_solve(monkeypatch: pytest.MonkeyPatch) -> None:
     """#1131's path, on a neighbour of its liner (pitch 17 mm; 14 mm solves
-    cold since #1634): the cold
-    attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
+    cold since #1634), started cold (a chain takes the proxy first since
+    #1640): the cold attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
     the second law and seeds the compressible solve, whose root passes too."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
         r = NetworkSolver(_liner_into_chamber(3.27e-3, 17.0e-3)).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert r["duct.m_dot"] < 0.0 and not r.get("__second_law_failures__")
