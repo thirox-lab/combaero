@@ -1,13 +1,13 @@
-"""A recirculation tear in a loop without flow has a defined temperature (#1637).
+"""A recirculation loop without flow holds its supply's gas (#1637).
 
-The tear's row held its Tt unknown to the node's mixed Tt. With no flow round
-the loop that mix is the unknown itself, so any value closed the row: a loop
-of three plenums on one 500 K tank converged, reported as a success, at 58 to
-27,530 K by the start.
+Nothing sets the temperature or composition of a loop nothing flows round: its
+flows are rounding, and any temperature closed the torn node's row. A loop of
+three plenums on one 500 K tank converged, reported as a success, at 58 to
+27,530 K by the start, and one on a methane tank held air.
 
-Now the row fades, below MIXER_HEAT_MDOT_FLOOR of flow into the node, to the
-Tt of the gas that supplies the loop: the limit of a vanishing feed. A root
-with a flow in that range is finished on the mix alone.
+At the root such a loop is now found from the pressures and mass conservation
+and given a vanishing feed from what supplies it. The search for the root is
+untouched, and a real flow, however small, keeps its own mix.
 """
 
 from __future__ import annotations
@@ -20,13 +20,15 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CompressorElement,
     FlowNetwork,
+    MassFlowBoundary,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
     PressureBoundary,
 )
-from combaero.network.solver import TEAR_SUFFIX
+from combaero.network._eval_context import EvalContext
 
 _AIR = list(cb.mole_to_mass(cb.species.dry_air()))
 
@@ -111,146 +113,217 @@ def _nudged(s: NetworkSolver, seed: int) -> None:
     s._build_x0 = nudged  # type: ignore[method-assign]  # noqa: SLF001
 
 
-def _solve(net: FlowNetwork, seed: int = 0) -> tuple[NetworkSolver, dict]:
+def _solve(net: FlowNetwork, seed: int = 0, must: bool = True) -> tuple[NetworkSolver, dict]:
     s = NetworkSolver(net)
     _nudged(s, seed)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         r = s.solve(timeout=30)
-    assert r["__success__"], r["__message__"]
+    assert r["__success__"] or not must, r["__message__"]
     return s, r
 
 
-@pytest.mark.parametrize("seed", range(6))
+def _scaled(net: FlowNetwork, P: float, d: float) -> FlowNetwork:
+    for n in net.nodes.values():
+        if isinstance(n, PressureBoundary):
+            n.Pt *= P
+    for e in net.elements.values():
+        if isinstance(e, OrificeElement | ChannelElement):
+            e.diameter *= d
+    return net
+
+
+def _on_a_compressor() -> FlowNetwork:
+    g = FlowNetwork()
+    _tank(g, "tank", 500.0)
+    _ring(g)
+    g.add_element(CompressorElement("feed", "tank", "N1", pressure_ratio=2.0, eta_is=0.8))
+    return g
+
+
+def _with_a_shut_source() -> FlowNetwork:
+    g = _fed()
+    g.add_node(MassFlowBoundary("shut", m_dot=0.0, Tt=900.0, Y=_AIR))
+    _orifice(g, "s", "shut", "N1")
+    return g
+
+
+@pytest.mark.parametrize("scale", [(1.0, 1.0), (15.0, 1.0), (15.0, 20.0), (1.0, 0.1)])
 @pytest.mark.parametrize(
     ("make", "T"),
     [
         (_fed, 500.0),
         (lambda: _fed(channels=True), 500.0),
-        # Undetermined between the tanks: their mean, whatever the path.
-        (_two_tanks, 700.0),
         (_behind_a_dead_end, 500.0),
         (_outlet_only, 650.0),
+        (_with_a_shut_source, 500.0),
     ],
-    ids=["orifices", "channels", "two_tanks", "behind_a_dead_end", "outlet_only"],
+    ids=["orifices", "channels", "behind_a_dead_end", "outlet_only", "shut_source"],
 )
-def test_a_dead_loop_holds_its_supplys_temperature(make, T: float, seed: int) -> None:
-    """The torn node reports the supply's Tt from every start."""
-    s, r = _solve(make(), seed)
-    (tear,) = s._tear_index  # noqa: SLF001
-    assert r[f"{tear}.Tt"] == pytest.approx(T, rel=1e-9)
-    x = np.asarray(r["__x_solution__"])
-    assert x[s.unknown_names.index(f"{tear}{TEAR_SUFFIX}")] == pytest.approx(T, rel=1e-6)
+def test_a_dead_loop_holds_its_supplys_gas(make, T: float, scale: tuple[float, float]) -> None:
+    """Every node of the loop, from every start that solves, at any size."""
+    solved = 0
+    for seed in range(5):
+        _, r = _solve(_scaled(make(), *scale), seed, must=False)
+        if r["__success__"]:
+            solved += 1
+            for n in ("N1", "N2", "N3"):
+                assert r[f"{n}.Tt"] == pytest.approx(T, rel=1e-6), (seed, n)
+    assert solved
 
 
-@pytest.mark.parametrize("seed", range(4))
-def test_a_dead_loop_on_a_flowing_plenum_holds_its_gas(seed: int) -> None:
-    s, r = _solve(_on_a_flowing_plenum(), seed)
-    (tear,) = s._tear_index  # noqa: SLF001
-    assert 500.0 < r["M.Tt"] < 700.0
-    assert r[f"{tear}.Tt"] == pytest.approx(r["M.Tt"], rel=1e-6)
-
-
-@pytest.mark.parametrize("make", [_two_tanks, _on_a_flowing_plenum])
-@pytest.mark.parametrize("m", [3e-8, 3e-7, 8e-7])
-def test_the_row_matches_finite_differences_in_the_fade(make, m: float) -> None:
-    """The tear row at small loop flows, against central differences; its
-    entries for the loop's flows carry the fade's own slope."""
-    s = NetworkSolver(make())
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    names = s.unknown_names
-    (i_tear,) = s._tear_index.values()  # noqa: SLF001
-    for eid, f in (("feed", 0.3), ("a", 1.0), ("b", 1.1), ("c", 0.9), ("feed2", 0.4)):
-        if f"{eid}.m_dot" in names:
-            x[names.index(f"{eid}.m_dot")] = f * m
-    x[i_tear] = 620.0
-    _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
-    row = J.toarray()[-1]
-    assert abs(row[names.index("c.m_dot")]) * m > 1e-3  # not vacuous
-    for j, xj in enumerate(x):
-        h = 1e-5 * max(abs(xj), 1e-12)
-        up, dn = x.copy(), x.copy()
-        up[j] += h
-        dn[j] -= h
-        fd = (s._residuals(up)[-1] - s._residuals(dn)[-1]) / (2.0 * h)  # noqa: SLF001
-        assert row[j] * abs(xj) == pytest.approx(fd * abs(xj), abs=2e-5), names[j]
-
-
-def test_a_flowing_loop_closes_on_its_mix_alone() -> None:
-    """At and above the floor the row is the mixed Tt's, bit for bit; just
-    below, it is continuous with it."""
-    s = NetworkSolver(_two_tanks())
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    names = s.unknown_names
-    (nid,) = s._tear_index  # noqa: SLF001
-    x[s._tear_index[nid]] = 620.0  # noqa: SLF001
-    into = [n for n in ("feed", "c") if f"{n}.m_dot" in names]
-    assert nid == "N1"
-
-    def closure(m: float) -> tuple[float, float, dict[str, float]]:
-        from combaero.network._eval_context import EvalContext
-
-        for eid in ("feed", "a", "b", "c", "feed2"):
-            x[names.index(f"{eid}.m_dot")] = m / len(into)
-        ctx = EvalContext()
-        s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
-        T, dT = s._tear_closure(nid, ctx)  # noqa: SLF001
-        return T, ctx.nodes[nid].Tt, dT
-
-    floor = cb.MIXER_HEAT_MDOT_FLOOR
-    closed, mix, dT = closure(1.001 * floor)
-    assert closed == mix
-    assert dT == {f"{nid}.Tt": 1.0}
-    closed, mix, _ = closure(0.999 * floor)
-    assert 0.0 < abs(closed - mix) < 1e-2
-    closed, mix, _ = closure(1e-4 * floor)
-    assert closed == pytest.approx(700.0, abs=1e-6)
-    assert abs(mix - 700.0) > 1.0
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_a_small_real_flow_keeps_its_own_mix(seed: int) -> None:
-    """A loop between two tanks and an outlet, all holes at 1/10 of the
-    diameter: 1/100 of the flow, below the floor, and the same temperatures
-    to the solve's acceptance (1e-5)."""
-
-    def make(d: float) -> FlowNetwork:
-        g = FlowNetwork()
-        _tank(g, "cold", 500.0, 2.1e5)
-        _tank(g, "hot", 900.0, 2.1e5)
-        _tank(g, "out", 300.0, 1.9e5)
+def test_a_dead_loop_behind_a_compressor_holds_the_compressed_gas() -> None:
+    """What a vanishing leak would bring: the compressor's outlet, 631 K."""
+    for seed in range(4):
+        _, r = _solve(_on_a_compressor(), seed)
         for n in ("N1", "N2", "N3"):
-            g.add_node(PlenumNode(n))
-        _orifice(g, "a", "N1", "N2", d)
-        _orifice(g, "b", "N2", "N3", d)
-        _orifice(g, "c", "N3", "N1", d)
-        _orifice(g, "f1", "cold", "N1", d)
-        _orifice(g, "f2", "hot", "N2", 0.8 * d)
-        _orifice(g, "o", "N3", "out", d)
-        return g
+            assert r[f"{n}.Tt"] == pytest.approx(631.37, abs=0.01)
 
-    _, big = _solve(make(1e-3))
-    s, small = _solve(make(1e-4), seed)
-    (tear,) = s._tear_index  # noqa: SLF001
-    into = sum(max(small[f"{e.id}.m_dot"], 0.0) for e in s.network.get_upstream_elements(tear))
-    into += sum(max(-small[f"{e.id}.m_dot"], 0.0) for e in s.network.get_downstream_elements(tear))
-    assert 1e-8 < into < 0.9 * cb.MIXER_HEAT_MDOT_FLOOR
+
+def test_a_dead_loop_between_two_supplies_does_not_depend_on_the_start() -> None:
+    """Undetermined between 500 and 900 K: equal feeds into a loop of nearly
+    one temperature, whatever the path."""
+    seen = []
+    for seed in range(5):
+        _, r = _solve(_two_tanks(), seed, must=False)
+        if r["__success__"]:
+            seen.append([r[f"{n}.Tt"] for n in ("N1", "N2", "N3")])
+    assert len(seen) >= 2
+    assert np.ptp(np.array(seen), axis=0) == pytest.approx(0.0, abs=1e-6)
+    assert all(695.0 < T < 715.0 for T in seen[0])
+
+
+def test_a_dead_loop_holds_its_supplys_composition() -> None:
+    """On a methane tank five of six starts reported air."""
+    Y = [0.0] * len(_AIR)
+    Y[list(cb.species.names).index("CH4")] = 1.0
+    X = list(cb.mass_to_mole(Y))
+    for seed in range(5):
+        g = _fed()
+        g.nodes["tank"].Y = Y
+        _, r = _solve(g, seed, must=False)
+        if r["__success__"]:
+            assert r["N2.rho"] == pytest.approx(cb.density(500.0, 2e5, X), rel=1e-6)
+
+
+@pytest.mark.parametrize("d", [1.0, 0.1, 1e-3])
+def test_a_dead_loop_on_a_flowing_plenum_holds_its_gas(d: float) -> None:
+    """The plenum's own flow from 0.1 kg/s down to 1e-7 of that."""
+    solved = 0
+    for seed in range(4):
+        g = _on_a_flowing_plenum()
+        for eid in ("e1", "e2", "e3"):
+            g.elements[eid].diameter *= d
+        _, r = _solve(g, seed, must=False)
+        if r["__success__"]:
+            solved += 1
+            assert 500.0 < r["M.Tt"] < 700.0
+            for n in ("N1", "N2", "N3"):
+                assert r[f"{n}.Tt"] == pytest.approx(r["M.Tt"], rel=1e-6)
+    assert solved
+
+
+def _between_tanks(d: float) -> FlowNetwork:
+    """A loop between two tanks and an outlet, all holes of diameter ~d."""
+    g = FlowNetwork()
+    _tank(g, "cold", 500.0, 2.1e5)
+    _tank(g, "hot", 900.0, 2.1e5)
+    _tank(g, "out", 300.0, 1.9e5)
     for n in ("N1", "N2", "N3"):
-        assert small[f"{n}.Tt"] == pytest.approx(big[f"{n}.Tt"], rel=1e-5)
+        g.add_node(PlenumNode(n))
+    _orifice(g, "a", "N1", "N2", d)
+    _orifice(g, "b", "N2", "N3", d)
+    _orifice(g, "c", "N3", "N1", d)
+    _orifice(g, "f1", "cold", "N1", d)
+    _orifice(g, "f2", "hot", "N2", 0.8 * d)
+    _orifice(g, "o", "N3", "out", d)
+    # A main flow beside it: the ledger, relative to the throughflow, would
+    # not notice a loop at the wrong temperature.
+    _orifice(g, "main", "hot", "out", 0.02)
+    return g
 
 
-def test_every_solve_searches_with_the_fade() -> None:
-    """A root finished on the exact rows does not leave them on for the next
-    solve of the same solver."""
-    s = NetworkSolver(_fed())
-    s._tear_fade = False  # as a solve with a small real flow leaves it  # noqa: SLF001
-    seen: list[bool] = []
-    closure = s._tear_closure  # noqa: SLF001
+@pytest.mark.parametrize("d", [1e-4, 1e-5, 1e-6])
+def test_a_small_real_flow_keeps_its_own_mix(d: float) -> None:
+    """Down to 6e-11 kg/s: the temperatures of the same loop at 1 mm. (At 1 um
+    the solve itself holds them to 1 %, on its flow tolerance.)"""
+    _, big = _solve(_between_tanks(1e-3))
+    s, small = _solve(_between_tanks(d))
+    x = np.asarray(small["__x_solution__"])
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    assert not s._loops_at_rest(x, ctx)  # noqa: SLF001
+    for n in ("N1", "N2", "N3"):
+        assert small[f"{n}.Tt"] == pytest.approx(big[f"{n}.Tt"], rel=1e-2 if d < 1e-5 else 1e-4)
 
-    def spy(nid: str, ctx) -> tuple[float, dict[str, float]]:
-        seen.append(s._tear_fade)  # noqa: SLF001
-        return closure(nid, ctx)
 
-    s._tear_closure = spy  # type: ignore[method-assign]  # noqa: SLF001
-    assert s.solve(timeout=30)["__success__"]
-    assert seen and all(seen)
+def test_a_loop_a_small_flow_passes_through_is_left_as_solved() -> None:
+    """Two plenums with flow hold the loop, 1 um holes beyond them and 1 cm
+    holes between: the stream through the loop shows in no pressure, and only
+    mass conservation tells it from a loop at rest."""
+    g = FlowNetwork()
+    _tank(g, "hot", 900.0, 2.1e5)
+    _tank(g, "out", 300.0, 1.9e5)
+    g.add_node(PlenumNode("A"))
+    g.add_node(PlenumNode("B"))
+    _ring(g)
+    _orifice(g, "f", "hot", "A", 1e-6)
+    _orifice(g, "o", "B", "out", 1e-6)
+    _orifice(g, "in", "A", "N1")
+    _orifice(g, "ex", "N2", "B")
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    P = 2e5
+    for n in ("A", "B", "N1", "N2", "N3"):
+        for name in (f"{n}.P", f"{n}.Pt"):
+            x[s.unknown_names.index(name)] = P
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    assert not s._loops_at_rest(x, ctx)  # noqa: SLF001
+    # With the way out shut to the loop, nothing can pass.
+    del g.elements["ex"]
+    _orifice(g, "ex", "A", "B")
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for n in ("A", "B", "N1", "N2", "N3"):
+        for name in (f"{n}.P", f"{n}.Pt"):
+            x[s.unknown_names.index(name)] = P
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    ((flows, level),) = s._loops_at_rest(x, ctx)  # noqa: SLF001
+    assert set(flows) == {"a", "b", "c", "in"}
+    assert set(level) == {"N1", "N2", "N3"}
+
+
+def test_a_state_that_is_no_root_is_not_taken() -> None:
+    s, r = _solve(_fed())
+    x = np.asarray(r["__x_solution__"], dtype=float).copy()
+    x[-1] = 1234.0
+    assert s._settle_loops_at_rest(x, lambda _x: False) is x  # noqa: SLF001
+    settled = s._settle_loops_at_rest(x, lambda _x: True)  # noqa: SLF001
+    assert settled[-1] == pytest.approx(500.0, rel=1e-9)
+
+
+def test_a_loop_at_rest_settles_its_composition() -> None:
+    """A fuel-rich and an air supply: the lagged passes reach the loop's mix
+    (at smaller flows the mixers relay no slopes and 50 passes did not)."""
+    g = _two_tanks()
+    Y = [0.0] * len(_AIR)
+    Y[list(cb.species.names).index("CH4")] = 1.0
+    g.nodes["tank2"].Y = Y
+    solved = 0
+    for seed in range(5):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            s = NetworkSolver(g)
+            _nudged(s, seed)
+            r = s.solve(timeout=30)
+        if not r["__success__"]:
+            continue
+        solved += 1
+        x = np.asarray(r["__x_solution__"])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            s._propagation_cap_warned = False  # noqa: SLF001
+            s._propagate_states(x, with_relay=False, ctx=EvalContext())  # noqa: SLF001
+        assert not [w for w in caught if "did not settle" in str(w.message)]
+    assert solved

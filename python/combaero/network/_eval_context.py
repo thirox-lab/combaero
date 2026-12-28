@@ -83,10 +83,6 @@ class EvalContext:
     film_inf: dict[str, tuple[float, list[float]]] = field(default_factory=dict)
     rev_junctions: dict[str, Any] = field(default_factory=dict)
     T_no_gas: set[str] = field(default_factory=set)
-    #: Per recirculation tear, the flow the last pass mixed into it [kg/s] and
-    #: its derivative by unknown name: how far the tear's row holds it to the
-    #: loop's supply (#1637).
-    tear_flow: dict[str, tuple[float, dict[str, float]]] = field(default_factory=dict)
     #: What the last pass mixed into each node it derived from streams: one
     #: record, read by every consumer of a node's inflows (the fuel
     #: controller, the second law, the closed-loop check), so none re-traces

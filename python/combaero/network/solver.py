@@ -46,7 +46,6 @@ from .components import (
     _applied_heat,
     _is_closed_restriction,
     _state_total_m_dot,
-    _summed_inflow_jac,
     film_discharge_node,
     film_on_wall_side,
     film_sources,
@@ -555,6 +554,18 @@ _STALL_COUNT_MIN_REL = 0.03
 # made (in a driven net, the hotter the node the less it flows), not the
 # network's. A dead end's root takes up < 1e-12 of its heat (#626).
 _HEAT_FADE_TOL = 1e-6
+# An element whose ends' Pt agree to this share has no drive (_loops_at_rest,
+# #1637). Loops at rest agree to 8e-13 or better (277 solved: orifices of 1 mm
+# to 20 cm, 2 and 30 bar, 10 nudged starts each); the drives of a real flow
+# through 1 um holes were 1e-2 there. The same loops are found from 1e-12 to
+# 1e-3; _FRACTION_DRIVE_PT_RTOL's value and meaning.
+_NO_DRIVE_PT_RTOL = _FRACTION_DRIVE_PT_RTOL
+# The flows [kg/s] a loop at rest is given (_settle_loops_at_rest): round it,
+# and from each supply. Below 1e-12 the mixers relay no slopes, so the loop's
+# composition would not settle; from 1e-12 on the ledger sees what crosses a
+# boundary. No row can tell either from 0.
+_AT_REST_CIRCULATION = 2e-12
+_AT_REST_FEED = 1e-13
 # A compressible momentum chamber's closure Pt = P0(P, T0, |m|/A) had two
 # static roots for one (Pt, m): the subsonic one and a supersonic one below the
 # sonic P*. No element here accelerates a stream past Mach 1 (a constant-area
@@ -1069,10 +1080,6 @@ class NetworkSolver:
         # unknown, and the (tear, reader) edges the propagation order cuts.
         self._tear_index: dict[str, int] = {}
         self._tear_cut_edges: set[tuple[str, str]] = set()
-        # Whether the tears' rows fade to their loops' supplies below
-        # MIXER_HEAT_MDOT_FLOOR (_tear_closure, #1637): on while a solve
-        # searches, off for the rest of it where the root has such a flow.
-        self._tear_fade = True
         self._zero_flow_feeds: dict[str, str] = {}
         # Inline MassFlowBoundaries (#1496): read ahead of the pass, they
         # lag like any node, since their state is the mix of what arrives.
@@ -3690,87 +3697,131 @@ class NetworkSolver:
             (a, b) for a in tears for b in comp_of if b != a and comp_of[b] == comp_of[a]
         }
 
-    def _tear_closure(self, nid: str, ctx: EvalContext) -> tuple[float, dict[str, float]]:
-        """The Tt a tear's unknown is held to, and its derivatives by name:
-        the node's mixed Tt, faded below MIXER_HEAT_MDOT_FLOOR of flow into
-        it to the Tt of the gas that supplies its loop (#1637).
+    def _loops_at_rest(
+        self, x: np.ndarray, ctx: EvalContext
+    ) -> list[tuple[dict[str, float], dict[str, float]]]:
+        """The regions of recirculation loops that carry no flow at the root
+        ``x`` (#1637): per region, the flow each of its elements is given at
+        rest (negative against its declared direction, 0 if shut), and the
+        total pressure each of its nodes rests at.
 
-        With no flow round the loop the mix is the unknown itself: any value
-        closed the row, and a dead loop on a 500 K tank was reported converged
-        at 58 to 27,530 K, by the start. The supply's Tt is what the loop
-        holds in the limit of a vanishing feed.
-
-        The floor is the one below which a node's heat fades too. Scan, cold
-        solves of 48 nudged starts of dead loops (orifices and channels, one
-        and two tanks), solved: rule off 36, floor 1e-10 16, 1e-9 24, 1e-8 39,
-        1e-7 46, 1e-6 and 1e-5 48; 268 random and compressor loops keep their
-        outcomes up to 1e-6, 1e-5 loses one. A root that has a flow in the
-        fade is finished on the mix alone (``_tear_fade``), so the floor
-        decides how a root is reached, not where it is."""
-        Tt = float(ctx.nodes[nid].Tt)
-        m, dm = ctx.tear_flow[nid]
-        supplies = (
-            self._loop_supplies(nid, ctx)
-            if m < cb.MIXER_HEAT_MDOT_FLOOR and (self._tear_fade or not self._in_fade(m))
-            else []
-        )
-        if not supplies:
-            return Tt, {f"{nid}.Tt": 1.0}
-        phi, dphi = cb.mixer_heat_per_unit_flow(m)
-        share = m * phi
-        n = len(supplies)
-        T_supply = sum(T for T, _ in supplies) / n
-        out = {f"{nid}.Tt": share}
-        for _, src in supplies:
-            if src is not None:
-                out[f"{src}.Tt"] = out.get(f"{src}.Tt", 0.0) + (1.0 - share) / n
-        for name, d in dm.items():
-            out[name] = out.get(name, 0.0) + (phi + m * dphi) * (Tt - T_supply) * d
-        return share * Tt + (1.0 - share) * T_supply, out
-
-    @staticmethod
-    def _in_fade(m: float) -> bool:
-        """Whether a flow [kg/s] is neither stagnant nor above
-        MIXER_HEAT_MDOT_FLOOR: a node takes up a part of its heat there."""
-        return _HEAT_FADE_TOL < m * cb.mixer_heat_per_unit_flow(m)[0] < 1.0 - _HEAT_FADE_TOL
-
-    def _loop_supplies(self, nid: str, ctx: EvalContext) -> list[tuple[float, str | None]]:
-        """Where the gas of a stagnant loop comes from: (Tt, node id, None for
-        a given state) of the nearest boundaries and flowing nodes against the
-        declared flow, through stagnant nodes; along it if there are none (a
-        loop that only outlets close)."""
+        From a torn node outward, through elements without a drive (their
+        ends' Pt agree to _NO_DRIVE_PT_RTOL) and through zero-flow feeds
+        (#1500), up to what supplies the region: a boundary, or a node some
+        other element runs into or out of. With at most one such node, or
+        boundaries alone, mass conservation leaves the region no flow. With
+        more, a flow too small to show in the pressures may pass: left as
+        solved, as is a region with a junction or tee, whose flows are not one
+        per element."""
         nodes = self.network.nodes
+        two = self._two_port_mdot_indices()
+        Pt = {n: float(self._get_node_state(node, x, ctx).Pt) for n, node in nodes.items()}
 
-        def flowing(n: str) -> bool:
-            return sum(a.m for a in ctx.arrivals.get(n, ())) >= cb.MIXER_HEAT_MDOT_FLOOR
+        def shut(e: Any) -> bool:
+            ends = (nodes[e.from_node], nodes[e.to_node])
+            return any(isinstance(n, MassFlowBoundary) and not n.m_dot for n in ends)
 
-        def search(upstream: bool) -> list[tuple[float, str | None]]:
-            found: list[tuple[float, str | None]] = []
-            seen = {nid}
-            stack = [nid]
+        def no_drive(e: Any) -> bool:
+            a, b = Pt[e.from_node], Pt[e.to_node]
+            return abs(a - b) <= _NO_DRIVE_PT_RTOL * max(a, b)
+
+        meets: dict[str, list[Any]] = {n: [] for n in nodes}
+        running: set[str] = set()
+        for e in self.network.elements.values():
+            ends = {*e.all_source_nodes(), *e.all_sink_nodes()}
+            for n in ends:
+                meets[n].append(e)
+            if e.id not in two or not (shut(e) or e.id in self._zero_flow_feeds or no_drive(e)):
+                running |= ends
+
+        out: list[tuple[dict[str, float], dict[str, float]]] = []
+        seen: set[str] = set()
+        for tear in self._tear_index:
+            if tear in seen or tear in running:
+                continue
+            region, stack = [tear], [tear]
+            edges: dict[str, Any] = {}
+            supplies: set[str] = set()
             while stack:
-                n = stack.pop()
-                elems = (
-                    self.network.get_upstream_elements(n)
-                    if upstream
-                    else self.network.get_downstream_elements(n)
-                )
-                for e in elems:
-                    for b in e.all_source_nodes() if upstream else e.all_sink_nodes():
-                        if b in seen:
-                            continue
-                        seen.add(b)
-                        if isinstance(nodes[b], PressureBoundary):
-                            found.append((float(nodes[b].Tt), None))
-                        elif flowing(b):
-                            found.append((float(ctx.nodes[b].Tt), b))
-                        elif nodes[b].is_flow_boundary:
-                            found.append((float(nodes[b].Tt), None))
-                        else:
+                for e in meets[stack.pop()]:
+                    edges[e.id] = e
+                    for b in (e.from_node, e.to_node):
+                        if b in running or nodes[b].is_flow_boundary:
+                            supplies.add(b)
+                        elif b not in region:
+                            region.append(b)
                             stack.append(b)
-            return found
+            seen.update(region)
+            supplies = {n for n in supplies if not isinstance(nodes[n], MassFlowBoundary)}
+            tanks = {n for n in supplies if nodes[n].is_flow_boundary}
+            if not supplies or len(supplies - tanks) + bool(tanks) > 1:
+                continue
+            # What is declared to feed the region does; if nothing is, what it
+            # is declared to feed.
+            fed = any(e.from_node in supplies for e in edges.values())
+            way = {
+                eid: 0.0
+                if shut(e)
+                else _AT_REST_FEED * (-1.0 if e.to_node in supplies and not fed else 1.0)
+                if {e.from_node, e.to_node} & supplies
+                else _AT_REST_CIRCULATION
+                for eid, e in edges.items()
+            }
+            level = {n: Pt[n] for n in sorted(supplies)}
+            for start in [*level, *region]:
+                level.setdefault(start, Pt[start])
+                stack = [start]
+                while stack:
+                    n = stack.pop()
+                    for e in filter(no_drive, meets[n]):
+                        for b in (e.from_node, e.to_node):
+                            if b in region and b not in level and e.id in edges:
+                                level[b] = level[n]
+                                stack.append(b)
+            out.append((way, {n: level[n] for n in region}))
+        return out
 
-        return search(upstream=True) or search(upstream=False)
+    def _settle_loops_at_rest(
+        self, x: np.ndarray, accept: Callable[[np.ndarray], bool]
+    ) -> np.ndarray:
+        """The root ``x`` with every recirculation loop that carries no flow
+        at rest on its supply's pressure, a vanishing circulation and a feed
+        from the supply, and its torn nodes at the Tt of that mix (#1637).
+
+        Nothing sets the temperature or composition of such a loop: its flows
+        are rounding, and a loop on one 500 K tank was reported at 58 to
+        27,530 K, by the start. Fed, however little, it holds its supply's gas
+        (a mix of equal feeds, if several supply it). The search for the root
+        is untouched; a state ``accept`` refuses is not taken."""
+        if not self._tear_index:
+            return x
+        ctx = EvalContext()
+        self._propagate_states(x, with_relay=False, ctx=ctx)
+        two = self._two_port_mdot_indices()
+        n_tears = len(self._tear_index)
+        T_start = float(self._infer_reference_state()["T"])
+        for way, level in self._loops_at_rest(x, ctx):
+            x_fed = np.array(x, dtype=float)
+            for n, P in level.items():
+                for name in (f"{n}.P", f"{n}.Pt"):
+                    if name in self._name_to_index:
+                        x_fed[self._name_to_index[name]] = P
+            for eid, m in way.items():
+                x_fed[two[eid]] = m
+            own = [(k, i) for k, (n, i) in enumerate(self._tear_index.items()) if n in level]
+            cols = [i for _, i in own]
+            x_fed[cols] = T_start  # not the solved one, which may be 1e7 K
+            try:
+                for _ in range(3):  # linear but for cp(T) and a wall's coefficients
+                    F, J = self._residuals_and_jacobian(x_fed)
+                    rows = [len(F) - n_tears + k for k, _ in own]
+                    J_own = J.tocsr()[rows][:, cols].toarray()
+                    x_fed[cols] -= np.linalg.solve(J_own, np.asarray(F)[rows])
+                if accept(x_fed):
+                    x = x_fed
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                self._record_exception(exc, "probe")
+        return x
 
     def _seed_tears(self, x0: np.ndarray) -> None:
         """Start each tear's Tt unknown at the Tt the first pass derives at its
@@ -5746,12 +5797,6 @@ class NetworkSolver:
                 for m, (s, elem, src, _) in zip(flows, stream_info, strict=True)
             ]
 
-            if nid in self._tear_index:
-                ctx.tear_flow[nid] = (
-                    sum(float(s.m_dot) for s in up_states),
-                    _summed_inflow_jac(up_states)[1],
-                )
-
             # Wall Coupling: evaluate walls BEFORE compute_derived_state
             # so that wall heat enters via ctx.wall_Q (extra_Q).
             wall_contributions: list[tuple] = []
@@ -7103,16 +7148,19 @@ class NetworkSolver:
                 terms.append((start_res_idx, elem_jac, True, ctx.eval_where))
 
             # 3. Recirculation tears (#1451): each tear's Tt unknown equals the
-            # Tt the pass derived at its node from its inflows, or, with next
-            # to no flow into it, its loop's supply's (#1637).
+            # Tt the pass derived at its node from its inflows.
             for nid, i_tear in self._tear_index.items():
                 ctx.eval_where = f"node '{nid}' tear"
                 start_res_idx = len(res)
-                Tt_closed, dTt_closed = self._tear_closure(nid, ctx)
-                res.append(float(x[i_tear]) - Tt_closed)
-                row = {k: -v for k, v in dTt_closed.items()}
-                row[f"{nid}{TEAR_SUFFIX}"] = 1.0
-                terms.append((start_res_idx, {0: row}, False, ctx.eval_where))
+                res.append(float(x[i_tear]) - float(ctx.nodes[nid].Tt))
+                terms.append(
+                    (
+                        start_res_idx,
+                        {0: {f"{nid}{TEAR_SUFFIX}": 1.0, f"{nid}.Tt": -1.0}},
+                        False,
+                        ctx.eval_where,
+                    )
+                )
         except BaseException as exc:
             self._tag_eval_where(exc, ctx.eval_where)
             raise
@@ -9229,7 +9277,6 @@ class NetworkSolver:
                 f"'homotopy', 'continuation', 'analytical_pt_prop'; got {init_strategy!r}."
             )
 
-        self._tear_fade = True
         options = {} if options is None else dict(options)
 
         # Normalise caller option names across methods.
@@ -10269,32 +10316,15 @@ class NetworkSolver:
             final_x = best_x
             final_norm = float(best_res_norm)
 
-        # A tear with a small but real flow at the root (#1637): its row's
-        # fade helped to get here, the root is the mix's own. The rows are
-        # exact from here on, the checks below included.
-        if success and self._tear_index:
-            _ctx = EvalContext()
-            self._propagate_states(final_x, with_relay=False, ctx=_ctx)
-            if any(self._in_fade(m) for m, _ in _ctx.tear_flow.values()):
-                self._tear_fade = False
-                self._deferred_jacobian = None
-                best_x = final_x
-                best_res, _ = self._residuals_and_jacobian(final_x, compute_jacobian=False)
-                best_res_norm = float(np.linalg.norm(best_res))
-                _polished_x[0] = None
-                _polish_scaled()
-                final_x = best_x
-                final_norm = float(best_res_norm)
-                _s_max, _s_row = _candidate_scaled_residual(final_x, best_res)
-                if not (_s_max <= _SCALED_ACCEPT_TOL and final_norm <= _RESIDUAL_TOL):
-                    success = False
-                    outcome = SolveOutcome.RESIDUAL_TOO_LARGE
-                    message = (
-                        f"Converged only with a recirculation loop of less than "
-                        f"{cb.MIXER_HEAT_MDOT_FLOOR:g} kg/s held near its supply's "
-                        f"temperature: without that, scaled residual max|F/D_f|={_s_max:.3e} "
-                        f"at {_scaled_row_label(_s_row, final_x)}."
-                    )
+        def _still_a_root(x_cand: np.ndarray) -> bool:
+            res, _ = self._residuals_and_jacobian(x_cand, compute_jacobian=False)
+            return bool(
+                np.linalg.norm(res) <= _RESIDUAL_TOL
+                and _candidate_scaled_residual(x_cand, res)[0] <= _SCALED_ACCEPT_TOL
+            )
+
+        if success:
+            final_x = self._settle_loops_at_rest(final_x, _still_a_root)
 
         # Post-solve physical-consistency verification for junctions.
         # Two known ways a junction net converges (|F| ~ 1e-10) onto an
@@ -10453,7 +10483,9 @@ class NetworkSolver:
                     # cannot make that root. What it withholds is reported.
                     continue
                 m_in = sum(m for m, _, _ in self._node_inflows(nid, ctx=ctx_check))
-                if self._in_fade(m_in):
+                phi, _ = cb.mixer_heat_per_unit_flow(m_in)
+                taken = m_in * phi
+                if _HEAT_FADE_TOL < taken < 1.0 - _HEAT_FADE_TOL:
                     _heat_faded.append(nid)
             if _heat_faded:
                 success = False
@@ -10659,10 +10691,6 @@ class NetworkSolver:
         # where its solve does not converge.
         ctx_root = EvalContext()
         self._propagate_states(final_x, ctx=ctx_root, record_boundary_arrivals=True)
-        # A stagnant tear reports the Tt its row closes on, its loop's supply's
-        # (#1637): its mix is of flows that are rounding.
-        for nid in self._tear_index:
-            ctx_root.nodes[nid].Tt = self._tear_closure(nid, ctx_root)[0]
         if ctx_check is not None:
             ctx_root.choked_bounded = dict(ctx_check.choked_bounded)
         from combaero import mass_to_mole
