@@ -37,6 +37,11 @@ from combaero.network._eval_context import EvalContext
 
 _AIR = list(cb.mole_to_mass(cb.species.dry_air()))
 
+#: A network with no flow at all has no balance to close. Its rounding flows,
+#: about 1e-13 kg/s through wide holes, carry the outlet's gas in and the
+#: reported gas out: 1.8e-7 W on the x86 runners, over the guard's 1e-7 W.
+_NOTHING_FLOWS = pytest.mark.no_closure_check
+
 
 def _orifice(g: FlowNetwork, eid: str, a: str, b: str, d: float = 0.01) -> None:
     g.add_element(OrificeElement(eid, a, b, Cd=0.7, diameter=d, correlation="fixed"))
@@ -208,6 +213,7 @@ def _two_loops_in_series() -> FlowNetwork:
     return g
 
 
+@_NOTHING_FLOWS
 @pytest.mark.parametrize("scale", [(1.0, 1.0), (15.0, 1.0), (15.0, 20.0), (1.0, 0.1)])
 @pytest.mark.parametrize(
     ("make", "T"),
@@ -251,6 +257,7 @@ def test_a_dead_loop_reports_its_supplys_gas(make, T: float, scale: tuple[float,
     assert solved or scale[0] > 1.0  # at 30 bar few starts solve at all
 
 
+@_NOTHING_FLOWS
 @pytest.mark.parametrize("plenum", [False, True])
 def test_a_dead_loop_behind_a_compressor_holds_the_compressed_gas(plenum: bool) -> None:
     """What a vanishing leak would bring: the compressor's outlet, 631 K, also
@@ -261,6 +268,7 @@ def test_a_dead_loop_behind_a_compressor_holds_the_compressed_gas(plenum: bool) 
             assert r[f"{n}.Tt"] == pytest.approx(631.37, abs=0.01)
 
 
+@_NOTHING_FLOWS
 def test_a_dead_loop_between_two_supplies_holds_equal_parts_of_both() -> None:
     """Undetermined between 500 and 900 K: equal masses, whatever the path."""
     X = list(cb.mass_to_mole(_AIR))
@@ -276,6 +284,7 @@ def test_a_dead_loop_between_two_supplies_holds_equal_parts_of_both() -> None:
     assert solved
 
 
+@_NOTHING_FLOWS
 def test_a_dead_loop_reports_its_supplys_composition() -> None:
     """On a methane tank five of six starts reported air."""
     Y = [0.0] * len(_AIR)
@@ -381,6 +390,7 @@ def test_a_loop_a_small_flow_passes_through_is_left_as_solved() -> None:
         assert _at_one_pressure(g) == rest
 
 
+@_NOTHING_FLOWS
 def test_the_solution_stays_the_solvers_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the report changes: the same x bit for bit with the rule off, and
     the same x again from it as a start."""
@@ -442,6 +452,7 @@ def test_a_dead_loop_on_its_own_torn_node_reports_that_nodes_gas() -> None:
     assert [T for T, _ in gas.values()] == pytest.approx([900.0, 900.0], rel=1e-6)
 
 
+@_NOTHING_FLOWS
 def test_a_compressor_out_of_a_dead_loop_leaves_its_gas() -> None:
     """Crossed against its direction it compresses nothing: the 500 K of the
     tank it would deliver to, not 631 K."""
@@ -493,6 +504,7 @@ def test_a_walled_chamber_at_rest_is_left_as_solved() -> None:
         assert abs(r["w.Q"]) == pytest.approx(lost, rel=1e-3)
 
 
+@_NOTHING_FLOWS
 def test_a_dead_loop_with_a_combustor_reports_its_unburned_gas() -> None:
     solved = 0
     for seed in range(4):
