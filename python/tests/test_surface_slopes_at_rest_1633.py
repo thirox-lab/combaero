@@ -55,10 +55,11 @@ _CHANNEL = ("dq_dmdot", "dq_dT", "dq_dT_hot", "ddP_dmdot", "ddP_dvelocity", "ddP
 
 
 @pytest.mark.parametrize("name", _MODELS)
-def test_the_slopes_at_rest_are_the_limit(name: str) -> None:
+@pytest.mark.parametrize("area", [_A, 3.0 * _A])
+def test_the_slopes_at_rest_are_the_limit(name: str, area: float) -> None:
     surface = ConvectiveSurface(area=0.01, model=_MODELS[name], f_multiplier=1.3)
     rest, small = (
-        surface.htc_and_T(800.0, 2e5, _X, u, _D, _L, T_hot=1000.0, flow_area=_A)
+        surface.htc_and_T(800.0, 2e5, _X, u, _D, _L, T_hot=1000.0, flow_area=area)
         for u in (0.0, 1e-15)
     )
     assert rest.h == pytest.approx(small.h, rel=1e-9)
