@@ -12,6 +12,8 @@ merge chamber's main face without side streams (C++
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
@@ -26,6 +28,7 @@ from combaero.network import (
     EnergyBoundary,
     FlowNetwork,
     MassFlowBoundary,
+    MomentumChamberNode,
     NetworkMixtureState,
     NetworkSolver,
     OrificeElement,
@@ -35,7 +38,7 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
-from combaero.network.components import _moving_static_T
+from combaero.network.components import _moving_static_T, _moving_total_P
 
 _AIR = list(cb.species.dry_air_mass())
 _X = list(cb.mass_to_mole(_AIR))
@@ -61,18 +64,25 @@ def _chain(
     walls: bool = False,
     ribs: bool = False,
     taper: float = 0.0,
+    T: float = 600.0,
+    recovered: bool = False,
 ) -> FlowNetwork:
     """in -> n0 .. n3 -> out, ``Q`` on every station node. ``feed``: (flow or
     None, Pt). ``jets``: hot CO2-rich gas joins at n1, n2 bleeds. ``walls``:
-    every segment heated by a 1500 K duct."""
+    every segment heated by a 1500 K duct. ``recovered``: the chain ends in a
+    flowing chamber, which keeps its head."""
     g = FlowNetwork()
     m, Pt = feed
     if m is None:
-        g.add_node(PressureBoundary("in", Pt=Pt, Tt=600.0, Y=_AIR))
+        g.add_node(PressureBoundary("in", Pt=Pt, Tt=T, Y=_AIR))
     else:
-        g.add_node(MassFlowBoundary("in", m_dot=m, Tt=600.0, Y=_AIR))
+        g.add_node(MassFlowBoundary("in", m_dot=m, Tt=T, Y=_AIR))
     g.add_node(PressureBoundary("out", Pt=P_out, Tt=700.0, Y=_AIR))
-    nodes = ["in", *(f"n{i}" for i in range(_N)), "out"]
+    nodes = ["in", *(f"n{i}" for i in range(_N)), "end" if recovered else "out"]
+    if recovered:
+        g.add_node(MomentumChamberNode("end", area=_A))
+        bore = math.sqrt(4.0 * _A / math.pi)
+        g.add_element(ChannelElement("tail", "end", "out", length=0.2, diameter=bore))
     for i in range(_N):
         node = PlenumNode(f"n{i}")
         node.add_energy_boundary(EnergyBoundary(f"q{i}", Q=Q))
@@ -181,18 +191,43 @@ def test_wall_heat_costs_momentum_once(regime: str, ribs: bool) -> None:
     assert lost(hot) == pytest.approx(scale * lost(cold), rel=0.06)
 
 
-@pytest.mark.parametrize("Q", [300.0, 1000.0, 3000.0])
-@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
-def test_the_total_pressure_falls_along_a_heated_chain(regime: str, Q: float) -> None:
-    """The issue's refusal: with little friction it rose with the heat."""
-    m = 0.05
-    r = _solve(_chain(regime, Q=Q, feed=(m, 0.0), length=2e-4))[1]
-    Pt = []
-    for i in range(_N):
-        P, Tt = r[f"n{i}.P"], r[f"n{i}.Tt"]
-        Pt.append(P + 0.5 * (_impulse(P, Tt, m, regime) - P))
-    assert all(b < a for a, b in zip(Pt[:-1], Pt[1:], strict=True))
-    assert not r["__second_law_failures__"]
+_REGIMES = ["compressible", "incompressible"]
+
+
+@pytest.mark.parametrize("Q", [-3000.0, -1000.0, 300.0, 1000.0, 3000.0])
+@pytest.mark.parametrize("regime", _REGIMES)
+def test_the_second_law_accepts_a_heated_or_cooled_chain(regime: str, Q: float) -> None:
+    """The issue's refusal, in a chain that keeps its exit head, so that
+    nothing hides the sign. Heat booked at the station's own Mach refused
+    cooled chains that had solved before (the review of #1651)."""
+    s, r = _solve(_chain(regime, Q=Q, feed=(0.05, 0.0), length=2e-3, recovered=True))
+    v = r["__second_law__"]["s1"]
+    assert v["verdict"] == "pass"
+    assert 0.0 < v["sigma_norm_high"] < 2e-3
+    assert v["sigma_norm_low"] <= v["sigma_norm"] <= v["sigma_norm_high"]
+
+
+@pytest.mark.parametrize(("Q", "regime"), [(q, r) for r in _REGIMES for q in (1000.0, 3000.0)])
+def test_the_second_law_still_refuses_heat_without_its_price(
+    monkeypatch: pytest.MonkeyPatch, Q: float, regime: str
+) -> None:
+    """The check's wider band must not let the old error through."""
+    monkeypatch.setattr(CrossflowSegmentElement, "_gas_change", lambda *a: None)
+    g = _chain(regime, Q=Q, feed=(0.05, 0.0), length=2e-3, recovered=True)
+    r = NetworkSolver(g).solve(timeout=60)
+    assert not r["__success__"]
+    assert "s1" in r["__second_law_failures__"]
+
+
+def test_heating_and_cooling_undo_each_other() -> None:
+    """The static pressure a chain loses heated it gains cooled."""
+    drops = []
+    for T, Q in ((400.0, 2000.0), (560.0, -2000.0)):
+        r = _solve(_chain(Q=Q, T=T, feed=(0.05, 0.0), length=2e-3, recovered=True))[1]
+        drops.append((r["n0.Tt"], r["n3.Tt"], r["n0.P"] - r["n3.P"]))
+    assert drops[0][0] < drops[0][1] and drops[1][0] > drops[1][1]
+    assert drops[0][2] > 300.0
+    assert drops[1][2] == pytest.approx(-drops[0][2], rel=0.1)
 
 
 _CASES = {
@@ -260,3 +295,109 @@ def test_the_starting_solve_uses_the_compressible_stations() -> None:
     gap = [abs(seed[i] - root[i]) for i in (s._name_to_index[f"n{k}.Pt"] for k in range(_N))]  # noqa: SLF001
     drop = root[s._name_to_index["n0.Pt"]] - root[s._name_to_index["n3.Pt"]]  # noqa: SLF001
     assert max(gap) < 0.015 * drop  # at T0: 20 %, and no attempt reached the root
+
+
+def _duct_ends(g: FlowNetwork, eid: str) -> tuple:
+    s, r = _solve(g)
+    ctx = s._last_solve_ctx  # noqa: SLF001
+    x = np.asarray(r["__x_solution__"])
+    seg = g.elements[eid]
+    a, b = (s._get_node_state(g.nodes[n], x, ctx) for n in (seg.from_node, seg.to_node))  # noqa: SLF001
+    a.m_dot = b.m_dot = r[f"{eid}.m_dot"]
+    flows = s._network_flows(seg, x)  # noqa: SLF001
+    terms = seg._momentum_terms(a, b, flows, ctx)  # noqa: SLF001
+    return seg, r, ctx, a, b, terms, seg._duct_ends(a, b, terms, ctx)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_mixing_station_counts_a_ducts_own_wall_heat_once(reverse: bool) -> None:
+    """At n1 a jet joins, so its T0 is not the duct's exit T0: the duct's
+    kernel ends at that, and the step goes from there to the mix."""
+    ends = {"feed": (None, 1e5), "P_out": 1.06e5} if reverse else {}
+    g = _chain(Q=0.0, walls=True, jets=True, **ends)
+    seg, r, ctx, a, b, terms, (src, dst, _, _) = _duct_ends(g, "s2" if reverse else "s1")
+    nid, T0_exit, _ = ctx.rayleigh_exit[seg.id]
+    node = a if reverse else b
+    assert nid == "n1" and abs(T0_exit - node.Tt) > 1.0
+    m = abs(r[f"{seg.id}.m_dot"])
+    step = next(t[0] for t in terms if t[5].startswith("gas"))
+    face = cb.chamber_merge_face_state(m, T0_exit, _X, m, node.P, node.Tt, node.X, 0.0, _A)
+    assert abs(step.dP) == pytest.approx(abs(face.P_face - node.P), rel=1e-9)
+    # and that end's total pressure is that gas's
+    out = src if reverse else dst
+    half = next(t[0] for t in terms if t[5] == ("from" if reverse else "to"))
+    static = node.P + (-1.0 if reverse else 1.0) * (half.dP + step.dP)
+    total = _moving_total_P(static, T0_exit, _AIR, m, _A).Pt
+    assert out.Pt == pytest.approx(total, rel=1e-9)
+
+
+def test_a_heated_duct_leaves_into_a_node_at_rest_at_its_exit_T0() -> None:
+    g = _chain(Q=0.0, walls=True)
+    seg, r, ctx, _, b, _, (_, dst, _, _) = _duct_ends(g, f"s{_N}")
+    T0_exit = ctx.rayleigh_exit[seg.id][1]
+    assert T0_exit > r[f"n{_N - 1}.Tt"] + 1.0
+    total = _moving_total_P(b.P, T0_exit, _AIR, r[f"{seg.id}.m_dot"], _A).Pt
+    assert dst.Pt == pytest.approx(total, rel=1e-9)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_tapered_chain_takes_the_step_at_the_stations_own_section(reverse: bool) -> None:
+    ends = {"feed": (None, 1e5), "P_out": 1.06e5} if reverse else {}
+    g = _chain(Q=1000.0, taper=0.1, **ends)
+    seg, r, _, a, b, terms, _ = _duct_ends(g, "s2")
+    node, own, area = (a, b, seg.area_from) if reverse else (b, a, seg.area_to)
+    assert seg.area_from != pytest.approx(seg.area_to, rel=0.05)
+    m = abs(r["s2.m_dot"])
+    face = cb.chamber_merge_face_state(m, own.Tt, own.X, m, node.P, node.Tt, node.X, 0.0, area)
+    step = next(t[0] for t in terms if t[5].startswith("gas"))
+    assert abs(step.dP) == pytest.approx(face.P_face - node.P, rel=1e-9)
+    assert step.dP * (-1.0 if reverse else 1.0) > 10.0
+
+
+@pytest.mark.parametrize("regime", _REGIMES)
+def test_a_station_only_the_neighbour_declares_has_the_step(regime: str) -> None:
+    g = _chain(regime, Q=1000.0)
+    whole = _solve(g)[1]
+    g = _chain(regime, Q=1000.0)
+    first = g.elements["s0"]
+    first.to_kappa = first.next_seg = None
+    part = _solve(g)[1]
+    assert whole["s0.m_dot"] == pytest.approx(part["s0.m_dot"], rel=2e-3)
+    P = [r["n0.P"] for r in (whole, part)]
+    assert P[0] == pytest.approx(P[1], abs=5.0)
+
+
+@pytest.mark.parametrize("regime", _REGIMES)
+def test_the_reported_momentum_drop_has_the_step(regime: str) -> None:
+    r = _solve(_chain(regime, Q=1000.0, feed=(0.05, 0.0), length=2e-4))[1]
+    assert r["s1.dP_momentum"] == pytest.approx(r["n0.P"] - r["n1.P"], rel=0.02)
+    assert r["s1.dP_momentum"] > 100.0
+
+
+def test_the_starting_solves_second_step_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It runs in what the first left of the time, and the first's root
+    stands where it fails or raises."""
+    g = _chain(Q=3000.0, length=4e-3, feed=(None, 1.2e5))
+    s = NetworkSolver(g)
+    solve = NetworkSolver._solve_impl  # noqa: SLF001
+    seen: list[float] = []
+
+    def spy(self: NetworkSolver, *a: object, **k: object) -> dict:
+        seg = self.network.elements["s1"]
+        if seg._stations_moving:  # noqa: SLF001
+            seen.append(float(k["timeout"]))
+            raise RuntimeError("no better start")
+        return solve(self, *a, **k)
+
+    monkeypatch.setattr(NetworkSolver, "_solve_impl", spy)
+    seed = s._outlet_ref_incompressible_seed(timeout=5.0)  # noqa: SLF001
+    assert seed is not None
+    assert len(seen) == 1 and seen[0] < 5.0
+    assert not any("_stations_moving" in e.__dict__ for e in g.elements.values())
+    chains = list(g.elements.values())[:1]
+    assert s._seed_with_moving_stations(chains, seed, True, 0.0) is seed  # noqa: SLF001
+    assert len(seen) == 1
+
+
+def test_chains_start_from_the_stand_in() -> None:
+    assert CrossflowSegmentElement.prefers_warm_start

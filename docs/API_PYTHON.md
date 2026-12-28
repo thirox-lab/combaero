@@ -4785,7 +4785,9 @@ the momentum balance of a merge chamber's main face
 its static pressure stayed flat and its total rose with the heat. A smooth
 compressible segment's own wall heat is in its duct's flow already; its end
 then takes its own exit T0. A pressure-form segment (incompressible, ribbed,
-pin-fin) that ends in a node at rest still leaves its own wall heat out there.
+pin-fin) still leaves its own wall heat out where it ends in no station: in a
+node at rest or a flowing chamber. Cooled gas slows down and gains static
+pressure by the same balance.
 
 | side stream | `kappa` | source |
 |---|---|---|

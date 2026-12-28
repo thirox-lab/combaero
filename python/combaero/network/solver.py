@@ -9248,6 +9248,7 @@ class NetworkSolver:
         # nested inside another would otherwise reset the outer one's
         # reference for the rest of its solve.
         _absent = object()
+        started = time.time()
         original_p_ref = {e.id: e.__dict__.get("_incompressible_p_ref", _absent) for e in ref_elems}
         seed: np.ndarray | None = None
         try:
@@ -9284,17 +9285,9 @@ class NetworkSolver:
                 if isinstance(self.network.elements[eid], CrossflowSegmentElement)
             ]
             if seed is not None and chains:
-                for e in chains:
-                    e._stations_moving = True
-                try:
-                    nearer = self._solve_impl(
-                        method="hybr", timeout=timeout, use_jac=use_jac, x0=seed.copy()
-                    )
-                finally:
-                    for e in chains:
-                        del e._stations_moving
-                if bool(nearer.get("__success__", False)):
-                    seed = np.asarray(self._last_x, dtype=float)
+                seed = self._seed_with_moving_stations(
+                    chains, seed, use_jac, timeout - (time.time() - started)
+                )
         except Exception as e:
             warnings.warn(
                 "Outlet-referenced incompressible proxy solve raised; "
@@ -9314,6 +9307,29 @@ class NetworkSolver:
                 else:
                     e._incompressible_p_ref = was
             self.network.resolve_all_topology()
+        return seed
+
+    def _seed_with_moving_stations(
+        self, chains: list[Any], seed: np.ndarray, use_jac: bool, timeout: float
+    ) -> np.ndarray:
+        """The proxy's second step, in what is left of its time: ``seed``
+        solved on with the chains' stations at their moving gas's density.
+        ``seed`` itself where that fails, raises or has no time."""
+        if timeout <= 0.0:
+            return seed
+        for e in chains:
+            e._stations_moving = True
+        try:
+            nearer = self._solve_impl(
+                method="hybr", timeout=timeout, use_jac=use_jac, x0=seed.copy()
+            )
+            if bool(nearer.get("__success__", False)):
+                return np.asarray(self._last_x, dtype=float)
+        except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
+            pass  # a better start only: the one it had is good
+        finally:
+            for e in chains:
+                del e._stations_moving
         return seed
 
     def _solve_impl(

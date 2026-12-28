@@ -14407,8 +14407,10 @@ class CrossflowSegmentElement(ChannelElement):
         return ChannelElement.residual_scale_kind.fget(self)
 
     # A chain of stations starts far better from the proxy than cold (#706,
-    # #1640): 120 random heated chains with 4 and 16 mm segments solve either
-    # way, in 102 s of CPU against 792 s.
+    # #1640): 120 random heated chains with 4 and 16 mm segments: 119 solve in
+    # 94 s of CPU, cold first 120 in 792 s. A 10-row impingement array: 16
+    # residual evaluations against 24, 16-17 against 97-145 with an initial
+    # crossflow.
     prefers_warm_start = True
 
     # Its duct runs between its own station states (#802): see ChannelElement.
@@ -14967,7 +14969,8 @@ class CrossflowSegmentElement(ChannelElement):
         fwd = float(state_in.m_dot) >= 0.0
         src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
         dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
-        if self.residual_scale_kind == "mdot":
+        # Suspended, the kernel is adiabatic: the station's step has the heat.
+        if self.residual_scale_kind == "mdot" and not getattr(self, "_rayleigh_suspended", False):
             rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
             if rx is not None:
                 return rx
@@ -15553,11 +15556,6 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
     crossflow fully developed, with its momentum, after 16 to 95 hydraulic
     diameters: the first case, or a chamber fed by a long enough duct.
     """
-
-    # A 10-row (5,4,2) array cold: 24 residual evaluations, 1.4 s; from the
-    # outlet-referenced proxy: 16, 0.5 s. With an initial crossflow (#467)
-    # 97-145 cold against 16-17 warm (#706).
-    prefers_warm_start = True
 
     # The parent's ``entry_K`` is resolved from the topology (None unless a
     # bypass inlet fed from a reservoir); the argument is ``bypass_entry_K``
