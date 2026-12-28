@@ -702,23 +702,18 @@ class ConvectiveSurface:
 
         # Composition at fixed flow, T and P (#1619): same chain as dh_dT,
         # Re = G D / mu moves with mu alone and h_r = St(Re) G cp with cp.
-        dh_dY: list[float] = []
-        dT_aw_dY: list[float] = []
-        if smooth.dh_dY:
-            dmu_dY = _solver_tools.viscosity_mass_gradient(T, P, X)
-            dcp_dY = cb.cp_secant_mass_dY(T, T, X)
-            inv_mu = 1.0 / mu if mu > 0.0 else 0.0
-            dh_dY = [
-                (
-                    frac_ribbed
-                    * (rib.dSt_dRe * (-Re * dmu_k * inv_mu) * cp + rib.St_r * dcp_k)
-                    * G_abs
-                    + frac_smooth * sm_k
-                )
-                * self.Nu_multiplier
-                for dmu_k, dcp_k, sm_k in zip(dmu_dY, dcp_dY, smooth.dh_dY, strict=True)
-            ]
-            dT_aw_dY = list(smooth.dT_aw_dY)
+        dmu_dY = _solver_tools.viscosity_mass_gradient(T, P, X)
+        dcp_dY = cb.cp_secant_mass_dY(T, T, X)
+        inv_mu = 1.0 / mu if mu > 0.0 else 0.0
+        dh_dY = [
+            (
+                frac_ribbed * (rib.dSt_dRe * (-Re * dmu_k * inv_mu) * cp + rib.St_r * dcp_k) * G_abs
+                + frac_smooth * sm_k
+            )
+            * self.Nu_multiplier
+            for dmu_k, dcp_k, sm_k in zip(dmu_dY, dcp_dY, smooth.dh_dY, strict=True)
+        ]
+        dT_aw_dY = list(smooth.dT_aw_dY)
 
         return _RibbedChannelResult(
             dh_dmdot=dh_dmdot,
@@ -1027,21 +1022,19 @@ class ConvectiveSurface:
 
         # Composition at fixed flow, T and P (#1619): same chain as dh_dT,
         # Re = G_max D / mu through mu, Pr = cp mu / k, h_array = Nu k / D.
+        dmu_dY, dk_dY = _solver_tools.transport_mass_gradients(T, P, X)
+        dcp_dY = cb.cp_secant_mass_dY(T, T, X)
+        cp_val = cs.thermo.cp
+        inv_mu = 1.0 / mu if mu > 0.0 else 0.0
+        inv_k = 1.0 / k if k > 0.0 else 0.0
+        inv_cp = 1.0 / cp_val if cp_val > 0.0 else 0.0
+        scale_h = dh_eff_dh * self.Nu_multiplier / D
         dh_dY: list[float] = []
-        dT_aw_dY: list[float] = []
-        if smooth.dh_dY:
-            dmu_dY, dk_dY = _solver_tools.transport_mass_gradients(T, P, X)
-            dcp_dY = cb.cp_secant_mass_dY(T, T, X)
-            cp_val = cs.thermo.cp
-            inv_mu = 1.0 / mu if mu > 0.0 else 0.0
-            inv_k = 1.0 / k if k > 0.0 else 0.0
-            inv_cp = 1.0 / cp_val if cp_val > 0.0 else 0.0
-            scale_h = dh_eff_dh * self.Nu_multiplier / D
-            for dmu_k, dk_k, dcp_k in zip(dmu_dY, dk_dY, dcp_dY, strict=True):
-                dRe_k = -Re * dmu_k * inv_mu
-                dPr_k = Pr * (dcp_k * inv_cp + dmu_k * inv_mu - dk_k * inv_k)
-                dh_dY.append(scale_h * ((dNu * dRe_k + dNu_dPr * dPr_k) * k + Nu * dk_k))
-            dT_aw_dY = list(smooth.dT_aw_dY)
+        for dmu_k, dk_k, dcp_k in zip(dmu_dY, dk_dY, dcp_dY, strict=True):
+            dRe_k = -Re * dmu_k * inv_mu
+            dPr_k = Pr * (dcp_k * inv_cp + dmu_k * inv_mu - dk_k * inv_k)
+            dh_dY.append(scale_h * ((dNu * dRe_k + dNu_dPr * dPr_k) * k + Nu * dk_k))
+        dT_aw_dY = list(smooth.dT_aw_dY)
 
         dP = 2.0 * rho * v_max * abs(v_max) * model.N_rows * f
 
@@ -1187,8 +1180,7 @@ class _ForwardsToResult:
 
 def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
     """(dh/dY, dT_aw/dY) a surface result gives. One it leaves empty beside the
-    other is zero: a jet's h moves with the composition at no flow too, the
-    smooth duct's T_aw beside it gives nothing there (#1631)."""
+    other is zero (#1631)."""
     dh_Y = list(getattr(r, "dh_dY", None) or [])
     dTaw_Y = list(getattr(r, "dT_aw_dY", None) or [])
     return dh_Y or [0.0] * len(dTaw_Y), dTaw_Y or [0.0] * len(dh_Y)
