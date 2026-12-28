@@ -626,9 +626,7 @@ class SecondLawReport:
                         pt_node=at,
                     )
                     if not into_chain and pair is not None and pair.supply:
-                        Pt_neutral = self._bled_Pt(station, members, jets)
-                        if Pt_neutral is not None and Pt_neutral < stream.Pt:
-                            stream.Pt_least = Pt_neutral
+                        stream.Pt_least = self._bled_Pt(station, members, stream.Pt, jets)
                     if stream.m:
                         (cv.inflows if into_chain else cv.outflows).append(stream)
         for nid in stations:
@@ -652,7 +650,9 @@ class SecondLawReport:
             return "no flow"
         return cv
 
-    def _bled_Pt(self, nid: str, members: list[str], jets: list[str] | None = None) -> float | None:
+    def _bled_Pt(
+        self, nid: str, members: list[str], drive: float, jets: list[str] | None = None
+    ) -> float | None:
         """The total pressure of the gas a station bleeds that pays for what
         Bassett's straight run gives the rest there, and no more (#1635).
 
@@ -667,12 +667,15 @@ class SecondLawReport:
         and so its totals before and after. The bled gas closes the balance
         of sum m ln Pt, each other stream as the check books it: a jet at its
         supply's total, anything else that joins at P. For a small bleed
-        alone that is half a head over P: the slow gas at the wall.
+        alone that is half a head over P: the slow gas at the wall. J is
+        taken here from the jets' own supplies, not from the station's model:
+        a momentum the model made too large must not pay for itself.
         Not a claim about where it sits: the least the check has to grant for
         a recovery that is measured. One beyond it still counts as created.
-        None where no flow both arrives along the duct and stays in it, or
-        where a tee or junction shares the station (its streams are not
-        read here)."""
+        At least P. None where it is no less than ``drive``, the hole's own
+        (no credit due), where no flow both arrives along the duct and stays
+        in it, or where a tee or junction shares the station (its streams are
+        not read here)."""
         from .components import _moving_static_T, _moving_total_P
 
         station = getattr(self.net.nodes[nid], "_crossflow_station", None)
@@ -687,6 +690,7 @@ class SecondLawReport:
         P = float(st.P)
         leaving = 0.0
         joining: list[tuple[float, float]] = []  # flow, total pressure as booked
+        J = 0.0  # along the chain's declared direction
         for eid, e in self.net.elements.items():
             if eid in members or nid not in {*e.all_source_nodes(), *e.all_sink_nodes()}:
                 continue
@@ -697,8 +701,12 @@ class SecondLawReport:
             if out > 0.0:
                 leaving += out
             elif eid in (jets or ()):
-                src = e.to_node if e.from_node == nid else e.from_node
-                joining.append((-out, float(self._state(src).Pt)))
+                backwards = e.from_node == nid
+                supply = self._state(e.to_node if backwards else e.from_node)
+                joining.append((-out, float(supply.Pt)))
+                jet = cb.jet_impulse(-out, supply.Pt, supply.Tt, P, supply.X)
+                axial = math.cos(math.radians(e.injection_angle_deg))
+                J += jet.J * axial * (e._reversed_jet_sign if backwards else 1.0)
             else:
                 joining.append((-out, P))
         if leaving <= 0.0:
@@ -709,7 +717,7 @@ class SecondLawReport:
         T = _moving_static_T(st, station.mean_flow(flows), station.area, incompressible).T
         rho = float(cb.density(T, P, list(st.X)))
         head = (arriving / station.area) ** 2 / (2.0 * rho)
-        J = math.copysign(1.0, m_a) * seg._station_jets(self.net.nodes[nid], st)[0]
+        J = J if m_a > 0.0 else -J
         D = (q**2 - 1.0 + cb.STATION_KAPPA_BLEED_BASSETT * s) * head - J / (2.0 * station.area)
 
         def total(static: float, m: float) -> float:
@@ -722,7 +730,8 @@ class SecondLawReport:
         balance += sum(m * math.log(Pt) for m, Pt in joining)
         # What the flows do not close (rounding) is no pressure of the bled gas's.
         balance -= (arriving - onward + sum(m for m, _ in joining) - leaving) * math.log(P)
-        return math.exp(balance / leaving)
+        ln_Pt = max(balance / leaving, math.log(P))
+        return math.exp(ln_Pt) if ln_Pt < math.log(drive) else None
 
     def _stations(self, members: list[str]) -> set[str]:
         """Nodes a member declares a station (``from_kappa`` / ``to_kappa``).

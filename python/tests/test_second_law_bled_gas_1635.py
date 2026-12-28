@@ -194,7 +194,7 @@ def test_a_station_the_flow_meets_at_gets_no_credit() -> None:
     given = {}
     for a, b in zip(segs[:-1], segs[1:], strict=True):
         meeting = r[f"{a.id}.m_dot"] > 0.0 > r[f"{b.id}.m_dot"]
-        given[meeting] = report._bled_Pt(a.to_node, ids)  # noqa: SLF001
+        given[meeting] = report._bled_Pt(a.to_node, ids, 1e6)  # noqa: SLF001
     assert given[True] is None
     assert given[False] is not None
 

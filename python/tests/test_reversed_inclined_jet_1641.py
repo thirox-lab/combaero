@@ -244,3 +244,43 @@ def test_a_jet_and_a_bleed_at_one_station_balance(case: tuple, mirror: bool) -> 
     assert (r["s0.m_dot"] < 0.0) == mirror
     v = r["__second_law__"]["s0"]
     assert v["sigma_norm"] < 0.0 < v["sigma_norm_high"] < 2e-4
+
+
+def test_a_momentum_the_model_makes_too_large_does_not_pay_for_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twice the jet's momentum in the station's model: the duct gains total
+    pressure no stream lost. The credit took the model's own J and passed it
+    (the review of #1645); it reckons the jet from its supply."""
+    own = CrossflowSegmentElement._station_jets  # noqa: SLF001
+
+    def doubled(self, node, station):  # noqa: ANN001, ANN202
+        J, dJ = own(self, node, station)
+        return 2.0 * J, {k: 2.0 * v for k, v in dJ.items()}
+
+    net = _jet_and_bleed(1.1e5, 40, 3, 25.0, 1.015e5, 1.0e5)
+    assert NetworkSolver(net).solve(timeout=60)["__success__"]
+    monkeypatch.setattr(CrossflowSegmentElement, "_station_jets", doubled)
+    r = NetworkSolver(_jet_and_bleed(1.1e5, 40, 3, 25.0, 1.015e5, 1.0e5)).solve(timeout=60)
+    assert not r["__success__"]
+    assert "second law" in r["__message__"]
+
+
+def test_a_tiny_bleed_beside_a_jet_needs_no_credit() -> None:
+    """3.5 mg/s beside 43 g/s of jet that holds the duct back: the balance
+    asks for no loss of it at all, and its exponential overflowed, which threw
+    the converged solve away."""
+    d = 0.25e-3
+    g = _jet_and_bleed(1.05e5, 80, 1, 30.0, 1.0e5, 0.98e5)
+    g.elements["back"].film_direction = "with_coolant"
+    plate = EffusionPlateElement(
+        "bleed", "st", "low", hole_diameter=d, wall_thickness=1e-3, pitch=5.0 * d,
+        panel_area=(5.0 * d) ** 2, angle_deg=60.0, crossflow_segments=("s0", "s1"),
+        hole_cd=HoleCd(correlation="McGreehanSchotsch", inclination="none"),
+    )  # fmt: skip
+    g.elements["bleed"] = plate
+    r = NetworkSolver(g).solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    assert 0.0 < r["bleed.m_dot"] < 1e-5 < -r["back.m_dot"]
+    v = r["__second_law__"]["s0"]
+    assert v["sigma_norm_high"] == v["sigma_norm"]
