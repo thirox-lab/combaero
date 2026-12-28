@@ -658,7 +658,7 @@ class SecondLawReport:
                     self._reversible_heat(
                         nid,
                         m_thru,
-                        (abs(m_a), abs(m_b)),
+                        (max(m_a, 0.0), max(-m_b, 0.0)),
                         station.area,
                         T0_in,
                         seg.regime == "incompressible",
@@ -672,20 +672,22 @@ class SecondLawReport:
         self,
         nid: str,
         m_thru: float,
-        flows: tuple[float, float],
+        arriving: tuple[float, ...],
         area: float,
         T0_in: float,
         incompressible: bool,
     ) -> tuple[float, float, float]:
         """Entropy [W/K] the heat brings that takes ``m_thru`` through node
-        ``nid`` from ``T0_in`` to the node's Tt, as (mean, lowest, highest)
-        over the duct's flow before and after the node (#1640).
+        ``nid`` from ``T0_in`` to the node's Tt, thrice, as the band of a heat
+        with no band (#1640). ``arriving``: the flows along the duct.
 
         Heated at constant area and flow a gas keeps its impulse (Rayleigh),
         and that is reversible: the heat's entropy is the rise of the gas's
         own, s(T0, Pt) after less before, the state before from the balance
-        the arriving stream obeys (C++ ``chamber_merge_face_state``). No Mach
-        path has to be assumed, and a chain that is lossless in the model
+        the arriving stream obeys (C++ ``chamber_merge_face_state``). Each
+        stream that arrives along the duct is heated at its own flow, as its
+        segment's row has it; what joins from the side is heated at rest. No
+        Mach path has to be assumed, and a chain that is lossless in the model
         comes out at zero. Booked at the node's own Mach number it came out
         below, by M^2 (dT/T)^2. On the incompressible closure each state's
         head is at the density of its own static pressure, as the segment on
@@ -707,10 +709,11 @@ class SecondLawReport:
                 else:
                     before = float(face.Pt_face)
                     after = _moving_total_P(P, T0_out, Y, m, area).Pt
-            return m_thru * float(cb.s_mass(T0_out, X, after) - cb.s_mass(T0_in, X, before))
+            return float(cb.s_mass(T0_out, X, after) - cb.s_mass(T0_in, X, before))
 
-        a, b = (rise(m) for m in flows)
-        return 0.5 * (a + b), min(a, b), max(a, b)
+        S = sum(m * rise(m) for m in arriving if m > 0.0)
+        S += (m_thru - sum(arriving)) * rise(0.0)
+        return S, S, S
 
     def _bled_Pt(
         self, nid: str, members: list[str], drive: float, jets: list[str] | None = None
@@ -934,12 +937,14 @@ class SecondLawReport:
             T0_out = float(st.Tt)
             h_before = float(cb.h_mass(T0_out, X)) - q / m_thru
             T0_in = float(cb.calc_T_from_h_mass(h_before, X, T0_out))
-            main = abs(self._flow(node.main_inlet) or 0.0)
+            main = self._flow(node.main_inlet) or 0.0
+            if self.net.elements[node.main_inlet].to_node != nid:
+                main = -main
             cv.heat.append(
                 self._reversible_heat(
                     nid,
                     m_thru,
-                    (main, m_thru),
+                    (max(main, 0.0),),
                     float(node.area or 0.0),
                     T0_in,
                     node.regime == "incompressible",

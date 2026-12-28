@@ -14407,8 +14407,8 @@ class CrossflowSegmentElement(ChannelElement):
         return ChannelElement.residual_scale_kind.fget(self)
 
     # A chain of stations starts far better from the proxy than cold (#706,
-    # #1640): 120 random heated chains with 4 and 16 mm segments: 119 solve in
-    # 94 s of CPU, cold first 120 in 792 s. A 10-row impingement array: 16
+    # #1640): 120 random heated chains with 4 and 16 mm segments solve in
+    # 69 s of CPU, cold first in 792 s. A 10-row impingement array: 16
     # residual evaluations against 24, 16-17 against 97-145 with an initial
     # crossflow.
     prefers_warm_start = True
@@ -14983,8 +14983,7 @@ class CrossflowSegmentElement(ChannelElement):
         fwd = float(state_in.m_dot) >= 0.0
         src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
         dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
-        # Suspended, the kernel is adiabatic: the station's step has the heat.
-        if self.residual_scale_kind == "mdot" and not getattr(self, "_rayleigh_suspended", False):
+        if self.residual_scale_kind == "mdot":
             rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
             if rx is not None:
                 return rx

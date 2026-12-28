@@ -8066,12 +8066,19 @@ class NetworkSolver:
         wall heat into a node of their own. A duct whose exit state the solver
         derives (#672) is not: staging gives the adiabatic stage 60% of the
         budget, and a stress draw whose cold solve needed 17 s then lost it.
+        Nor is a crossflow segment (#1640): the incompressible stand-in a
+        chain starts from has its wall heat in the stations' momentum. 52
+        random wall-heated chains: 42 solve in 137 s, staged 40 in 156 s.
         None with thermal coupling off: no wall moves heat (the wall-free seed
         of a staged solve runs with it off)."""
         self.network.resolve_all_topology()
         if not self.network.thermal_coupling_enabled:
             return []
-        return [el for el in self.network.elements.values() if getattr(el, "_rayleigh_ends", None)]
+        return [
+            el
+            for el in self.network.elements.values()
+            if getattr(el, "_rayleigh_ends", None) and not isinstance(el, CrossflowSegmentElement)
+        ]
 
     def _crossflow_cd_plates(self) -> list[Any]:
         """Jet plates whose hole Cd follows the crossflow (#800)."""

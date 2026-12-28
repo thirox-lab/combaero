@@ -40,6 +40,7 @@ from combaero.network import (
     WallLayer,
 )
 from combaero.network.components import _moving_static_T, _moving_total_P
+from combaero.network.second_law import SecondLawReport
 
 _AIR = list(cb.species.dry_air_mass())
 _X = list(cb.mass_to_mole(_AIR))
@@ -267,6 +268,71 @@ def test_a_little_heat_hides_no_other_error(monkeypatch: pytest.MonkeyPatch, Q: 
     monkeypatch.setattr(cb, "station_half_drop", doubled)
     r = NetworkSolver(bled()).solve(timeout=60)
     assert not r["__success__"]
+
+
+@pytest.mark.parametrize("regime", _REGIMES)
+def test_heat_where_two_streams_meet_is_booked_by_stream(
+    monkeypatch: pytest.MonkeyPatch, regime: str
+) -> None:
+    """Two streams meet at a heated station and leave through its side: each
+    is heated at its own flow. Booked at either flow for all of it, a step
+    left out passed (the review of #1651)."""
+
+    def meeting(Q: float) -> FlowNetwork:
+        g = FlowNetwork()
+        bore = math.sqrt(4.0 * _A / math.pi)
+        g.add_node(MassFlowBoundary("in_l", m_dot=0.08, Tt=600.0, Y=_AIR))
+        g.add_node(PressureBoundary("in_r", Pt=1.24e5, Tt=600.0, Y=_AIR))
+        g.add_node(PressureBoundary("sink", Pt=1e5, Tt=300.0, Y=_AIR))
+        for side in "lr":
+            g.add_node(MomentumChamberNode(f"end_{side}", area=_A))
+            pipe = ("in_l", "end_l") if side == "l" else ("end_r", "in_r")
+            g.add_element(ChannelElement(f"feed_{side}", *pipe, length=0.2, diameter=bore))
+        st = PlenumNode("st")
+        st.add_energy_boundary(EnergyBoundary("q", Q=Q))
+        g.add_node(st)
+        seg = {"length": 1e-3, "area": _A, "regime": regime}
+        left = {"to_kappa": 0.75, "next_seg": "s1"}
+        right = {"from_kappa": 0.75, "prev_seg": "s0"}
+        g.add_element(CrossflowSegmentElement("s0", "end_l", "st", **left, **seg))
+        g.add_element(CrossflowSegmentElement("s1", "st", "end_r", **right, **seg))
+        hole = {"Cd": 0.8, "diameter": 0.031, "correlation": "fixed"}
+        g.add_element(OrificeElement("side", "st", "sink", **hole))
+        return g
+
+    s, r = _solve(meeting(10000.0))
+    flows = [r["s0.m_dot"], -r["s1.m_dot"]]
+    assert min(flows) > 0.01
+    report = SecondLawReport(s, s._last_x, r)  # noqa: SLF001
+    booked = report._chain(["s0", "s1"], []).heat  # noqa: SLF001
+    P, T1 = r["st.P"], r["st.Tt"]
+    h0 = cb.h_mass(T1, _X) - 10000.0 / sum(flows)
+    T0 = cb.calc_T_from_h_mass(h0, _X, T1)
+    expected = 0.0
+    for m in flows:
+        face = cb.chamber_merge_face_state(m, T0, _X, m, P, T1, _X, 0.0, _A, regime == _REGIMES[1])
+        totals = []
+        for T, static in ((T0, face.P_face), (T1, P)):
+            head = 0.5 * (m / _A) ** 2 / cb.density(T, static, _X)
+            moving = _moving_total_P(static, T, _AIR, m, _A).Pt
+            totals.append(moving if regime == _REGIMES[0] else static + head)
+        expected += m * (cb.s_mass(T1, _X, totals[1]) - cb.s_mass(T0, _X, totals[0]))
+    assert len(booked) == 1
+    assert booked[0] == pytest.approx([expected] * 3, rel=1e-6)
+
+    _scaled_step(monkeypatch, 0.0)
+    r = NetworkSolver(meeting(40000.0)).solve(timeout=30)
+    assert not r["__success__"]
+
+
+def test_a_chains_wall_heat_needs_no_stage_of_its_own() -> None:
+    """The first stage, wall heat out of the momentum, put this chain's hot
+    duct past the fold of its cooled flow (the review of #1651)."""
+    g = _chain(Q=0.0, length=0.0443, walls=True, jets=True, feed=(None, 1.03426e5))
+    for i in range(_N + 1):
+        g.elements[f"s{i}"].surface.area = g.walls[f"w{i}"].contact_area = 0.02185
+    s, _ = _solve(g)
+    assert [e.id for e in s._rayleigh_heated_elements()] == ["hot"]  # noqa: SLF001
 
 
 def test_the_frictionless_chain_is_reversible() -> None:
