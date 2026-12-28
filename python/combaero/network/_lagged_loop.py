@@ -33,8 +33,17 @@ from ._eval_context import NodeDerived
 #: The Tt [K] of a node no pass has reached yet: where every loop starts.
 FALLBACK_TT = 300.0
 
+#: No gas of a network is hotter [K]: the thermo data of the shortest species
+#: end here (``CP_INVERSE_T_MAX``, include/thermo.h).
+GAS_TT_MAX = 6000.0
+
 #: A relay package's scalar entries besides its composition "Y".
 _SCALARS = ("T", "Pt", "Pt_mix")
+
+
+def is_gas_Tt(Tt: float) -> bool:
+    """Whether a gas of a network can have this Tt [K]."""
+    return 0.0 < Tt <= GAS_TT_MAX
 
 
 @dataclasses.dataclass(frozen=True)
@@ -247,36 +256,33 @@ class LaggedLoop:
         return True
 
     def overshot(self, s_out: np.ndarray, s_read: np.ndarray | None) -> bool:
-        """Whether a pass took a lagged Tt from a gas's to 0 K or below
-        (#1649). A wall takes far more from a trickle than it carries when it
-        reads the node at a Tt that is not its own: no gas a next pass could
-        read, and not the fixed point either, which a pass returns as it read
-        it. A state read below 0 K already is another matter (#1505)."""
+        """Whether a pass took a lagged Tt from a gas's to one no gas has
+        (#1649): 0 K or below, or past ``GAS_TT_MAX``. A wall moves far more
+        than a trickle carries when it reads the node at a Tt that is not its
+        own. Not the fixed point, which a pass returns as it read it. A state
+        read outside that range already is another matter (#1505)."""
         return any(
-            sl.i_T is not None and s_out[sl.i_T] <= 0.0 and (s_read is None or s_read[sl.i_T] > 0.0)
+            sl.i_T is not None
+            and not is_gas_Tt(s_out[sl.i_T])
+            and (s_read is None or is_gas_Tt(s_read[sl.i_T]))
             for sl in self.slots
         )
 
-    def near(self, s: np.ndarray, s_read: np.ndarray) -> np.ndarray:
-        """The Newton point ``s`` brought back along its step until no lagged
-        Tt is more than doubled or halved from what the pass read (#1649),
-        for a loop that has overshot. A loop whose fixed point is below 0 K halves its way down and
-        is let go under 1 K, to be refused as before (#1505).
+    def largest_step(self, s: np.ndarray, s_read: np.ndarray) -> float:
+        """The largest relative change of a lagged Tt from ``s_read``."""
+        return max(
+            (abs(s[sl.i_T] - s_read[sl.i_T]) / s_read[sl.i_T] for sl in self.slots
+             if sl.i_T is not None),
+            default=0.0,
+        )  # fmt: skip
 
-        The factor 2, scanned on 15 wall layouts of 1e-3 to 5 m^2 at 1e-8 to
-        1e-4 kg/s (1,200 loops): 0 / 0 / 2 / 2 / 4 / 18 / 110 refused at 1.2 /
-        1.5 / 2 / 3 / 5 / 20 / no limit, 29.6 / 27.7 / 26.6 / 27.0 / 27.7 /
-        28.3 / 24.0 thousand passes."""
-        t = 1.0
+    def at_fallback(self, s_out: np.ndarray) -> np.ndarray:
+        """What a first pass read: every node at the fallback Tt."""
+        s = s_out.copy()
         for sl in self.slots:
-            i = sl.i_T
-            if i is None or not s_read[i] > 1.0:
-                continue
-            step = s[i] - s_read[i]
-            room = s_read[i] if step > 0.0 else 0.5 * s_read[i]
-            if abs(step) > room:
-                t = min(t, room / abs(step))
-        return s if t == 1.0 else s_read + t * (s - s_read)
+            if sl.i_T is not None:
+                s[sl.i_T] = FALLBACK_TT
+        return s
 
     def clean_composition(self, s: np.ndarray) -> np.ndarray:
         """``s`` with each composition's rounding-level negative fractions
