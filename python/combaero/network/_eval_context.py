@@ -139,6 +139,9 @@ class _PassState:
     #: The relay package each lagged key hands its readers this pass
     #: (``LaggedLoop.seeds``), or None on a pass that is not seeded.
     seeds: dict[str, dict[int, dict]] | None = None
+    #: This pass leaves the walls' heat out: the restart of a loop that took a
+    #: gas below 0 K (``LaggedLoop.overshot``).
+    walls_off: bool = False
     #: The tears (#1451) this propagation reads from x: node id -> index of
     #: its Tt unknown. The solver's own, or none for a propagation at flows
     #: other than the solve's (the oxidizer's own path, #1459), whose loop

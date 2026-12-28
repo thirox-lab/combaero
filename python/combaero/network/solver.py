@@ -19,7 +19,7 @@ from combaero import _solver_tools
 
 from . import _impossible_request, _other_starts
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
-from ._lagged_loop import LaggedLoop
+from ._lagged_loop import FALLBACK_TT, LaggedLoop
 from ._other_starts import OtherStarts
 from .components import (
     FLOW_REVERSAL_M_SCALE,
@@ -5055,6 +5055,7 @@ class NetworkSolver:
         # (Newton) from its second; a residual's passes stay plain while they
         # contract fast enough (_plain_passes_too_slow).
         newton = with_relay
+        overshot = False  # a pass took a gas to 0 K or below (#1649)
         prev_change = math.inf
         cap = self._MAX_LOOP_PASSES
         for n_pass in range(1, cap + 1):
@@ -5087,6 +5088,11 @@ class NetworkSolver:
                 pass_state=pass_state,
                 record_boundary_arrivals=record_boundary_arrivals,
             )
+            if pass_state.walls_off:
+                pass_state.walls_off = False
+                pass_state.prev_nodes = dict(ctx.nodes)
+                pass_state.prev_film_inf = dict(ctx.film_inf)
+                continue
             if not pass_state.lagged_read:
                 return relay
             if n_pass == 1:
@@ -5122,6 +5128,13 @@ class NetworkSolver:
                 if not with_relay:
                     return {k: {} for k in relay}
                 return loop.substitute(relay, loop.slopes(relay), s_out)
+            if not overshot and loop.overshot(s_out, s_read):
+                # Off course: once more from the gas each node holds without
+                # the walls' heat, then by Newton steps kept short.
+                overshot = newton = pass_state.walls_off = True
+                ctx.wall_Q.clear()
+                ctx.wall_Q_own.clear()
+                continue
             # The next pass reads the fixed point of this pass's linearisation
             # (Newton); a pass that was not seeded with this loop's columns
             # has no slopes, and the next reads its states as they are.
@@ -5129,7 +5142,9 @@ class NetworkSolver:
             if same and s_read is not None:
                 Gs = loop.slopes(relay)
                 s_try = loop.newton_point(s_read, s_out, Gs)
-                if s_try is not None and loop.gas_point(s_try, s_read, s_out):
+                if s_try is not None and overshot and np.all(np.isfinite(s_try)):
+                    s_next = loop.clean_composition(loop.near(s_try, s_read))
+                elif s_try is not None and loop.gas_point(s_try, s_read, s_out):
                     s_next = loop.clean_composition(s_try)
             elif not newton:
                 newton = self._plain_passes_too_slow(prev_change, change)
@@ -5900,7 +5915,7 @@ class NetworkSolver:
             # Wall Coupling: evaluate walls BEFORE compute_derived_state
             # so that wall heat enters via ctx.wall_Q (extra_Q).
             wall_contributions: list[tuple] = []
-            if has_walls:
+            if has_walls and not pass_state.walls_off:
                 wall_contributions = self._evaluate_walls_for_node(
                     nid, up_elems, x, ctx, pass_state
                 )
@@ -6676,6 +6691,12 @@ class NetworkSolver:
             # any node: before, its set Tt stood in, and a loop through it
             # that a reversal creates never iterated (energy 0.25 to 0.97
             # relative).
+            if state.Tt <= 0.0 and node.id in pass_state.lagged_nodes:
+                # Below 0 K after a pass that read it ahead of itself: not
+                # settled (LaggedLoop.overshot), and no gas. The readers
+                # after it take what those before it read (#1649).
+                read = pass_state.prev_nodes.get(node.id)
+                state.Tt = FALLBACK_TT if read is None else float(read.Tt)
             return state
         pass_state.lagged_read = True
         pass_state.lagged_nodes.add(node.id)
@@ -7020,7 +7041,7 @@ class NetworkSolver:
         state_dict = {
             "P": 101325.0,
             "Pt": 101325.0,
-            "Tt": 300.0,
+            "Tt": FALLBACK_TT,
             "m_dot": 0.0,
             "Y": default_Y,
         }

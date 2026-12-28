@@ -30,6 +30,9 @@ import numpy as np
 
 from ._eval_context import NodeDerived
 
+#: The Tt [K] of a node no pass has reached yet: where every loop starts.
+FALLBACK_TT = 300.0
+
 #: A relay package's scalar entries besides its composition "Y".
 _SCALARS = ("T", "Pt", "Pt_mix")
 
@@ -242,6 +245,38 @@ class LaggedLoop:
             if s[i] <= 0.0 and s_read[i] > 0.0 and s_out[i] > 0.0:
                 return False
         return True
+
+    def overshot(self, s_out: np.ndarray, s_read: np.ndarray | None) -> bool:
+        """Whether a pass took a lagged Tt from a gas's to 0 K or below
+        (#1649). A wall takes far more from a trickle than it carries when it
+        reads the node at a Tt that is not its own: no gas a next pass could
+        read, and not the fixed point either, which a pass returns as it read
+        it. A state read below 0 K already is another matter (#1505)."""
+        return any(
+            sl.i_T is not None and s_out[sl.i_T] <= 0.0 and (s_read is None or s_read[sl.i_T] > 0.0)
+            for sl in self.slots
+        )
+
+    def near(self, s: np.ndarray, s_read: np.ndarray) -> np.ndarray:
+        """The Newton point ``s`` brought back along its step until no lagged
+        Tt is more than doubled or halved from what the pass read (#1649),
+        for a loop that has overshot. A loop whose fixed point is below 0 K halves its way down and
+        is let go under 1 K, to be refused as before (#1505).
+
+        The factor 2, scanned on 15 wall layouts of 1e-3 to 5 m^2 at 1e-8 to
+        1e-4 kg/s (1,200 loops): 0 / 0 / 2 / 2 / 4 / 18 / 110 refused at 1.2 /
+        1.5 / 2 / 3 / 5 / 20 / no limit, 29.6 / 27.7 / 26.6 / 27.0 / 27.7 /
+        28.3 / 24.0 thousand passes."""
+        t = 1.0
+        for sl in self.slots:
+            i = sl.i_T
+            if i is None or not s_read[i] > 1.0:
+                continue
+            step = s[i] - s_read[i]
+            room = s_read[i] if step > 0.0 else 0.5 * s_read[i]
+            if abs(step) > room:
+                t = min(t, room / abs(step))
+        return s if t == 1.0 else s_read + t * (s - s_read)
 
     def clean_composition(self, s: np.ndarray) -> np.ndarray:
         """``s`` with each composition's rounding-level negative fractions
