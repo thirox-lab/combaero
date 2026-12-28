@@ -32,6 +32,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
+from combaero.network.components import _moving_total_P
 from combaero.network.second_law import SecondLawReport
 
 _AIR = list(cb.species.dry_air_mass())
@@ -105,16 +106,19 @@ def test_the_credit_is_what_the_station_gives_the_rest() -> None:
     for a, b in zip(segs[:-1], segs[1:], strict=True):
         m_a, m_b = r[f"{a.id}.m_dot"], r[f"{b.id}.m_dot"]
         P = r[f"{a.to_node}.P"]
-        half = cb.station_half_drop(m_a, m_b, P, 333.0, X, area, cb.STATION_KAPPA_BLEED_BASSETT)
-        rho = cb.density(333.0, P, X)
-
-        def head(m: float, rho: float = rho) -> float:
-            return (m / area) ** 2 / (2.0 * rho)
-
-        before = P + half.dP + head(m_a)
-        after = P - half.dP + head(m_b)
-        neutral = (m_a * before - m_b * after) / (m_a - m_b)
-        drive = P + head(0.5 * (m_a + m_b))
+        u = 0.5 * (m_a + m_b) / (cb.density(333.0, P, X) * area)
+        T = 333.0 - 0.5 * u**2 / cb.cp_mass(333.0, X)
+        half = cb.station_half_drop(m_a, m_b, P, T, X, area, cb.STATION_KAPPA_BLEED_BASSETT)
+        before, after, drive = (
+            _moving_total_P(static, 333.0, _AIR, m, area).Pt
+            for static, m in (
+                (P + half.dP, m_a),
+                (P - half.dP, m_b),
+                (P, 0.5 * (m_a + m_b)),
+            )
+        )
+        # sum m ln Pt over the station's three streams closes.
+        neutral = math.exp((m_a * math.log(before) - m_b * math.log(after)) / (m_a - m_b))
         credit += (m_a - m_b) * math.log(drive / neutral)
     v = r["__second_law__"][segs[0].id]
     band = v["sigma_norm_high"] - v["sigma_norm"]
@@ -190,7 +194,7 @@ def test_a_station_the_flow_meets_at_gets_no_credit() -> None:
     given = {}
     for a, b in zip(segs[:-1], segs[1:], strict=True):
         meeting = r[f"{a.id}.m_dot"] > 0.0 > r[f"{b.id}.m_dot"]
-        given[meeting] = report._bled_Pt(a.to_node, ids)  # noqa: SLF001
+        given[meeting] = report._bled_Pt(a.to_node, ids, 1e6)  # noqa: SLF001
     assert given[True] is None
     assert given[False] is not None
 

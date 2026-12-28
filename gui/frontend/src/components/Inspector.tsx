@@ -1850,7 +1850,7 @@ const Inspector = () => {
 												value={d.film_direction || "with_coolant"}
 												options={FILM_DIRECTION_OPTIONS}
 												onChange={(film_direction) => set({ film_direction })}
-												hint='Orders the panels for the film this liner lays on a wall downstream (drag its "f" handle onto that wall).'
+												hint='Orders the panels for the film this liner lays on a wall downstream (drag its "f" handle onto that wall). Also the way inclined holes lean, for gas that flows back through them.'
 											/>
 											<RadiationEditor
 												id={`radiation_${selectedNode.id}`}
