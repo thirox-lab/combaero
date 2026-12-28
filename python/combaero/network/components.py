@@ -1768,6 +1768,17 @@ class HeatLoss:
             )
 
 
+class _PassedHeat(NamedTuple):
+    """What a wall reports for the heat it passes (``with_heat_share``)."""
+
+    Q: float
+    T_hot: float
+    share: float
+    profile: list[float]
+    radiation: dict[str, float]
+    layers_in_range: list[bool]
+
+
 class _AdiabaticWallResult:
     """The coupling of a wall with an adiabatic side (#970): no heat, the
     stream side's face at its own balance (``cb wall_adiabatic_face``)."""
@@ -2120,6 +2131,80 @@ class ThermalWall:
         for an adiabatic wall (#970)."""
         return () if self.adiabatic else self.endpoints
 
+    def _unheated_face(
+        self, side: str, h: float, T_aw: float, gas: "tuple[float, float, Any] | None"
+    ) -> "tuple[float, float, _RadiationFace]":
+        """(T_s, q_rad into the face, radiation) of a side when no heat crosses
+        the wall: ``h (T_aw - T_s) + q_rad = 0`` (C++ ``wall_adiabatic_face``),
+        T_s = T_aw without radiation."""
+        face = _radiation_face(self.radiation_a if side == "a" else self.radiation_b, gas, 1.0)
+        h_p = max(float(h), cb.WALL_HTC_KNEE)
+        r = _solver_tools.wall_adiabatic_face(float(T_aw), h_p, face.kind, face.T_src, face.k)
+        return float(r.T_s), float(r.q_rad), face
+
+    def _layers_in_range(self, profile: "list[float]") -> list[bool]:
+        """Per layer: its conductivity's source covers both of its faces."""
+        return [
+            layer.material.lower() in ("generic", "custom")
+            or bool(
+                cb.material_in_range(layer.material, T1)
+                and cb.material_in_range(layer.material, T2)
+            )
+            for layer, T1, T2 in zip(self.layers, profile[:-1], profile[1:], strict=True)
+        ]
+
+    def _face_areas(self, A_conv_a: float, A_conv_b: float) -> tuple[float, float]:
+        """The two faces' areas: per side (#887), or one for both."""
+        if self.area_a is not None:
+            return float(self.area_a), float(self.area_b)
+        A = self.contact_area if self.contact_area is not None else min(A_conv_a, A_conv_b)
+        return A, A
+
+    def with_heat_share(
+        self,
+        res: Any,
+        share: float,
+        side: str,
+        h: float,
+        T_aw: float,
+        areas: tuple[float, float],
+        gas: "tuple[float, float, Any] | None" = None,
+    ) -> _PassedHeat:
+        """The wall when only ``share`` of its coupling's heat passes (#1644),
+        because the node on its other side takes up no more. ``side`` is the
+        one that still flows, with its h, T_aw and gas: with no heat the whole
+        wall is at that side's own face balance, as an adiabatic wall is, and
+        between none and all every temperature and flux is linear in the
+        share. ``areas``: the sides' convective areas."""
+        rad = {k: float(v) for k, v in (getattr(res, "radiation", None) or {}).items()}
+        profile = [float(T) for T in res.profile]
+        if share == 1.0:
+            return _PassedHeat(
+                float(res.Q), float(res.T_hot), 1.0, profile, rad, list(res.layers_in_range)
+            )
+        T_0, q_0, _ = self._unheated_face(side, h, T_aw, gas)
+        if side == "b":
+            q_0 = -q_0  # reported from A to B: out of face B
+
+        def moved(v: float, v_0: float) -> float:
+            return v_0 + share * (float(v) - v_0)
+
+        for s, area in zip("ab", self._face_areas(*areas), strict=True):
+            if f"q_rad_{s}" in rad:
+                q = moved(rad[f"q_rad_{s}"], q_0 if s == side else 0.0)
+                rad[f"q_rad_{s}"] = q
+                rad[f"Q_rad_{s}"] = q * area
+                rad[f"T_surface_{s}"] = moved(rad[f"T_surface_{s}"], T_0)
+        profile = [moved(T, T_0) for T in profile]
+        return _PassedHeat(
+            share * float(res.Q),
+            moved(res.T_hot, T_0),
+            share,
+            profile,
+            rad,
+            self._layers_in_range(profile),
+        )
+
     def adiabatic_coupling(
         self,
         h_a: float,
@@ -2131,28 +2216,14 @@ class ThermalWall:
         face balance, ``h (T_aw - T_s) + h_r (T_src - T_s) = 0`` (C++
         ``wall_adiabatic_face``); without radiation T_s = T_aw_a. No heat
         crosses the layers, so the whole stack sits at T_s."""
-        face = _radiation_face(self.radiation_a, gas_a, 1.0)
-        h_p = max(float(h_a), cb.WALL_HTC_KNEE)
-        r = _solver_tools.wall_adiabatic_face(float(T_aw_a), h_p, face.kind, face.T_src, face.k)
-        T_s = float(r.T_s)
-        layers_in_range = [
-            bool(cb.material_in_range(layer.material, T_s))
-            if layer.material.lower() not in ("generic", "custom")
-            else True
-            for layer in self.layers
-        ]
+        T_s, q_rad, face = self._unheated_face("a", h_a, T_aw_a, gas_a)
         prof = [T_s] * (len(self.layers) + 1)
+        layers_in_range = self._layers_in_range(prof)
         layer_k = [L.k_at(T_s) for L in self.layers]
         radiation: dict[str, float] = {}
         if face.kind:
-            if self.area_a is not None:
-                A = float(self.area_a)
-            elif self.contact_area is not None:
-                A = float(self.contact_area)
-            else:
-                A = float(A_conv_a)
-            radiation["q_rad_a"] = float(r.q_rad)
-            radiation["Q_rad_a"] = float(r.q_rad) * A
+            radiation["q_rad_a"] = q_rad
+            radiation["Q_rad_a"] = q_rad * self._face_areas(A_conv_a, A_conv_a)[0]
             radiation["T_surface_a"] = T_s
             if face.kind == 1:
                 radiation["eps_g_a"] = face.eps_g
@@ -2276,13 +2347,12 @@ class ThermalWall:
         # area kernel gives the exact Q, wall temperatures and Jacobian
         # (dQ/dh_b = dQ/dh_b' A_b/A_a). Without them, the one area as before.
         per_side = self.area_a is not None
+        A_eff, A_b = self._face_areas(A_conv_a, A_conv_b)
         if per_side:
-            A_eff = float(self.area_a)
-            r_b = float(self.area_b) / A_eff
+            r_b = A_b / A_eff
             h_b = float(h_b) * r_b
             layer_scale = self._layer_area_ratios()
         else:
-            A_eff = self.contact_area if self.contact_area is not None else min(A_conv_a, A_conv_b)
             layer_scale = [1.0] * len(self.layers)
 
         # The profile only places the layer temperatures; it refuses h <= 0,

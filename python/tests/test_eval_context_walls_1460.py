@@ -365,8 +365,9 @@ def test_applied_heat_preserves_bit_exact_summation_order() -> None:
 
 def test_wall_coupled_node_without_user_eb_reports_Q_withheld() -> None:
     """A wall-coupled interior node with no user EnergyBoundary still reports
-    Q_withheld and Q_fraction, and captures nonzero withheld wall heat when
-    stagnant."""
+    Q_withheld and Q_fraction. A stagnant node that is itself a wall's side is
+    given none to withhold: the hot stream keeps the heat (#1644; the hot
+    stream lost over 50 W to it, reported as withheld)."""
     net = FlowNetwork()
     net.add_node(PressureBoundary("h_in", Pt=2.0e5, Tt=1000.0, Y=AIR))
     net.add_node(PlenumNode("h_mid"))
@@ -420,10 +421,10 @@ def test_wall_coupled_node_without_user_eb_reports_Q_withheld() -> None:
         assert f"{nid}.Q_fraction" in sol
         assert f"{nid}.Q" not in sol
         assert sol[f"{nid}.Q_fraction"] == 0.0
-    # Flowing h_mid absorbs all its wall heat; stagnant c_mid withholds w.Q > 0.
     assert sol["h_mid.Q_withheld"] == 0.0
-    assert sol["w.Q"] > 50.0
-    assert sol["c_mid.Q_withheld"] == pytest.approx(sol["w.Q"], rel=1e-12)
+    assert sol["c_mid.Q_withheld"] == 0.0
+    assert abs(sol["w.Q"]) < 1e-9
+    assert sol["h_mid.Tt"] == pytest.approx(1000.0, abs=1e-9)
 
 
 @pytest.mark.parametrize("mode", ["wall", "target", "both"])

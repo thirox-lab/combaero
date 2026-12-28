@@ -2224,8 +2224,8 @@ solver = NetworkSolver(net)
 # temperature row closing it on the node's mixed Tt, and its readers take it.
 # A loop that nothing flows through reports the gas of what supplies it,
 # whatever the start (#1637); __x_solution__ keeps the unknown the solve ended
-# at. Not so where a tee or junction touches the loop, or one of its
-# chambers is itself a wall's side: its gas is then arbitrary.
+# at. Not so where a tee or junction touches the loop: its gas is then
+# arbitrary.
 # Stall detection ends doomed phases early: when hybr's best |F|
 # plateaus far from tolerance it hands over to the LM fallback, and
 # when the LM fallback plateaus too the attempt fails fast so the
@@ -2339,7 +2339,11 @@ fluid. Three modes:
   at zero flow (`cb.mixer_heat_per_unit_flow(m)` returns the enthalpy rise per
   unit heat and its derivative), so a dead end holds the temperature of what
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
-  wall heat aimed at a `WallNode`.
+  wall heat aimed at a `WallNode`. A `ThermalWall` with the node itself as a
+  side passes no more than the node takes up, so none is withheld there
+  (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
+  temperatures and its radiation are those of the heat passed. With none the
+  wall is at the flowing side's own face balance, like an adiabatic one.
 - **Custom node subclasses (`compute_derived_state`):** `PlenumNode`,
   `MomentumChamberNode`, and `CombustorNode` accept keyword-only
   `extra_Q: float = 0.0` (accumulated wall heat from the solver's evaluation

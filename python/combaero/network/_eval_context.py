@@ -92,6 +92,10 @@ class EvalContext:
         default_factory=dict
     )
     wall_Q: dict[str, float] = field(default_factory=dict)
+    #: The part of ``wall_Q`` a node is given as a wall's side itself, not
+    #: through an element's stream: what it does not take up no side loses
+    #: (#1644).
+    wall_Q_own: dict[str, float] = field(default_factory=dict)
     target_Q: dict[str, float] = field(default_factory=dict)
     wall_results: dict[str, Any] = field(default_factory=dict)
     #: A FuelBoundary's flow at this x, exp of its ln m_dot unknown (#1460).
