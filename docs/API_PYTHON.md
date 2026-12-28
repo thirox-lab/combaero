@@ -2058,8 +2058,9 @@ linear Mach path and bracketed by constant-Mach paths at either end; a
 -SIGMA_TOL`, `SIGMA_TOL = 1e-8`). A chain of crossflow segments is one control
 volume (a segment's momentum spans half of each station). What its holes bleed
 is the slow gas at the wall, so the rest keeps a higher mean total pressure:
-`sigma_norm_high` takes the bled gas at the station's static, the least total
-pressure it can have, and `sigma_norm` at the hole's drive (#1635). A junction, the
+`sigma_norm_high` takes the bled gas at the total pressure that pays for that
+(Bassett's straight run at each station) and no more, `sigma_norm` at the hole's
+drive (#1635). A junction, the
 legacy `TeeJunctionElement` included (#1231), is one control volume: a stream
 into it at its port node's state, a stream out of it at the mix it delivers
 there (a port chamber may also take other streams), at the port node's total
@@ -2670,7 +2671,10 @@ closure: the jet's head is its own, not the receiver's. Since 0.12.0
     Pa of total pressure (1.4 to 5.2 % of q_a).
 
   The solver's check is per chain (a crossflow chain is one control volume,
-  above), and every chain passes, so no solve is demoted.
+  above). On those liners friction covers it; a duct that bleeds most of its
+  flow was refused for it. Since #1635 the check credits the bled gas with
+  what Bassett's straight run gives the rest at its station, and refuses only
+  a recovery beyond that. The drive itself is unchanged.
   `HoleCd(supply_drive="static")` or a station kappa of 1 removes it, but
   neither is physical alone. Taking the hole's total from Bassett's own
   lateral-branch relation does not fix it either: it fails the second law by
@@ -2872,8 +2876,8 @@ the duct total with the recovered fraction f in 0.12.0 (`supply_drive` and
     flowing chamber, 30 deg holes. It converges with the duct flow
     reversing, and every element passes the second-law check. If a solve
     does fail after a warm-start proxy root was refused by the second law,
-    its failure message names the element and its `sigma_norm`. Still open:
-    the forward-flow case in #1125.
+    its failure message names the element and its `sigma_norm`. The
+    forward-flow case (#1125) no longer refuses a solve (#1635).
   - **Known gaps.** Held data (cross-source) give f ~ 0 for normal holes and
     for holes leaning across the supply flow, and f ~ 1 for 30 deg holes
     leaning with it (one lab). So the default f = 0 misses co-aligned holes

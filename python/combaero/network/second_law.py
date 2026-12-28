@@ -22,8 +22,8 @@ Every converged solve is checked twice after the fact:
   Mach path and bracketed by constant-Mach paths at either end:
   ``sigma_norm_low <= sigma_norm <= sigma_norm_high``. ``sigma_norm = sigma /
   (R sum_in m)`` is dimensionless; for a two-port it is ``-ln(Pt_out /
-  Pt_in)``. ``sigma_norm_high`` also takes bled gas at its least total
-  pressure (see the chain below). A verdict is ``"pass"``, ``"fail"`` (``sigma_norm_high <
+  Pt_in)``. ``sigma_norm_high`` also takes bled gas at less than the
+  duct's total pressure (see the chain below). A verdict is ``"pass"``, ``"fail"`` (``sigma_norm_high <
   -SIGMA_TOL``: even the most favourable path destroys entropy) or
   ``"not_checked"`` with the reason -- never a silent pass. A stream on the
   incompressible closure widens the band by that closure's resolution,
@@ -66,12 +66,12 @@ Control volumes
   (``from_kappa`` / ``to_kappa``), less any boundary. Streams crossing it:
   the chain's two ends, and every other element at a station (the holes), at
   the station's ``Pt`` (which a station's Pt = P closure makes its static
-  pressure), a duct-fed hole at the duct's total, its drive (#1087). What a
-  hole bleeds is the slow gas at the wall: the rest keeps a higher mean total
-  pressure, which a bleeding duct shows as a rise (Bassett's straight run:
-  half a head per unit of flow bled, for small bleeds). The bled gas gave
-  that up, so ``sigma_norm_high`` takes it at the station's static, the least
-  it can have: a duct that bleeds more than half its flow was refused with
+  pressure), a duct-fed hole at the duct's total, its drive (#1087). Against
+  that a bleed station creates total pressure: Bassett's straight run gives
+  what stays half a head per unit of flow bled, for small bleeds (#1125).
+  The bled gas, the slow gas at the wall, gave it up, so ``sigma_norm_high``
+  takes it at the total pressure that pays for that recovery and no more
+  (``_bled_Pt``): a duct that bleeds most of its flow was refused with
   the loss left out (#1635). Heat on a station node is taken as raising
   the node's mixed stream to the node's temperature. A hole whose jet brings
   axial momentum into the chain (``injection_angle_deg`` below 90, #813) is a
@@ -127,8 +127,9 @@ class _Stream:
     #: (Pt - P) / P of the node whose Pt the stream carries when that node is
     #: on the incompressible closure, else 0 (see ``_sigma``, #598).
     x_inc: float = 0.0
-    #: The least total pressure the stream can have where ``Pt`` is not its
-    #: own but the mean of the flow it is drawn from (bled gas, #1635).
+    #: The total pressure ``sigma_norm_high`` takes the stream at where it is
+    #: less than ``Pt``, the mean of the flow it is drawn from (bled gas,
+    #: ``_bled_Pt``, #1635).
     Pt_least: float | None = None
 
 
@@ -156,7 +157,7 @@ def _X(Y: Any) -> np.ndarray:
 
 def _sigma(cv: _Volume) -> dict[str, float]:
     """sigma [W/K], sigma_norm [-] and its band, in C++: over the heat's Mach
-    path, and over the total pressure bled gas can have (#1635)."""
+    path, and over the total pressure of bled gas (``_bled_Pt``, #1635)."""
 
     def streams(sts: list[_Stream], least: bool = False) -> list[Any]:
         return [
@@ -623,12 +624,10 @@ class SecondLawReport:
                         Pt=Pt,
                         pt_node=at,
                     )
-                    if not into_chain and eid not in jets:
-                        # What a hole draws comes off the wall, where the gas
-                        # is slow: its total pressure lies between the
-                        # station's static and the duct's mean total, and the
-                        # duct's gain by it is its loss (#1635).
-                        stream.Pt_least = min(stream.Pt, float(self._state(station).P))
+                    if not into_chain and pair is not None and pair.supply:
+                        Pt_neutral = self._bled_Pt(station, members)
+                        if Pt_neutral is not None and Pt_neutral < stream.Pt:
+                            stream.Pt_least = Pt_neutral
                     if stream.m:
                         (cv.inflows if into_chain else cv.outflows).append(stream)
         for nid in stations:
@@ -651,6 +650,41 @@ class SecondLawReport:
         if sum(st.m for st in cv.inflows) < cb.MIXER_HEAT_MDOT_FLOOR:
             return "no flow"
         return cv
+
+    def _bled_Pt(self, nid: str, members: list[str]) -> float | None:
+        """The total pressure of the gas a station bleeds that pays for what
+        Bassett's straight run gives the rest there, and no more (#1635).
+
+        Of the arriving flow a share q stays. With kappa =
+        STATION_KAPPA_BLEED_BASSETT the momentum balance over the station
+        (side_stream_momentum.h) puts the arriving gas's static at
+        P - (1 - q)(1 + q - kappa) h, P the node's, at mid-station, and h the
+        arriving head, and moves the rest's total by 2 (1 - q)((1 + q) / 2 -
+        kappa) h. The two streams together keep their flow work where the
+        bled gas has P + (kappa (1 + q) - q) h: half a head for a small
+        bleed, the slow gas at the wall. Not a claim about where it sits:
+        the least the check has to grant for a recovery that is measured. One
+        beyond it still counts as created. None where no flow both arrives
+        along the duct and stays in it."""
+        from .components import _moving_static_T
+
+        station = getattr(self.net.nodes[nid], "_crossflow_station", None)
+        if station is None:
+            return None
+        flows = {eid: self._flow(eid) or 0.0 for eid in members}
+        m_a, m_b = station.segment_flows(flows)
+        if m_a * m_b <= 0.0:
+            return None
+        arriving, onward = (m_a, m_b) if m_a > 0.0 else (-m_b, -m_a)
+        q = min(onward / arriving, 1.0)
+        st = self._state(nid)
+        seg = station.arriving or station.leaving
+        T = _moving_static_T(
+            st, station.mean_flow(flows), station.area, seg.regime == "incompressible"
+        ).T
+        rho = float(cb.density(T, float(st.P), list(st.X)))
+        head = (arriving / station.area) ** 2 / (2.0 * rho)
+        return float(st.P) + (cb.STATION_KAPPA_BLEED_BASSETT * (1.0 + q) - q) * head
 
     def _stations(self, members: list[str]) -> set[str]:
         """Nodes a member declares a station (``from_kappa`` / ``to_kappa``).

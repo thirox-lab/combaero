@@ -1,4 +1,4 @@
-"""The second-law check takes bled gas over the total pressures it can have (#1635).
+"""The second-law check credits bled gas with what its station gives the rest (#1635).
 
 A duct that bleeds through its wall gives up its slow gas, and what stays has
 a higher mean total pressure: Bassett's straight run gains half a velocity
@@ -10,21 +10,25 @@ refused, from about half its flow bled, though the solve had converged.
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import pytest
+from test_hole_supply_drive import _reversing_liner_net
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
     CrossflowSegmentElement,
     EffusionLiner,
     FlowNetwork,
+    ImpingementArray,
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
     NetworkSolver,
     PressureBoundary,
 )
-from combaero.network.second_law import SIGMA_TOL, _sigma, _Stream, _Volume
+from combaero.network.second_law import SecondLawReport
 
 _AIR = list(cb.species.dry_air_mass())
 _P = 101325.0
@@ -84,53 +88,104 @@ def test_a_duct_that_bleeds_most_of_its_flow_is_accepted(P_out: float, bled_min:
         assert v["sigma_norm"] < 0.0 < v["sigma_norm_high"]
 
 
-def test_the_band_is_the_bled_gass_velocity_head() -> None:
-    """The best end takes each bled stream at its station's static: it lies
-    above the central value by sum m_i ln(Pt_duct / P_station) / m_in."""
+def test_the_credit_is_what_the_station_gives_the_rest() -> None:
+    """The band's upper end takes each bled stream at the total pressure that
+    keeps its station's flow work: rebuilt here from the station kernel's own
+    static drop, sum m_i ln(Pt_duct / Pt_neutral) / m_in."""
     g = _liner(7500.0)
-    s = NetworkSolver(g)
-    r = s.solve(timeout=60)
+    r = NetworkSolver(g).solve(timeout=60)
     segs = _segments(g)
+    X = list(cb.mass_to_mole(_AIR))
+    area = _W * _H
+    credit = 0.0
+    for a, b in zip(segs[:-1], segs[1:], strict=True):
+        m_a, m_b = r[f"{a.id}.m_dot"], r[f"{b.id}.m_dot"]
+        P = r[f"{a.to_node}.P"]
+        half = cb.station_half_drop(m_a, m_b, P, 333.0, X, area, cb.STATION_KAPPA_BLEED_BASSETT)
+        rho = cb.density(333.0, P, X)
+
+        def head(m: float, rho: float = rho) -> float:
+            return (m / area) ** 2 / (2.0 * rho)
+
+        before = P + half.dP + head(m_a)
+        after = P - half.dP + head(m_b)
+        neutral = (m_a * before - m_b * after) / (m_a - m_b)
+        drive = P + head(0.5 * (m_a + m_b))
+        credit += (m_a - m_b) * math.log(drive / neutral)
     v = r["__second_law__"][segs[0].id]
-    stations = {e.to_node for e in segs[:-1]} | {e.from_node for e in segs[1:]}
-    m_in = r[f"{segs[0].id}.m_dot"]
-    lo = hi = 0.0
-    for e in g.elements.values():
-        if isinstance(e, CrossflowSegmentElement) or e.from_node not in stations:
-            continue
-        # At least the head at the thinner end of the duct flow, at most the
-        # inlet's, both on the inlet's density.
-        rho = cb.density(333.0, _P + 8000.0, list(cb.mass_to_mole(_AIR)))
-        q = [(r[f"{k.id}.m_dot"] / (_W * _H)) ** 2 / (2.0 * rho) for k in segs]
-        lo += r[f"{e.id}.m_dot"] * min(q) / (_P + 8100.0)
-        hi += r[f"{e.id}.m_dot"] * max(q) / (_P + 7000.0)
-    assert lo / m_in < v["sigma_norm_high"] - v["sigma_norm"] < 1.05 * hi / m_in
+    band = v["sigma_norm_high"] - v["sigma_norm"]
+    assert credit > 0.0
+    assert band == pytest.approx(credit / r[f"{segs[0].id}.m_dot"], rel=0.02)
     assert v["sigma_norm_low"] == v["sigma_norm"]
 
 
-def _one_station(kappa: float, bled: float) -> dict[str, float]:
-    """A frictionless station, a share ``bled`` of its flow leaving: the
-    straight run's total pressure moves by 2 (1 - q)(kappa - (1 + q) / 2)
-    heads, q = 1 - bled (side_stream_momentum.h)."""
-    head, q = 100.0, 1.0 - bled
-    drop = 2.0 * (1.0 - q) * (kappa - (1.0 + q) / 2.0) * head
-    return _sigma(
-        _Volume(
-            [_Stream(1.0, 333.0, _P + head, _AIR)],
-            [
-                _Stream(q, 333.0, _P + head - drop, _AIR),
-                _Stream(bled, 333.0, _P + head, _AIR, Pt_least=_P),
-            ],
+def test_a_recovery_beyond_bassetts_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The station term of before #1178 (kappa following the LEAVING stream in
+    reversed flow) manufactured total pressure, and this check caught it: the
+    credit for bled gas must not hide it."""
+    kernel = cb.station_half_drop
+
+    def before_1178(m_a, m_b, P, T, X, area, kappa, m_in=0.0, m_out=0.0):  # noqa: ANN001, ANN202
+        r = kernel(m_a, m_b, P, T, X, area, kappa, m_in, m_out)
+        if kappa == 0.0 or m_a <= m_b or (m_a >= 0.0 and m_b >= 0.0):
+            return r
+        none = kernel(m_a, m_b, P, T, X, area, 0.0)
+        c = 0.5 * kappa / (cb.density(T, P, list(X)) * area * area)
+        t = c * m_a * (m_a - m_b)
+        return SimpleNamespace(
+            dP=none.dP + t,
+            d_dm_a=none.d_dm_a + c * (2.0 * m_a - m_b),
+            d_dm_b=none.d_dm_b - c * m_a,
+            d_dP=none.d_dP - t / P,
+            d_dT=none.d_dT + t / T,
+            d_dm_in=0.0,
+            d_dm_out=0.0,
+            d_dY=none.d_dY,
         )
+
+    assert NetworkSolver(_reversing_liner_net()).solve(timeout=60)["__success__"]
+    monkeypatch.setattr(cb, "station_half_drop", before_1178)
+    r = NetworkSolver(_reversing_liner_net()).solve(timeout=60)
+    assert not r["__success__"]
+    assert "second law" in r["__message__"]
+
+
+def test_a_chain_that_bleeds_nothing_has_no_band() -> None:
+    """An impingement array into a flowing chamber: the pipe that carries the
+    whole flow on is no bleed (the review of #1639 found it credited with the
+    chamber's head)."""
+    D = 0.00254
+    span = 48.0 * D
+    area = 2.0 * D * span
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("supply", Pt=1.15e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("exit", Pt=1e5, Tt=300.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("mc", area=area))
+    ImpingementArray(
+        "ia", n_rows=6, d_jet=D, xn_d=5.0, yn_d=4.0, z_d=2.0, span=span,
+        plate_thickness=D, pattern="inline",
+    ).add_to(g, "supply", "mc")  # fmt: skip
+    g.add_element(
+        ChannelElement("pipe", "mc", "exit", length=0.1, diameter=math.sqrt(4.0 * area / math.pi))
     )
+    r = NetworkSolver(g).solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    v = r["__second_law__"]["ia__x1"]
+    assert v["group"].count("+") == 5
+    assert v["sigma_norm_low"] == v["sigma_norm"] == v["sigma_norm_high"]
 
 
-@pytest.mark.parametrize("bled", [1e-3, 0.02, 0.1, 0.3])
-def test_what_the_rest_gains_is_at_most_what_the_bled_gas_held(bled: float) -> None:
-    """Bassett's recovery (kappa 0.75) is paid for by the bled gas's head at
-    any bleed; one that leaves all its axial momentum in the duct (kappa 0)
-    gives the rest two heads per unit bled, more than the gas held, and stays
-    refused."""
-    bassett = _one_station(cb.STATION_KAPPA_BLEED_BASSETT, bled)
-    assert bassett["sigma_norm"] < 0.0 < bassett["sigma_norm_high"]
-    assert _one_station(0.0, bled)["sigma_norm_high"] < -SIGMA_TOL
+def test_a_station_the_flow_meets_at_gets_no_credit() -> None:
+    """Where the duct's two flows meet, all of both leaves through the holes:
+    nothing stays in the duct to have gained."""
+    s = NetworkSolver(_reversing_liner_net())
+    r = s.solve(timeout=60)
+    report = SecondLawReport(s, r["__x_solution__"], r)
+    segs = _segments(s.network)
+    ids = [e.id for e in segs]
+    given = {}
+    for a, b in zip(segs[:-1], segs[1:], strict=True):
+        meeting = r[f"{a.id}.m_dot"] > 0.0 > r[f"{b.id}.m_dot"]
+        given[meeting] = report._bled_Pt(a.to_node, ids)  # noqa: SLF001
+    assert given[True] is None
+    assert given[False] is not None
