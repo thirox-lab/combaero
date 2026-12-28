@@ -35,6 +35,7 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
+from combaero.network._eval_context import EvalContext
 from combaero.network.components import NetworkMixtureState
 from combaero.network.second_law import SecondLawReport
 from validation.cooling import jet_array_runner
@@ -352,6 +353,7 @@ def test_the_capacity_of_the_gap_gas_and_its_slopes(bypass: float | None, row: i
             ("hot_in", 1234.0, T_hot),  # its Tt is not what the wall drives with
             x,
             read,
+            EvalContext(),
         )
 
     cap = capacity(x, T0)

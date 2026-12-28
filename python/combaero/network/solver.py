@@ -101,7 +101,9 @@ class _WallCapacity:
     ``dm`` by flow unknown index, ``dT`` by the Tt of a node, ``dY`` by a node's
     composition (callables, evaluated only when the relay needs them), ``dT_aw``
     and ``dT_aw_other`` by the T_aw of this side and the other. ``sign``: whether
-    the stream runs along the element's declared direction."""
+    the stream runs along the element's declared direction. ``share``: the part
+    of the wall's heat this side takes up, below 1 only for a node with next to
+    no flow (``_node_heat_share``), and its slopes ``dshare`` by flow unknown."""
 
     C: float
     dm: dict[int, float] = field(default_factory=dict)
@@ -110,6 +112,8 @@ class _WallCapacity:
     dT_aw: float = 0.0
     dT_aw_other: float = 0.0
     sign: float = 1.0
+    share: float = 1.0
+    dshare: dict[int, float] = field(default_factory=dict)
 
 
 def _never() -> bool:
@@ -3710,8 +3714,7 @@ class NetworkSolver:
         With at most one such node, or boundaries alone, no flow can pass
         through the region. With more, one too small to show in the pressures
         may, and the region is left as solved; so is one a tee or junction
-        touches, and one with a chamber that is itself a wall's side, whose
-        heat the solution has from the gas it ended with (#1644)."""
+        touches."""
         nodes = self.network.nodes
         elements = self.network.elements
         two = self._two_port_mdot_indices()
@@ -3746,9 +3749,6 @@ class NetworkSolver:
         shut = {n for n in zero if len(meets[n]) == 1}
         boundaries = {n for n, node in nodes.items() if node.is_flow_boundary} - zero
         given = {n for n in boundaries if isinstance(nodes[n], MassFlowBoundary)}
-        wall_sides = {
-            eid for w in self.network.walls.values() for eid in (w.element_a, w.element_b)
-        }
         live = {eid: ns for eid, ns in ends.items() if not shut.intersection(ns)}
 
         def closed_off(start: str, cut: str) -> bool:
@@ -3803,8 +3803,6 @@ class NetworkSolver:
                             stack.append(b)
             tanks = [n for n in supplies if n in boundaries]
             if not supplies or len(supplies) - len(tanks) + bool(tanks) > 1:
-                continue
-            if wall_sides.intersection(region):
                 continue
             fed = [n for n, feeds in supplies.items() if feeds] or list(supplies)
             out.update(self._gas_reaching(region, sorted(fed), live, ctx))
@@ -4082,6 +4080,66 @@ class NetworkSolver:
                 out.append((-float(x[i]), i, -1.0, e.to_node))
         return out
 
+    @staticmethod
+    def _heat_passed(res: Any, share: float, T_other: float) -> tuple[float, float, list[float]]:
+        """(Q, T_hot, layer temperatures) of a wall that passes ``share`` of
+        its coupling's heat (#1644): with less heat every temperature in it
+        moves towards the other side's gas at ``T_other``, linearly."""
+        Q, T_hot, layers = float(res.Q), float(res.T_hot), [float(T) for T in res.profile]
+        if share == 1.0:
+            return Q, T_hot, layers
+        return (
+            share * Q,
+            T_other + share * (T_hot - T_other),
+            [T_other + share * (T - T_other) for T in layers],
+        )
+
+    def _flow_into(
+        self, nid: str, x: np.ndarray, ctx: EvalContext
+    ) -> tuple[float, dict[int, float]]:
+        """The flow [kg/s] the elements deliver into node ``nid`` at ``x``, and
+        its slopes by unknown index: from ``x`` alone, for a wall's side read
+        before the node's turn."""
+        two = self._two_port_mdot_indices()
+        rev = {eid for eid, i in two.items() if x[i] < 0.0}
+        up_elems, rev_in, jct_in = self._delivering_elements(nid, rev, ctx.rev_junctions)
+        m = 0.0
+        dm: dict[int, float] = {}
+
+        def add(flow: float, jac: Mapping[int, float]) -> None:
+            nonlocal m
+            m += flow
+            for j, c in jac.items():
+                dm[j] = dm.get(j, 0.0) + c
+
+        for elem in up_elems:
+            indices = self._unknown_indices.get(elem.id, [])
+            if indices:
+                add(float(elem.flow_at_node(nid, x, indices)), elem.flow_jac_at_node(nid, indices))
+        for elem in rev_in:
+            add(-float(x[two[elem.id]]), {two[elem.id]: -1.0})
+        for elem in jct_in:
+            for _, flow, jac in self._junction_streams(nid, *ctx.rev_junctions[elem.id]):
+                add(flow, jac)
+        return m, dm
+
+    def _node_heat_share(
+        self, nid: str, x: np.ndarray, ctx: EvalContext
+    ) -> tuple[float, dict[int, float]]:
+        """The part of its heat a node takes up at the flow that arrives, and
+        its slopes by unknown index: 1 at and above MIXER_HEAT_MDOT_FLOOR,
+        fading to 0 at rest as the mixer's own (cb.mixer_heat_per_unit_flow).
+
+        A wall on a node passes its other side this part alone (#1644). Given
+        all of it, a coolant was heated by 86 W from a chamber nothing flows
+        through, which nothing had lost."""
+        m, dm = self._flow_into(nid, x, ctx)
+        if m >= cb.MIXER_HEAT_MDOT_FLOOR:
+            return 1.0, {}
+        phi, dphi = cb.mixer_heat_per_unit_flow(m)
+        slope = phi + m * dphi
+        return m * phi, {j: slope * c for j, c in dm.items()}
+
     def _wall_capacity(
         self,
         eid: str,
@@ -4089,6 +4147,7 @@ class NetworkSolver:
         other: tuple[str | None, float, float],
         x: np.ndarray,
         read: Callable[[str], NetworkMixtureState],
+        ctx: EvalContext,
     ) -> _WallCapacity:
         """The capacity rate of one wall side's stream.
 
@@ -4120,7 +4179,8 @@ class NetworkSolver:
         feed, state, T_aw = side
         feed_other, T_other, T_aw_other = other
         if eid in self.network.nodes:
-            return _WallCapacity(math.inf)
+            share, dshare = self._node_heat_share(eid, x, ctx)
+            return _WallCapacity(math.inf, share=share, dshare=dshare)
         nid = self.network.elements[eid].wall_gas_node
         if nid is None:
             m = float(state.m_dot)
@@ -4293,10 +4353,10 @@ class NetworkSolver:
 
                 Tt_a, Tt_b = float(state_a.Tt), float(state_b.Tt)
                 cap_a = self._wall_capacity(
-                    elem_a_id, (feed_a, state_a, T_aw_a), (feed_b, Tt_b, T_aw_b), x, read
+                    elem_a_id, (feed_a, state_a, T_aw_a), (feed_b, Tt_b, T_aw_b), x, read, ctx
                 )
                 cap_b = self._wall_capacity(
-                    elem_b_id, (feed_b, state_b, T_aw_b), (feed_a, Tt_a, T_aw_a), x, read
+                    elem_b_id, (feed_b, state_b, T_aw_b), (feed_a, Tt_a, T_aw_a), x, read, ctx
                 )
                 wall_result = wall.compute_coupling(
                     h_a,
@@ -4312,8 +4372,10 @@ class NetworkSolver:
                 )
                 ctx.wall_results[wall.id] = wall_result
 
-                # Convention: Q > 0 means heat flows A->B
+                # Convention: Q > 0 means heat flows A->B. This side is given
+                # the part the other side takes up; its own, its mixer fades.
                 Q_inject = -wall_result.Q if is_side_a else wall_result.Q
+                Q_inject *= (cap_b if is_side_a else cap_a).share
 
                 # Store ChannelResults for Jacobian relay
                 wall_contributions.append(
@@ -4334,6 +4396,9 @@ class NetworkSolver:
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:
             ctx.wall_Q[nid] = sum(c[1] for c in wall_contributions)
+            ctx.wall_Q_own[nid] = sum(
+                c[1] for c in wall_contributions if (c[3] if c[5] else c[4]) == nid
+            )
 
         return wall_contributions
 
@@ -4397,6 +4462,7 @@ class NetworkSolver:
             (None, float(hl.T_ext), float(hl.T_ext)),
             x,
             lambda n: self._get_node_state_with_prev(self.network.nodes[n], x, ctx, pass_state),
+            ctx,
         )
         gas_a = (
             (float(state_a.Tt), float(state_a.P), list(state_a.Y))
@@ -4441,23 +4507,26 @@ class NetworkSolver:
             else None
         )
         hl = wall.heat_loss
+        share = 1.0
         if hl is None:
             res: Any = wall.adiabatic_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, gas_a)
             C_a = math.inf
         else:
-            C_a = self._wall_capacity(
+            cap_a = self._wall_capacity(
                 wall.element_a,
                 (feed_a, state_a, float(ch_a.T_aw)),
                 (None, float(hl.T_ext), float(hl.T_ext)),
                 x,
                 lambda n: self._get_node_state(self.network.nodes[n], x, ctx),
-            ).C
+                ctx,
+            )
+            C_a, share = cap_a.C, cap_a.share
             res = wall.heat_loss_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a)
         ctx.wall_results[wid] = res
-        Q = float(res.Q)
+        Q, T_hot, T_layers = self._heat_passed(res, share, float(hl.T_ext) if hl else 0.0)
         sol_dict[f"{wid}.Q"] = Q
         sol_dict[f"{wid}.Q_loss"] = Q
-        sol_dict[f"{wid}.T_hot"] = float(res.T_hot)
+        sol_dict[f"{wid}.T_hot"] = T_hot
         sol_dict[f"{wid}.UA"] = float(res.UA)
         sol_dict[f"{wid}.NTU"] = float(res.UA) / C_a if 0.0 < C_a < math.inf else 0.0
         sol_dict[f"{wid}.effectiveness"] = float(res.effectiveness)
@@ -4481,7 +4550,7 @@ class NetworkSolver:
             sol_dict[f"{wid}.{key}"] = float(val)
         for key, val in (getattr(res, "radiation", None) or {}).items():
             sol_dict[f"{wid}.{key}"] = float(val)
-        sol_dict[f"{wid}.T_interface"] = list(res.profile)
+        sol_dict[f"{wid}.T_interface"] = T_layers
         sol_dict[f"{wid}.material_in_range"] = float(all(res.layers_in_range))
         sol_dict[f"{wid}.kT_converged"] = float(res.kT_converged)
 
@@ -5389,7 +5458,11 @@ class NetworkSolver:
                 ch_b,
                 (cap_a, cap_b),
             ) in wall_contributions:
-                sign = -1.0 if is_side_a else 1.0
+                other = cap_b if is_side_a else cap_a
+                sign = (-1.0 if is_side_a else 1.0) * other.share
+                for idx, dshare in other.dshare.items():
+                    nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
+                    nr["T"] += dTt_mix_dQ * (-1.0 if is_side_a else 1.0) * wall_result.Q * dshare
 
                 # The capacity rates: by the flows they are made of, and by
                 # the temperature and composition of the nodes they come from.
@@ -10708,6 +10781,13 @@ class NetworkSolver:
         # where its solve does not converge.
         ctx_root = EvalContext()
         self._propagate_states(final_x, ctx=ctx_root, record_boundary_arrivals=True)
+        # From here on a node's own wall heat is what it took up: the rest was
+        # never taken from the wall's other side (_node_heat_share, #1644).
+        for nid, q in ctx_root.wall_Q_own.items():
+            share, _ = self._node_heat_share(nid, final_x, ctx_root)
+            if share < 1.0:
+                ctx_root.wall_Q_own[nid] = share * q
+                ctx_root.wall_Q[nid] = (ctx_root.wall_Q[nid] - q) + share * q
         if ctx_check is not None:
             ctx_root.choked_bounded = dict(ctx_check.choked_bounded)
         if success:
@@ -10918,6 +10998,7 @@ class NetworkSolver:
                     (feed_b, Tt_b, float(ch_result_b.T_aw)),
                     final_x,
                     read,
+                    ctx_root,
                 )
                 cap_b = self._wall_capacity(
                     wall.element_b,
@@ -10925,6 +11006,7 @@ class NetworkSolver:
                     (feed_a, Tt_a, float(ch_result_a.T_aw)),
                     final_x,
                     read,
+                    ctx_root,
                 )
                 counterflow = wall.is_counterflow(cap_a.sign, cap_b.sign)
                 wall_res = wall.compute_coupling(
@@ -10941,8 +11023,12 @@ class NetworkSolver:
                 )
                 ctx_root.wall_results[wid] = wall_res
 
-                sol_dict[f"{wid}.Q"] = float(wall_res.Q)
-                sol_dict[f"{wid}.T_hot"] = float(wall_res.T_hot)
+                other = ch_result_b if cap_a.share <= cap_b.share else ch_result_a
+                Q_passed, T_hot, T_layers = self._heat_passed(
+                    wall_res, cap_a.share * cap_b.share, float(other.T_aw)
+                )
+                sol_dict[f"{wid}.Q"] = Q_passed
+                sol_dict[f"{wid}.T_hot"] = T_hot
                 # The exchange: UA, NTU on the smaller capacity rate, and the
                 # effectiveness Q / (C_min dT) (0 between two reservoirs).
                 C_min = min(cap_a.C, cap_b.C)
@@ -10961,7 +11047,7 @@ class NetworkSolver:
                 # Q > 0 flows A -> B, so A's target receives -Q and B's +Q.
                 q_to_boundary = 0.0
                 if tgt_a != tgt_b:
-                    for tgt, q_in in ((tgt_a, -float(wall_res.Q)), (tgt_b, float(wall_res.Q))):
+                    for tgt, q_in in ((tgt_a, -Q_passed), (tgt_b, Q_passed)):
                         if tgt in self._wall_coupled_nodes:
                             continue
                         if self.network.nodes[tgt].is_flow_boundary:
@@ -10989,7 +11075,7 @@ class NetworkSolver:
 
                 # Temperature profile [K], side A to side B: from wall_res
                 # (k(T) at its fixed point, h floored as the coupling floors it).
-                sol_dict[f"{wid}.T_interface"] = list(wall_res.profile)
+                sol_dict[f"{wid}.T_interface"] = T_layers
                 # 1 when every layer's k came from its material's sourced range,
                 # 0 when any followed the k(T) envelope (#882).
                 sol_dict[f"{wid}.material_in_range"] = float(all(wall_res.layers_in_range))
@@ -11023,6 +11109,7 @@ class NetworkSolver:
             # (m_in = 7.3), so that remainder is snapped to zero rather than
             # reported as heat withheld.
             withheld = 0.0
+            q_given -= ctx_root.wall_Q_own.get(nid, 0.0)
             if q_given != 0.0:
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
                 withheld = q_given * (1.0 - m_in * phi)

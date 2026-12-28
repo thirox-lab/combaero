@@ -469,9 +469,9 @@ def test_a_compressor_out_of_a_dead_loop_leaves_its_gas() -> None:
     assert solved
 
 
-def test_a_walled_chamber_at_rest_is_left_as_solved() -> None:
-    """The solution's wall heat is from the gas it ended with; the report's
-    wall read another one's (#1644)."""
+def test_a_walled_chamber_at_rest_takes_no_heat() -> None:
+    """The hot stream beside it left at 1274 to 1468 K by the start, with the
+    arbitrary gas of a loop at rest behind the wall (#1644)."""
     A = 1e-3
     for seed in range(3):
         g = FlowNetwork()
@@ -499,9 +499,11 @@ def test_a_walled_chamber_at_rest_is_left_as_solved() -> None:
         _, r = _solve(g, seed, must=False)
         if not r["__success__"]:
             continue
-        X = list(cb.mass_to_mole(_AIR))
-        lost = r["h.m_dot"] * (cb.h_mass(1500.0, X) - cb.h_mass(r["H.Tt"], X))
-        assert abs(r["w.Q"]) == pytest.approx(lost, rel=1e-3)
+        assert r["H.Tt"] == pytest.approx(1500.0, abs=1e-6)
+        assert abs(r["w.Q"]) < 1e-6
+        assert r["w.T_hot"] == pytest.approx(1500.0, abs=1.0)
+        for n in ("N1", "N2", "N3"):
+            assert r[f"{n}.Tt"] == pytest.approx(500.0, rel=1e-6)
 
 
 @_NOTHING_FLOWS

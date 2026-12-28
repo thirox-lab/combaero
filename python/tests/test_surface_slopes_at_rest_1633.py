@@ -14,24 +14,13 @@ import pytest
 
 import combaero as cb
 from combaero.network import (
-    ChannelElement,
-    CombustorNode,
     ConvectiveSurface,
-    FlowNetwork,
     ImpingementModel,
-    MomentumChamberNode,
-    NetworkSolver,
-    OrificeElement,
     PinFinModel,
-    PlenumNode,
-    PressureBoundary,
     RibbedModel,
     SingleJetImpingementModel,
     SmoothModel,
-    ThermalWall,
-    WallLayer,
 )
-from combaero.network._eval_context import EvalContext
 
 _X = list(cb.species.dry_air())
 _Y = list(cb.species.dry_air_mass())
@@ -84,63 +73,3 @@ def test_the_pressure_drop_starts_laminar() -> None:
     rho, mu = cb.density(800.0, 2e5, _X), cb.viscosity(800.0, 2e5, _X)
     assert r.dP == 0.0
     assert r.ddP_dmdot == pytest.approx(32.0 * mu * _L / (rho * _D**2 * _A), rel=1e-12)
-
-
-@pytest.mark.parametrize("kind", ["combustor", "chamber"])
-def test_a_wall_on_a_node_at_rest_moves_with_its_gas(kind: str) -> None:
-    """A wall between a node nothing flows through and a cooling channel: the
-    coolant's temperature moves with the node's, here through the split of the
-    two streams mixed ahead of it. It read 0.094 K/(kg/s) for 311."""
-    g = FlowNetwork()
-    boundaries = (
-        ("hot", 2.02e5, 1200.0),
-        ("mild", 2.02e5, 700.0),
-        ("out", 2e5, 300.0),
-        ("cold", 2.02e5, 500.0),
-    )
-    for nid, Pt, Tt in boundaries:
-        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=Tt, Y=_Y))
-    g.add_node(PlenumNode("mix"))
-    g.add_node(PlenumNode("cool"))
-    kw = {"area": 3e-3, "Dh": 0.06, "surface": ConvectiveSurface(area=0.05)}
-    g.add_node(
-        CombustorNode("k", method="complete", **kw)
-        if kind == "combustor"
-        else MomentumChamberNode("k", **kw)
-    )
-    for eid, a, b in (
-        ("h", "hot", "mix"),
-        ("m", "mild", "mix"),
-        ("by", "mix", "out"),
-        ("in", "mix", "k"),
-        ("ex", "k", "out"),
-        ("c2", "cool", "out"),
-    ):
-        g.add_element(OrificeElement(eid, a, b, Cd=0.7, diameter=0.01, correlation="fixed"))
-    g.add_element(
-        ChannelElement(
-            "c1", "cold", "cool", length=1.0, diameter=0.02,
-            surface=ConvectiveSurface(area=math.pi * 0.02),
-        )
-    )  # fmt: skip
-    g.add_wall(ThermalWall(id="w", element_a="k", element_b="c1", layers=[WallLayer(0.001, 20.0)]))
-    s = NetworkSolver(g)
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    idx = {n: i for i, n in enumerate(s.unknown_names)}
-    flows = {"h": 0.01, "m": 0.01, "by": 0.02, "in": 0.0, "ex": 0.0, "c1": 0.01, "c2": 0.01}
-    for eid, m in flows.items():
-        x[idx[f"{eid}.m_dot"]] = m
-
-    def T_cool(x: np.ndarray) -> float:
-        ctx = EvalContext()
-        s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
-        return ctx.nodes["cool"].Tt
-
-    relay = s._propagate_states(x, ctx=EvalContext())  # noqa: SLF001
-    i, step = idx["h.m_dot"], 1e-6
-    up, dn = x.copy(), x.copy()
-    up[i] += step
-    dn[i] -= step
-    fd = (T_cool(up) - T_cool(dn)) / (2.0 * step)
-    assert fd > 100.0
-    assert relay["cool"][i]["T"] == pytest.approx(fd, rel=1e-5)
