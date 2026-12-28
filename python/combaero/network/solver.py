@@ -554,18 +554,12 @@ _STALL_COUNT_MIN_REL = 0.03
 # made (in a driven net, the hotter the node the less it flows), not the
 # network's. A dead end's root takes up < 1e-12 of its heat (#626).
 _HEAT_FADE_TOL = 1e-6
-# An element whose ends' Pt agree to this share has no drive (_loops_at_rest,
-# #1637). Loops at rest agree to 8e-13 or better (277 solved: orifices of 1 mm
-# to 20 cm, 2 and 30 bar, 10 nudged starts each); the drives of a real flow
-# through 1 um holes were 1e-2 there. The same loops are found from 1e-12 to
-# 1e-3; _FRACTION_DRIVE_PT_RTOL's value and meaning.
+# An element whose ends' Pt agree to this share has no drive (_gas_at_rest,
+# #1637). Loops at rest agree to 8e-13 or better (orifices of 1 mm to 20 cm, 2
+# and 30 bar, 350 nudged starts); the drives of a real flow through 1 um holes
+# were 1e-2 there. The same loops are found from 1e-12 to 1e-3;
+# _FRACTION_DRIVE_PT_RTOL's value and meaning.
 _NO_DRIVE_PT_RTOL = _FRACTION_DRIVE_PT_RTOL
-# The flows [kg/s] a loop at rest is given (_settle_loops_at_rest): round it,
-# and from each supply. Below 1e-12 the mixers relay no slopes, so the loop's
-# composition would not settle; from 1e-12 on the ledger sees what crosses a
-# boundary. No row can tell either from 0.
-_AT_REST_CIRCULATION = 2e-12
-_AT_REST_FEED = 1e-13
 # A compressible momentum chamber's closure Pt = P0(P, T0, |m|/A) had two
 # static roots for one (Pt, m): the subsonic one and a supersonic one below the
 # sonic P*. No element here accelerates a stream past Mach 1 (a constant-area
@@ -3697,131 +3691,141 @@ class NetworkSolver:
             (a, b) for a in tears for b in comp_of if b != a and comp_of[b] == comp_of[a]
         }
 
-    def _loops_at_rest(
-        self, x: np.ndarray, ctx: EvalContext
-    ) -> list[tuple[dict[str, float], dict[str, float]]]:
-        """The regions of recirculation loops that carry no flow at the root
-        ``x`` (#1637): per region, the flow each of its elements is given at
-        rest (negative against its declared direction, 0 if shut), and the
-        total pressure each of its nodes rests at.
+    def _gas_at_rest(self, x: np.ndarray, ctx: EvalContext) -> dict[str, tuple[float, list[float]]]:
+        """The gas (Tt, Y) of the nodes of recirculation loops that carry no
+        flow at the root ``x``, and of the dead ends on them (#1637).
 
-        From a torn node outward, through elements without a drive (their
-        ends' Pt agree to _NO_DRIVE_PT_RTOL) and through zero-flow feeds
-        (#1500), up to what supplies the region: a boundary, or a node some
-        other element runs into or out of. With at most one such node, or
-        boundaries alone, mass conservation leaves the region no flow. With
-        more, a flow too small to show in the pressures may pass: left as
-        solved, as is a region with a junction or tee, whose flows are not one
-        per element."""
+        Nothing sets it: what flows there is rounding, and a loop on one 500 K
+        tank read 58 to 27,530 K, by the start. It is given the gas that would
+        reach it from what supplies it, through a compressor or turbine on the
+        way; of several supplies equal parts. For the report alone: ``x``
+        stays the root the solver found.
+
+        A region at rest spreads from a torn node through elements that carry
+        nothing: those without a drive (their ends' Pt agree to
+        _NO_DRIVE_PT_RTOL), those of a shut mass-flow boundary, and those that
+        alone join a part without any flow boundary to the rest (mass
+        conservation). It ends at its supplies: pressure boundaries, and nodes
+        some other element runs into or out of. With at most one such node, or
+        boundaries alone, no flow can pass through the region. With more, one
+        too small to show in the pressures may, and the region is left as
+        solved; so is one a tee or junction touches."""
         nodes = self.network.nodes
+        elements = self.network.elements
         two = self._two_port_mdot_indices()
-        Pt = {n: float(self._get_node_state(node, x, ctx).Pt) for n, node in nodes.items()}
+        ends = {
+            eid: tuple(dict.fromkeys([*e.all_source_nodes(), *e.all_sink_nodes()]))
+            for eid, e in elements.items()
+        }
+        meets: dict[str, list[str]] = {n: [] for n in nodes}
+        for eid, ns in ends.items():
+            for n in ns:
+                meets[n].append(eid)
 
-        def shut(e: Any) -> bool:
-            ends = (nodes[e.from_node], nodes[e.to_node])
-            return any(isinstance(n, MassFlowBoundary) and not n.m_dot for n in ends)
-
-        def no_drive(e: Any) -> bool:
-            a, b = Pt[e.from_node], Pt[e.to_node]
+        def no_drive(eid: str) -> bool:
+            if eid not in two:
+                return False
+            a, b = (float(self._get_node_state(nodes[n], x, ctx).Pt) for n in ends[eid])
             return abs(a - b) <= _NO_DRIVE_PT_RTOL * max(a, b)
 
-        meets: dict[str, list[Any]] = {n: [] for n in nodes}
-        running: set[str] = set()
-        for e in self.network.elements.values():
-            ends = {*e.all_source_nodes(), *e.all_sink_nodes()}
-            for n in ends:
-                meets[n].append(e)
-            if e.id not in two or not (shut(e) or e.id in self._zero_flow_feeds or no_drive(e)):
-                running |= ends
+        # A torn node sits on a cycle: at rest, two elements of it have no
+        # drive. Without one the search below, linear per element, is spared.
+        tears = [n for n in self._tear_index if sum(map(no_drive, meets[n])) >= 2]
+        if not tears:
+            return {}
 
-        out: list[tuple[dict[str, float], dict[str, float]]] = []
-        seen: set[str] = set()
-        for tear in self._tear_index:
-            if tear in seen or tear in running:
+        given = {n for n, node in nodes.items() if isinstance(node, MassFlowBoundary)}
+        shut = {n for n in given if self._boundary_m_dot(nodes[n], ctx) == 0.0}
+        live = {eid: ns for eid, ns in ends.items() if not shut.intersection(ns)}
+
+        def closed_off(start: str, cut: str) -> bool:
+            """Whether nothing but ``cut`` joins ``start`` to a flow boundary."""
+            seen, stack = {start}, [start]
+            while stack:
+                n = stack.pop()
+                if nodes[n].is_flow_boundary:
+                    return False
+                for eid in meets[n]:
+                    if eid != cut and eid in live:
+                        new = [b for b in live[eid] if b not in seen]
+                        seen.update(new)
+                        stack.extend(new)
+            return True
+
+        def at_rest(eid: str) -> bool:
+            if eid not in two:
+                return False
+            if any(closed_off(n, eid) for n in live[eid]):
+                return True
+            return not given.intersection(live[eid]) and no_drive(eid)
+
+        running = {n for eid, ns in live.items() if not at_rest(eid) for n in ns}
+        out: dict[str, tuple[float, list[float]]] = {}
+        for tear in tears:
+            if tear in out or tear in running:
                 continue
             region, stack = [tear], [tear]
-            edges: dict[str, Any] = {}
-            supplies: set[str] = set()
+            supplies: dict[str, bool] = {}  # whether one is declared to feed it
             while stack:
-                for e in meets[stack.pop()]:
-                    edges[e.id] = e
-                    for b in (e.from_node, e.to_node):
+                n = stack.pop()
+                for eid in meets[n]:
+                    for b in live.get(eid, ()):
                         if b in running or nodes[b].is_flow_boundary:
-                            supplies.add(b)
+                            feeds = b in elements[eid].all_source_nodes()
+                            supplies[b] = supplies.get(b, False) or feeds
                         elif b not in region:
                             region.append(b)
                             stack.append(b)
-            seen.update(region)
-            supplies = {n for n in supplies if not isinstance(nodes[n], MassFlowBoundary)}
-            tanks = {n for n in supplies if nodes[n].is_flow_boundary}
-            if not supplies or len(supplies - tanks) + bool(tanks) > 1:
+            tanks = [n for n in supplies if nodes[n].is_flow_boundary]
+            if not supplies or len(supplies) - len(tanks) + bool(tanks) > 1:
                 continue
-            # What is declared to feed the region does; if nothing is, what it
-            # is declared to feed.
-            fed = any(e.from_node in supplies for e in edges.values())
-            way = {
-                eid: 0.0
-                if shut(e)
-                else _AT_REST_FEED * (-1.0 if e.to_node in supplies and not fed else 1.0)
-                if {e.from_node, e.to_node} & supplies
-                else _AT_REST_CIRCULATION
-                for eid, e in edges.items()
-            }
-            level = {n: Pt[n] for n in sorted(supplies)}
-            for start in [*level, *region]:
-                level.setdefault(start, Pt[start])
-                stack = [start]
-                while stack:
-                    n = stack.pop()
-                    for e in filter(no_drive, meets[n]):
-                        for b in (e.from_node, e.to_node):
-                            if b in region and b not in level and e.id in edges:
-                                level[b] = level[n]
-                                stack.append(b)
-            out.append((way, {n: level[n] for n in region}))
+            fed = [n for n, feeds in supplies.items() if feeds] or list(supplies)
+            for n, gas in self._gas_reaching(region, sorted(fed), live, ctx).items():
+                out[n] = gas
         return out
 
-    def _settle_loops_at_rest(
-        self, x: np.ndarray, accept: Callable[[np.ndarray], bool]
-    ) -> np.ndarray:
-        """The root ``x`` with every recirculation loop that carries no flow
-        at rest on its supply's pressure, a vanishing circulation and a feed
-        from the supply, and its torn nodes at the Tt of that mix (#1637).
-
-        Nothing sets the temperature or composition of such a loop: its flows
-        are rounding, and a loop on one 500 K tank was reported at 58 to
-        27,530 K, by the start. Fed, however little, it holds its supply's gas
-        (a mix of equal feeds, if several supply it). The search for the root
-        is untouched; a state ``accept`` refuses is not taken."""
-        if not self._tear_index:
-            return x
-        ctx = EvalContext()
-        self._propagate_states(x, with_relay=False, ctx=ctx)
-        two = self._two_port_mdot_indices()
-        n_tears = len(self._tear_index)
-        T_start = float(self._infer_reference_state()["T"])
-        for way, level in self._loops_at_rest(x, ctx):
-            x_fed = np.array(x, dtype=float)
-            for n, P in level.items():
-                for name in (f"{n}.P", f"{n}.Pt"):
-                    if name in self._name_to_index:
-                        x_fed[self._name_to_index[name]] = P
-            for eid, m in way.items():
-                x_fed[two[eid]] = m
-            own = [(k, i) for k, (n, i) in enumerate(self._tear_index.items()) if n in level]
-            cols = [i for _, i in own]
-            x_fed[cols] = T_start  # not the solved one, which may be 1e7 K
-            try:
-                for _ in range(3):  # linear but for cp(T) and a wall's coefficients
-                    F, J = self._residuals_and_jacobian(x_fed)
-                    rows = [len(F) - n_tears + k for k, _ in own]
-                    J_own = J.tocsr()[rows][:, cols].toarray()
-                    x_fed[cols] -= np.linalg.solve(J_own, np.asarray(F)[rows])
-                if accept(x_fed):
-                    x = x_fed
-            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
-                self._record_exception(exc, "probe")
-        return x
+    def _gas_reaching(
+        self,
+        region: list[str],
+        supplies: list[str],
+        live: Mapping[str, tuple[str, ...]],
+        ctx: EvalContext,
+    ) -> dict[str, tuple[float, list[float]]]:
+        """The gas (Tt, Y) each node of ``region`` would hold, fed equally by
+        each of ``supplies`` over the fewest elements, a compressor's or
+        turbine's outlet gas behind one crossed as declared."""
+        arrivals: dict[str, list[tuple[float, list[float]]]] = {n: [] for n in region}
+        joins: dict[str, list[str]] = {}
+        for eid, ns in live.items():
+            for n in ns:
+                joins.setdefault(n, []).append(eid)
+        for supply in supplies:
+            nd = ctx.nodes[supply]
+            gas = {supply: (float(nd.Tt), [float(y) for y in nd.Y])}
+            queue = [supply]
+            for n in queue:
+                for eid in joins.get(n, ()):
+                    e = self.network.elements[eid]
+                    for b in live[eid]:
+                        if b in gas or b not in arrivals:
+                            continue
+                        T, Y = gas[n]
+                        if isinstance(e, TurbomachineElement) and e.from_node == n:
+                            probe = NetworkMixtureState(P=0.0, Pt=0.0, Tt=T, m_dot=0.0, Y=Y)
+                            T = float(e.outlet_stagnation(probe)[0])
+                        gas[b] = (T, Y)
+                        arrivals[b].append(gas[b])
+                        queue.append(b)
+        out = {}
+        for n, gases in arrivals.items():
+            if len(gases) == 1:
+                out[n] = gases[0]
+                continue
+            Y = np.mean([Y for _, Y in gases], axis=0)
+            h = float(np.mean([cb.h_mass(T, cb.mass_to_mole(Y_i)) for T, Y_i in gases]))
+            T_mean = float(np.mean([T for T, _ in gases]))
+            out[n] = (float(cb.calc_T_from_h_mass(h, cb.mass_to_mole(Y), T_mean)), Y.tolist())
+        return out
 
     def _seed_tears(self, x0: np.ndarray) -> None:
         """Start each tear's Tt unknown at the Tt the first pass derives at its
@@ -10316,16 +10320,6 @@ class NetworkSolver:
             final_x = best_x
             final_norm = float(best_res_norm)
 
-        def _still_a_root(x_cand: np.ndarray) -> bool:
-            res, _ = self._residuals_and_jacobian(x_cand, compute_jacobian=False)
-            return bool(
-                np.linalg.norm(res) <= _RESIDUAL_TOL
-                and _candidate_scaled_residual(x_cand, res)[0] <= _SCALED_ACCEPT_TOL
-            )
-
-        if success:
-            final_x = self._settle_loops_at_rest(final_x, _still_a_root)
-
         # Post-solve physical-consistency verification for junctions.
         # Two known ways a junction net converges (|F| ~ 1e-10) onto an
         # unphysical exact root: (a) MultiPortChamberElement strict=False soft-barrier
@@ -10693,6 +10687,13 @@ class NetworkSolver:
         self._propagate_states(final_x, ctx=ctx_root, record_boundary_arrivals=True)
         if ctx_check is not None:
             ctx_root.choked_bounded = dict(ctx_check.choked_bounded)
+        if success:
+            for nid, (T, Y) in self._gas_at_rest(final_x, ctx_root).items():
+                nd = ctx_root.nodes[nid]
+                nd.Tt, nd.Y = T, Y
+                if nd.T_unburned is not None:
+                    nd.T_unburned = nd.T_burned = T
+                ctx_root.T_no_gas.discard(nid)
         from combaero import mass_to_mole
 
         station_pt = self._report_moving_nodes(final_x, sol_dict, ctx=ctx_root)

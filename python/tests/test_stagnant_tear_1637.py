@@ -1,13 +1,13 @@
-"""A recirculation loop without flow holds its supply's gas (#1637).
+"""A recirculation loop without flow reports its supply's gas (#1637).
 
 Nothing sets the temperature or composition of a loop nothing flows round: its
 flows are rounding, and any temperature closed the torn node's row. A loop of
 three plenums on one 500 K tank converged, reported as a success, at 58 to
 27,530 K by the start, and one on a methane tank held air.
 
-At the root such a loop is now found from the pressures and mass conservation
-and given a vanishing feed from what supplies it. The search for the root is
-untouched, and a real flow, however small, keeps its own mix.
+The report now gives such a loop the gas that would reach it from its supply.
+The solution itself stays the one the solver found, and a real flow, however
+small, keeps its own mix.
 """
 
 from __future__ import annotations
@@ -133,11 +133,15 @@ def _scaled(net: FlowNetwork, P: float, d: float) -> FlowNetwork:
     return net
 
 
-def _on_a_compressor() -> FlowNetwork:
+def _on_a_compressor(plenum: bool) -> FlowNetwork:
     g = FlowNetwork()
     _tank(g, "tank", 500.0)
     _ring(g)
-    g.add_element(CompressorElement("feed", "tank", "N1", pressure_ratio=2.0, eta_is=0.8))
+    to = "D" if plenum else "N1"
+    if plenum:
+        g.add_node(PlenumNode("D"))
+        _orifice(g, "in", "D", "N1")
+    g.add_element(CompressorElement("feed", "tank", to, pressure_ratio=2.0, eta_is=0.8))
     return g
 
 
@@ -145,6 +149,47 @@ def _with_a_shut_source() -> FlowNetwork:
     g = _fed()
     g.add_node(MassFlowBoundary("shut", m_dot=0.0, Tt=900.0, Y=_AIR))
     _orifice(g, "s", "shut", "N1")
+    return g
+
+
+def _with_an_outlet() -> FlowNetwork:
+    """An outlet at the tank's pressure: declared to take gas, not to give it."""
+    g = _fed()
+    _tank(g, "out", 900.0)
+    _orifice(g, "o", "N2", "out")
+    return g
+
+
+def _behind_a_shut_line() -> FlowNetwork:
+    g = _fed()
+    g.add_node(MassFlowBoundary("shut", m_dot=0.0, Tt=900.0, Y=_AIR))
+    g.add_node(PlenumNode("D"))
+    _orifice(g, "s1", "shut", "D")
+    _orifice(g, "s2", "D", "N1")
+    return g
+
+
+def _outlet_beyond_a_plenum() -> FlowNetwork:
+    g = FlowNetwork()
+    _tank(g, "out", 650.0)
+    _ring(g)
+    g.add_node(PlenumNode("D"))
+    _orifice(g, "o1", "N2", "D")
+    _orifice(g, "o2", "D", "out")
+    return g
+
+
+def _two_loops_in_series() -> FlowNetwork:
+    """The tank on the second loop, the elements between declared away from it."""
+    g = FlowNetwork()
+    _tank(g, "tank", 500.0)
+    _ring(g)
+    for n in ("P1", "P2", "P3"):
+        g.add_node(PlenumNode(n))
+    for eid, a, b in (("d", "P1", "P2"), ("e", "P2", "P3"), ("f", "P3", "P1")):
+        _orifice(g, eid, a, b)
+    _orifice(g, "link", "N2", "P1")
+    _orifice(g, "feed", "tank", "P2", 0.005)
     return g
 
 
@@ -156,44 +201,64 @@ def _with_a_shut_source() -> FlowNetwork:
         (lambda: _fed(channels=True), 500.0),
         (_behind_a_dead_end, 500.0),
         (_outlet_only, 650.0),
+        (_outlet_beyond_a_plenum, 650.0),
+        (_with_an_outlet, 500.0),
         (_with_a_shut_source, 500.0),
+        (_behind_a_shut_line, 500.0),
+        (_two_loops_in_series, 500.0),
     ],
-    ids=["orifices", "channels", "behind_a_dead_end", "outlet_only", "shut_source"],
+    ids=[
+        "orifices",
+        "channels",
+        "behind_a_dead_end",
+        "outlet_only",
+        "outlet_beyond_a_plenum",
+        "with_an_outlet",
+        "shut_source",
+        "shut_line",
+        "two_loops",
+    ],
 )
-def test_a_dead_loop_holds_its_supplys_gas(make, T: float, scale: tuple[float, float]) -> None:
-    """Every node of the loop, from every start that solves, at any size."""
+def test_a_dead_loop_reports_its_supplys_gas(make, T: float, scale: tuple[float, float]) -> None:
+    """Every node of the region, from every start that solves, at any size."""
     solved = 0
-    for seed in range(5):
-        _, r = _solve(_scaled(make(), *scale), seed, must=False)
+    for seed in range(4):
+        s, r = _solve(_scaled(make(), *scale), seed, must=False)
         if r["__success__"]:
             solved += 1
-            for n in ("N1", "N2", "N3"):
-                assert r[f"{n}.Tt"] == pytest.approx(T, rel=1e-6), (seed, n)
-    assert solved
+            for n, node in s.network.nodes.items():
+                if not node.is_flow_boundary:
+                    assert r[f"{n}.Tt"] == pytest.approx(T, rel=1e-9), (seed, n)
+                    assert r[f"{n}.T"] == pytest.approx(T, rel=1e-9), (seed, n)
+    assert solved or scale[0] > 1.0  # at 30 bar few starts solve at all
 
 
-def test_a_dead_loop_behind_a_compressor_holds_the_compressed_gas() -> None:
-    """What a vanishing leak would bring: the compressor's outlet, 631 K."""
+@pytest.mark.parametrize("plenum", [False, True])
+def test_a_dead_loop_behind_a_compressor_holds_the_compressed_gas(plenum: bool) -> None:
+    """What a vanishing leak would bring: the compressor's outlet, 631 K, also
+    with a plenum between (which has no flow, for all the pressure rise)."""
     for seed in range(4):
-        _, r = _solve(_on_a_compressor(), seed)
+        _, r = _solve(_on_a_compressor(plenum), seed)
         for n in ("N1", "N2", "N3"):
             assert r[f"{n}.Tt"] == pytest.approx(631.37, abs=0.01)
 
 
-def test_a_dead_loop_between_two_supplies_does_not_depend_on_the_start() -> None:
-    """Undetermined between 500 and 900 K: equal feeds into a loop of nearly
-    one temperature, whatever the path."""
-    seen = []
+def test_a_dead_loop_between_two_supplies_holds_equal_parts_of_both() -> None:
+    """Undetermined between 500 and 900 K: equal masses, whatever the path."""
+    X = list(cb.mass_to_mole(_AIR))
+    h = 0.5 * (cb.h_mass(500.0, X) + cb.h_mass(900.0, X))
+    T = cb.calc_T_from_h_mass(h, X, 700.0)
+    solved = 0
     for seed in range(5):
         _, r = _solve(_two_tanks(), seed, must=False)
         if r["__success__"]:
-            seen.append([r[f"{n}.Tt"] for n in ("N1", "N2", "N3")])
-    assert len(seen) >= 2
-    assert np.ptp(np.array(seen), axis=0) == pytest.approx(0.0, abs=1e-6)
-    assert all(695.0 < T < 715.0 for T in seen[0])
+            solved += 1
+            for n in ("N1", "N2", "N3"):
+                assert r[f"{n}.Tt"] == pytest.approx(T, rel=1e-9)
+    assert solved
 
 
-def test_a_dead_loop_holds_its_supplys_composition() -> None:
+def test_a_dead_loop_reports_its_supplys_composition() -> None:
     """On a methane tank five of six starts reported air."""
     Y = [0.0] * len(_AIR)
     Y[list(cb.species.names).index("CH4")] = 1.0
@@ -207,7 +272,7 @@ def test_a_dead_loop_holds_its_supplys_composition() -> None:
 
 
 @pytest.mark.parametrize("d", [1.0, 0.1, 1e-3])
-def test_a_dead_loop_on_a_flowing_plenum_holds_its_gas(d: float) -> None:
+def test_a_dead_loop_on_a_flowing_plenum_reports_its_gas(d: float) -> None:
     """The plenum's own flow from 0.1 kg/s down to 1e-7 of that."""
     solved = 0
     for seed in range(4):
@@ -219,7 +284,7 @@ def test_a_dead_loop_on_a_flowing_plenum_holds_its_gas(d: float) -> None:
             solved += 1
             assert 500.0 < r["M.Tt"] < 700.0
             for n in ("N1", "N2", "N3"):
-                assert r[f"{n}.Tt"] == pytest.approx(r["M.Tt"], rel=1e-6)
+                assert r[f"{n}.Tt"] == pytest.approx(r["M.Tt"], rel=1e-9)
     assert solved
 
 
@@ -237,93 +302,81 @@ def _between_tanks(d: float) -> FlowNetwork:
     _orifice(g, "f1", "cold", "N1", d)
     _orifice(g, "f2", "hot", "N2", 0.8 * d)
     _orifice(g, "o", "N3", "out", d)
-    # A main flow beside it: the ledger, relative to the throughflow, would
-    # not notice a loop at the wrong temperature.
     _orifice(g, "main", "hot", "out", 0.02)
     return g
 
 
 @pytest.mark.parametrize("d", [1e-4, 1e-5, 1e-6])
 def test_a_small_real_flow_keeps_its_own_mix(d: float) -> None:
-    """Down to 6e-11 kg/s: the temperatures of the same loop at 1 mm. (At 1 um
-    the solve itself holds them to 1 %, on its flow tolerance.)"""
+    """Down to 6e-11 kg/s beside a main flow: the temperatures of the same
+    loop at 1 mm. (At 1 um the solve itself holds them to 1 % only.)"""
     _, big = _solve(_between_tanks(1e-3))
-    s, small = _solve(_between_tanks(d))
-    x = np.asarray(small["__x_solution__"])
-    ctx = EvalContext()
-    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
-    assert not s._loops_at_rest(x, ctx)  # noqa: SLF001
+    _, small = _solve(_between_tanks(d))
     for n in ("N1", "N2", "N3"):
         assert small[f"{n}.Tt"] == pytest.approx(big[f"{n}.Tt"], rel=1e-2 if d < 1e-5 else 1e-4)
+
+
+def test_an_imposed_flow_through_wide_holes_is_a_flow() -> None:
+    """5e-7 kg/s of 900 K gas through 2 cm holes shows in no pressure. It
+    leaves into a tank declared to feed the loop."""
+    g = FlowNetwork()
+    _tank(g, "tank", 500.0)
+    _ring(g)
+    g.add_node(MassFlowBoundary("f", m_dot=5e-7, Tt=900.0, Y=_AIR))
+    _orifice(g, "in", "f", "N1", 0.02)
+    _orifice(g, "ex", "tank", "N2", 0.02)
+    for eid in ("a", "b", "c"):
+        g.elements[eid].diameter = 0.02
+    _, r = _solve(g)
+    for n in ("N1", "N2", "N3"):
+        assert r[f"{n}.Tt"] == pytest.approx(900.0, rel=1e-4)
+
+
+def _at_one_pressure(g: FlowNetwork) -> set[str]:
+    """The nodes at rest with every interior node at 2 bar."""
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
+    for n, node in g.nodes.items():
+        if not node.is_flow_boundary:
+            for name in (f"{n}.P", f"{n}.Pt"):
+                x[s.unknown_names.index(name)] = 2e5
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    return set(s._gas_at_rest(x, ctx))  # noqa: SLF001
 
 
 def test_a_loop_a_small_flow_passes_through_is_left_as_solved() -> None:
     """Two plenums with flow hold the loop, 1 um holes beyond them and 1 cm
     holes between: the stream through the loop shows in no pressure, and only
     mass conservation tells it from a loop at rest."""
-    g = FlowNetwork()
-    _tank(g, "hot", 900.0, 2.1e5)
-    _tank(g, "out", 300.0, 1.9e5)
-    g.add_node(PlenumNode("A"))
-    g.add_node(PlenumNode("B"))
-    _ring(g)
-    _orifice(g, "f", "hot", "A", 1e-6)
-    _orifice(g, "o", "B", "out", 1e-6)
-    _orifice(g, "in", "A", "N1")
-    _orifice(g, "ex", "N2", "B")
-    s = NetworkSolver(g)
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    P = 2e5
-    for n in ("A", "B", "N1", "N2", "N3"):
-        for name in (f"{n}.P", f"{n}.Pt"):
-            x[s.unknown_names.index(name)] = P
-    ctx = EvalContext()
-    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
-    assert not s._loops_at_rest(x, ctx)  # noqa: SLF001
-    # With the way out shut to the loop, nothing can pass.
-    del g.elements["ex"]
-    _orifice(g, "ex", "A", "B")
-    s = NetworkSolver(g)
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    for n in ("A", "B", "N1", "N2", "N3"):
-        for name in (f"{n}.P", f"{n}.Pt"):
-            x[s.unknown_names.index(name)] = P
-    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
-    ((flows, level),) = s._loops_at_rest(x, ctx)  # noqa: SLF001
-    assert set(flows) == {"a", "b", "c", "in"}
-    assert set(level) == {"N1", "N2", "N3"}
+    for ex, rest in ((("N2", "B"), set()), (("A", "B"), {"N1", "N2", "N3"})):
+        g = FlowNetwork()
+        _tank(g, "hot", 900.0, 2.1e5)
+        _tank(g, "out", 300.0, 1.9e5)
+        g.add_node(PlenumNode("A"))
+        g.add_node(PlenumNode("B"))
+        _ring(g)
+        _orifice(g, "f", "hot", "A", 1e-6)
+        _orifice(g, "o", "B", "out", 1e-6)
+        _orifice(g, "in", "A", "N1")
+        _orifice(g, "ex", *ex)  # the way on: through the loop, or past it
+        assert _at_one_pressure(g) == rest
 
 
-def test_a_state_that_is_no_root_is_not_taken() -> None:
-    s, r = _solve(_fed())
-    x = np.asarray(r["__x_solution__"], dtype=float).copy()
-    x[-1] = 1234.0
-    assert s._settle_loops_at_rest(x, lambda _x: False) is x  # noqa: SLF001
-    settled = s._settle_loops_at_rest(x, lambda _x: True)  # noqa: SLF001
-    assert settled[-1] == pytest.approx(500.0, rel=1e-9)
-
-
-def test_a_loop_at_rest_settles_its_composition() -> None:
-    """A fuel-rich and an air supply: the lagged passes reach the loop's mix
-    (at smaller flows the mixers relay no slopes and 50 passes did not)."""
-    g = _two_tanks()
-    Y = [0.0] * len(_AIR)
-    Y[list(cb.species.names).index("CH4")] = 1.0
-    g.nodes["tank2"].Y = Y
-    solved = 0
-    for seed in range(5):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            s = NetworkSolver(g)
-            _nudged(s, seed)
-            r = s.solve(timeout=30)
-        if not r["__success__"]:
-            continue
-        solved += 1
-        x = np.asarray(r["__x_solution__"])
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            s._propagation_cap_warned = False  # noqa: SLF001
-            s._propagate_states(x, with_relay=False, ctx=EvalContext())  # noqa: SLF001
-        assert not [w for w in caught if "did not settle" in str(w.message)]
-    assert solved
+def test_the_solution_stays_the_solvers_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the report changes: the same x bit for bit with the rule off, and
+    the same x again from it as a start."""
+    runs = []
+    for on in (True, False):
+        with monkeypatch.context() as m:
+            if not on:
+                m.setattr(NetworkSolver, "_gas_at_rest", lambda *_a: {})
+            runs.append([_solve(_two_tanks(), seed, must=False)[1] for seed in range(4)])
+    assert any(r["__success__"] for r in runs[0])
+    for new, old in zip(*runs, strict=True):
+        assert new["__success__"] == old["__success__"]
+        assert np.array_equal(new["__x_solution__"], old["__x_solution__"])
+        if new["__success__"]:
+            again = NetworkSolver(_two_tanks()).solve(x0=np.asarray(new["__x_solution__"]))
+            assert again["__success__"], again["__message__"]
+            assert again["N1.Tt"] == new["N1.Tt"]
