@@ -73,8 +73,9 @@ Control volumes
   takes it at the total pressure that pays for that recovery and no more
   (``_bled_Pt``): a duct that bleeds most of its flow was refused with
   the loss left out (#1635). Heat on a station node is taken as raising
-  the node's mixed stream to the node's temperature, from the Mach it
-  arrives with to the station's (``_heated_mach``, #1640). A hole whose jet brings
+  the node's mixed stream to the node's temperature at constant impulse,
+  which is reversible: its entropy is the gas's own rise, not a Mach path's
+  (``_reversible_heat``, #1640). A hole whose jet brings
   axial momentum into the chain (``injection_angle_deg`` below 90, #813) is a
   member instead: its stream enters at its supply's total pressure. The
   chain's pressure recovery is the jet's, so closing the hole at the
@@ -96,7 +97,7 @@ import numpy as np
 import combaero as cb
 from combaero import _solver_tools
 
-from .components import MassFlowBoundary, _applied_heat
+from .components import MassFlowBoundary, _applied_heat, _moving_total_P
 
 #: Below this, sigma_norm counts as negative. Chosen from a sweep of 238 element
 #: instances across the suite's networks plus 50 random junctions: the most
@@ -150,9 +151,6 @@ class _Volume:
     #: (Mach linear along the path, lowest, highest): inside an element only
     #: the end Mach numbers are known, so the path is bracketed.
     heat: list[tuple[float, float, float]] = field(default_factory=list)
-    #: The incompressible closure's resolution inside the volume, in
-    #: sigma_norm, beside its streams' own (``_chain_resolution``).
-    resolution: float = 0.0
 
 
 def _X(Y: Any) -> np.ndarray:
@@ -202,7 +200,7 @@ def _sigma(cv: _Volume) -> dict[str, float]:
         sum(st.m * st.x_inc * (x_max + 0.5 * st.x_inc) for st in every) / m_in
         if m_in > 0.0
         else 0.0
-    ) + cv.resolution
+    )
     out = {
         "sigma": float(central.sigma),
         "sigma_norm": float(central.sigma_norm),
@@ -654,54 +652,65 @@ class SecondLawReport:
                     M = self._mach(nid)
                     cv.heat.append(self._heat_entropy(m_thru, T0_in, T0_out, st.Y, M, M))
                     continue
-                m = station.mean_flow({eid: self._flow(eid) or 0.0 for eid in members})
-                incompressible = els[members[0]].regime == "incompressible"
-                Ms = self._heated_mach(nid, abs(m), station.area, T0_in, incompressible)
-                cv.heat.append(self._heat_entropy(m_thru, T0_in, T0_out, st.Y, *Ms))
-        if cv.heat:
-            cv.resolution = self._chain_resolution(members)
+                m_a, m_b = station.segment_flows({eid: self._flow(eid) or 0.0 for eid in members})
+                seg = station.arriving or station.leaving
+                cv.heat.append(
+                    self._reversible_heat(
+                        nid,
+                        m_thru,
+                        (abs(m_a), abs(m_b)),
+                        station.area,
+                        T0_in,
+                        seg.regime == "incompressible",
+                    )
+                )
         if sum(st.m for st in cv.inflows) < cb.MIXER_HEAT_MDOT_FLOOR:
             return "no flow"
         return cv
 
-    def _heated_mach(
-        self, nid: str, m: float, area: float, T0_in: float, incompressible: bool
-    ) -> tuple[float, float]:
-        """The Mach numbers a node's gas has before and after the node's heat
-        (#1640): heated at constant area it keeps its impulse (Rayleigh), the
-        balance its arriving stream obeys (C++ ``chamber_merge_face_state``).
-        With the Mach after it for both, a cooled chain that is lossless in
-        the model came out below zero by M^2 (dT/T)^2, and so did a heated
-        one."""
-        M_out = self._mach(nid)
-        if not (m > 0.0 and area > 0.0):
-            return M_out, M_out
-        st = self._state(nid)
-        face = cb.chamber_merge_face_state(
-            m, T0_in, st.X, m, float(st.P), float(st.Tt), st.X, 0.0, area, incompressible
-        )
-        return (1.0 if face.choked else float(face.M_face)), M_out
+    def _reversible_heat(
+        self,
+        nid: str,
+        m_thru: float,
+        flows: tuple[float, float],
+        area: float,
+        T0_in: float,
+        incompressible: bool,
+    ) -> tuple[float, float, float]:
+        """Entropy [W/K] the heat brings that takes ``m_thru`` through node
+        ``nid`` from ``T0_in`` to the node's Tt, as (mean, lowest, highest)
+        over the duct's flow before and after the node (#1640).
 
-    def _chain_resolution(self, members: list[str]) -> float:
-        """How far the incompressible closure resolves a heated chain's
-        ln(Pt), as ``_sigma`` does for a stream on it (#598, #1640): each
-        segment carries its gas at the density of one end, which its other
-        end's static pressure misses by x dP / P, x its head over P. With x
-        the chain's largest and dP its static spread: x (dP / P + x / 2),
-        order M^4. 0 for a compressible chain."""
-        segs = [self.net.elements[eid] for eid in members]
-        if segs[0].regime != "incompressible":
-            return 0.0
-        x, Ps = 0.0, []
-        for seg in segs:
-            m = self._flow(seg.id) or 0.0
-            for nid, area in ((seg.from_node, seg.area_from), (seg.to_node, seg.area_to)):
-                st = self._state(nid)
-                P = float(st.P)
-                Ps.append(P)
-                rho = float(cb.density(float(st.Tt), P, list(st.X)))
-                x = max(x, (m / area) ** 2 / (2.0 * rho * P))
-        return x * ((max(Ps) - min(Ps)) / min(Ps) + 0.5 * x)
+        Heated at constant area and flow a gas keeps its impulse (Rayleigh),
+        and that is reversible: the heat's entropy is the rise of the gas's
+        own, s(T0, Pt) after less before, the state before from the balance
+        the arriving stream obeys (C++ ``chamber_merge_face_state``). No Mach
+        path has to be assumed, and a chain that is lossless in the model
+        comes out at zero. Booked at the node's own Mach number it came out
+        below, by M^2 (dT/T)^2. On the incompressible closure each state's
+        head is at the density of its own static pressure, as the segment on
+        either side has it."""
+        st = self._state(nid)
+        P, T0_out, X, Y = float(st.P), float(st.Tt), list(st.X), list(st.Y)
+
+        def rise(m: float) -> float:
+            before = after = P
+            if m > 0.0 and area > 0.0:
+                face = cb.chamber_merge_face_state(
+                    m, T0_in, X, m, P, T0_out, X, 0.0, area, incompressible
+                )
+                if incompressible:
+                    half = 0.5 * (m / area) ** 2
+                    static = float(face.P_face)
+                    before = static + half / float(cb.density(T0_in, static, X))
+                    after = P + half / float(cb.density(T0_out, P, X))
+                else:
+                    before = float(face.Pt_face)
+                    after = _moving_total_P(P, T0_out, Y, m, area).Pt
+            return m_thru * float(cb.s_mass(T0_out, X, after) - cb.s_mass(T0_in, X, before))
+
+        a, b = (rise(m) for m in flows)
+        return 0.5 * (a + b), min(a, b), max(a, b)
 
     def _bled_Pt(
         self, nid: str, members: list[str], drive: float, jets: list[str] | None = None
@@ -925,10 +934,17 @@ class SecondLawReport:
             T0_out = float(st.Tt)
             h_before = float(cb.h_mass(T0_out, X)) - q / m_thru
             T0_in = float(cb.calc_T_from_h_mass(h_before, X, T0_out))
-            Ms = self._heated_mach(
-                nid, m_thru, float(node.area or 0.0), T0_in, node.regime == "incompressible"
+            main = abs(self._flow(node.main_inlet) or 0.0)
+            cv.heat.append(
+                self._reversible_heat(
+                    nid,
+                    m_thru,
+                    (main, m_thru),
+                    float(node.area or 0.0),
+                    T0_in,
+                    node.regime == "incompressible",
+                )
             )
-            cv.heat.append(self._heat_entropy(m_thru, T0_in, T0_out, st.Y, *Ms))
         if sum(st.m for st in cv.inflows) < cb.MIXER_HEAT_MDOT_FLOOR:
             return "no flow"
         return cv

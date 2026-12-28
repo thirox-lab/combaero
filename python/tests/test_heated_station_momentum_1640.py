@@ -13,6 +13,7 @@ merge chamber's main face without side streams (C++
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -203,20 +204,81 @@ def test_the_second_law_accepts_a_heated_or_cooled_chain(regime: str, Q: float) 
     s, r = _solve(_chain(regime, Q=Q, feed=(0.05, 0.0), length=2e-3, recovered=True))
     v = r["__second_law__"]["s1"]
     assert v["verdict"] == "pass"
-    assert 0.0 < v["sigma_norm_high"] < 2e-3
+    assert 0.0 < v["sigma_norm_high"] < 1e-3
     assert v["sigma_norm_low"] <= v["sigma_norm"] <= v["sigma_norm_high"]
 
 
-@pytest.mark.parametrize(("Q", "regime"), [(q, r) for r in _REGIMES for q in (1000.0, 3000.0)])
-def test_the_second_law_still_refuses_heat_without_its_price(
-    monkeypatch: pytest.MonkeyPatch, Q: float, regime: str
+def _scaled_step(monkeypatch: pytest.MonkeyPatch, factor: float) -> None:
+    own = CrossflowSegmentElement._gas_change  # noqa: SLF001
+
+    def scaled(self: CrossflowSegmentElement, *a: object) -> tuple | None:
+        t = own(self, *a)
+        if t is not None:
+            for k in ("dP", "d_dm_a", "d_dP", "d_dT"):
+                setattr(t[0], k, factor * getattr(t[0], k))
+            t[0].d_dY = {k: factor * v for k, v in t[0].d_dY.items()}
+            t[0].extra = {k: factor * v for k, v in t[0].extra.items()}
+        return t
+
+    monkeypatch.setattr(CrossflowSegmentElement, "_gas_change", scaled)
+
+
+@pytest.mark.parametrize(
+    ("factor", "Q", "m"),
+    [(0.0, 1000.0, 0.05), (0.75, 1000.0, 0.05), (0.75, 3000.0, 0.1), (1.25, -3000.0, 0.1)],
+)
+@pytest.mark.parametrize("regime", _REGIMES)
+def test_the_second_law_refuses_a_wrong_price_for_heat(
+    monkeypatch: pytest.MonkeyPatch, regime: str, factor: float, Q: float, m: float
 ) -> None:
-    """The check's wider band must not let the old error through."""
-    monkeypatch.setattr(CrossflowSegmentElement, "_gas_change", lambda *a: None)
-    g = _chain(regime, Q=Q, feed=(0.05, 0.0), length=2e-3, recovered=True)
-    r = NetworkSolver(g).solve(timeout=60)
+    """None of it, three quarters of it, or cooling that gives too much back:
+    a band for the heat's Mach path or the closure's resolution let the last
+    three through (the review of #1651)."""
+    net = {"Q": Q, "feed": (m, 0.0), "length": 2e-3, "recovered": True}
+    assert NetworkSolver(_chain(regime, **net)).solve(timeout=60)["__success__"]
+    _scaled_step(monkeypatch, factor)
+    r = NetworkSolver(_chain(regime, **net)).solve(timeout=60)
     assert not r["__success__"]
-    assert "s1" in r["__second_law_failures__"]
+
+
+@pytest.mark.parametrize("Q", [0.0, 1.0])
+def test_a_little_heat_hides_no_other_error(monkeypatch: pytest.MonkeyPatch, Q: float) -> None:
+    """A bleed station that gives twice what it should: 1 W on a station
+    switched on a band that passed it."""
+
+    def bled() -> FlowNetwork:
+        g = _chain("incompressible", Q=Q, feed=(0.1, 0.0), length=1e-3, recovered=True)
+        g.add_node(PressureBoundary("sink", Pt=1.0e5, Tt=300.0, Y=_AIR))
+        g.add_element(
+            OrificeElement("bleed", "n2", "sink", Cd=0.7, diameter=0.01, correlation="fixed")
+        )
+        return g
+
+    assert _solve(bled())[1]["bleed.m_dot"] > 1e-3
+    drop = cb.station_half_drop
+
+    def doubled(*a: object) -> object:
+        r = drop(*a)
+        return SimpleNamespace(
+            **{k: 2.0 * getattr(r, k) for k in dir(r) if k.startswith("d") and k != "d_dY"},
+            d_dY=[2.0 * v for v in r.d_dY],
+        )
+
+    monkeypatch.setattr(cb, "station_half_drop", doubled)
+    r = NetworkSolver(bled()).solve(timeout=60)
+    assert not r["__success__"]
+
+
+def test_the_frictionless_chain_is_reversible() -> None:
+    """Heat and cooling at constant impulse make no entropy: what the check
+    finds is the friction, the cold chain's scaled with the hotter gas."""
+    v = {}
+    for Q in (0.0, 1000.0, 3000.0):
+        r = _solve(_chain(Q=Q, feed=(0.05, 0.0), length=2e-4, recovered=True))[1]
+        v[Q] = r["__second_law__"]["s1"]
+        assert v[Q]["sigma_norm_low"] == pytest.approx(v[Q]["sigma_norm_high"], abs=1e-12)
+    assert 0.0 < v[0.0]["sigma_norm"] < v[1000.0]["sigma_norm"] < v[3000.0]["sigma_norm"]
+    assert v[3000.0]["sigma_norm"] < 1.6 * v[0.0]["sigma_norm"]
 
 
 def test_heating_and_cooling_undo_each_other() -> None:

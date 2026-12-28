@@ -14818,11 +14818,13 @@ class CrossflowSegmentElement(ChannelElement):
         # see the same static state. A duct node with no station downstream
         # moves at this segment's own flow.
         terms = []
+        step = self._gas_change(state_in, state_out, eval_ctx)
         entry_K = self._feed_K(pressure_form)
         if entry_K is not None:
             # The entry accelerates the RESERVOIR's gas (#1137): the
             # from-node's T0 and composition, at the duct's static P at the
-            # to-end (the to-node's). The to-node's own gas is a merge
+            # to-end (the to-node's, less what the gas's change there takes,
+            # #1640). The to-node's own gas is a merge
             # chamber's or a combustor's mixed or burnt one, which charged the
             # entry 23 % low into a 388 K merge and the flow 19 % low into a
             # flame. Reversed the term is 0 with zero partials (C1 at m = 0),
@@ -14831,12 +14833,18 @@ class CrossflowSegmentElement(ChannelElement):
             # plenum feeding the segment moves it with the flows (#1146).
             m_b = flows.get(self._next.id, m) if to_station else m
             gas = _entry_gas(state_in, state_out)
+            if step is not None and m > 0.0:
+                gas.P += step[0].dP  # the duct's static, before its gas changes
             st = _moving_static_T(gas, 0.5 * (m + m_b), self.area_to, incompressible)
             r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
             nb = self._next if to_station else None
+            entry = _StaticChainedDrop(r, st, nb is not None, gas_node=self.from_node)
+            if step is not None and m > 0.0:
+                for key, v in self._term_partials(step).items():
+                    entry.extra[key] = entry.extra.get(key, 0.0) + entry.d_dP * v
             terms.append(
                 (
-                    _StaticChainedDrop(r, st, nb is not None, gas_node=self.from_node),
+                    entry,
                     self.to_node,
                     "a",
                     self.to_node,
@@ -14899,11 +14907,18 @@ class CrossflowSegmentElement(ChannelElement):
             # density was a stagnation one, O(dP / (gamma P)) too dense: the
             # reversed regime gap was +3.8 % at 8 kPa (exit Mach 0.31), 5x
             # the moving chamber exit's +0.73 %, and is +0.62 % (#1136).
+            P_duct = float(state_in.P)
+            if step is not None:
+                P_duct -= step[0].dP  # reversed, a drop against the segment
             st = _moving_static_T(state_out, m, self.area_to, True)
-            r = cb.channel_entry_drop(-m, state_in.P, st.T, state_out.X, self.area_to, 0.0)
+            r = cb.channel_entry_drop(-m, P_duct, st.T, state_out.X, self.area_to, 0.0)
+            inflow = _ReservoirExitInflow(r, self.from_node)
+            if step is not None:
+                for key, v in self._term_partials(step).items():
+                    inflow.extra[key] = inflow.extra.get(key, 0.0) + float(r.d_dP) * v
             terms.append(
                 (
-                    _ReservoirExitInflow(r, self.from_node),
+                    inflow,
                     self.to_node,
                     "a",
                     self.to_node,
@@ -14952,9 +14967,8 @@ class CrossflowSegmentElement(ChannelElement):
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
             terms.append((_StaticChainedDrop(r, st, False), up_id, "a", up_id, None, "area"))
-        gas = self._gas_change(state_in, state_out, eval_ctx)
-        if gas is not None:
-            terms.append(gas)
+        if step is not None:
+            terms.append(step)
         return terms
 
     def _own_exit_gas(
