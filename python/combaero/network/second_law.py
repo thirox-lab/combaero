@@ -22,7 +22,8 @@ Every converged solve is checked twice after the fact:
   Mach path and bracketed by constant-Mach paths at either end:
   ``sigma_norm_low <= sigma_norm <= sigma_norm_high``. ``sigma_norm = sigma /
   (R sum_in m)`` is dimensionless; for a two-port it is ``-ln(Pt_out /
-  Pt_in)``. A verdict is ``"pass"``, ``"fail"`` (``sigma_norm_high <
+  Pt_in)``. ``sigma_norm_high`` also takes bled gas at its least total
+  pressure (see the chain below). A verdict is ``"pass"``, ``"fail"`` (``sigma_norm_high <
   -SIGMA_TOL``: even the most favourable path destroys entropy) or
   ``"not_checked"`` with the reason -- never a silent pass. A stream on the
   incompressible closure widens the band by that closure's resolution,
@@ -65,7 +66,13 @@ Control volumes
   (``from_kappa`` / ``to_kappa``), less any boundary. Streams crossing it:
   the chain's two ends, and every other element at a station (the holes), at
   the station's ``Pt`` (which a station's Pt = P closure makes its static
-  pressure). Heat on a station node is taken as raising
+  pressure), a duct-fed hole at the duct's total, its drive (#1087). What a
+  hole bleeds is the slow gas at the wall: the rest keeps a higher mean total
+  pressure, which a bleeding duct shows as a rise (Bassett's straight run:
+  half a head per unit of flow bled, for small bleeds). The bled gas gave
+  that up, so ``sigma_norm_high`` takes it at the station's static, the least
+  it can have: a duct that bleeds more than half its flow was refused with
+  the loss left out (#1635). Heat on a station node is taken as raising
   the node's mixed stream to the node's temperature. A hole whose jet brings
   axial momentum into the chain (``injection_angle_deg`` below 90, #813) is a
   member instead: its stream enters at its supply's total pressure. The
@@ -120,6 +127,9 @@ class _Stream:
     #: (Pt - P) / P of the node whose Pt the stream carries when that node is
     #: on the incompressible closure, else 0 (see ``_sigma``, #598).
     x_inc: float = 0.0
+    #: The least total pressure the stream can have where ``Pt`` is not its
+    #: own but the mean of the flow it is drawn from (bled gas, #1635).
+    Pt_least: float | None = None
 
 
 class _Probe:
@@ -145,18 +155,29 @@ def _X(Y: Any) -> np.ndarray:
 
 
 def _sigma(cv: _Volume) -> dict[str, float]:
-    """sigma [W/K], sigma_norm [-] and its band over the heat's Mach path, in C++."""
+    """sigma [W/K], sigma_norm [-] and its band, in C++: over the heat's Mach
+    path, and over the total pressure bled gas can have (#1635)."""
 
-    def streams(sts: list[_Stream]) -> list[Any]:
-        return [cb.MassStream(st.m, st.Tt, st.Pt, list(st.Y)) for st in sts]
+    def streams(sts: list[_Stream], least: bool = False) -> list[Any]:
+        return [
+            cb.MassStream(
+                st.m,
+                st.Tt,
+                st.Pt if not least or st.Pt_least is None else st.Pt_least,
+                list(st.Y),
+            )
+            for st in sts
+        ]
 
     s_in, s_out = streams(cv.inflows), streams(cv.outflows)
+    bled = any(st.Pt_least is not None for st in cv.outflows)
+    s_out_least = streams(cv.outflows, least=True) if bled else s_out
     S_lin = sum(h[0] for h in cv.heat)
     S_low = sum(min(h) for h in cv.heat)
     S_high = sum(max(h) for h in cv.heat)
     central = cb.entropy_generation(s_in, s_out, S_lin)
     # Less heat entropy, more generation: the least favourable path is S_high.
-    best = cb.entropy_generation(s_in, s_out, S_low) if cv.heat else central
+    best = cb.entropy_generation(s_in, s_out_least, S_low) if cv.heat or bled else central
     worst = cb.entropy_generation(s_in, s_out, S_high) if cv.heat else central
     # THE INCOMPRESSIBLE CLOSURE'S RESOLUTION (#598). sigma_norm carries
     # -m ln(Pt) per stream over sum_in m. A stream on the incompressible
@@ -602,6 +623,12 @@ class SecondLawReport:
                         Pt=Pt,
                         pt_node=at,
                     )
+                    if not into_chain and eid not in jets:
+                        # What a hole draws comes off the wall, where the gas
+                        # is slow: its total pressure lies between the
+                        # station's static and the duct's mean total, and the
+                        # duct's gain by it is its loss (#1635).
+                        stream.Pt_least = min(stream.Pt, float(self._state(station).P))
                     if stream.m:
                         (cv.inflows if into_chain else cv.outflows).append(stream)
         for nid in stations:
