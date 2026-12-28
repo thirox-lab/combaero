@@ -184,6 +184,16 @@ def _outlet_beyond_a_plenum() -> FlowNetwork:
     return g
 
 
+def _through_an_injection_at_zero() -> FlowNetwork:
+    g = FlowNetwork()
+    _tank(g, "tank", 500.0)
+    g.add_node(MassFlowBoundary("inject", m_dot=0.0, Tt=900.0, Y=_AIR))
+    _ring(g)
+    _orifice(g, "f1", "tank", "inject")
+    _orifice(g, "f2", "inject", "N1")
+    return g
+
+
 def _two_loops_in_series() -> FlowNetwork:
     """The tank on the second loop, the elements between declared away from it."""
     g = FlowNetwork()
@@ -210,6 +220,7 @@ def _two_loops_in_series() -> FlowNetwork:
         (_with_an_outlet, 500.0),
         (_with_a_shut_source, 500.0),
         (_behind_a_shut_line, 500.0),
+        (_through_an_injection_at_zero, 500.0),
         (_two_loops_in_series, 500.0),
     ],
     ids=[
@@ -221,6 +232,7 @@ def _two_loops_in_series() -> FlowNetwork:
         "with_an_outlet",
         "shut_source",
         "shut_line",
+        "injection_at_zero",
         "two_loops",
     ],
 )
@@ -406,21 +418,27 @@ def test_a_boundary_at_zero_that_gas_passes_through_is_no_shut_line(d: float) ->
         assert r[f"{n}.Tt"] == pytest.approx(900.0, rel=1e-6)
 
 
-@pytest.mark.parametrize("seed", range(4))
-def test_a_dead_loop_on_its_own_torn_node_reports_that_nodes_gas(seed: int) -> None:
-    """The torn node carries the stream, the rest of the loop nothing: it read
-    the 300 K a node without inflow falls back to."""
+def test_a_dead_loop_on_its_own_torn_node_reports_that_nodes_gas() -> None:
+    """The torn node carries the stream, the rest of the loop nothing: by the
+    sign of its rounding it read the 300 K a node without inflow falls back to."""
     g = FlowNetwork()
     _tank(g, "hot", 900.0, 2.1e5)
     _tank(g, "out", 300.0, 1.9e5)
     _ring(g)
     _orifice(g, "f", "hot", "N1", 0.005)
     _orifice(g, "o", "N1", "out", 0.005)
-    s, r = _solve(g, seed, must=False)
+    s, r = _solve(g)
     assert list(s._tear_index) == ["N1"]  # noqa: SLF001
-    if r["__success__"]:
-        for n in ("N1", "N2", "N3"):
-            assert r[f"{n}.Tt"] == pytest.approx(900.0, rel=1e-6)
+    x = np.array(r["__x_solution__"], dtype=float)
+    # Rounding that leaves N2 and N3 without inflow.
+    x[s.unknown_names.index("a.m_dot")] = -1e-15
+    x[s.unknown_names.index("c.m_dot")] = 1e-15
+    x[s.unknown_names.index("b.m_dot")] = -0.0
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    gas = s._gas_at_rest(x, ctx)  # noqa: SLF001
+    assert set(gas) == {"N2", "N3"}
+    assert [T for T, _ in gas.values()] == pytest.approx([900.0, 900.0], rel=1e-6)
 
 
 def test_a_compressor_out_of_a_dead_loop_leaves_its_gas() -> None:
