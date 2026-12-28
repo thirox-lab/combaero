@@ -13,12 +13,14 @@ merge chamber's main face without side streams (C++
 from __future__ import annotations
 
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
 from scipy.optimize import brentq
+from test_second_law_bled_gas_1635 import _liner
 from test_station_chain_jacobian_1157 import _net_error
 
 import combaero as cb
@@ -529,3 +531,25 @@ def test_the_starting_solves_second_step_is_optional(monkeypatch: pytest.MonkeyP
 
 def test_chains_start_from_the_stand_in() -> None:
     assert CrossflowSegmentElement.prefers_warm_start
+
+
+def test_a_slow_machine_reaches_the_same_solution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A liner whose stand-in stalls is left with its cold start, which needs
+    105 evaluations: the 5 s rule, there to free time for the stand-in, ended
+    it on a CI runner. Here the solver's clock runs six times too fast."""
+    real, t0 = time.perf_counter, time.perf_counter()
+    monkeypatch.setattr(time, "perf_counter", lambda: t0 + 6.0 * (real() - t0))
+    solve = NetworkSolver._solve_impl  # noqa: SLF001
+    cold = []
+
+    def spy(self: NetworkSolver, *a: object, **k: object) -> dict:
+        r = solve(self, *a, **k)
+        if k.get("x0") is None and not self._in_warmstart_proxy:  # noqa: SLF001
+            cold.append((k["init_strategy"], bool(r["__success__"])))
+        return r
+
+    monkeypatch.setattr(NetworkSolver, "_solve_impl", spy)
+    r = NetworkSolver(_liner(8000.0)).solve(timeout=600)
+    assert r["__success__"], r["__message__"]
+    # the stand-in once, then one cold start: not the same one twice
+    assert cold == [("outletref_warmstart", False), ("default", True)]

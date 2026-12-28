@@ -727,19 +727,26 @@ class _StallWatch:
         self.fired = False
 
     def check(
-        self, t_solve: float, best: float, n_eval: int, remaining: float | None, tol: float
+        self,
+        t_solve: float,
+        best: float,
+        n_eval: int,
+        remaining: float | None,
+        tol: float,
+        clock: bool = True,
     ) -> str:
-        """Record an evaluation; why the phase is over, or "" to go on."""
+        """Record an evaluation; why the phase is over, or "" to go on.
+        ``clock`` False: by the evaluation count alone."""
         self.samples.append((t_solve - self.t0, best))
         if n_eval % _STALL_CHECK_EVERY:
             return ""
         why = ""
-        if _stall_detected(self.samples, tol=tol):
+        if clock and _stall_detected(self.samples, tol=tol):
             why = (
                 f"improved less than {_STALL_MIN_REL_IMPROVEMENT:.0%} over the "
                 f"last {_STALL_WINDOW_S:.0f} s"
             )
-        elif _crawl_too_slow(self.samples, remaining, tol=tol):
+        elif clock and _crawl_too_slow(self.samples, remaining, tol=tol):
             why = f"projects past {_STALL_PROJ_FACTOR:.0f}x the remaining budget to reach tolerance"
         elif _stall_by_count(self.samples, _STALL_COUNT_EVALS, _STALL_COUNT_MIN_REL, tol=tol):
             why = (
@@ -8889,7 +8896,7 @@ class NetworkSolver:
             )
 
         _t0 = time.time()
-        warm_seeded = False
+        warm_seeded = warm_ran = False
         # Warm-start proxy roots the second-law check refused, for the
         # failure message (_proxy_refusal_note).
         self._proxy_refusals = []
@@ -8913,6 +8920,7 @@ class NetworkSolver:
                     x0=None,
                     init_strategy="outletref_warmstart",
                     lambda_steps=lambda_steps,
+                    cold_without_seed=False,
                 )
             if warm.get("__success__", False):
                 for w in warm_warnings:
@@ -8921,6 +8929,7 @@ class NetworkSolver:
             # Its proxy converged: the outlet-referenced retry below would
             # solve from that same seed again (#1018: 7 s of a 25 s solve).
             warm_seeded = bool(getattr(self, "_outletref_seeded", False))
+            warm_ran = True
             if timeout is not None:
                 timeout = max(timeout - (time.time() - _t0), 0.0)
             _t0 = time.time()
@@ -8946,6 +8955,11 @@ class NetworkSolver:
                 x0=None,
                 init_strategy=init_strategy,
                 lambda_steps=lambda_steps,
+                # The rules by the clock free time for the outlet-referenced
+                # start. Behind it they cost a slow machine the only path
+                # left: a bleeding liner needs 105 evaluations, 3 s here and
+                # over 5 s without progress on a CI runner (#1640).
+                stall_clock=not warm_ran,
             )
 
         def replay(retrying: bool) -> dict[str, float]:
@@ -8998,7 +9012,7 @@ class NetworkSolver:
                     )
                 return replay(retrying=False)
             _seed_kind = "compressible"
-        elif warm_seeded:
+        elif warm_ran:
             seed_x0 = None  # tried first, above: on to the inlet-referenced seed
         else:
             seed_x0 = self._outlet_ref_incompressible_seed(use_jac=use_jac, timeout=proxy_timeout)
@@ -9353,6 +9367,9 @@ class NetworkSolver:
             "analytical_pt_prop",
         ] = "default",
         lambda_steps: list[float] | None = None,
+        *,
+        cold_without_seed: bool = True,
+        stall_clock: bool = True,
     ) -> dict[str, float]:
         """
         Single solve attempt (no auto-retry). See ``solve`` for the
@@ -9392,6 +9409,10 @@ class NetworkSolver:
             lambda_steps: Optional list of mass flow scaling factors for
                 ``init_strategy='homotopy'``. Defaults to 10 steps
                 from 0.1 to 1.0.
+            cold_without_seed: Whether ``outletref_warmstart`` goes on
+                cold where its proxy fails (default), or returns.
+            stall_clock: Whether the stall rules by the clock may end a
+                cold attempt, beside the one by evaluations.
         """
         if method not in self.SUPPORTED_METHODS:
             raise ValueError(
@@ -9512,6 +9533,13 @@ class NetworkSolver:
                 use_jac=use_jac, timeout=_proxy_timeout
             )
             self._outletref_seeded = warmstart_x0 is not None
+            if warmstart_x0 is None and not cold_without_seed:
+                # The caller's cold attempt comes next.
+                return {
+                    "__success__": False,
+                    "__outcome__": SolveOutcome.NO_PROGRESS.value,
+                    "__message__": "The outlet-referenced proxy did not converge.",
+                }
             if warmstart_x0 is None:
                 warnings.warn(
                     "Outlet-referenced incompressible proxy did not converge. "
@@ -9744,7 +9772,12 @@ class NetworkSolver:
             # The remaining budget is the attempt's, from solve-relative time.
             remaining = None if timeout is None else timeout - t_solve
             return watch.check(
-                t_solve, float(best_res_norm), _eval_count[0], remaining, _RESIDUAL_TOL
+                t_solve,
+                float(best_res_norm),
+                _eval_count[0],
+                remaining,
+                _RESIDUAL_TOL,
+                clock=stall_clock,
             )
 
         # State for timeout and best iterate tracking (in real space)
