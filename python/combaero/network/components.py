@@ -3332,6 +3332,46 @@ class _StaticChainedDrop:
             self.d_dY[k] = self.d_dY.get(k, 0.0) + float(r.d_dT) * d
 
 
+class _GasChange:
+    """The static pressure an arriving stream loses at a station where its gas
+    turns into the node's (#1640). Heated or mixed at constant flow it changes
+    its density, and momentum takes
+
+        P_face + m^2 / (rho_own A^2) = P + m^2 / (rho_node A^2),
+
+    the balance of a merge chamber's main face without side streams (C++
+    ``chamber_merge_face_state``). The station's half-drops are on the node's
+    density alone and leave it out. ``own_keys``: the names the own gas's T0
+    chains through; ``own_Y``: the node its composition is of. ``forward``:
+    at the segment's to-end (a drop along it), else at its from-end,
+    reversed."""
+
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
+
+    def __init__(
+        self,
+        face: Any,
+        P: float,
+        own_keys: list[tuple[str, float]],
+        own_Y: str,
+        forward: bool,
+    ) -> None:
+        w = 1.0 if forward else -1.0
+        self.dP = w * (float(face.P_face) - P)
+        # Even in the segment's signed flow: the kernel takes |m|, forward m.
+        self.d_dm_a = float(face.dPf_dm_main) + float(face.dPf_dm_out)
+        self.d_dm_b = 0.0
+        self.d_dP = w * (float(face.dPf_dP) - 1.0)
+        self.d_dT = w * float(face.dPf_dT)
+        self.d_dY = {k: w * float(d) for k, d in enumerate(face.dPf_dY) if d != 0.0}
+        self.extra: dict[str, float] = {}
+        for key, c in own_keys:
+            self.extra[key] = self.extra.get(key, 0.0) + w * float(face.dPf_dT_main) * c
+        for k, d in enumerate(face.dPf_dY_main):
+            if d != 0.0:
+                self.extra[f"{own_Y}.Y[{k}]"] = w * float(d)
+
+
 class _ReservoirExitInflow:
     """Incompressible acceleration out of a segment's exit node at rest when
     the flow reverses: ``channel_entry_drop`` evaluated at -m (K_in = 0), as
@@ -14326,6 +14366,12 @@ class CrossflowSegmentElement(ChannelElement):
       its end at that station takes the node's P as the duct static, as an
       own station with no half-drop of its own.
 
+    HEAT AND MIXING (#1640): where the arriving gas turns into another one at
+    a station (heat on the node or from a wall, a jet of another T or gas) it
+    changes its speed at constant flow; the ARRIVING segment's end carries the
+    static drop of that (``_GasChange``), the half-drops above being at the
+    node's density alone. A heated chain is then Rayleigh flow.
+
     Station nodes must be PlenumNodes (Pt = P): the node pressure is the
     channel's static pressure, which is what a side stream sees.
 
@@ -14359,6 +14405,13 @@ class CrossflowSegmentElement(ChannelElement):
         channel's regime rule (m - m_calc compressible, a pressure drop
         otherwise), so its units are the channel's."""
         return ChannelElement.residual_scale_kind.fget(self)
+
+    # A chain of stations starts far better from the proxy than cold (#706,
+    # #1640): 120 random heated chains with 4 and 16 mm segments solve in
+    # 69 s of CPU, cold first in 792 s. A 10-row impingement array: 16
+    # residual evaluations against 24, 16-17 against 97-145 with an initial
+    # crossflow.
+    prefers_warm_start = True
 
     # Its duct runs between its own station states (#802): see ChannelElement.
     # The flag also gates a ribbed or pin-fin surface's feed state, which is
@@ -14512,7 +14565,7 @@ class CrossflowSegmentElement(ChannelElement):
         kappa term starts (#1184): its one-sided slope there would sit in
         every root, so such a station takes kappa 0."""
         nid, state = node
-        st = _moving_static_T(state, 0.5 * (m_a + m_b), area, self.regime == "incompressible")
+        st = _moving_static_T(state, 0.5 * (m_a + m_b), area, self._station_at_T0())
         # By the pair: a tee on both stations of a segment has another flow at
         # each.
         out = {
@@ -14534,6 +14587,19 @@ class CrossflowSegmentElement(ChannelElement):
                 key = names[local]
                 term.extra[key] = term.extra.get(key, 0.0) + d * sign * c
         return term
+
+    #: Set by the solver on the second step of the incompressible stand-in a
+    #: compressible solve starts from (``_station_at_T0``).
+    _stations_moving = False
+
+    def _station_at_T0(self) -> bool:
+        """Whether the stations take their gas's density at T0, the low-Mach
+        limit of its static T: the incompressible regime's rule. Where that
+        regime only stands in for the compressible one, to start its solve,
+        the stations go over to the compressible terms once it has a root:
+        their O(M^2) gap, up to 20 % of a heated chain's pressure drop at Mach
+        0.45, is far more than what drives a short segment (#1640)."""
+        return self.regime == "incompressible" and not self._stations_moving
 
     def _station_kappa(self, kappa: float, sides: tuple[tuple[str, float], ...]) -> float:
         """The leaving streams' coefficient; 0 at a station with nothing
@@ -14729,6 +14795,7 @@ class CrossflowSegmentElement(ChannelElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         flows: dict[str, float] | None,
+        eval_ctx: EvalContext | None = None,
     ) -> list[tuple["_StaticChainedDrop", str, str | None, str, NetworkElement | None, str]]:
         """Each momentum term: (C++ result, node it sits at, which derivative is
         this segment's own flow ('a' or 'b' or None), neighbour's node, the
@@ -14751,11 +14818,13 @@ class CrossflowSegmentElement(ChannelElement):
         # see the same static state. A duct node with no station downstream
         # moves at this segment's own flow.
         terms = []
+        step = self._gas_change(state_in, state_out, eval_ctx)
         entry_K = self._feed_K(pressure_form)
         if entry_K is not None:
             # The entry accelerates the RESERVOIR's gas (#1137): the
             # from-node's T0 and composition, at the duct's static P at the
-            # to-end (the to-node's). The to-node's own gas is a merge
+            # to-end (the to-node's, less what the gas's change there takes,
+            # #1640). The to-node's own gas is a merge
             # chamber's or a combustor's mixed or burnt one, which charged the
             # entry 23 % low into a 388 K merge and the flow 19 % low into a
             # flame. Reversed the term is 0 with zero partials (C1 at m = 0),
@@ -14764,12 +14833,18 @@ class CrossflowSegmentElement(ChannelElement):
             # plenum feeding the segment moves it with the flows (#1146).
             m_b = flows.get(self._next.id, m) if to_station else m
             gas = _entry_gas(state_in, state_out)
+            if step is not None and m > 0.0:
+                gas.P += step[0].dP  # the duct's static, before its gas changes
             st = _moving_static_T(gas, 0.5 * (m + m_b), self.area_to, incompressible)
             r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
             nb = self._next if to_station else None
+            entry = _StaticChainedDrop(r, st, nb is not None, gas_node=self.from_node)
+            if step is not None and m > 0.0:
+                for key, v in self._term_partials(step).items():
+                    entry.extra[key] = entry.extra.get(key, 0.0) + entry.d_dP * v
             terms.append(
                 (
-                    _StaticChainedDrop(r, st, nb is not None, gas_node=self.from_node),
+                    entry,
                     self.to_node,
                     "a",
                     self.to_node,
@@ -14832,11 +14907,18 @@ class CrossflowSegmentElement(ChannelElement):
             # density was a stagnation one, O(dP / (gamma P)) too dense: the
             # reversed regime gap was +3.8 % at 8 kPa (exit Mach 0.31), 5x
             # the moving chamber exit's +0.73 %, and is +0.62 % (#1136).
+            P_duct = float(state_in.P)
+            if step is not None:
+                P_duct -= step[0].dP  # reversed, a drop against the segment
             st = _moving_static_T(state_out, m, self.area_to, True)
-            r = cb.channel_entry_drop(-m, state_in.P, st.T, state_out.X, self.area_to, 0.0)
+            r = cb.channel_entry_drop(-m, P_duct, st.T, state_out.X, self.area_to, 0.0)
+            inflow = _ReservoirExitInflow(r, self.from_node)
+            if step is not None:
+                for key, v in self._term_partials(step).items():
+                    inflow.extra[key] = inflow.extra.get(key, 0.0) + float(r.d_dP) * v
             terms.append(
                 (
-                    _ReservoirExitInflow(r, self.from_node),
+                    inflow,
                     self.to_node,
                     "a",
                     self.to_node,
@@ -14885,7 +14967,53 @@ class CrossflowSegmentElement(ChannelElement):
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
             terms.append((_StaticChainedDrop(r, st, False), up_id, "a", up_id, None, "area"))
+        if step is not None:
+            terms.append(step)
         return terms
+
+    def _own_exit_gas(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> tuple[float, list[tuple[str, float]]]:
+        """(T0, its keys) of the gas this segment delivers: the feeding
+        node's, or its own wall-heated exit's where the kernel carries that
+        heat in the momentum."""
+        fwd = float(state_in.m_dot) >= 0.0
+        src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
+        dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
+        if self.residual_scale_kind == "mdot":
+            rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
+            if rx is not None:
+                return rx
+        return float(src.Tt), [(f"{src_id}.Tt", 1.0)]
+
+    def _gas_change(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> tuple | None:
+        """The arriving end's ``_GasChange`` term, where that end is a station."""
+        m = float(state_in.m_dot)
+        fwd = m >= 0.0
+        if m == 0.0 or not self._station_end("to" if fwd else "from"):
+            return None
+        nid, node, area = (
+            (self.to_node, state_out, self.area_to)
+            if fwd
+            else (self.from_node, state_in, self.area_from)
+        )
+        src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
+        T_own, keys = self._own_exit_gas(state_in, state_out, eval_ctx)
+        P = float(node.P)
+        face = cb.chamber_merge_face_state(
+            abs(m), T_own, src.X, abs(m), P, float(node.Tt), node.X, 0.0, area,
+            self._station_at_T0(),
+        )  # fmt: skip
+        term = _GasChange(face, P, keys, src_id, fwd)
+        return (term, nid, "a", nid, None, "gas_to" if fwd else "gas_from")
 
     def _chamber_head(
         self, end: str, state_in: NetworkMixtureState, state_out: NetworkMixtureState, m: float
@@ -15110,7 +15238,9 @@ class CrossflowSegmentElement(ChannelElement):
         res, jac = super().residuals(state_in, state_out, eval_ctx=eval_ctx)
         row = jac[0]
         own = f"{self.id}.m_dot"
-        for r, node, own_side, nb_node, nb, _ in self._momentum_terms(state_in, state_out, flows):
+        for r, node, own_side, nb_node, nb, _ in self._momentum_terms(
+            state_in, state_out, flows, eval_ctx
+        ):
             res[0] -= r.dP
             d_own = r.d_dm_a if own_side == "a" else r.d_dm_b
             row[own] = row.get(own, 0.0) - d_own
@@ -15146,8 +15276,8 @@ class CrossflowSegmentElement(ChannelElement):
         end closures carry (#1155).
         """
         f_mult = self.surface.f_multiplier if self.surface else 1.0
-        terms = self._momentum_terms(state_in, state_out, flows)
-        src, dst, d_in, d_out = self._duct_ends(state_in, state_out, terms)
+        terms = self._momentum_terms(state_in, state_out, flows, eval_ctx)
+        src, dst, d_in, d_out = self._duct_ends(state_in, state_out, terms, eval_ctx)
         m_calc, _, _ = self._compressible_flow(
             src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
         )
@@ -15190,6 +15320,7 @@ class CrossflowSegmentElement(ChannelElement):
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
         terms: list[tuple],
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[NetworkMixtureState, NetworkMixtureState, dict[str, float], dict[str, float]]:
         """The Fanno kernel's two ends: stagnation pressures of the duct's own
         end states, and their partials by unknown (#802).
@@ -15213,8 +15344,8 @@ class CrossflowSegmentElement(ChannelElement):
         m >= 0, the to-node's for m < 0. Both ends use it, so at m = 0 both
         stagnation pressures are the statics and the row stays continuous
         through reversal. At the root the kernel's exit static is the outlet
-        static exactly (adiabatic; a wall-heated segment's closure omits its
-        own heat, second order in the dynamic head).
+        static exactly. Wall heat the kernel carries (``_own_exit_gas``)
+        leaves the delivering end at its own exit T0 (#1640).
 
         An end with no station (a reservoir entry, an exit) is a TERMINAL
         node. Where it feeds the segment it is a reservoir: its own Pt. Where
@@ -15247,15 +15378,24 @@ class CrossflowSegmentElement(ChannelElement):
         gas_id, gas = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
         own = f"{self.id}.m_dot"
 
-        def closure(e: float, de: dict[str, float], A: float) -> tuple[float, dict[str, float]]:
+        # Wall heat the kernel carries leaves the delivering end at its own T0.
+        exit_T0, exit_keys = self._own_exit_gas(state_in, state_out, eval_ctx)
+
+        def closure(
+            e: float, de: dict[str, float], A: float, delivers: bool
+        ) -> tuple[float, dict[str, float]]:
             # A: this end's own section (#812).
+            T0, T0_keys = (
+                (exit_T0, exit_keys) if delivers else (float(gas.Tt), [(f"{gas_id}.Tt", 1.0)])
+            )
             if m == 0.0:
                 return e, dict(de)  # at rest: Pt = P (the closure is even in m)
 
             def chained(c: _MovingTotalP, w: float, d: dict[str, float]) -> None:
                 # w * (c's own partials in m, T0 and Y) into d.
                 d[own] = d.get(own, 0.0) + w * c.dm
-                d[f"{gas_id}.Tt"] = d.get(f"{gas_id}.Tt", 0.0) + w * c.dT0
+                for key, coeff in T0_keys:
+                    d[key] = d.get(key, 0.0) + w * c.dT0 * coeff
                 for k, v in c.dY.items():
                     d[f"{gas_id}.Y[{k}]"] = d.get(f"{gas_id}.Y[{k}]", 0.0) + w * v
 
@@ -15269,7 +15409,6 @@ class CrossflowSegmentElement(ChannelElement):
             # the kernel's choke plateau: a free exit pressure ran off to
             # -3e7 Pa on it. Only an iterate sees this: at a root the kernel
             # saturates at its choked flow for any target below Pt*.
-            T0 = float(gas.Tt)
             s = _solver_tools.sonic_static_pressure(T0, abs(m) / A, gas.Y)
             Ps = float(s.P)
             if e >= Ps:
@@ -15285,7 +15424,8 @@ class CrossflowSegmentElement(ChannelElement):
             k_ps = -2.0 * cs.Pt * u * e / (Ps * Ps) + w * cs.dP
             sgn = 1.0 if m >= 0.0 else -1.0
             d[own] = d.get(own, 0.0) + k_ps * float(s.dP_dG) * sgn / A
-            d[f"{gas_id}.Tt"] = d.get(f"{gas_id}.Tt", 0.0) + k_ps * float(s.dP_dTt)
+            for key, coeff in T0_keys:
+                d[key] = d.get(key, 0.0) + k_ps * float(s.dP_dTt) * coeff
             for k, v in enumerate(s.dP_dY):
                 if v != 0.0:
                     d[f"{gas_id}.Y[{k}]"] = d.get(f"{gas_id}.Y[{k}]", 0.0) + k_ps * float(v)
@@ -15297,18 +15437,26 @@ class CrossflowSegmentElement(ChannelElement):
         ) -> tuple[float, dict[str, float]]:
             if feeds or not self._terminal_at_rest(node):
                 return float(state.Pt), {f"{node_id}.Pt": 1.0}
-            return closure(float(state.P), {f"{node_id}.P": 1.0}, A)
+            return closure(float(state.P), {f"{node_id}.P": 1.0}, A, True)
 
-        if self.from_kappa is not None:
-            t = kinds["from"]
-            de = {f"{self.from_node}.P": 1.0}
-            for name, v in self._term_partials(t).items():
-                de[name] = de.get(name, 0.0) - v
-            Pt_in, d_in = closure(float(state_in.P) - t[0].dP, de, self.area_from)
-        elif self._station_end("from"):
-            # A station a neighbour registers here: the node holds the duct's
-            # static, its gas moving, in both directions (#1150).
-            Pt_in, d_in = closure(float(state_in.P), {f"{self.from_node}.P": 1.0}, self.area_from)
+        def static_end(
+            node_id: str, state: NetworkMixtureState, names: tuple[str, ...], w: float
+        ) -> tuple[float, dict[str, float]]:
+            # The node's static moved by the station's terms at this end.
+            e, de = float(state.P), {f"{node_id}.P": 1.0}
+            for name in names:
+                if name in kinds:
+                    e += w * kinds[name][0].dP
+                    for key, v in self._term_partials(kinds[name]).items():
+                        de[key] = de.get(key, 0.0) + w * v
+            return e, de
+
+        if self._station_end("from"):
+            # Its own station, or one a neighbour registers here: the node
+            # holds the duct's static, its gas moving, in both directions
+            # (#1150).
+            e, de = static_end(self.from_node, state_in, ("from", "gas_from"), -1.0)
+            Pt_in, d_in = closure(e, de, self.area_from, m < 0.0)
         else:
             Pt_in, d_in = terminal(
                 self.from_node,
@@ -15318,14 +15466,9 @@ class CrossflowSegmentElement(ChannelElement):
                 self.area_from,
             )
 
-        if "to" in kinds:
-            t = kinds["to"]
-            de = {f"{self.to_node}.P": 1.0}
-            for name, v in self._term_partials(t).items():
-                de[name] = de.get(name, 0.0) + v
-            Pt_out, d_out = closure(float(state_out.P) + t[0].dP, de, self.area_to)
-        elif self._station_end("to"):
-            Pt_out, d_out = closure(float(state_out.P), {f"{self.to_node}.P": 1.0}, self.area_to)
+        if self._station_end("to"):
+            e, de = static_end(self.to_node, state_out, ("to", "gas_to"), 1.0)
+            Pt_out, d_out = closure(e, de, self.area_to, m >= 0.0)
         else:
             Pt_out, d_out = terminal(
                 self.to_node,
@@ -15365,12 +15508,12 @@ class CrossflowSegmentElement(ChannelElement):
         eval_ctx: EvalContext | None = None,
     ) -> dict[str, float | str]:
         out = super().diagnostics(state_in, state_out, eval_ctx=eval_ctx)
-        terms = self._momentum_terms(state_in, state_out, flows)
+        terms = self._momentum_terms(state_in, state_out, flows, eval_ctx)
         out["dP_momentum"] = self._applied_momentum_drop(terms)
         if self.residual_scale_kind == "mdot":
             # The duct the row solves, between its own end states (#802), not
             # ChannelElement's node-to-node one.
-            src, dst, _, _ = self._duct_ends(state_in, state_out, terms)
+            src, dst, _, _ = self._duct_ends(state_in, state_out, terms, eval_ctx)
             f_mult = self.surface.f_multiplier if self.surface else 1.0
             _, _, flow = self._compressible_flow(
                 src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
@@ -15426,11 +15569,6 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
     crossflow fully developed, with its momentum, after 16 to 95 hydraulic
     diameters: the first case, or a chamber fed by a long enough duct.
     """
-
-    # A 10-row (5,4,2) array cold: 24 residual evaluations, 1.4 s; from the
-    # outlet-referenced proxy: 16, 0.5 s. With an initial crossflow (#467)
-    # 97-145 cold against 16-17 warm (#706).
-    prefers_warm_start = True
 
     # The parent's ``entry_K`` is resolved from the topology (None unless a
     # bypass inlet fed from a reservoir); the argument is ``bypass_entry_K``

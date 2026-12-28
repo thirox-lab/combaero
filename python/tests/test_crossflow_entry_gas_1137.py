@@ -350,10 +350,12 @@ def test_hot_bypass_gap_is_the_cold_bypass_gap(entry_K: float) -> None:
     is the cold bypass's and falls as Ma^2 (x4.4 for a quarter of the drive).
     With the station's mixed gas in the entry term it drifted with the bypass
     temperature (entry_K 0: -1.27 % cold, -0.53 % at 420 K, +0.25 % at
-    700 K; at a quarter of the drive -0.29 % cold and +1.27 % at 700 K)."""
+    700 K; at a quarter of the drive -0.29 % cold and +1.27 % at 700 K).
+    Within 15 % of it: since #1640 the hot gas's slowing at the station has a
+    gap of its own in Ma^2 (entry_K 0 at 700 K: -1.40 %, was -1.27 %)."""
     cold = _bypass_gap(300.0, 1.0, entry_K)
     for T in (420.0, 700.0):
-        assert abs(_bypass_gap(T, 1.0, entry_K) - cold) < 0.1 * abs(cold), T
+        assert abs(_bypass_gap(T, 1.0, entry_K) - cold) < 0.15 * abs(cold), T
     ratio = _bypass_gap(700.0, 1.0, entry_K) / _bypass_gap(700.0, 0.25, entry_K)
     assert 3.5 < ratio < 5.5, ratio
 

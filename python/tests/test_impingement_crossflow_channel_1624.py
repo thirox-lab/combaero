@@ -229,7 +229,10 @@ def test_a_starved_rows_wall_gives_its_heat_to_the_gap(bypass: float) -> None:
         assert r[f"{w}.Q"] == pytest.approx(film, rel=0.01), i
         assert r[f"{w}.h_b"] == pytest.approx(r[f"{plate.id}.htc"], rel=0.02), i
     # What comes back through the reversed holes is gap gas, no wall heat.
-    assert r["supply.Tt"] < 301.0
+    back = [(-m, r[f"ia__c{i}.Tt"]) for i, m in enumerate(jets, 1) if m < 0.0]
+    fresh = r["sf.m_dot"]
+    mix = (300.0 * fresh + sum(m * T for m, T in back)) / (fresh + sum(m for m, _ in back))
+    assert r["supply.Tt"] == pytest.approx(mix, abs=0.05)
     # The gap carries it all.
     Q = sum(r[f"w__r{i}.Q"] for i in range(1, _ROWS + 1))
     m = r[f"ia__x{_ROWS}.m_dot"]

@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian, is_pressure
 from test_crossflow_entry_gas_1137 import _merge
+from test_station_chain_jacobian_1157 import _net_error
 
 import combaero as cb
 from combaero.network import (
@@ -327,16 +328,16 @@ def _all_rows_fd_error(build, own: str, point: str) -> float:
     f._build_x0()
     J = f._residuals_and_jacobian(x)[1]
     J = J.toarray() if hasattr(J, "toarray") else np.asarray(J)
-    fd = np.asarray(fd_jacobian(f, x))
+    fd = fd_jacobian(f, x)
     # Off the root, two levels a lossless link holds equal (a fuel boundary's
     # P and its combustor's Pt) sit a few Pa apart: the old gap-capped step
     # put the tail row's mc.Pt column in round-off (9.6e-8 at 0.012 Pa, 1.8e-10
     # at 1 Pa) and this test took the better of that and an uncapped step.
     # The helper's per-row ladder now chooses the step itself.
-    err = np.abs(J - fd)
-    cols = np.maximum(np.abs(x), 1e-12)[None, :]
-    scale = np.maximum(np.max(np.abs(fd * cols), axis=1), 1e-300)
-    return float(np.max(np.max(err * cols, axis=1) / scale))
+    # Less the FD's own estimated error, as in #1461: u1's st.P entry read
+    # 1.26e-7 with an estimate of 8.7e-8, and 1.9e-8 at a tenth of the step
+    # (#1640).
+    return float(np.max(_net_error(J, np.asarray(fd), np.asarray(fd.est, dtype=float), x)))
 
 
 NET_CASES = [
