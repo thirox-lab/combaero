@@ -2218,6 +2218,10 @@ solver = NetworkSolver(net)
 # a tear node, chosen at build, gets "<node>.Tt_loop" in unknown_names and
 # __x_solution__ (not in the result's keys; the node reports its own Tt), a
 # temperature row closing it on the node's mixed Tt, and its readers take it.
+# A loop that nothing flows through reports the gas of what supplies it,
+# whatever the start (#1637); __x_solution__ keeps the unknown the solve ended
+# at. Not so where a tee or junction touches the loop, or one of its
+# chambers is itself a wall's side: its gas is then arbitrary.
 # Stall detection ends doomed phases early: when hybr's best |F|
 # plateaus far from tolerance it hands over to the LM fallback, and
 # when the LM fallback plateaus too the attempt fails fast so the
