@@ -402,3 +402,33 @@ def test_a_fraction_heat_in_the_fade_closes() -> None:
     into = r["eb.Q"] - r["w.Q"]
     assert r["w.Q"] > 1e-3
     assert into == pytest.approx(_gain(6e-7, 1000.0, r["k.Tt"]), rel=1e-6)
+
+
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_the_unheated_face_reads_its_own_gas(side: str) -> None:
+    """A gas radiation without a ``T_gas`` takes its own stream's: with a film
+    the face is between the film and that gas, not the resting one's."""
+    g = _net(P_out=2.02e5)
+    g.walls.clear()
+    pair = ("c1", "k") if side == "a" else ("k", "c1")
+    spec = GasRadiation(beam_length=0.5, fuel_air_ratio=0.03)
+    g.add_wall(ThermalWall("w", *pair, layers=_LAYERS, **{f"radiation_{side}": spec}))
+    r = NetworkSolver(g).solve(timeout=30)
+    assert r["__success__"], r["__message__"]
+    # k's gas is at 300 or 1000 K; the cooling stream radiates at its own 500 K.
+    assert r["w.T_hot"] == pytest.approx(500.0, abs=0.1)
+    assert abs(r[f"w.q_rad_{side}"]) < 1.0
+
+
+def test_the_material_range_is_that_of_the_wall_reported() -> None:
+    """At full heat the layer is within its source's range, at none it is at
+    the hot stream's temperature and beyond it."""
+    w = ThermalWall(
+        "w", "x", "y", layers=[WallLayer(1e-3, 0.0, material="inconel718")], contact_area=0.05
+    )
+    full = w.compute_coupling(50.0, 2500.0, 0.05, 5000.0, 400.0, 0.05, math.inf, math.inf, False)
+    assert all(full.layers_in_range)
+    areas = (0.05, 0.05)
+    assert all(w.with_heat_share(full, 1.0, "a", 50.0, 2500.0, areas).layers_in_range)
+    assert not all(w.with_heat_share(full, 0.0, "a", 50.0, 2500.0, areas).layers_in_range)
+    assert all(w.with_heat_share(full, 0.0, "b", 5000.0, 400.0, areas).layers_in_range)
