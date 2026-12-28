@@ -473,6 +473,7 @@ def test_a_walled_chamber_at_rest_takes_no_heat() -> None:
     """The hot stream beside it left at 1274 to 1468 K by the start, with the
     arbitrary gas of a loop at rest behind the wall (#1644)."""
     A = 1e-3
+    solved = 0
     for seed in range(3):
         g = FlowNetwork()
         _tank(g, "tank", 500.0)
@@ -499,11 +500,13 @@ def test_a_walled_chamber_at_rest_takes_no_heat() -> None:
         _, r = _solve(g, seed, must=False)
         if not r["__success__"]:
             continue
+        solved += 1
         assert r["H.Tt"] == pytest.approx(1500.0, abs=1e-6)
         assert abs(r["w.Q"]) < 1e-6
         assert r["w.T_hot"] == pytest.approx(1500.0, abs=1.0)
         for n in ("N1", "N2", "N3"):
             assert r[f"{n}.Tt"] == pytest.approx(500.0, rel=1e-6)
+    assert solved
 
 
 @_NOTHING_FLOWS

@@ -4080,26 +4080,13 @@ class NetworkSolver:
                 out.append((-float(x[i]), i, -1.0, e.to_node))
         return out
 
-    @staticmethod
-    def _heat_passed(res: Any, share: float, T_other: float) -> tuple[float, float, list[float]]:
-        """(Q, T_hot, layer temperatures) of a wall that passes ``share`` of
-        its coupling's heat (#1644): with less heat every temperature in it
-        moves towards the other side's gas at ``T_other``, linearly."""
-        Q, T_hot, layers = float(res.Q), float(res.T_hot), [float(T) for T in res.profile]
-        if share == 1.0:
-            return Q, T_hot, layers
-        return (
-            share * Q,
-            T_other + share * (T_hot - T_other),
-            [T_other + share * (T - T_other) for T in layers],
-        )
-
     def _flow_into(
         self, nid: str, x: np.ndarray, ctx: EvalContext
     ) -> tuple[float, dict[int, float]]:
         """The flow [kg/s] the elements deliver into node ``nid`` at ``x``, and
         its slopes by unknown index: from ``x`` alone, for a wall's side read
-        before the node's turn."""
+        before the node's turn. A zero-flow feed (#1500) counts in full, where
+        the mixer weighs it down: equal at a root, where it has no flow."""
         two = self._two_port_mdot_indices()
         rev = {eid for eid, i in two.items() if x[i] < 0.0}
         up_elems, rev_in, jct_in = self._delivering_elements(nid, rev, ctx.rev_junctions)
@@ -4523,13 +4510,16 @@ class NetworkSolver:
             C_a, share = cap_a.C, cap_a.share
             res = wall.heat_loss_coupling(ch_a.h, ch_a.T_aw, obj_a.surface.area, C_a, gas_a=gas_a)
         ctx.wall_results[wid] = res
-        Q, T_hot, T_layers = self._heat_passed(res, share, float(hl.T_ext) if hl else 0.0)
+        h_b, T_b = (float(hl.h), float(hl.T_ext)) if hl else (0.0, 0.0)
+        A_a = obj_a.surface.area
+        passed = wall.with_heat_share(res, share, "b", h_b, T_b, (A_a, A_a))
+        Q = passed.Q
         sol_dict[f"{wid}.Q"] = Q
         sol_dict[f"{wid}.Q_loss"] = Q
-        sol_dict[f"{wid}.T_hot"] = T_hot
+        sol_dict[f"{wid}.T_hot"] = passed.T_hot
         sol_dict[f"{wid}.UA"] = float(res.UA)
         sol_dict[f"{wid}.NTU"] = float(res.UA) / C_a if 0.0 < C_a < math.inf else 0.0
-        sol_dict[f"{wid}.effectiveness"] = float(res.effectiveness)
+        sol_dict[f"{wid}.effectiveness"] = share * float(res.effectiveness)
         sol_dict[f"{wid}.counterflow"] = 0.0
         # Side A's heat on a node that cannot take it, as for two streams.
         q_to_boundary = 0.0
@@ -4548,10 +4538,10 @@ class NetworkSolver:
             sol_dict[f"{wid}.T_aw_b"] = float(hl.T_ext)
         for key, val in (getattr(ch_a, "film", None) or {}).items():
             sol_dict[f"{wid}.{key}"] = float(val)
-        for key, val in (getattr(res, "radiation", None) or {}).items():
-            sol_dict[f"{wid}.{key}"] = float(val)
-        sol_dict[f"{wid}.T_interface"] = T_layers
-        sol_dict[f"{wid}.material_in_range"] = float(all(res.layers_in_range))
+        for key, val in passed.radiation.items():
+            sol_dict[f"{wid}.{key}"] = val
+        sol_dict[f"{wid}.T_interface"] = passed.profile
+        sol_dict[f"{wid}.material_in_range"] = float(all(passed.layers_in_range))
         sol_dict[f"{wid}.kT_converged"] = float(res.kT_converged)
 
     # Passes per evaluation when a state is read ahead of the order (wall
@@ -11023,12 +11013,22 @@ class NetworkSolver:
                 )
                 ctx_root.wall_results[wid] = wall_res
 
-                other = ch_result_b if cap_a.share <= cap_b.share else ch_result_a
-                Q_passed, T_hot, T_layers = self._heat_passed(
-                    wall_res, cap_a.share * cap_b.share, float(other.T_aw)
+                gas = self._wall_gas(wall, state_a, state_b)
+                side, flowing = (
+                    ("b", ch_result_b) if cap_a.share <= cap_b.share else ("a", ch_result_a)
                 )
+                passed = wall.with_heat_share(
+                    wall_res,
+                    cap_a.share * cap_b.share,
+                    side,
+                    flowing.h,
+                    flowing.T_aw,
+                    (obj_a.surface.area, obj_b.surface.area),
+                    gas.get(f"gas_{side}"),
+                )
+                Q_passed = passed.Q
                 sol_dict[f"{wid}.Q"] = Q_passed
-                sol_dict[f"{wid}.T_hot"] = T_hot
+                sol_dict[f"{wid}.T_hot"] = passed.T_hot
                 # The exchange: UA, NTU on the smaller capacity rate, and the
                 # effectiveness Q / (C_min dT) (0 between two reservoirs).
                 C_min = min(cap_a.C, cap_b.C)
@@ -11036,7 +11036,7 @@ class NetworkSolver:
                 sol_dict[f"{wid}.NTU"] = (
                     float(wall_res.UA) / C_min if 0.0 < C_min < math.inf else 0.0
                 )
-                sol_dict[f"{wid}.effectiveness"] = float(wall_res.effectiveness)
+                sol_dict[f"{wid}.effectiveness"] = passed.share * float(wall_res.effectiveness)
                 sol_dict[f"{wid}.counterflow"] = float(counterflow)
 
                 # Heat injected into a node that cannot take it -- a pressure
@@ -11070,15 +11070,15 @@ class NetworkSolver:
                         sol_dict[f"{wid}.{key}"] = float(val)
                 # The radiation on its faces (#793): q_rad [W/m^2 of that
                 # face], Q_rad [W], the face's surface T and eps_g.
-                for key, val in (getattr(wall_res, "radiation", None) or {}).items():
-                    sol_dict[f"{wid}.{key}"] = float(val)
+                for key, val in passed.radiation.items():
+                    sol_dict[f"{wid}.{key}"] = val
 
                 # Temperature profile [K], side A to side B: from wall_res
                 # (k(T) at its fixed point, h floored as the coupling floors it).
-                sol_dict[f"{wid}.T_interface"] = T_layers
+                sol_dict[f"{wid}.T_interface"] = passed.profile
                 # 1 when every layer's k came from its material's sourced range,
                 # 0 when any followed the k(T) envelope (#882).
-                sol_dict[f"{wid}.material_in_range"] = float(all(wall_res.layers_in_range))
+                sol_dict[f"{wid}.material_in_range"] = float(all(passed.layers_in_range))
                 # 1 when the layers' k(T) loop settled, 0 when it stopped at
                 # its cap (#1170); 1 with no k(T) layer.
                 sol_dict[f"{wid}.kT_converged"] = float(wall_res.kT_converged)
@@ -11109,11 +11109,13 @@ class NetworkSolver:
             # (m_in = 7.3), so that remainder is snapped to zero rather than
             # reported as heat withheld.
             withheld = 0.0
-            q_given -= ctx_root.wall_Q_own.get(nid, 0.0)
-            if q_given != 0.0:
+            # The node's own walls gave it what it took up, no more (#1644).
+            q_own = ctx_root.wall_Q_own.get(nid, 0.0)
+            q_fading = q_given - q_own
+            if q_fading != 0.0:
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
-                withheld = q_given * (1.0 - m_in * phi)
-                if abs(withheld) <= _WITHHELD_RTOL * abs(q_given):
+                withheld = q_fading * (1.0 - m_in * phi)
+                if abs(withheld) <= _WITHHELD_RTOL * abs(q_fading):
                     withheld = 0.0
             sol_dict[f"{nid}.Q_withheld"] = sol_dict.get(f"{nid}.Q_withheld", 0.0) + withheld
             if frac != 0.0 and not isinstance(node, CombustorNode) and m_in > 0.0:
@@ -11138,7 +11140,7 @@ class NetworkSolver:
                 h_ref = float(cb.h_mass(cb.SENSIBLE_ENTHALPY_REF_T, X_b))
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
                 sol_dict[f"{nid}.Q_fraction"] = (
-                    frac * m_in * (h_out - h_ref - q_given * phi) / (1.0 + frac)
+                    frac * m_in * (h_out - h_ref - q_fading * phi - q_own / m_in) / (1.0 + frac)
                 )
             # No fraction, or no flow for it to be a fraction of: none applied.
             sol_dict.setdefault(f"{nid}.Q_fraction", 0.0)

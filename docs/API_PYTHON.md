@@ -2341,8 +2341,9 @@ fluid. Three modes:
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
   wall heat aimed at a `WallNode`. A `ThermalWall` with the node itself as a
   side passes no more than the node takes up, so none is withheld there
-  (#1644): the other side keeps the rest, and `{wall}.Q` and the wall's
-  temperatures are those of the heat passed.
+  (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
+  temperatures and its radiation are those of the heat passed. With none the
+  wall is at the flowing side's own face balance, like an adiabatic one.
 - **Custom node subclasses (`compute_derived_state`):** `PlenumNode`,
   `MomentumChamberNode`, and `CombustorNode` accept keyword-only
   `extra_Q: float = 0.0` (accumulated wall heat from the solver's evaluation
