@@ -95,7 +95,8 @@ class EffusionLiner:
     film_direction : {"with_coolant", "against_coolant"}
         Which way the hot gas runs past the panels, for the film the liner
         lays on a wall downstream (#695): with the backside coolant (station
-        1 is upstream on the gas side too) or against it.
+        1 is upstream on the gas side too) or against it. Also the way
+        inclined holes lean, for gas that flows back through them (#1641).
     radiation : GasRadiation | None
         Gas radiation on every panel's hot face, as
         ``EffusionPlateElement(radiation=...)`` (#1071); None (default): none.
@@ -225,6 +226,7 @@ class EffusionLiner:
                     panel_length=dx,
                     panel_width=self.width,
                     angle_deg=self.angle_deg,
+                    film_direction=self.film_direction,
                     hole_cd=hole_cd,
                     edge_radius=self.edge_radius,
                     internal_Nu_multiplier=self.internal_Nu_multiplier,

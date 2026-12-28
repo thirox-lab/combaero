@@ -4777,7 +4777,11 @@ discharges INTO a station declares it, the hook a merge chamber reads:
 stagnation state to the station's static pressure, theta its
 `injection_angle_deg` (an `EffusionPlateElement`'s `angle_deg`). It enters the
 station as `- J / A`, half on each segment. Normal jets (90 deg, the default,
-and every impingement row) bring none. The
+and every impingement row) bring none. A hole that runs backwards sends its jet
+along the same axis the other way, into the duct that feeds it: against the
+duct's direction for a hole that leans with it (the default), along it for a
+plate with `film_direction="against_coolant"`, which an `EffusionLiner` passes
+on (#1641). The
 second-law ledger counts a hole whose jet brings momentum as part of the
 chain's control volume, entering at its supply's Pt.
 

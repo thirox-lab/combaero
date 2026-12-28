@@ -517,17 +517,18 @@ class SecondLawReport:
 
     def _momentum_jets(self, members: list[str]) -> list[str]:
         """Holes at the chain's stations whose jets join it with axial
-        momentum (#813): a non-normal ``injection_angle_deg``, flowing in."""
+        momentum (#813): a non-normal ``injection_angle_deg``, flowing in, as
+        declared or backwards (#1641)."""
         stations = self._stations(members)
         out = []
         for eid, element in self.net.elements.items():
-            if eid in members or element.to_node not in stations:
+            if eid in members:
                 continue
             angle = getattr(element, "injection_angle_deg", None)
             if angle is None or abs(np.cos(np.radians(float(angle)))) < 1e-12:
                 continue
             m = self._flow(eid)
-            if m is not None and m > 0.0:
+            if m and (element.to_node if m > 0.0 else element.from_node) in stations:
                 out.append(eid)
         return out
 

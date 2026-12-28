@@ -7231,6 +7231,11 @@ class OrificeElement(NetworkElement):
         (_HoleCdChain.cd)."""
         return self._hole_cd.cd(state_in, state_out, flows, reverse)
 
+    #: The axial direction, along the flow of the node it enters, of a jet that
+    #: runs backwards through an inclined hole. The angle is to the flow the
+    #: hole discharges into as declared; its supply is taken to run the same way.
+    _reversed_jet_sign = -1.0
+
     def injection_momentum(
         self, state_in: "NetworkMixtureState", state_chamber: "NetworkMixtureState"
     ) -> tuple[float, dict[str, float]]:
@@ -7242,6 +7247,10 @@ class OrificeElement(NetworkElement):
         jet's area, not its velocity, so it does not enter. Returns (J,
         dJ/d(name)) keyed by unknown name. Normal injection (90 deg) brings
         none.
+
+        A hole that runs backwards sends its jet along the same axis the
+        other way: into what declared to feed it, against the direction the
+        angle leans in (``_reversed_jet_sign``, #1641).
         """
         cos_t = math.cos(math.radians(self.injection_angle_deg))
         if abs(cos_t) < 1e-12:
@@ -7256,7 +7265,10 @@ class OrificeElement(NetworkElement):
         # Keyed by the declared ends, the reversed jet put its gas on the
         # station, its P on the supply and its flow with the wrong sign.
         src = getattr(state_in, "_src_node", None) or self.from_node
-        sink = self.from_node if src == self.to_node else self.to_node
+        backwards = src == self.to_node
+        sink = self.from_node if backwards else self.to_node
+        if backwards:
+            cos_t *= self._reversed_jet_sign
         flow = getattr(state_in, "_m_dot_jac_names", None) or {f"{self.id}.m_dot": 1.0}
         d: dict[str, float] = {}
         for name, coeff in flow.items():
@@ -8515,6 +8527,13 @@ class EffusionPlateElement(OrificeElement):
     `cb.GENERIC_METAL_SOLIDUS`, the hot end #882 gives a metal with no printed
     solidus. The conduction stays `wall_conductivity`, a constant k.
 
+    BACKWARDS FLOW (#1641). `angle_deg` is the holes' angle to the hot gas's
+    flow, which they lean with. Gas that flows back through them enters the
+    coolant's duct along the same axis: against the coolant where the hot gas
+    runs the same way (`film_direction="with_coolant"`, the default, as an
+    `EffusionLiner`'s), along with it where the two run opposite ways
+    (`"against_coolant"`). At 90 deg it brings no axial momentum.
+
     NO COOLING PATH (#998). With no coolant flow and no gas-side flow (a
     plenum, or a chamber with none) nothing takes heat from the plate, so its
     temperature is undetermined: `no_cooling_path` is 1 and the solver
@@ -8527,6 +8546,10 @@ class EffusionPlateElement(OrificeElement):
 
     _diameter_is_bore = False
     _meets_pipes = False
+
+    @property
+    def _reversed_jet_sign(self) -> float:
+        return -1.0 if self.film_direction == "with_coolant" else 1.0
 
     def __init__(
         self,
@@ -8562,6 +8585,7 @@ class EffusionPlateElement(OrificeElement):
         ] = "suction_surface",
         exit_crossflow_orientation_deg: float = 0.0,
         hole_cd: HoleCd | None = None,
+        film_direction: Literal["with_coolant", "against_coolant"] = "with_coolant",
     ) -> None:
         # The hole Cd's model choices (hole_cd.py): a HoleCd, or the
         # deprecated per-element keywords; the correlation defaults to
@@ -8749,6 +8773,12 @@ class EffusionPlateElement(OrificeElement):
         # Discharged into a merge chamber, the holes' inclination to the wall
         # is the jets' angle to the gas axis (holes pointing downstream).
         self.injection_angle_deg = float(angle_deg)
+        if film_direction not in ("with_coolant", "against_coolant"):
+            raise ValueError(
+                f"EffusionPlateElement {id!r}: film_direction must be 'with_coolant' "
+                "or 'against_coolant'"
+            )
+        self.film_direction = film_direction
         # The hole Cd's options (hole_cd.py): the inclined-inlet term
         # (CD_INCLINATION_MODELS, "auto" resolved: an effusion hole is
         # cylindrical), the opt-in exit-crossflow term

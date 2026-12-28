@@ -310,7 +310,15 @@ def _effusion_plate(eid: str, el: EffusionPlateElement, problems: list[str]) -> 
             f"{eid}: a duct-fed EffusionPlateElement (crossflow_segments); the GUI's "
             "duct-fed form is the effusion_liner composite"
         )
-    _no_gui_field(eid, "effusion_plate", el, problems, edge_radius=0.0, regime="compressible")
+    _no_gui_field(
+        eid,
+        "effusion_plate",
+        el,
+        problems,
+        edge_radius=0.0,
+        regime="compressible",
+        film_direction="with_coolant",
+    )
     # The element keeps panel_area, and panel_length where it was given. A
     # panel given by its area alone reads no length (the film and the flat-
     # plate baseline need one and refuse without), so it goes as the square
