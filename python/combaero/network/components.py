@@ -8549,7 +8549,7 @@ class EffusionPlateElement(OrificeElement):
 
     @property
     def _reversed_jet_sign(self) -> float:
-        return -1.0 if self.film_direction == "with_coolant" else 1.0
+        return {"with_coolant": -1.0, "against_coolant": 1.0}[self.film_direction]
 
     def __init__(
         self,

@@ -38,7 +38,9 @@ row, ``pitch_x`` apart, as ``EffusionPlateElement.film_span_average``) at
 its own blowing ratio, density ratio and coolant temperature, layered row by
 row along the gas path (``cb.film_span_average_baldauf_2002_groups``).
 ``film_direction`` says which way the gas runs past the panels: with the
-coolant (station 1 upstream on the gas side) or against it.
+coolant (station 1 upstream on the gas side) or against it. Inclined holes
+lean with the gas, so it also decides where gas that flows back through them
+pushes the coolant (#1641).
 """
 
 from __future__ import annotations

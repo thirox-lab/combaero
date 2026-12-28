@@ -18,11 +18,15 @@ from _fd_jacobian import fd_jacobian
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CrossflowSegmentElement,
     EffusionLiner,
     EffusionPlateElement,
     FlowNetwork,
+    HoleCd,
     MomentumChamberNode,
     NetworkSolver,
+    OrificeElement,
+    PlenumNode,
     PressureBoundary,
 )
 
@@ -142,3 +146,101 @@ def test_an_unknown_direction_is_refused() -> None:
             "p", "a", "b", hole_diameter=1e-3, wall_thickness=1e-3, pitch=4e-3,
             panel_area=1e-2, film_direction="sideways",
         )  # fmt: skip
+
+
+@pytest.mark.parametrize("declared_in", [True, False])
+def test_a_plain_orifice_turns_round_too(declared_in: bool) -> None:
+    """A jet at 30 deg into a duct's station, from the end it is declared to
+    leave: along the duct as declared, against it backwards."""
+    g = FlowNetwork()
+    for nid, Pt in (("in", 1.03e5), ("sup", 1.06e5), ("out", 1.0e5)):
+        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("st"))
+    g.add_element(
+        CrossflowSegmentElement(
+            "s0", "in", "st", length=0.02, area=2e-3, entry_K=0.0, to_kappa=0.0, next_seg="s1"
+        )
+    )
+    g.add_element(
+        CrossflowSegmentElement(
+            "s1", "st", "out", length=0.02, area=2e-3, from_kappa=0.0, prev_seg="s0"
+        )
+    )
+    ends = ("sup", "st") if declared_in else ("st", "sup")
+    g.add_element(
+        OrificeElement(
+            "jet", *ends, Cd=0.7, diameter=0.02, correlation="fixed",
+            injection_angle_deg=30.0, in_pipe=False,
+        )
+    )  # fmt: skip
+    s = NetworkSolver(g)
+    r = s.solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    station = s._get_node_state(  # noqa: SLF001
+        g.nodes["st"],
+        np.asarray(r["__x_solution__"]),
+        s._last_solve_ctx,  # noqa: SLF001
+    )
+    J, _ = g.elements["s0"]._station_jets(g.nodes["st"], station)  # noqa: SLF001
+    assert abs(J) > 1.0
+    assert (J > 0.0) == declared_in
+
+
+def _jet_and_bleed(
+    gas: float, n_in: int, n_out: int, angle: float, out: float, low: float, mirror: bool = False
+) -> FlowNetwork:
+    """A row that flows back and one that bleeds at one station, almost no
+    friction, the duct's head kept by a flowing chamber. ``mirror``: the same
+    duct declared from its outlet to its inlet, so it runs backwards."""
+    A = 2e-3
+    g = FlowNetwork()
+    for nid, Pt in (("in", 1.03e5), ("gas", gas), ("out", out), ("low", low)):
+        g.add_node(PressureBoundary(nid, Pt=Pt, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("st"))
+    g.add_node(MomentumChamberNode("end", area=A))
+    seg = {"length": 0.005, "area": A}
+    first, last = ("end", "in") if mirror else ("in", "end")
+    g.add_element(
+        CrossflowSegmentElement("s0", first, "st", entry_K=0.0, to_kappa=0.75, next_seg="s1", **seg)
+    )
+    g.add_element(CrossflowSegmentElement("s1", "st", last, from_kappa=0.75, prev_seg="s0", **seg))
+    g.add_element(
+        ChannelElement(
+            "tail",
+            *(("out", "end") if mirror else ("end", "out")),
+            length=0.01,
+            diameter=math.sqrt(4.0 * A / math.pi),
+        )
+    )
+    for eid, to, n in (("back", "gas", n_in), ("bleed", "low", n_out)):
+        g.add_element(
+            EffusionPlateElement(
+                eid, "st", to, hole_diameter=3e-3, wall_thickness=3e-3, pitch=9e-3,
+                panel_area=n * 9e-3**2, angle_deg=angle, crossflow_segments=("s0", "s1"),
+                film_direction="with_coolant" if mirror else "against_coolant",
+                hole_cd=HoleCd(correlation="McGreehanSchotsch", inclination="none"),
+            )
+        )  # fmt: skip
+    return g
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (103042.04, 23, 32, 20.93, 101761.47, 96769.34),
+        (103696.56, 20, 31, 25.21, 100755.36, 96788.86),
+        (103087.96, 30, 71, 43.11, 100923.52, 96193.10),
+        (102869.62, 57, 33, 22.42, 100134.33, 98260.91),
+    ],
+)
+@pytest.mark.parametrize("mirror", [False, True])
+def test_a_jet_and_a_bleed_at_one_station_balance(case: tuple, mirror: bool) -> None:
+    """The bled gas's credit left the jet's momentum out: genuine roots were
+    refused, at -4.4e-4 to -6.1e-4 (the review of #1645). With every stream of
+    the station in the balance the duct sits just above zero."""
+    r = NetworkSolver(_jet_and_bleed(*case, mirror=mirror)).solve(timeout=60)
+    assert r["__success__"], r["__message__"]
+    assert r["back.m_dot"] < 0.0 < r["bleed.m_dot"]
+    assert (r["s0.m_dot"] < 0.0) == mirror
+    v = r["__second_law__"]["s0"]
+    assert v["sigma_norm"] < 0.0 < v["sigma_norm_high"] < 2e-4

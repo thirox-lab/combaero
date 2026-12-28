@@ -626,7 +626,7 @@ class SecondLawReport:
                         pt_node=at,
                     )
                     if not into_chain and pair is not None and pair.supply:
-                        Pt_neutral = self._bled_Pt(station, members)
+                        Pt_neutral = self._bled_Pt(station, members, jets)
                         if Pt_neutral is not None and Pt_neutral < stream.Pt:
                             stream.Pt_least = Pt_neutral
                     if stream.m:
@@ -652,26 +652,28 @@ class SecondLawReport:
             return "no flow"
         return cv
 
-    def _bled_Pt(self, nid: str, members: list[str]) -> float | None:
+    def _bled_Pt(self, nid: str, members: list[str], jets: list[str] | None = None) -> float | None:
         """The total pressure of the gas a station bleeds that pays for what
         Bassett's straight run gives the rest there, and no more (#1635).
 
-        In shares of the arriving flow, with h its head: q runs on, s leaves
-        through the side, the rest q - 1 + s joins there at the node's static
-        P (mid-station). The momentum balance (side_stream_momentum.h) moves
-        the static by (q^2 - 1 + kappa s) h on either side of the node, and
-        the flow work of all four streams balances where the bled gas has
+        Over the station, with m the arriving flow and h its head, q m runs
+        on, s m leaves through the side, and ``jets`` bring axial momentum J
+        (along the arriving flow). The momentum balance
+        (side_stream_momentum.h) puts the duct's statics at P + D and P - D, P
+        the node's, at mid-station:
 
-            P + (kappa (1 + q) - q (1 - q) / s) h,
-            kappa = STATION_KAPPA_BLEED_BASSETT,
+            D = (q^2 - 1 + kappa s) h - J / 2A,  kappa = STATION_KAPPA_BLEED_BASSETT
 
-        half a head over P for a small bleed alone: the slow gas at the wall.
+        and so its totals before and after. The bled gas closes the balance
+        of sum m ln Pt, each other stream as the check books it: a jet at its
+        supply's total, anything else that joins at P. For a small bleed
+        alone that is half a head over P: the slow gas at the wall.
         Not a claim about where it sits: the least the check has to grant for
         a recovery that is measured. One beyond it still counts as created.
         None where no flow both arrives along the duct and stays in it, or
         where a tee or junction shares the station (its streams are not
         read here)."""
-        from .components import _moving_static_T
+        from .components import _moving_static_T, _moving_total_P
 
         station = getattr(self.net.nodes[nid], "_crossflow_station", None)
         if station is None:
@@ -681,26 +683,46 @@ class SecondLawReport:
         if m_a * m_b <= 0.0:
             return None
         arriving, onward = (m_a, m_b) if m_a > 0.0 else (-m_b, -m_a)
+        st = self._state(nid)
+        P = float(st.P)
         leaving = 0.0
+        joining: list[tuple[float, float]] = []  # flow, total pressure as booked
         for eid, e in self.net.elements.items():
             if eid in members or nid not in {*e.all_source_nodes(), *e.all_sink_nodes()}:
                 continue
             m = self._flow(eid)
             if m is None or nid not in (e.from_node, e.to_node):
                 return None
-            leaving += max(m if e.from_node == nid else -m, 0.0)
+            out = m if e.from_node == nid else -m
+            if out > 0.0:
+                leaving += out
+            elif eid in (jets or ()):
+                src = e.to_node if e.from_node == nid else e.from_node
+                joining.append((-out, float(self._state(src).Pt)))
+            else:
+                joining.append((-out, P))
         if leaving <= 0.0:
             return None
         q, s = onward / arriving, leaving / arriving
-        st = self._state(nid)
         seg = station.arriving or station.leaving
-        T = _moving_static_T(
-            st, station.mean_flow(flows), station.area, seg.regime == "incompressible"
-        ).T
-        rho = float(cb.density(T, float(st.P), list(st.X)))
+        incompressible = seg.regime == "incompressible"
+        T = _moving_static_T(st, station.mean_flow(flows), station.area, incompressible).T
+        rho = float(cb.density(T, P, list(st.X)))
         head = (arriving / station.area) ** 2 / (2.0 * rho)
-        kappa = cb.STATION_KAPPA_BLEED_BASSETT
-        return float(st.P) + (kappa * (1.0 + q) - q * (1.0 - q) / s) * head
+        J = math.copysign(1.0, m_a) * seg._station_jets(self.net.nodes[nid], st)[0]
+        D = (q**2 - 1.0 + cb.STATION_KAPPA_BLEED_BASSETT * s) * head - J / (2.0 * station.area)
+
+        def total(static: float, m: float) -> float:
+            if incompressible:
+                return static + (m / station.area) ** 2 / (2.0 * rho)
+            return _moving_total_P(static, st.Tt, list(st.Y), m, station.area).Pt
+
+        balance = arriving * math.log(total(P + D, arriving))
+        balance -= onward * math.log(total(P - D, onward))
+        balance += sum(m * math.log(Pt) for m, Pt in joining)
+        # What the flows do not close (rounding) is no pressure of the bled gas's.
+        balance -= (arriving - onward + sum(m for m, _ in joining) - leaving) * math.log(P)
+        return math.exp(balance / leaving)
 
     def _stations(self, members: list[str]) -> set[str]:
         """Nodes a member declares a station (``from_kappa`` / ``to_kappa``).

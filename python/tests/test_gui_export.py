@@ -640,6 +640,7 @@ def test_hole_elements_without_a_gui_form_are_refused_and_named() -> None:
             pitch=6e-3,
             panel_area=2.5e-3,
             crossflow_segments=("s1", "s2"),
+            film_direction="against_coolant",
         )
     )
     with pytest.raises(UnsupportedForGUIError) as err:
@@ -653,6 +654,7 @@ def test_hole_elements_without_a_gui_form_are_refused_and_named() -> None:
     assert "slot: SlotFilmElement edge_radius=0.0002 (no field on the GUI's slot_film" in text
     assert "duct: a duct-fed EffusionPlateElement (crossflow_segments)" in text
     assert "effusion_liner composite" in text
+    assert "duct: EffusionPlateElement film_direction='against_coolant'" in text
     # Problems aside, none of them is written as an orifice either.
     from gui.backend.export import _element
 

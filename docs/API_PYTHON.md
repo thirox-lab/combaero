@@ -995,6 +995,8 @@ panel = EffusionPlateElement("eff", "coolant", "liner", hole_diameter=3.27e-3,
                              material=None,               # T_wall_limit only (#998)
                              gas_baseline="chamber",      # or "flat_plate"
                              gas_start_length=None,       # [m], flat_plate only
+                             film_direction="with_coolant",  # or "against_coolant": the
+                                                          #   lean, read by backflow only
                              hole_cd=HoleCd(),            # or HoleCd(inclination="none",
                                                           #   exit_crossflow="rowbury_2001")
                              radiation=None,              # or GasRadiation(beam_length=...)
@@ -1168,7 +1170,9 @@ liner.summarize(res["__element_diag__"])   # bleed, U1/Vi, Cd, P_backside, T_wal
   `round(panel_length / pitch_x)` Baldauf rows at its own M, DR and coolant
   temperature (`film_span_average_baldauf_2002_groups`).
   `film_direction="with_coolant"` (default) puts station 1 upstream on the gas
-  side; `"against_coolant"` reverses the panels. The undiluted gas (#694)
+  side; `"against_coolant"` reverses the panels. It is also the way inclined
+  holes lean along the duct, which decides where gas that flows back through
+  them pushes the coolant (#1641). The undiluted gas (#694)
   excludes every panel's stream when all discharge into one node.
 
 ##### Overall effectiveness, as an output
