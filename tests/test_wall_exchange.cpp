@@ -160,8 +160,8 @@ TEST(WallExchange, DerivativesMatchCentralDifferences) {
   }
 }
 
-// #1627: n walls between one stream and reservoirs, each told the others'
-// conductance. Their heat adds up to the exact solution of
+// #1627: n walls between one stream and reservoirs, each told what the others
+// draw (UA against a reservoir). Their heat adds up to the exact solution of
 // C dT/dx = sum_i UA_i (T_i - T), and the stream stays below the hottest.
 // With its full capacity for each wall it passed it.
 TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
@@ -173,7 +173,9 @@ TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
     double sum = 0.0;
     double mean = 0.0;
     for (int i = 0; i < 3; ++i) {
-      UA[i] = exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).UA;
+      UA[i] = combaero::wall_stream_draw(
+                  exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).UA, kInf)
+                  .draw;
       sum += UA[i];
       mean += UA[i] * T_wall[i];
     }
@@ -182,7 +184,7 @@ TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
     double alone = 0.0;
     for (int i = 0; i < 3; ++i) {
       Q -= wall_exchange_and_jacobian(h[i], T_in, C, kHb, T_wall[i], kInf, kLayers, kA, 0.0,
-                                      false, sum - UA[i], 0.0)
+                                      false, UA[i], 0.0, sum - UA[i], 0.0)
                .Q;
       alone -= exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).Q;
     }
@@ -195,40 +197,41 @@ TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
   }
 }
 
-TEST(WallExchange, NothingBesideIsTheWallAloneAndBothEndsAreReached) {
+TEST(WallExchange, NothingBesideIsTheWallAlone) {
   for (bool cf : {false, true}) {
     for (const Case& c : kCases) {
       const WallCouplingResult alone = exchange(c.C_a, c.C_b, cf);
-      const WallCouplingResult zero = wall_exchange_and_jacobian(
-          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 0.0, 0.0);
-      EXPECT_EQ(alone.Q, zero.Q);
-      EXPECT_EQ(alone.dQ_dh_a, zero.dQ_dh_a);
-      EXPECT_EQ(alone.dQ_dC_a, zero.dQ_dC_a);
-      // C^1 at zero: a wall that fades in moves the others from their own Q.
+      const WallCouplingResult own = wall_exchange_and_jacobian(
+          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1.3, 0.4, 0.0, 0.0);
+      EXPECT_EQ(alone.Q, own.Q);
+      EXPECT_EQ(alone.dQ_dh_a, own.dQ_dh_a);
+      EXPECT_EQ(alone.dQ_dC_a, own.dQ_dC_a);
+      EXPECT_EQ(own.dQ_ddraw_a, 0.0);
       const WallCouplingResult trace = wall_exchange_and_jacobian(
-          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1e-9, 1e-9);
+          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1.3, 0.4, 1e-9, 1e-9);
       EXPECT_NEAR(trace.Q, alone.Q, 1e-6 * std::abs(alone.Q));
     }
   }
 }
 
 TEST(WallExchange, DerivativesBesideOtherWallsMatchCentralDifferences) {
+  constexpr int kN = 11;
   struct P {
-    double v[9];
+    double v[kN];
   };
   for (bool cf : {false, true}) {
     for (const Case& c : kCases) {
-      const P p0{{kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers[0], 1.3, 0.4}};
+      const P p0{{kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers[0], 0.9, 1.1, 1.3, 0.4}};
       auto at = [&](const P& p) {
         return wall_exchange_and_jacobian(p.v[0], p.v[1], p.v[2], p.v[3], p.v[4], p.v[5],
-                                          {p.v[6]}, kA, 0.0, cf, p.v[7], p.v[8]);
+                                          {p.v[6]}, kA, 0.0, cf, p.v[7], p.v[8], p.v[9], p.v[10]);
       };
       const WallCouplingResult r = at(p0);
-      const double dQ[] = {r.dQ_dh_a,    r.dQ_dT_aw_a, r.dQ_dC_a,         r.dQ_dh_b,
-                           r.dQ_dT_aw_b, r.dQ_dC_b,    r.dQ_dR_wall,      r.dQ_dUA_beside_a,
-                           r.dQ_dUA_beside_b};
-      const double dUA[] = {r.dUA_dh_a, 0.0, 0.0, r.dUA_dh_b, 0.0, 0.0, r.dUA_dR_wall, 0.0, 0.0};
-      for (int i = 0; i < 9; ++i) {
+      const double dQ[kN] = {r.dQ_dh_a,    r.dQ_dT_aw_a, r.dQ_dC_a,    r.dQ_dh_b,
+                             r.dQ_dT_aw_b, r.dQ_dC_b,    r.dQ_dR_wall, r.dQ_ddraw_a,
+                             r.dQ_ddraw_b, r.dQ_dbeside_a, r.dQ_dbeside_b};
+      const double dUA[kN] = {r.dUA_dh_a, 0, 0, r.dUA_dh_b, 0, 0, r.dUA_dR_wall, 0, 0, 0, 0};
+      for (int i = 0; i < kN; ++i) {
         if (std::isinf(p0.v[i])) {
           continue;
         }
@@ -244,5 +247,28 @@ TEST(WallExchange, DerivativesBesideOtherWallsMatchCentralDifferences) {
         EXPECT_NEAR(dUA[i], fdUA, 1e-6 * std::abs(fdUA) + 1e-9 * r.UA / p0.v[i]) << i;
       }
     }
+  }
+}
+
+// A wall whose other side stands still draws nothing, and the draw fades in
+// with that side's flow; against a reservoir it is UA.
+TEST(WallStreamDraw, IsWhatTheOtherSideCanTakeUp) {
+  using combaero::wall_stream_draw;
+  EXPECT_EQ(wall_stream_draw(3.0, 0.0).draw, 0.0);
+  EXPECT_EQ(wall_stream_draw(3.0, kInf).draw, 3.0);
+  EXPECT_EQ(wall_stream_draw(3.0, kInf, 0.0).draw, 0.0);
+  double last = 0.0;
+  for (double W : {1e-9, 1e-3, 1.0, 1e3}) {
+    const auto r = wall_stream_draw(3.0, W, 0.8);
+    EXPECT_NEAR(r.draw, 0.8 * W * -std::expm1(-3.0 / W), 1e-12) << W;
+    EXPECT_GT(r.draw, last);
+    last = r.draw;
+    const double h = 1e-6;
+    auto fd = [&](double a, double b, double step) { return (a - b) / (2.0 * step); };
+    EXPECT_NEAR(r.d_dUA, fd(wall_stream_draw(3.0 + h, W, 0.8).draw,
+                            wall_stream_draw(3.0 - h, W, 0.8).draw, h), 1e-7) << W;
+    EXPECT_NEAR(r.d_dW, fd(wall_stream_draw(3.0, W * (1 + h), 0.8).draw,
+                           wall_stream_draw(3.0, W * (1 - h), 0.8).draw, W * h), 1e-6) << W;
+    EXPECT_NEAR(r.d_duptake, r.draw / 0.8, 1e-12) << W;
   }
 }

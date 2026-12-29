@@ -2,9 +2,10 @@
 
 Each wall used to exchange with the stream's whole capacity rate. Every wall
 alone kept to the epsilon-NTU limit, and two together could heat a gas past
-the gas that heated it. A wall now takes its share of the stream, in
-proportion to its conductance; the walls beside it enter its heat, and its
-slopes, through theirs.
+the gas that heated it. A wall now takes its share of the stream, in proportion
+to what it can draw from it: its conductance, limited by the flow that washes
+its other side (``wall_stream_draw``). The walls beside it enter its heat, and
+its slopes, through their draws.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import pytest
 from _fd_jacobian import fd_jacobian, scaled_error
 
 import combaero as cb
+from combaero import _solver_tools
 from combaero.network import (
     ChannelElement,
     ConvectiveSurface,
@@ -25,6 +27,7 @@ from combaero.network import (
     ImpingementArray,
     MassFlowBoundary,
     NetworkSolver,
+    OrificeElement,
     PlenumNode,
     PressureBoundary,
     ThermalWall,
@@ -99,7 +102,7 @@ def test_two_hot_streams_do_not_heat_a_third_past_themselves() -> None:
         _duct(g, k, 5e-3, 1500.0)
         g.add_wall(ThermalWall(f"w{k}", k, "cold", layers=[WallLayer(1e-3, 20.0)]))
     _, r = _solve(g)
-    # 1.7 times the way to the hot gas before: 2,4xx K.
+    # 2294 K before.
     assert 1300.0 < r["cold_mix.Tt"] < 1500.0
     assert r["wa.Q"] == pytest.approx(r["wb.Q"], rel=1e-9)
     # What the hot ducts give, the cold one takes.
@@ -132,8 +135,10 @@ def test_one_wall_drawn_as_several_is_the_same_wall(n: int) -> None:
     assert sum(parts[f"w{i}.Q"] for i in range(n)) == pytest.approx(whole["w0.Q"], rel=1e-9)
 
 
-def _array(walls: int, creeping: bool = True) -> FlowNetwork:
-    """The review of #1625: ten rows of 0.8 mm holes, walls on every plate."""
+def _array(walls: int, creeping: bool = True, unlike: bool = False) -> FlowNetwork:
+    """The review of #1625: ten rows of 0.8 mm holes, walls on every plate, each
+    next one to cooler gas at a tenth of the h if ``unlike``: with one outer
+    temperature the heat of all of them does not depend on their shares."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("supply", Pt=1.0002e5 if creeping else 1.02e5, Tt=600.0, Y=_AIR))
     g.add_node(PressureBoundary("exit", Pt=1.0e5, Tt=600.0, Y=_AIR))
@@ -148,7 +153,9 @@ def _array(walls: int, creeping: bool = True) -> FlowNetwork:
                     f"w{i}_{k}",
                     arr.plate_id(i),
                     None,
-                    side_b=HeatLoss(T_ext=1500.0, h=2000.0),
+                    side_b=HeatLoss(T_ext=900.0, h=200.0)
+                    if unlike and k
+                    else HeatLoss(T_ext=1500.0, h=2000.0),
                     layers=[WallLayer(1e-3, 20.0)],
                 )
             )
@@ -199,8 +206,35 @@ def _variants() -> dict[str, FlowNetwork]:
     for i, (p, q) in enumerate((("a", "b"), ("b", "c"), ("c", "d"), ("d", "a"))):
         g.add_wall(ThermalWall(f"w{i}", p, q, layers=[WallLayer(1e-3, 20.0)]))
     out["a ring of streams"] = g
-    out["a gap, two walls each"] = _array(2, creeping=False)
-    out["a creeping gap"] = _array(2)
+    # The hot ducts' gas is a mix, so its T0 moves with the flows, and each
+    # wall's k(T) with it.
+    g = FlowNetwork()
+    _duct(g, "cold", 8e-4, 400.0)
+    steel = [WallLayer(8e-3, 20.0, material="haynes230")]
+    for k, T in (("a", 1700.0), ("b", 1300.0)):
+        g.add_node(MassFlowBoundary(f"{k}_hot", m_dot=1e-3, Tt=T, Y=_AIR))
+        g.add_node(PressureBoundary(f"{k}_air", Pt=1.2e5, Tt=500.0, Y=_AIR))
+        g.add_node(PlenumNode(f"{k}_mixer"))
+        g.add_node(PlenumNode(f"{k}_end"))
+        g.add_element(
+            ChannelElement(f"{k}_feed", f"{k}_hot", f"{k}_mixer", length=0.1, diameter=0.03)
+        )
+        g.add_element(
+            OrificeElement(
+                f"{k}_dil", f"{k}_air", f"{k}_mixer", diameter=2e-3, Cd=0.7, correlation="fixed"
+            )
+        )
+        e = ChannelElement(k, f"{k}_mixer", f"{k}_end", length=0.5, diameter=0.02)
+        e.surface = ConvectiveSurface(area=0.05)
+        g.add_element(e)
+        g.add_node(PressureBoundary(f"{k}_out", Pt=1.0e5, Tt=T, Y=_AIR))
+        g.add_element(
+            ChannelElement(f"{k}_tail", f"{k}_end", f"{k}_out", length=0.1, diameter=0.03)
+        )
+        g.add_wall(ThermalWall(f"w{k}", k, "cold", layers=steel))
+    out["mixed hot gases, k(T)"] = g
+    out["a gap, two walls each"] = _array(2, creeping=False, unlike=True)
+    out["a creeping gap"] = _array(2, unlike=True)
     return out
 
 
@@ -250,7 +284,7 @@ def test_the_slopes_meet_finite_differences(name: str, monkeypatch: pytest.Monke
     def alone(self: object, wall: object) -> object:
         ex = exchange(self, wall)
         if ex is not None:
-            ex.beside.clear()
+            ex.draws.clear()
         return ex
 
     monkeypatch.setattr(solver_module._WallReader, "exchange", alone)
@@ -282,3 +316,132 @@ def test_an_adiabatic_neighbour_takes_no_share() -> None:
     g = _reservoirs([1500.0], [400.0], 5e-4)
     g.add_wall(ThermalWall("x", "cold", None, side_b="adiabatic"))
     assert _solve(g)[1]["w0.Q"] == want
+
+
+def _pair(m_c: float, T_c: float) -> FlowNetwork:
+    """A cold duct b between a wall to 1500 K gas and a wall to duct c."""
+    g = FlowNetwork()
+    _duct(g, "b", 2e-4, 400.0)
+    _duct(g, "c", m_c, T_c)
+    g.add_wall(ThermalWall("hot", "b", None, side_b=HeatLoss(T_ext=1500.0, h=300.0)))
+    g.add_wall(ThermalWall("w", "b", "c", contact_area=0.02))
+    return g
+
+
+@pytest.mark.parametrize("T_c", [400.0, 1000.0])
+def test_a_wall_that_passes_no_heat_takes_nothing_from_its_neighbour(T_c: float) -> None:
+    """Shares by conductance alone gave it a third of the hot wall's heat
+    (the review of #1658): 1151 K for 1494 K."""
+    g = FlowNetwork()
+    _duct(g, "b", 2e-4, 400.0)
+    g.add_wall(ThermalWall("hot", "b", None, side_b=HeatLoss(T_ext=1500.0, h=300.0)))
+    alone = _solve(g)[1]["hot.Q"]
+    off = []
+    for m in (2e-5, 2e-6):
+        r = _solve(_pair(m, T_c))[1]
+        off.append(abs(r["hot.Q"] / alone - 1.0))
+        assert r["w.UA"] > 0.2 * r["hot.UA"]
+    # Gone with the flow behind it, at first order.
+    assert off[1] < 0.02
+    assert off[0] / off[1] == pytest.approx(10.0, rel=0.3)
+
+
+def test_a_neighbours_flow_turns_round_without_a_step() -> None:
+    """Duct c, 300 K at one end and 1500 K at the other, runs through zero:
+    its wall's UA steps there. What it draws does not. Shares by conductance
+    stepped the outlet by 115 K, and pressures between had no solution."""
+    g = _pair(1e-3, 300.0)
+    g.add_node(PressureBoundary("warm", Pt=1.0e5, Tt=1500.0, Y=_AIR))
+    g.add_element(ChannelElement("c_back", "warm", "c_mix", length=0.1, diameter=0.02))
+    s = NetworkSolver(g)
+    x0 = np.array(s._build_x0())
+    names = s._name_to_index
+
+    def outlet(m: float) -> tuple[float, float]:
+        x = x0.copy()
+        x[names["c.m_dot"]] = m
+        x[names["c_back.m_dot"]] = 2e-3  # c_mix has gas of its own
+        x[names["c_tail.m_dot"]] = 2e-3 + m
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx)
+        return float(ctx.nodes["b_mix"].Tt), float(ctx.wall_results["w"].UA)
+
+    (up, UA_up), (down, UA_down) = outlet(1e-11), outlet(-1e-11)
+    assert abs(UA_up / UA_down - 1.0) > 0.2  # the case is a real test
+    assert up == pytest.approx(down, abs=1e-4)
+    # and on to the flows around it
+    assert outlet(1e-6)[0] == pytest.approx(up, abs=5.0)
+    assert outlet(-1e-6)[0] == pytest.approx(up, abs=5.0)
+
+
+def _coupled(
+    UA: np.ndarray, H: np.ndarray, T: np.ndarray, counter: np.ndarray, T_in: float
+) -> float:
+    """Heat [W] a stream of 1 W/K takes from others through walls side by side,
+    from their coupled equations: dT/dx = A T, each known at its own inlet."""
+    n = len(UA)
+    A = np.zeros((n + 1, n + 1))
+    A[0, 0], A[0, 1:] = -UA.sum(), UA
+    turn = np.where(counter, -1.0, 1.0)
+    for i in range(n):
+        A[i + 1, 0] = turn[i] * UA[i] / H[i]
+        A[i + 1, i + 1] = -A[i + 1, 0]
+    step = A / 2**16  # exp(A) by squaring: A can be defective
+    end = np.linalg.matrix_power(np.eye(n + 1) + step + step @ step / 2.0, 2**16)
+    M, rhs = np.eye(n + 1), np.r_[T_in, T]
+    M[1:][counter] = end[1:][counter]
+    return float((end @ np.linalg.solve(M, rhs))[0] - T_in)
+
+
+def test_the_total_is_close_to_the_coupled_streams() -> None:
+    """Two or three streams beside one, UA 0.1 to 3 and capacity rates 0.03 to
+    30 times its own, either way round: 0.5 % of the inlets' span off on average
+    and 4 % at worst; 14 % and 114 % with the whole stream for each wall."""
+    rng = np.random.default_rng(7)
+    shared, whole = [], []
+    exchange = _solver_tools.wall_exchange_and_jacobian
+    for _ in range(400):
+        n = int(rng.integers(2, 4))
+        UA, H = 10.0 ** rng.uniform(-1.0, 0.5, n), 10.0 ** rng.uniform(-1.5, 1.5, n)
+        H = np.maximum(H, 0.1 * UA)  # beyond, exp(A) cannot be inverted
+        T, counter = rng.uniform(700.0, 1800.0, n), rng.random(n) < 0.5
+        want = _coupled(UA, H, T, counter, 400.0)
+        draw = [_solver_tools.wall_stream_draw(u, w).draw for u, w in zip(UA, H, strict=True)]
+        for out, mine in ((shared, draw), (whole, [0.0] * n)):
+            Q = 0.0
+            for i in range(n):
+                h = 2.0 * UA[i]  # on 1 m2, both sides
+                rest = sum(mine) - mine[i]
+                Q -= exchange(
+                    h, 400.0, 1.0, h, T[i], H[i], [], 1.0, 0.0, bool(counter[i]), mine[i], 0.0,
+                    rest, 0.0,
+                ).Q  # fmt: skip
+            out.append(abs(Q - want) / (T.max() - 400.0))
+            if out is shared:
+                assert T.max() - 400.0 > Q
+    assert np.mean(shared) < 0.008 and np.max(shared) < 0.06
+    assert np.mean(whole) > 0.1
+
+
+def test_the_wash_of_a_gap_is_all_that_arrives() -> None:
+    """A row's wall draws on the hot duct by the gap flow that washes it, its
+    own jets and what comes along the gap, at the plate's feed."""
+    g = _array(1, creeping=False)
+    s, r = _solve(g)
+    x = np.array(r["__x_solution__"])
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    reader = solver_module._WallReader(s, x, ctx)
+    plate, _ = reader.sides(g.walls["w6_0"])
+    W = s._wash_capacity(plate, x, ctx)
+    cp = cb.cp_mass(600.0, list(cb.mass_to_mole(_AIR)))
+    assert pytest.approx((r["ia__p6.m_dot"] + r["ia__x5.m_dot"]) * cp, rel=1e-12) == W.C
+    assert r["ia__x5.m_dot"] > r["ia__p6.m_dot"]
+
+
+def test_a_node_waits_for_what_its_walls_neighbours_read() -> None:
+    """The cold duct's outlet takes wa's heat, which reads wb's hot side: after
+    both mixers, in one pass."""
+    s = NetworkSolver(_variants()["mixed hot gases, k(T)"])
+    x = np.array(s._build_x0())
+    assert s._wall_reads(x)["a_end"] >= {"a_mixer", "b_mixer", "cold_in"}

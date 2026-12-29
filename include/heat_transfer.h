@@ -668,10 +668,13 @@ struct WallCouplingResult {
   double dQ_dC_b = 0.0;      // dQ/dC_b [K]
   double UA = 0.0;           // overall conductance [W/K]
   double effectiveness = 0.0;  // Q / (C_min dT) [-] (0 when C_min dT = 0)
-  // The walls beside this one on side A's (B's) stream, and UA's own partials,
-  // which they read of this wall (#1627).
-  double dQ_dUA_beside_a = 0.0;  // dQ/dUA_beside_a [K]
-  double dQ_dUA_beside_b = 0.0;  // dQ/dUA_beside_b [K]
+  // Walls that share a stream (#1627): this heat's partials in what the walls
+  // beside this one draw from side A's (B's) stream, and in what it draws
+  // itself (wall_stream_draw); and UA's own partials, which a draw reads.
+  double dQ_dbeside_a = 0.0;     // [K]
+  double dQ_dbeside_b = 0.0;     // [K]
+  double dQ_ddraw_a = 0.0;       // [K]
+  double dQ_ddraw_b = 0.0;       // [K]
   double dUA_dh_a = 0.0;         // dUA/dh_a [m^2]
   double dUA_dh_b = 0.0;         // dUA/dh_b [m^2]
   double dUA_dR_wall = 0.0;      // dUA/d(t/k) [W^2/(m^2*K^2)]
@@ -735,13 +738,12 @@ WallCouplingResult wall_coupling_and_jacobian(
 //   counterflow  Q = dT G / (1 + G / C_max),  G = UA g(UA (1/C_min - 1/C_max))
 // with g(x) = (1 - e^-x) / x. Derivatives analytic; Q and its T_aw, h
 // derivatives are the linear coupling's at NTU -> 0.
-//   UA_beside_a, UA_beside_b: the conductances of the other walls washed by the
-//     same stream, on each side [W/K] (#1627). This wall then exchanges with
-//     its share UA / (UA + UA_beside) of the stream, i.e. at the NTU of all of
-//     them. Between a stream and reservoirs the walls' heat adds up to the
-//     exact one, C (T* - T_in) (1 - exp(-sum UA / C)) with T* the reservoirs'
-//     UA-weighted mean, so the stream cannot pass the hottest of them. With
-//     its full capacity for each wall it could.
+//   draw_a, draw_b, beside_a, beside_b: where one stream washes several walls
+//     (#1627), what this wall and what the others draw from it, on each side
+//     [W/K] (wall_stream_draw). It then exchanges with the share draw / (draw +
+//     beside) of the stream; with nothing beside it, with all of it. The shares
+//     add up to 1, so the stream passes no T_aw it exchanges with. With its
+//     full capacity for each wall it could: gas heated to 2294 K by 1500 K.
 WallCouplingResult wall_exchange_and_jacobian(
     double h_a, double T_aw_a, double C_a,
     double h_b, double T_aw_b, double C_b,
@@ -749,8 +751,29 @@ WallCouplingResult wall_exchange_and_jacobian(
     double A,
     double R_fouling,
     bool counterflow,
-    double UA_beside_a = 0.0,
-    double UA_beside_b = 0.0);
+    double draw_a = 0.0,
+    double draw_b = 0.0,
+    double beside_a = 0.0,
+    double beside_b = 0.0);
+
+// What a wall draws from a stream that others share (#1627), per kelvin: its
+// weight there,
+//   draw = uptake W (1 - exp(-UA / W)),
+// W [W/K] the capacity rate of the flow that washes its other side (+inf for a
+// reservoir: draw = UA), uptake the part of the heat a node there takes up
+// (1, or less with next to no flow). Between one stream and reservoirs the
+// walls' heat then adds up to the exact one, C (T* - T_in) (1 - exp(-sum UA /
+// C)) with T* the reservoirs' UA-weighted mean. A wall whose other side stands
+// still passes no heat and takes no share, and takes one up smoothly as that
+// flow starts, either way. By UA alone it did neither: a dead wall cut its
+// neighbour's heat by a third, and a reversal stepped the outlet by 115 K.
+struct WallDraw {
+  double draw = 0.0;       // [W/K]
+  double d_dUA = 0.0;      // [-]
+  double d_dW = 0.0;       // [-]
+  double d_duptake = 0.0;  // [W/K]
+};
+WallDraw wall_stream_draw(double UA, double W, double uptake = 1.0);
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
 // sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),

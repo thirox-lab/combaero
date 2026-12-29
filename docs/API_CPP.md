@@ -2238,11 +2238,17 @@ WallCouplingResult wall_exchange_and_jacobian(
     double h_b, double T_aw_b, double C_b,
     const std::vector<double>& t_over_k_layers, double A,
     double R_fouling, bool counterflow,
-    double UA_beside_a = 0.0, double UA_beside_b = 0.0);
-// UA_beside: the conductances of the other walls the same stream washes, per
-// side [W/K] (#1627). The wall then exchanges with its share UA / (UA +
-// UA_beside) of the stream: several walls between one stream and reservoirs
-// pass the exact heat together, and cannot bring it past the hottest of them.
+    double draw_a = 0.0, double draw_b = 0.0,
+    double beside_a = 0.0, double beside_b = 0.0);
+// draw, beside: where one stream washes several walls (#1627), what this wall
+// and what the others draw from it, per side [W/K]. The wall exchanges with the
+// share draw / (draw + beside) of the stream, with all of it if beside = 0.
+
+// A wall's weight there: uptake W (1 - exp(-UA / W)), W the capacity rate of
+// the flow washing its other side (+inf: UA). Nothing where that stands still.
+// Several walls between one stream and reservoirs then pass the exact heat.
+struct WallDraw { double draw, d_dUA, d_dW, d_duptake; };  // [W/K], [-], [-], [W/K]
+WallDraw wall_stream_draw(double UA, double W, double uptake = 1.0);
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
 // A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face
@@ -2465,8 +2471,9 @@ struct WallCouplingResult {
     double UA;             // Overall conductance [W/K] (wall_exchange_and_jacobian only)
     double effectiveness;  // Q / (C_min dT) [-] (wall_exchange_and_jacobian only)
     double dQ_dR_wall;     // ∂Q/∂(t/k) = ∂Q/∂R_fouling [W²/(m²·K)]
-    // wall_exchange_and_jacobian only: the walls beside this one (#1627)
-    double dQ_dUA_beside_a, dQ_dUA_beside_b;  // [K]
+    // wall_exchange_and_jacobian only: walls that share a stream (#1627)
+    double dQ_dbeside_a, dQ_dbeside_b;        // [K]
+    double dQ_ddraw_a, dQ_ddraw_b;            // [K]
     double dUA_dh_a, dUA_dh_b;                // [m²]
     double dUA_dR_wall;                       // [W²/(m²·K²)]
 };
