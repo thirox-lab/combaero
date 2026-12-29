@@ -3143,7 +3143,8 @@ channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05,
 # "M_in_duct" / "M_exit_duct"); incompressible, the residual's density state,
 # Tt at the approach static P where the node holds a total pressure. An end on
 # a moving node (MomentumChamberNode, Pt > P) reports its node's static state;
-# ribbed / pin-fin surfaces and CrossflowSegmentElement keep the node states.
+# a compressible ribbed / pin-fin channel its own states at both ends (#1661), an
+# incompressible one the inlet's; CrossflowSegmentElement keeps the node states.
 # "P_in" ... "Tt_out" stay the nodes'. Reporting only; the heat-transfer
 # correlation was already at the duct's inlet static state (#636).
 
@@ -4502,6 +4503,12 @@ set `extrapolated` (reported, not refused).
   half that for one, 1 for four). For two walls this is Han's measured passage
   `fbar` exactly. It returns `(f_D, df_D/dRe)`; only the smooth walls depend on
   Re. Nothing multiplies pipe friction.
+- **Compressible ribbed and pin-fin ducts** (channels and crossflow segments)
+  follow the Fanno line of that friction, from the pressure at the end the gas
+  leaves by back to the inlet (#1659), and choke as a smooth duct does (#1661):
+  `choked`, `M_in_duct` and `M_exit_duct` report it. C++ `duct_friction_rise`.
+  Their own wall heat is not in this momentum. The drop at one density, above, is
+  the incompressible regime's.
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
   walls come from the base correlation and the channel average is the
   same area-weighted combination. The result exposes `h_ribbed` and `h_smooth`
@@ -4832,14 +4839,9 @@ a chamber or a station:
 - `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end;
 - what pressure is left over is lost behind the throat, as over a shock.
 A duct that bleeds much at its first row can so choke before that row, with the
-ducts behind it subsonic. An incompressible segment has no limit, nor has yet a
-ribbed or pin-fin one with no station at either end (#1661). A solve whose
+ducts behind it subsonic. An incompressible segment has no limit. A solve whose
 root would have a straight duct *start* faster than sound is refused and names
 the station.
-
-The flow of a choked ribbed duct is up to 18 % above the Fanno flow of the same
-friction (fL/D 1.3): its pressure row leaves out the acceleration that friction
-causes (#1659).
 
 A smooth compressible segment's own wall heat is in its duct's flow already;
 its end then takes its own exit T0. A pressure-form segment (incompressible,
@@ -4929,7 +4931,7 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   segments choked early: CR-3630 D.2 B(5,4,1) at mc/mj 1.01 runs its exit
   segment at 81% of its true choked flow, not at 99.7% of the false one. The
   diagnostics `choked`, `M_in_duct` and `M_exit_duct` report this duct (a
-  ribbed or pin-fin channel has none and does not report them, #1212); they
+  ribbed or pin-fin segment's own ends since #1661); they
   used to report every exit segment choked.
 - **`dP_momentum` is what the row applies (#1155).** The pressure-form row
   (incompressible, or a ribbed / pin-fin surface) subtracts every momentum

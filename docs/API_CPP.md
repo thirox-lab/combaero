@@ -1931,6 +1931,12 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
 // stagnation temperature Tt, plus K_in heads lost; exact at any Mach number.
 StationHalfDrop channel_entry_head(double m, double P, double Tt,
                                    const std::vector<double>& X, double area, double K_in);
+// Friction in a duct of constant section, static to static, solved from the
+// outlet (#1659): int rho dp - G^2 ln(rho_in / rho_out) = phi =
+// int (f / 2D) G^2 dx at stagnation temperature Tt. Fanno, for any factor f.
+struct FrictionRise { double dP, d_dm, d_dP, d_dT, d_dphi; std::vector<double> d_dY; };
+FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
+                                double area, double phi);
 
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):
 // U1 = (m_a + m_b)/(2 rho A) at the station, Vi = isentropic velocity from

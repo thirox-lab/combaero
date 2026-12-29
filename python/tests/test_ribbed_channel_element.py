@@ -303,6 +303,8 @@ def test_friction_multiplier_scales_the_ribbed_drop() -> None:
     plain = _rib_element()
     scaled = _rib_element()
     scaled.surface.f_multiplier = 2.5
+    # The drop at one density: a compressible one has the gas's acceleration too.
+    plain.regime = scaled.regime = "incompressible"
     a, b = _element_states(0.35)
     dp0 = a.Pt - b.Pt - plain.residuals(a, b)[0][0]
     dp1 = a.Pt - b.Pt - scaled.residuals(a, b)[0][0]

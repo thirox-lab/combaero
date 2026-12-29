@@ -138,6 +138,7 @@ def _element(model) -> ChannelElement:
         to_node="B",
         length=0.05,
         diameter=DH,
+        regime="incompressible",  # the correlation's drop at one density
         surface=ConvectiveSurface(area=0.01, model=model),
     )
 

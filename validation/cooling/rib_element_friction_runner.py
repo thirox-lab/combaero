@@ -104,6 +104,7 @@ def element_fbar(rib_set, geom: cb.RibGeometry, n_walls: int, re: float, f_mult:
         to_node="B",
         length=LENGTH,
         diameter=DIAMETER,
+        regime="incompressible",  # the law itself, at the inlet's density
         roughness=0.0,
         surface=ConvectiveSurface(
             area=0.1,

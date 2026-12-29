@@ -165,7 +165,7 @@ def test_surface_drop_composition_slope_matches_fd_1619(
     Y0 /= Y0.sum()
     d = np.zeros_like(Y0)
     d[i_sp], d[i_n2] = 1.0, -1.0
-    h = 1e-6
+    h = 1e-3  # smaller, the last digit of 3 MPa shows
 
     D = 0.02
     A = math.pi * D * D / 4.0
@@ -196,8 +196,9 @@ def test_surface_drop_composition_slope_matches_fd_1619(
 
             _, jac0 = drop(Y0)
             g_an = sum(-jac0.get(f"{src_id}.Y[{k}]", 0.0) * d[k] for k in range(len(Y0)))
-            g_fd = (drop(Y0 + h * d)[0] - drop(Y0 - h * d)[0]) / (2.0 * h)
-            assert abs(g_an - g_fd) / max(abs(g_fd), 1e-12) < 1e-6
+            D1, D2 = ((drop(Y0 + s * d)[0] - drop(Y0 - s * d)[0]) / (2.0 * s) for s in (h, 2.0 * h))
+            g_fd = (4.0 * D1 - D2) / 3.0
+            assert abs(g_an - g_fd) < 1e-6 * abs(g_fd) + 1e-15 * P / h
 
 
 @pytest.mark.parametrize("surface_kind", ["ribbed", "pin_fin"])

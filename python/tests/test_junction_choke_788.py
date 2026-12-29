@@ -320,7 +320,7 @@ def test_a_junction_narrower_than_its_choked_channel_is_refused() -> None:
 
 
 def test_a_junction_whose_static_pressure_is_read_is_refused() -> None:
-    """A ribbed channel downstream reads the junction's static P (its density):
+    """An incompressible ribbed channel downstream reads the junction's static P (its density):
     past the sonic limit that static has no meaning, so the root is refused."""
     n = FlowNetwork()
     n.add_node(MassFlowBoundary("air", m_dot=40.0, Tt=1500.0, Y=Y_AIR))
@@ -335,6 +335,7 @@ def test_a_junction_whose_static_pressure_is_read_is_refused() -> None:
         "out",
         length=0.05,
         diameter=0.15,
+        regime="incompressible",
         surface=ConvectiveSurface(area=0.06, model=RibbedModel(e_D=0.05, p_e=10.0)),
     )
     n.add_element(rib)

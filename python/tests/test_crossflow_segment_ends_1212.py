@@ -173,11 +173,16 @@ def test_entry_K_at_a_neighbours_station_is_refused() -> None:
         NetworkSolver(g).solve()
 
 
-def test_a_pressure_form_row_reports_no_duct_it_does_not_solve() -> None:
-    """``M_in_duct`` and ``choked`` are the mass-flow row's Fanno duct."""
-    for ribbed in (False, True):
-        _, r, _ = _solve(_net(("boundary", "boundary"), "compressible", ribbed=ribbed))
-        assert ("M_in_duct" in r["__element_diag__"]["x"]) != ribbed
+def test_a_row_reports_the_duct_it_solves() -> None:
+    """``M_in_duct`` and ``choked`` belong to the compressible rows, a ribbed
+    one's own states since #1661."""
+    for regime, ribbed in (
+        ("compressible", False),
+        ("compressible", True),
+        ("incompressible", True),
+    ):
+        _, r, _ = _solve(_net(("boundary", "boundary"), regime, ribbed=ribbed))
+        assert ("M_in_duct" in r["__element_diag__"]["x"]) == (regime == "compressible")
 
 
 @pytest.mark.parametrize("ribbed", [False, True])
@@ -325,6 +330,8 @@ def test_a_pressure_form_segment_chokes(feed: str, PR: float) -> None:
     assert d["choked"] == 1.0 and d["mach_out"] == 1.0
     # The slopes with ordinary friction: this close to Mach 1 (the station at
     # 1.0017 P*) a row bends within any step a difference can take.
+    # Friction needs its own share of the pressure (#1659).
+    g.nodes["P1"].Pt += 0.3e5
     for eid in ("x", "s"):
         g.elements[eid].surface.f_multiplier = 0.5
     s, r, x = _solve(g)
