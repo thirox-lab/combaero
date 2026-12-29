@@ -14759,6 +14759,10 @@ class ChannelElement(NetworkElement):
             return True
         return self._exit_head_lost(1.0)
 
+    def _seed_area(self) -> float:
+        """The section the start guess's flow is taken in."""
+        return float(self.area)
+
     def _seed_flow_applies(self) -> bool:
         """The compressible mass-flow form (#481): its Fanno kernel saturates
         at the choked flux, which the incompressible K does not."""
@@ -14768,17 +14772,19 @@ class ChannelElement(NetworkElement):
         self, Pt_up: float, Pt_dn: float, Tt: float, X: list[float], Y: list[float]
     ) -> float | None:
         """The flow the residual's own adiabatic Fanno kernel passes in the
-        declared direction (``_compressible_flow``), no derivatives (#971)."""
+        declared direction (``_compressible_flow``), no derivatives (#971); a
+        taper's in its narrowest section, which it chokes in."""
         f_mult = self.surface.f_multiplier if self.surface else 1.0
+        narrow = self._seed_area()
         try:
             flow = cb.fanno_channel_flow(
                 Pt_up,
                 Tt,
                 X,
                 Pt_dn,
-                not self._exit_head_lost(1.0),
+                not (hasattr(self, "_downstream_node") and self._seed_exit_head()),
                 self.length,
-                self._friction_diameter(),
+                self._friction_diameter() * math.sqrt(narrow / self.area),
                 self.roughness,
                 self.friction_model,
                 f_mult,
@@ -14788,7 +14794,7 @@ class ChannelElement(NetworkElement):
             )
         except (ValueError, RuntimeError):
             return None
-        return self.area * float(flow.G)
+        return narrow * float(flow.G)
 
     def n_equations(self) -> int:
         return 1
@@ -15982,6 +15988,14 @@ class CrossflowSegmentElement(ChannelElement):
     def _is_plain_channel(self) -> bool:
         return self._is_bare()
 
+    def _seed_area(self) -> float:
+        """By the mean section a contraction to a half starts with half again
+        the flow its throat passes: 8 to 11 of 40 cold starts into a narrow
+        chamber stalled, 0 to 4 by the narrowest."""
+        if self.area_from == self.area_to:
+            return super()._seed_area()
+        return float(min(self.area_from, self.area_to))
+
     def _is_lone_taper(self) -> bool:
         return self._is_lone() and self.area_from != self.area_to
 
@@ -16159,6 +16173,10 @@ class CrossflowSegmentElement(ChannelElement):
         entry to the outlet Pt, its head being in the closure; reporting the
         entry's full (1 + K) q there put 1759 Pa on an entry_K = 0 segment
         whose row is the no-entry_K one, which reported 4e-14."""
+        if self._is_lone_taper():
+            # What a channel has none of: its entry and exit heads are not in
+            # its report either.
+            return float(sum(t[0].dP for t in terms if t[5] == "area"))
         if self.residual_scale_kind != "mdot":
             return float(sum(t[0].dP for t in terms if t[5] != "friction"))
         share = self._entry_share()
@@ -16341,13 +16359,17 @@ class CrossflowSegmentElement(ChannelElement):
         # Wall heat the kernel carries leaves the delivering end at its own T0.
         exit_T0, exit_keys = self._own_exit_gas(state_in, state_out, eval_ctx)
 
-        throat = False  # the delivering end is one, and choked
+        out_area = self.area_to if m >= 0.0 else self.area_from
+        contracts = m != 0.0 and max(self.area_from, self.area_to) > out_area
 
-        def at_throat(Pt: float, d: dict[str, float]) -> tuple[float, dict[str, float]]:
-            # The static the mean section has at the throat's Pt*: the kernel's
-            # target instead of Pt* (#1668). The same root; but between two
-            # totals the flow has no bound on its slope as the friction goes to
-            # nothing, and a third to a half of such ducts stalled.
+        def in_mean_section(Pt: float, d: dict[str, float]) -> tuple[float, dict[str, float]]:
+            # The static a contraction's mean section has at the end's Pt: the
+            # kernel's target instead of that Pt (#1668). The same root; but
+            # between two totals the flow has no bound on its slope as the
+            # friction goes to nothing, and a third to a half of such ducts
+            # stalled. Whether it is choked or not: taken only from the choke
+            # on, the row jumped 90-fold there off the root, and a duct next to
+            # its choke stalled on that (review of #1670).
             A = float(self.area)
             a = _solver_tools.approach_static_pressure(Pt, exit_T0, abs(m) / A, gas.Y, False)
             out = {name: float(a.dP_dPt) * v for name, v in d.items()}
@@ -16395,14 +16417,12 @@ class CrossflowSegmentElement(ChannelElement):
                 chained(c, 1.0, d)
                 return c.Pt, d
             cs = _moving_total_P(Ps, T0, gas.Y, m, A)
-            if delivers and max(self.area_from, self.area_to) > A:
+            if delivers and contracts:
                 # A throat: the end stands at P*, whatever is behind it. The
                 # kernel's own choke is the mean section's, up to a third above
                 # this one's flow (#1650).
                 d = {}
                 chained(cs, 1.0, d)  # at P*, dPt/dP = 0
-                nonlocal throat
-                throat = True
                 return cs.Pt, d
             u = (Ps - e) / Ps
             w = 1.0 - u * u
@@ -16423,7 +16443,7 @@ class CrossflowSegmentElement(ChannelElement):
             node_id: str, state: NetworkMixtureState, node: Any, feeds: bool, A: float
         ) -> tuple[float, dict[str, float]]:
             if feeds or not self._terminal_at_rest(node):
-                if not feeds and m != 0.0 and max(self.area_from, self.area_to) > A:
+                if not feeds and contracts:
                     # Into a moving chamber through a throat: no less than the
                     # sonic Pt of the flow there (``closure`` far below P*).
                     c = _solver_tools.sonic_static_pressure(exit_T0, abs(m) / A, gas.Y)
@@ -16484,11 +16504,11 @@ class CrossflowSegmentElement(ChannelElement):
                 d_out[name] = d_out.get(name, 0.0) + share * v
 
         src, dst = copy.copy(state_in), copy.copy(state_out)
-        if throat and m >= 0.0:
-            Pt_out, d_out = at_throat(Pt_out, d_out)
+        if contracts and m > 0.0:
+            Pt_out, d_out = in_mean_section(Pt_out, d_out)
             dst._at_static = True
-        elif throat:
-            Pt_in, d_in = at_throat(Pt_in, d_in)
+        elif contracts:
+            Pt_in, d_in = in_mean_section(Pt_in, d_in)
             src._at_static = True
         src.Pt, dst.Pt = Pt_in, Pt_out
         return src, dst, d_in, d_out
@@ -16526,7 +16546,7 @@ class CrossflowSegmentElement(ChannelElement):
                 )
         else:
             if self._is_lone_taper():
-                out["exit_head_recovered"] = self._lone_taper_head(state_in, state_out, None)
+                out |= self._lone_taper_report(state_in, state_out, None, eval_ctx)
             return out
         end = self._sonic_end(state_in, state_out, terms, eval_ctx)
         choked = choked or any(t[5] == "pins" for t in terms)
@@ -16534,41 +16554,78 @@ class CrossflowSegmentElement(ChannelElement):
         m = float(state_in.m_dot)
         feeds = "from" if m > 0.0 else "to"
         if self._is_lone_taper():
-            out["exit_head_recovered"] = self._lone_taper_head(state_in, state_out, end)
+            out |= self._lone_taper_report(state_in, state_out, end, eval_ctx)
         if end is not None and not (end == feeds and self._pin_gap() is not None):
             # That end is at Mach 1, not at the pressure of the node there (its
             # first pins' gap is, not the duct).
             out["mach_in" if end == "from" else "mach_out"] = 1.0
         return out
 
-    def _lone_taper_head(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, sonic: str | None
-    ) -> float:
-        """The exit head a node at rest takes up from a lone taper, at the
-        section its gas leaves by; 0 where that end is choked."""
+    def _lone_taper_report(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        sonic: str | None,
+        eval_ctx: EvalContext | None,
+    ) -> dict[str, float | str]:
+        """A lone taper's own ends, as a channel reports its (#888, #1138), but
+        each in its own section: the gas from the feeding node's total
+        pressure, the exit at its static one where it loses its head, else at
+        its total. ``sonic``: the end it is choked at."""
         m = float(state_in.m_dot)
-        end, node, gas, obj, area = (
-            ("to", state_out, state_in, getattr(self, "_downstream_node", None), self.area_to)
-            if m > 0.0
-            else (
-                "from",
-                state_in,
-                state_out,
-                getattr(self, "_upstream_node", None),
-                self.area_from,
-            )
-        )
-        if (
-            m == 0.0
-            or sonic == end
-            or self._terminal_at_rest(obj)
-            or not bool(getattr(obj, "state_at_rest", False))
+        if m == 0.0:
+            return {}
+        out: dict[str, float | str] = {}
+        incompressible = self.regime == "incompressible"
+        # An incompressible ribbed or pin-fin channel reports its nodes' states.
+        at_nodes = incompressible and self._surface_friction() is not None
+        exit_T0 = self._own_exit_gas(state_in, state_out, eval_ctx)[0]
+        nodes = (getattr(self, "_upstream_node", None), getattr(self, "_downstream_node", None))
+        for end, node, obj, A in (
+            ("from", state_in, nodes[0], float(self.area_from)),
+            ("to", state_out, nodes[1], float(self.area_to)),
         ):
-            return 0.0
-        a = _solver_tools.approach_static_pressure(
-            float(node.Pt), float(gas.Tt), abs(m) / area, gas.Y, self._station_at_T0()
-        )
-        return float(node.Pt) - float(a.P)
+            feeds = (end == "from") == (m > 0.0)
+            gas = copy.copy(state_in if m > 0.0 else state_out)
+            gas.Tt = float(gas.Tt) if feeds else exit_T0
+            G = abs(m) / A
+            if not at_nodes and (feeds or not self._terminal_at_rest(obj)):
+                P = float(
+                    _solver_tools.approach_static_pressure(
+                        float(node.Pt), gas.Tt, G, gas.Y, incompressible
+                    ).P
+                )
+            else:
+                P = float(node.P)
+            if not incompressible:
+                P = max(P, float(_solver_tools.sonic_static_pressure(gas.Tt, G, gas.Y).P))
+            T = gas.Tt if incompressible else self._moving_T(gas, P, m, A)
+            at = cb.complete_state(T, P, gas.X)
+            mach = G / at.thermo.rho / at.thermo.a
+            if not incompressible:
+                out["M_in_duct" if feeds else "M_exit_duct"] = mach
+            if not feeds:
+                lost = self._terminal_at_rest(obj) or sonic == end
+                out["exit_head_recovered"] = (
+                    0.0
+                    if lost
+                    else _exit_head_recovered(
+                        nodes,
+                        state_in,
+                        state_out,
+                        A,
+                        rho_exit=None if incompressible else float(at.thermo.rho),
+                        incompressible=incompressible,
+                    )
+                )
+            if not bool(getattr(obj, "state_at_rest", False)):
+                continue  # a moving node's state is the duct's
+            out["mach_in" if end == "from" else "mach_out"] = mach
+            if end == "from":
+                out |= _element_reference_block(
+                    at, m_dot=m, area=A, Dh=self.Dh or self.diameter, location="inlet"
+                )
+        return out
 
     def _surface_duct_machs(
         self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, terms: list[tuple]

@@ -7072,11 +7072,7 @@ class NetworkSolver:
         st_in = self._get_node_state(self.network.nodes[feed.from_node], x, ctx)
         st_out = self._get_node_state(self.network.nodes[feed.to_node], x, ctx)
         st_in.m_dot = st_out.m_dot = float(x[two[feed.id]])
-        why = (
-            feed.choked_discharge_into(nid, st_in, st_out, eval_ctx=ctx)
-            if type(feed) is ChannelElement
-            else feed.choked_discharge_into(nid, st_in, st_out)
-        )
+        why = feed.choked_discharge_into(nid, st_in, st_out, eval_ctx=ctx)
         if why:
             return None, why
         if not float(feed.area or 0.0) <= node.area * (1.0 + 1e-9):

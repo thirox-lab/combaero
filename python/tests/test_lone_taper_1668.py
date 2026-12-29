@@ -20,6 +20,7 @@ from combaero.network import (
     ConvectiveSurface,
     CrossflowSegmentElement,
     FlowNetwork,
+    HeatLoss,
     LosslessConnectionElement,
     MomentumChamberNode,
     NetworkSolver,
@@ -27,6 +28,8 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
     RibbedModel,
+    ThermalWall,
+    WallLayer,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -88,6 +91,19 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict]:
     return s, r
 
 
+def _head(Pt: float, T0: float, G: float, incompressible: bool) -> float:
+    """rho V^2 / 2 of the flux ``G`` that comes to rest at ``Pt``."""
+    X = cb.mass_to_mole(_AIR)
+    if incompressible:
+        return 0.5 * G * G / cb.density(T0, Pt, X)
+    P = float(_solver_tools.approach_static_pressure(Pt, T0, G, _AIR, False).P)
+    T = T0
+    for _ in range(50):  # h(T) + V^2 / 2 = h(T0)
+        V = G / cb.density(T, P, X)
+        T += (cb.h_mass(T0, X) - 0.5 * V * V - cb.h_mass(T, X)) / cb.cp_mass(T, X)
+    return 0.5 * G * G / cb.density(T, P, X)
+
+
 @pytest.mark.parametrize("surface", ["smooth", "ribs", "pins"])
 @pytest.mark.parametrize("ratio", [0.5, 2.0])
 @pytest.mark.parametrize("PR", [1.05, 4.0])
@@ -123,10 +139,8 @@ def test_a_plenum_takes_its_total_pressure(ratio: float, regime: str) -> None:
     m, A = r["d.m_dot"], _A * ratio
     into_boundary = _solve(_net(ratio, 1.005, regime=regime, f_mult=5.0))[1]["d.m_dot"]
     assert m > 1.1 * into_boundary
-    at = _solver_tools.approach_static_pressure(
-        r["p.Pt"], 300.0, m / A, _AIR, regime == "incompressible"
-    )
-    assert r["d.exit_head_recovered"] == pytest.approx(r["p.Pt"] - float(at.P), rel=1e-9)
+    head = _head(r["p.Pt"], 300.0, m / A, regime == "incompressible")
+    assert r["d.exit_head_recovered"] == pytest.approx(head, rel=1e-6)
     assert r["d.exit_head_recovered"] > 50.0
 
 
@@ -270,3 +284,160 @@ def test_a_segment_that_is_a_channel_bounds_a_junction() -> None:
         assert r["__choked_bounded_junctions__"] == ["p"]
         m.append(r["d.m_dot"])
     assert m[1] == pytest.approx(m[0], rel=1e-9)
+
+
+@pytest.mark.parametrize("ratio", [0.5, 0.7, 0.9])
+@pytest.mark.parametrize("f_mult", [0.01, 1.0])
+def test_a_contraction_next_to_its_choke_solves(ratio: float, f_mult: float) -> None:
+    """Cold, over the onset of the choke. With the mean section's static taken
+    from the choke on alone, the row jumped there off the root: up to 27 of 60
+    of these stalled (review of #1670)."""
+    choked = set()
+    for PR in np.arange(1.83, 2.0, 0.01):
+        g = _net(ratio, float(PR), f_mult=f_mult)
+        g.elements["d"].length = 0.01
+        choked.add(_solve(g)[1]["d.choked"])
+    assert choked == {0.0, 1.0}
+
+
+def test_the_row_of_a_contraction_has_no_jump() -> None:
+    """Off the root too: around the flow at which its end chokes."""
+    s, r = _solve(_net(0.7, 1.88, f_mult=0.01))
+    x, step = np.array(r["__x_solution__"]), 1e-4
+    F = [s._residuals_and_jacobian(x * k)[0][0] for k in np.arange(0.98, 1.05, step)]  # noqa: SLF001
+    # Smooth to a kink: no step of a thousandth of the flow in a ten-thousandth.
+    assert np.abs(np.diff(F)).max() < 10.0 * step * r["d.m_dot"]
+
+
+def _heated(ratio: float, PR: float, into: str, f_mult: float = 1.0) -> FlowNetwork:
+    g = _net(ratio, PR, into=into, f_mult=f_mult)
+    g.add_wall(
+        ThermalWall(
+            "w",
+            "d",
+            None,
+            side_b=HeatLoss(T_ext=1500.0, h=3000.0),
+            layers=[WallLayer(1e-3, 20.0)],
+        )
+    )
+    return g
+
+
+@pytest.mark.parametrize(("ratio", "f_mult"), [(0.5, 1.0), (0.8, 1.0), (0.8, 3.0)])
+def test_a_heated_contraction_into_a_plenum_solves(ratio: float, f_mult: float) -> None:
+    """Over the onset too: 7, 6 and 8 of 30 stalled."""
+    choked = set()
+    for PR in np.arange(1.004, 1.12, 0.008):
+        choked.add(_solve(_heated(ratio, float(PR), "plenum", f_mult))[1]["d.choked"])
+    assert choked == {0.0, 1.0}
+
+
+@pytest.mark.parametrize("into", ["boundary", "plenum"])
+def test_a_heated_contraction_ends_at_its_own_temperature(into: str) -> None:
+    """Choked, the flow is the sonic one of the exit's T0 and total pressure:
+    2 % off with the inlet's in the mean section. The head it brings to a plenum
+    was 31 % low."""
+    s, r = _solve(_heated(0.7, 2.5 if into == "boundary" else 1.1, into))
+    x = np.array(r["__x_solution__"]) * 1.0001
+    J = s._residuals_and_jacobian(x)[1].toarray()  # noqa: SLF001
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+    assert r["d.choked"] == 1.0
+    r0 = _solve(_heated(0.7, 1.003, "plenum", 3.0))[1]
+    m, X = r0["d.m_dot"], cb.mass_to_mole(_AIR)
+    T0 = cb.calc_T_from_h_mass(cb.h_mass(300.0, X) - r0["w.Q"] / m, X)
+    assert T0 > 330.0 and r0["d.choked"] == 0.0
+    head = _head(r0["p.Pt"], T0, m / (0.7 * _A), False)
+    assert r0["d.exit_head_recovered"] == pytest.approx(head, rel=1e-6)
+
+
+@pytest.mark.parametrize("q", [0.7, 0.9])
+def test_a_contraction_with_a_tail_solves(q: float) -> None:
+    """Between stations: a contraction, then 10 mm of its narrow section. Its
+    end is next to Mach 1 by nature: 6 and 3 of 16 stalled for a while."""
+    for PR in np.geomspace(1.6, 5.0, 16):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=float(PR) * 1.0e5, Tt=300.0, Y=_AIR))
+        g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+        g.add_node(PlenumNode("s"))
+        for e in (
+            CrossflowSegmentElement(
+                "s1", "a", "s", 0.03, _A, area_to=_A * q, to_kappa=0.5, next_seg="s2"
+            ),
+            CrossflowSegmentElement("s2", "s", "b", 0.01, _A * q, from_kappa=0.5, prev_seg="s1"),
+        ):
+            e.surface = ConvectiveSurface(area=0.002, f_multiplier=0.1 if q == 0.9 else 1.0)
+            g.add_element(e)
+        _solve(g)
+
+
+_REPORT = ("mach_in", "mach_out", "M_in_duct", "M_exit_duct", "velocity", "rho_ref", "Re")
+_REPORT += ("exit_head_recovered", "dP_momentum")
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize("surface", ["smooth", "ribs", "pins"])
+@pytest.mark.parametrize(
+    ("PR", "into", "reverse"),
+    [(1.1, "boundary", False), (1.1, "boundary", True), (3.0, "boundary", True)]
+    + [(1.01, "plenum", False), (1.01, "chamber", False)],
+)
+def test_the_report_of_a_slight_taper_is_a_channels(
+    PR: float, into: str, reverse: bool, surface: str, regime: str
+) -> None:
+    """Each end in its own section. It read the reservoirs' states: Mach 0.57 at
+    an inlet at 0.88, and 1.16 at another."""
+    a, b = (
+        _solve(_net(q, PR, into=into, reverse=reverse, surface=surface, regime=regime))[1]
+        for q in (1.0, 1.0 - 1e-7)
+    )
+    for key in _REPORT:
+        if f"d.{key}" not in a:
+            assert f"d.{key}" not in b and regime == "incompressible"
+            continue
+        assert b[f"d.{key}"] == pytest.approx(a[f"d.{key}"], rel=1e-5, abs=1e-3), key
+
+
+@pytest.mark.parametrize("surface", ["smooth", "ribs"])
+@pytest.mark.parametrize("ratio", [0.5, 1.5])
+def test_the_report_has_each_end_in_its_own_section(ratio: float, surface: str) -> None:
+    r = _solve(_net(ratio, 1.05, surface=surface))[1]
+    X, G = cb.mass_to_mole(_AIR), r["d.m_dot"] / _A
+    assert r["d.mach_out"] == r["d.M_exit_duct"]
+    for key, Pt in (("mach_in", 1.05e5), ("mach_out", None)):
+        at = 1.0e5
+        flux = G if Pt else G / ratio
+        if Pt:
+            at = float(_solver_tools.approach_static_pressure(Pt, 300.0, flux, _AIR, False).P)
+        M = r[f"d.{key}"]
+        # The flux of that Mach number at that static pressure and T0 = 300 K.
+        T = cb.fanno_state_at_mach(flux, 300.0, M, X).T
+        assert flux == pytest.approx(cb.density(T, at, X) * M * cb.speed_of_sound(T, X), rel=1e-6)
+
+
+@pytest.mark.parametrize("ratio", [0.7, 1.3])
+def test_its_start_guess_pays_its_exit_head(ratio: float) -> None:
+    """As its row does into a boundary, and as a channel's: 2.3 times as much
+    flow without."""
+    seeds = []
+    for q in (1.0, 1.0 - 1e-6, ratio):
+        g = _net(q, 1.05)
+        g.resolve_all_topology()
+        X = cb.mass_to_mole(_AIR)
+        seeds.append(g.elements["d"]._seed_flow(1.05e5, 1.0e5, 300.0, X, _AIR))  # noqa: SLF001
+    assert seeds[1] == pytest.approx(seeds[0], rel=1e-5)
+    m = _solve(_net(ratio, 1.05))[1]["d.m_dot"]
+    assert 0.5 * m < seeds[2] < 1.5 * m
+
+
+def test_a_contraction_into_a_narrow_chamber_starts_at_its_throat() -> None:
+    """Into 1.2 of its exit's section: 8 of 40 stalled from the mean section's
+    flow, half again the throat's."""
+    for PR in np.linspace(1.6, 3.0, 12):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=float(PR) * 1.0e5, Tt=300.0, Y=_AIR))
+        g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+        g.add_node(MomentumChamberNode("p", area=0.6 * _A))
+        behind = math.sqrt(4.0 * 0.6 * _A / math.pi)
+        g.add_element(ChannelElement("l", "p", "b", length=0.05, diameter=behind))
+        g.add_element(CrossflowSegmentElement("d", "a", "p", 0.05, _A, area_to=0.5 * _A))
+        _solve(g)
