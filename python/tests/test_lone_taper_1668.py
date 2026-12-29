@@ -240,3 +240,33 @@ def test_a_choked_contraction_fed_by_a_mix(reverse: bool) -> None:
     x = x * (1.0 + 1e-4 * np.sin(np.arange(x.size)))
     J = s._residuals_and_jacobian(x)[1].toarray()  # noqa: SLF001
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+
+
+@pytest.mark.parametrize("ratio", [0.5, 1.0, 2.0])
+def test_a_lone_segment_into_a_chamber_starts_as_a_channel(ratio: float) -> None:
+    """Between two chambers' or plenums' total pressures the same start as a
+    ChannelElement's: 9 to 19 of 40 of these pressure ratios stalled (#1669)."""
+    for PR in np.linspace(1.6, 4.6, 7):
+        r = _solve(_net(ratio, float(PR), into="chamber"))[1]
+        assert r["d.choked"] == 1.0
+
+
+def test_a_segment_that_is_a_channel_bounds_a_junction() -> None:
+    """A chamber smaller than its choked flow needs stands for the plenum ahead
+    of the duct behind it (#788), whatever the class of the duct that feeds it."""
+    m = []
+    for segment in (False, True):
+        g = FlowNetwork()
+        for n, P in (("a", 3.0e5), ("b", 1.0e5)):
+            g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=_AIR))
+        g.add_node(MomentumChamberNode("p", area=1.5 * _A))
+        g.add_element(
+            CrossflowSegmentElement("d", "a", "p", 0.05, _A, roughness=1e-5)
+            if segment
+            else ChannelElement("d", "a", "p", length=0.05, diameter=0.025)
+        )
+        g.add_element(ChannelElement("l", "p", "b", length=0.05, diameter=0.05))
+        r = _solve(g)[1]
+        assert r["__choked_bounded_junctions__"] == ["p"]
+        m.append(r["d.m_dot"])
+    assert m[1] == pytest.approx(m[0], rel=1e-9)

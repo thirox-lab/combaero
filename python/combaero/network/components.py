@@ -14048,6 +14048,10 @@ class ChannelElement(NetworkElement):
         derivs = {k: 0.5 * (d_f.get(k, 0.0) + d_r.get(k, 0.0)) for k in dict.fromkeys([*d_f, *d_r])}
         return 0.5 * (m_f + m_r), derivs, flow
 
+    def _is_plain_channel(self) -> bool:
+        """Whether this duct runs node to node, whatever its class."""
+        return type(self) is ChannelElement
+
     def choked_discharge_into(
         self,
         nid: str,
@@ -14061,7 +14065,7 @@ class ChannelElement(NetworkElement):
         Only the plain compressible channel: a crossflow segment solves
         between stations, and a ribbed or pin-fin channel, which has its choke
         since #1661, is not taken here yet."""
-        if type(self) is not ChannelElement:
+        if not self._is_plain_channel():
             return f"'{self.id}' ({type(self).__name__}) feeds it, not a plain channel"
         if self.regime != "compressible":
             return f"'{self.id}' is incompressible"
@@ -15975,6 +15979,9 @@ class CrossflowSegmentElement(ChannelElement):
             d,
         )
 
+    def _is_plain_channel(self) -> bool:
+        return self._is_bare()
+
     def _is_lone_taper(self) -> bool:
         return self._is_lone() and self.area_from != self.area_to
 
@@ -16130,8 +16137,9 @@ class CrossflowSegmentElement(ChannelElement):
 
     def _seed_flow_applies(self) -> bool:
         """No: the stations hold static pressures, not the Pt the plain
-        channel's kernel reads."""
-        return False
+        channel's kernel reads. A lone segment runs between its nodes' Pt, in
+        its mean section for this guess (#1669)."""
+        return self._is_lone() and super()._seed_flow_applies()
 
     def _entry_share(self) -> float:
         """The share of the entry term (``channel_entry_drop``, (1 + K) q)
