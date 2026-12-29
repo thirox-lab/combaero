@@ -321,23 +321,32 @@ class ImpingementArray:
         ]
         out["rows_unresolved"] = unresolved
         out["n_rows_unresolved"] = float(sum(unresolved))
+        # Gas of another temperature let in at either end moves each row's
+        # reference temperature through CR-3936's eta_r: a closure fitted to its
+        # INLINE data. Outside that data -- a staggered array, or a row whose
+        # geometry or Gc/Gj the data do not cover -- it is extrapolated. 1 K is
+        # above solver noise, not a physical band. The supply's temperature is
+        # that of a row that blows (a row that draws passes the gap's); with
+        # none there is no jet in the gap, and nothing in the data is like it.
+        jets = [float(p["Tt_in"]) for p in plates if p["m_dot"] > 0.0]
+        T_supply = jets[0] if jets else float(plates[0]["Tt_in"])
+        last = segments[-1]
+        enters = [float(last["Tt_out"])] if last["m_dot"] < 0.0 else []
         if self._bypass is not None:
             lead = element_diag[self.segment_id(0)]
             m_c = float(lead["m_dot"])
-            dT = float(lead["Tt_in"]) - float(plates[0]["Tt_in"])
+            dT = float(lead["Tt_in"]) - T_supply
+            if m_c > 0.0:
+                enters.append(float(lead["Tt_in"]))
             out["m_dot_bypass"] = m_c
             out["bypass_to_jet_flow"] = m_c / m_total if m_total > 0.0 else float("inf")
             out["bypass_Tt_minus_supply"] = dT
-            # A bypass at another temperature moves each row's reference
-            # temperature through CR-3936's eta_r: a closure fitted to its
-            # INLINE data. Outside that data -- a staggered array, or a row
-            # whose geometry or Gc/Gj the data do not cover -- it is
-            # extrapolated. 1 K is above solver noise, not a physical band.
-            outside = self.pattern != "inline" or any(p["eta_r_extrapolated"] for p in plates)
-            out["heat_transfer_outside_source"] = float(abs(dT) > BYPASS_DT_TOL_K and outside)
             # The gap draining back out of the inlet is outside CR-3630: the
             # lead-in then discharges at static continuity (channel_entry_drop
             # is inflow only), a dump nothing in the data checks. Reported,
             # not hidden.
             out["bypass_reversed"] = float(m_c < 0.0)
+        outside = self.pattern != "inline" or any(p["eta_r_extrapolated"] for p in plates)
+        foreign = any(abs(T - T_supply) > BYPASS_DT_TOL_K for T in enters)
+        out["heat_transfer_outside_source"] = float(not jets or (foreign and outside))
         return out
