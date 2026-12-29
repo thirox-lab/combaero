@@ -391,16 +391,193 @@ def test_a_fast_chain_ends_on_the_subsonic_side(PR: float, d: float, bleed: bool
         assert [again[f"n{i}.P"] for i in range(3)] == pytest.approx(P, rel=1e-6)
 
 
-def test_a_duct_choked_at_a_bleed_is_refused_by_name() -> None:
+def test_a_duct_choked_at_a_bleed_passes_its_choked_flow() -> None:
     """Three holes of a fortieth of the duct: the first segment carries the
-    most and reaches Mach 1 at its bleed at a ratio of 1.70. Beyond, no
-    subsonic flow balances there."""
+    most and reaches Mach 1 at its bleed at a ratio of 1.70, with the ducts
+    behind it still subsonic. Beyond, it passes what its inlet's total pressure
+    drives through Mach 1, and the pressure left over is lost behind it."""
     kw = {"d": 2e-3, "length": 0.002}
     _, r, _ = _solve(_fast_chain(1.69, **kw))
-    assert min(_over_sonic(r, 3)) > 1.0
-    r = NetworkSolver(_fast_chain(1.9, **kw)).solve(timeout=30.0)
-    assert not r["__success__"]
-    assert "'n0'" in r["__message__"] and "past the sonic limit" in r["__message__"]
+    assert r["__element_diag__"]["s0"]["choked"] == 0.0
+    flows, lost = [], []
+    for PR in (1.8, 2.0):
+        _, r, _ = _solve(_fast_chain(PR, **kw))
+        assert r["__element_diag__"]["s0"]["choked"] == 1.0
+        assert not r["__second_law_failures__"]
+        flows.append(r["s0.m_dot"] / PR)
+        lost.append(sum(r["__second_law__"][f"s{i}"]["sigma_norm"] for i in range(4)))
+        # What enters the next duct is subsonic.
+        for i in range(1, 4):
+            assert r["__element_diag__"][f"s{i}"]["M_in_duct"] < 1.0
+    assert flows[1] == pytest.approx(flows[0], rel=2e-3)
+    assert lost[1] > lost[0]
+
+
+_TAPERS = [
+    (ends, taper, ribbed)
+    for ends in (("boundary", "boundary"), ("plenum", "chamber"), ("chamber", "chamber"))
+    for taper in (1.0, 0.8, 0.6, 1.25)
+    for ribbed in (True, False)
+    # Smooth into a chamber, nearly frictionless: stalls, as before #1650. And
+    # the chamber has the straight duct's area: a wider one chokes in it.
+    if ends[1] == "boundary" or taper < 1.0 or (ribbed and taper == 1.0)
+]
+
+
+@pytest.mark.parametrize(("ends", "taper", "ribbed"), _TAPERS)
+def test_a_duct_chokes_at_its_throat(ends: tuple[str, str], taper: float, ribbed: bool) -> None:
+    """Nearly frictionless at a pressure ratio of 2, straight, contracting and
+    widening: the isentropic choked flow of the narrowest section. The mean
+    section's was up to 33 % more, and the ribbed row's had no limit (84 %)."""
+    g = _net(ends, "compressible", station="from", taper=taper, ribbed=ribbed, dp=1.0e5)
+    for e in ("x", "s"):
+        if not ribbed:
+            g.elements[e].surface = ConvectiveSurface(area=1e-6)
+        g.elements[e].surface.f_multiplier = 1e-3
+    s, r, x = _solve(g)
+    X = list(cb.species.dry_air())
+    choked = max(isentropic_flux(2.0e5, 300.0, p * 2.0e5, X) for p in np.linspace(0.5, 0.56, 13))
+    assert r["x.m_dot"] == pytest.approx(min(1.0, taper) * _AREA * choked, rel=1e-3)
+    assert not r["__second_law_failures__"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ribbed", [False, True])
+@pytest.mark.parametrize("taper", [0.8, 1.25])
+@pytest.mark.parametrize("station", ["to", "from"])
+def test_a_choked_tapers_slopes_meet_finite_differences(
+    station: str, taper: float, ribbed: bool, reverse: bool
+) -> None:
+    g = _net(
+        ("boundary", "boundary"), "compressible", station=station, taper=taper, ribbed=ribbed,
+        reverse=reverse, dp=1.0e5,
+    )  # fmt: skip
+    s, _, x = _solve(g)
+    # Beside the root: on it a throat behind a station has the station at Mach 1
+    # too, where its face has a slope on either side.
+    rng = np.random.default_rng(2)
+    for _ in range(3):
+        y = x * (1.0 + 1e-3 * rng.uniform(-1.0, 1.0, x.size))
+        J = s._residuals_and_jacobian(y)[1].toarray()
+        assert (
+            scaled_error(J, fd_jacobian(s, y), y).max() < 1e-5
+        )  # so near Mach 1 a difference bends
+
+
+@pytest.mark.parametrize("ratio", [1.1, 2.5])
+@pytest.mark.parametrize("ribbed", [False, True])
+@pytest.mark.parametrize("taper", [0.8, 1.25])
+@pytest.mark.parametrize("station", ["to", "from"])
+@pytest.mark.parametrize("m", [0.15, -0.15])
+def test_a_tapers_row_follows_its_gas(
+    m: float, station: str, taper: float, ribbed: bool, ratio: float
+) -> None:
+    """The row's slopes in the feeding node's pressure, T0 and composition, in
+    the far pressure and in the flow, choked (ratio 2.5) and not, from rest and
+    from a station. In a network the first gas has a fixed T0."""
+    g = _net(("boundary", "boundary"), "compressible", station=station, taper=taper, ribbed=ribbed)
+    g.resolve_all_topology()
+    e = g.elements["x"]
+    up_id, down_id = (e.from_node, e.to_node) if m > 0.0 else (e.to_node, e.from_node)
+    flows = {"x": m, "s": m}
+    air = np.array(_AIR, dtype=float)
+    n2, o2 = (cb.species_index_from_name(q) for q in ("N2", "O2"))
+
+    def row(m: float, P: float, P_far: float, T: float, y: float) -> tuple:
+        Y = air.copy()
+        Y[n2] += y
+        Y[o2] -= y
+        up = NetworkMixtureState(P, P, Tt=T, m_dot=m, Y=list(Y))
+        far = NetworkMixtureState(P_far, P_far, Tt=T, m_dot=m, Y=list(Y))
+        res, jac = e.residuals(*((up, far) if m > 0.0 else (far, up)), {**flows, "x": m, "s": m})
+        return res[0], jac[0]
+
+    at = (m, 2.5e5, 2.5e5 / ratio, 700.0, 0.0)
+    J = row(*at)[1]
+
+    def slope(*keys: str) -> float:
+        return sum(J.get(k, 0.0) for k in keys)
+
+    got = (
+        slope("x.m_dot", "s.m_dot"),
+        slope(f"{up_id}.P", f"{up_id}.Pt"),
+        slope(f"{down_id}.P", f"{down_id}.Pt"),
+        # Both nodes hold the one gas here.
+        slope(f"{up_id}.Tt", f"{down_id}.Tt"),
+        sum(slope(f"{n}.Y[{n2}]") - slope(f"{n}.Y[{o2}]") for n in (up_id, down_id)),
+    )
+    for i, (slope_i, h) in enumerate(zip(got, (1e-6, 2.0, 2.0, 5e-3, 1e-5), strict=True)):
+        up, down = ([v + w * h * (j == i) for j, v in enumerate(at)] for w in (1, -1))
+        fd = (row(*up)[0] - row(*down)[0]) / (2.0 * h)
+        assert slope_i == pytest.approx(fd, rel=1e-6, abs=1e-9 * abs(got[0])), i
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ribbed", [False, True])
+def test_a_duct_widening_from_rest_chokes_at_its_inlet(ribbed: bool, reverse: bool) -> None:
+    """Its throat is fed by a total pressure, not by a station's static."""
+    g = _net(
+        ("boundary", "boundary"), "compressible", station="from" if reverse else "to",
+        taper=0.8 if reverse else 1.25, ribbed=ribbed, reverse=reverse, dp=1.0e5,
+    )  # fmt: skip
+    for e in ("x", "s"):
+        if not ribbed:
+            g.elements[e].surface = ConvectiveSurface(area=1e-6)
+        g.elements[e].surface.f_multiplier = 1e-3
+    _, r, _ = _solve(g)
+    X = list(cb.species.dry_air())
+    choked = max(isentropic_flux(2.0e5, 300.0, p * 2.0e5, X) for p in np.linspace(0.5, 0.56, 13))
+    A = (0.8 if reverse else 1.0) * _AREA
+    assert abs(r["x.m_dot"]) == pytest.approx(A * choked, rel=1e-3)
+
+
+def test_a_widening_duct_chokes_at_its_inlet_and_not_before() -> None:
+    """Up to its throat's choke the flow follows the pressure ratio, then the
+    inlet pressure alone. Refused as past Mach 1 in the review of #1654."""
+    m = {}
+    for dp in (1.0e4, 3.0e4, 8.0e4, 1.6e5):
+        g = _net(("boundary", "boundary"), "compressible", station="from", taper=1.25, dp=dp)
+        m[dp] = _solve(g)[1]["x.m_dot"] / (1.0e5 + dp)
+    assert m[1.0e4] < 0.95 * m[3.0e4] < 0.95 * m[1.6e5]
+    assert m[8.0e4] == pytest.approx(m[1.6e5], rel=2e-3)
+
+
+def test_a_duct_that_starts_past_mach_1_is_named() -> None:
+    """The backstop: no row holds a straight duct's inlet, so a root there
+    would be reported by its station. 0.3 kg/s at a static of 0.9 P*."""
+    g = _fast_chain(1.5)
+    g.resolve_all_topology()
+    e = g.elements["s1"]
+    flows = {"s0": 0.3, "s2": 0.3, "h0": 0.0, "h1": 0.0}
+    P = _solver_tools.sonic_static_pressure(300.0, 0.3 / _AREA, _AIR).P
+    # At Mach 1 a converged flow leaves the pressure open to some 2e-3.
+    for f, named in ((0.9, ["n0"]), (0.98, ["n0"]), (0.997, []), (1.1, [])):
+        a = NetworkMixtureState(f * P, f * P, Tt=300.0, m_dot=0.3, Y=_AIR)
+        b = NetworkMixtureState(P, P, Tt=300.0, m_dot=0.3, Y=_AIR)
+        assert e.stations_entered_past_sonic(a, b, flows) == named
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_ribbed_duct_chokes_at_a_bleed(reverse: bool) -> None:
+    """Half its flow leaves at the station: the first duct is choked ahead of
+    it, the second far from it. The end that reports Mach 1 is the one the gas
+    leaves by."""
+    g = _net(("boundary", "boundary"), "compressible", ribbed=True, reverse=reverse, dp=1.4e5)
+    g.add_node(PressureBoundary("side", Pt=0.5e5, Tt=300.0, Y=_AIR))
+    g.add_element(OrificeElement("h", "st", "side", Cd=0.7, correlation="fixed", diameter=0.02))
+    _, r, _ = _solve(g)
+    first, second = ("s", "x") if reverse else ("x", "s")
+    d = r["__element_diag__"]
+    assert (d[first]["choked"], d[second]["choked"]) == (1.0, 0.0)
+    assert d[first]["mach_in" if reverse else "mach_out"] == 1.0
+    flux = abs(r[f"{first}.m_dot"]) / _AREA
+    assert flux < isentropic_flux(2.4e5, 300.0, 0.528 * 2.4e5, list(cb.species.dry_air()))
+
+
+@pytest.mark.parametrize(("n", "length", "PR"), [(3, 0.02, 2.4), (6, 0.002, 2.15)])
+def test_the_stand_in_chokes_at_its_exit_only(n: int, length: float, PR: float) -> None:
+    """With its stations choking too these do not start (15 of 324 chains)."""
+    _solve(_fast_chain(PR, n=n, d=2e-3 if n == 3 else 4e-3, length=length))
 
 
 def test_the_stand_in_knows_that_a_duct_chokes() -> None:
@@ -439,13 +616,13 @@ def test_the_choked_ends_slopes_meet_finite_differences(m: float) -> None:
     def term(m: float, P: float, T: float, Y: np.ndarray) -> tuple:
         out = NetworkMixtureState(P, P, Tt=400.0, m_dot=m, Y=_AIR)
         src = NetworkMixtureState(3.0e5, 3.0e5, Tt=T, m_dot=m, Y=list(Y))
-        return e._choked_exit(*((src, out) if m > 0.0 else (out, src)), None)
+        return e._choked_exit(*((src, out) if m > 0.0 else (out, src)), [], None)
 
     at = (m, 1.0e5, 700.0)
     t, node, *_ = term(*at, Y)
     assert node == ("b" if m > 0.0 else "a")
     assert np.sign(t.dP) == np.sign(m)
-    got = (t.d_dm_a, t.d_dP, t.extra["st.Tt"])
+    got = (t.d_dm_a, t.extra[f"{node}.Pt"], t.extra["st.Tt"])
     for i, slope in enumerate(got):
         h = 1e-6 * abs(at[i])
         up, down = ([v + s * h * (j == i) for j, v in enumerate(at)] for s in (1, -1))

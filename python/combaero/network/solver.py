@@ -6244,10 +6244,9 @@ class NetworkSolver:
             return not node.main_face_state(state, m_main=m_main)[0] > 0.0
         return bool(node.main_face_choked(state, m_main))
 
-    def _stations_beyond_sonic(self, x: np.ndarray, ctx: EvalContext) -> list[str]:
-        """The crossflow stations no subsonic flow of their duct can hold
-        (#1650): the node past its section's sonic limit, or a segment's end
-        there past its own (``_StationFace.beyond``)."""
+    def _stations_entered_past_sonic(self, x: np.ndarray, ctx: EvalContext) -> list[str]:
+        """The crossflow stations a segment would have to enter faster than
+        sound (#1650, ``stations_entered_past_sonic``)."""
         out: set[str] = set()
         for e in self.network.elements.values():
             if not isinstance(e, CrossflowSegmentElement) or e.regime == "incompressible":
@@ -6257,7 +6256,7 @@ class NetworkSolver:
                 for n in (e.from_node, e.to_node)
             )
             a.m_dot = b.m_dot = float(x[self._unknown_indices[e.id][0]])
-            out.update(e.stations_beyond_sonic(a, b, self._network_flows(e, x), ctx))
+            out.update(e.stations_entered_past_sonic(a, b, self._network_flows(e, x), ctx))
         return sorted(out)
 
     @staticmethod
@@ -10843,17 +10842,17 @@ class NetworkSolver:
                 and nid not in _supersonic
                 and self._main_face_choked(nid, node, final_x, ctx_check)
             ]
-            _choked_stations = self._stations_beyond_sonic(final_x, ctx_check)
-            if _choked_stations and not (_supersonic or _choked_faces):
+            _fast_inlets = self._stations_entered_past_sonic(final_x, ctx_check)
+            if _fast_inlets and not (_supersonic or _choked_faces):
                 success = False
                 consistent = False
                 outcome = SolveOutcome.INCONSISTENT
                 message = (
-                    f"Converged with crossflow station(s) {_choked_stations} past the sonic "
-                    "limit of their duct: P + rho u^2 there is below the least any flow of "
-                    "that mass flux has in the section, so the duct cannot carry the flow "
-                    "and the state is a bound, not a solution. The duct chokes: lower the "
-                    "pressure ratio or the flow through it, or give it more area."
+                    f"Converged with a duct leaving crossflow station(s) {_fast_inlets} faster "
+                    "than sound: its static pressure there is below the sonic one of its flow in "
+                    "its section, which no duct's inlet has. The section is a throat: it is the "
+                    "narrowest after the station, or more flow joins there than it can carry. "
+                    "Lower the pressure ratio, or give the duct more area."
                 )
             if _choked_faces and not _supersonic:
                 success = False
