@@ -1913,6 +1913,8 @@ constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 // d_dY: d/d(mass fractions) of the gas at fixed (P, T), one per species (#1146).
 struct StationHalfDrop { double dP, d_dm_a, d_dm_b, d_dP, d_dT, d_dm_in, d_dm_out;
                          std::vector<double> d_dY; };
+// Both flows at the node's density: exact incompressible. The segments close
+// their ends by chamber_merge_face_state (#1650).
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
                                   const std::vector<double>& X, double area, double kappa,
                                   double m_in = 0.0, double m_out = 0.0);

@@ -86,18 +86,20 @@ def _solve(g: FlowNetwork) -> tuple[NetworkSolver, dict, np.ndarray]:
 
 @pytest.mark.parametrize("away", ["", "b", "jb"])
 @pytest.mark.parametrize(("m_in", "m_out"), [(0.006, 0.006), (0.01, 0.004), (0.004, 0.006)])
-def test_one_station_lies_between_two_a_micron_apart(m_in: float, m_out: float, away: str) -> None:
+def test_one_station_is_the_bleed_first_of_two_a_micron_apart(
+    m_in: float, m_out: float, away: str
+) -> None:
     """The order of a jet and a bleed at one row is not known; the station
-    takes the bleed from the arriving flow, so it lies near that order (the
-    segments' own ends put it up to 0.45 of the gap inside). By the net flow it stood 930 Pa
-    below the nearer order at 0.006 kg/s."""
+    takes the bleed from the arriving flow, and is that order: up to 0.45 of
+    the gap off it while its ends' densities stood at the node's pressure
+    (#1650), and 930 Pa below it at 0.006 kg/s by the net flow."""
     P = {
         k: _solve(_duct(k, m_in, m_out, away))[1]["a.P"]
         for k in ("one", "jet first", "bleed first")
     }
     lo, hi = sorted((P["jet first"], P["bleed first"]))
     assert hi - lo > 50.0
-    assert lo < P["one"] < lo + 0.5 * (hi - lo)
+    assert abs(P["one"] - P["bleed first"]) < 1e-3 * (hi - lo)
 
 
 def test_the_mixed_station_has_exact_slopes_in_every_side_flow() -> None:

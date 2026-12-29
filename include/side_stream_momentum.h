@@ -91,11 +91,12 @@ namespace combaero {
 //                 (Pt_a - Pt_b)/(rho u_a^2 / 2) = 2(1-q)(kappa - (1+q)/2).
 //
 // A network segment between two stations carries HALF of each, so every node
-// sits at the middle of its station (the centred scheme of #465). The
-// segment's own flow then enters both halves at their own densities, which
-// keeps the term m^2 (1/rho_from - 1/rho_to)/(2 A^2) that a single-density
-// form drops. One state per node makes the scheme consistent to
-// O(M^2 dm/m), not exact.
+// sits at the middle of its station (the centred scheme of #465). This drop
+// has both flows at the node's own density: exact incompressible, and too
+// small by about gamma M^2 where the gas is not, however fine the chain (3.9 %
+// at Mach 0.21, #1650). The segments therefore take from it only what jets and
+// bleeds carry (kappa's part) and close each end by chamber_merge_face_state,
+// every density at its own static pressure.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 

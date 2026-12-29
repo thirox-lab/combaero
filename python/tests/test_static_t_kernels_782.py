@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
+from _station_balance import end_static, moving_density
 
 import combaero as cb
 from combaero.network import (
@@ -86,7 +87,7 @@ def _jac_err(s: NetworkSolver, x: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Bleed station: station_half_drop + channel_entry_drop
+# Bleed station: its two ends' balances + channel_entry_drop
 # ---------------------------------------------------------------------------
 
 
@@ -96,35 +97,39 @@ def _bleed() -> tuple[NetworkSolver, dict]:
 
 
 def test_the_bleed_station_drops_use_the_static_density() -> None:
-    """Both segments' momentum terms at b, by hand at rho(P_b, T_static).
+    """Both segments' momentum terms at b, by hand (#1650): each end's
+    balance at its own static state, the bleed's momentum at the node's.
 
-    s0 carries the entry acceleration (K_in = 0) and its half of b's station;
-    s1 the other half. The station's static T is the one of its mean flow,
-    the same for both halves. Fed Tt, both came out 5.5 % low."""
+    s0 carries the entry acceleration (K_in = 0), at its duct's own static
+    end state, and its half of b's station; s1 the other half. Fed Tt, both
+    came out 5.5 % low."""
     s, r = _bleed()
     A, kappa = 1e-3, cb.STATION_KAPPA_BLEED_BASSETT
     m_a, m_b = r["s0.m_dot"], r["s1.m_dot"]
     P, Tt = r["b.P"], r["b.Tt"]
-    T = _static_T(Tt, P, 0.5 * (m_a + m_b) / A, X_AIR)
-    assert Tt / T - 1.0 > 0.05  # the case is a real test
-    rho = cb.density(T, P, X_AIR)
-    # Forward flow (m_a, m_b > 0): the arriving stream is m_a (#1178).
+    G = 0.5 * (m_a + m_b) / A
+    assert Tt / _static_T(Tt, P, G, X_AIR) - 1.0 > 0.05  # the case is a real test
+    # Forward flow (m_a, m_b > 0): the arriving stream is m_a (#1178), and
+    # each end pays for half of the axial momentum the bleed takes along.
     assert m_a > 0.0 and m_b > 0.0
-    half = (m_b * abs(m_b) - m_a * abs(m_a) + kappa * m_a * (m_a - m_b)) / (2.0 * rho * A * A)
-    entry = m_a * m_a / (2.0 * rho * A * A)
+    taken = kappa * m_a * (m_a - m_b) / (2.0 * moving_density(P, Tt, G, X_AIR) * A)
+    P_a = end_static(m_a, m_b, P, Tt, X_AIR, A, side=-taken)
+    P_b = end_static(m_b, m_a, P, Tt, X_AIR, A, side=taken)
+    entry = m_a * m_a / (2.0 * moving_density(P_a, Tt, m_a / A, X_AIR) * A * A)
     x = np.array(r["__x_solution__"], dtype=float)
     el = s.network.elements["s0"]
     a = s._get_node_state(s.network.nodes[el.from_node], x, s._last_solve_ctx)
     b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
     a.m_dot = b.m_dot = float(m_a)
     terms = {t[5]: t[0].dP for t in el._momentum_terms(a, b, s._network_flows(el, x))}
-    assert terms["entry"] == pytest.approx(entry, rel=1e-9)
-    assert terms["to"] == pytest.approx(half, rel=1e-9)
-    # The report is what the compressible row applies (#1155): the half-drop
-    # in full, K/(1 + K) = 0 of the entry (its head is the outlet closure's).
+    assert terms["entry"] == pytest.approx(entry, rel=1e-8)
+    assert terms["to"] == pytest.approx(P_a - P, rel=1e-8)
+    # The report is what the compressible row applies (#1155): the station's
+    # drops in full, K/(1 + K) = 0 of the entry (its head is the outlet
+    # closure's).
     d = r["__element_diag__"]
-    assert d["s0"]["dP_momentum"] == pytest.approx(half, rel=1e-9)
-    assert d["s1"]["dP_momentum"] == pytest.approx(half, rel=1e-9)
+    assert d["s0"]["dP_momentum"] == pytest.approx(P_a - P, rel=1e-8)
+    assert d["s1"]["dP_momentum"] == pytest.approx(P - P_b, rel=1e-8)
 
 
 def test_the_bleed_station_jacobian_matches_finite_differences() -> None:

@@ -78,6 +78,8 @@ A_SUP = {"reversed": 1.2e-4, "forward": 1e-3}
 #: 1.06 Pa, the #1157 case (at the old s3.P it is 194 Pa under the
 #: arriving-flow term). Its stations are still reversed (s4, s5) and meeting
 #: (s3).
+#: The forward one is the root since #1650 (its old one has x4's drive on the
+#: Fanno floor's joint, 1.006 Pa, where no difference is one-sided).
 FIXED_X = {
     "reversed": {
         "s1.P": 101947.932693,
@@ -108,32 +110,32 @@ FIXED_X = {
         "x5.m_dot": 0.0147697550452,
     },
     "forward": {
-        "s1.P": 101318.281054,
-        "c1.P": 100395.226145,
-        "s2.P": 101458.323421,
-        "c2.P": 100370.807626,
-        "s3.P": 101605.285434,
-        "c3.P": 100316.522969,
-        "s4.P": 101758.901872,
-        "c4.P": 100224.457101,
-        "s5.P": 101918.554335,
-        "c5.P": 100084.561247,
-        "s0x.m_dot": 0.0641074282322,
-        "s1x.m_dot": 0.0618743696744,
-        "p1.m_dot": 0.00223305855776,
-        "x1.m_dot": 0.00223305855776,
-        "s2x.m_dot": 0.0594513924415,
-        "p2.m_dot": 0.00242297723286,
-        "x2.m_dot": 0.00465603579062,
-        "s3x.m_dot": 0.0568151232272,
-        "p3.m_dot": 0.00263626921428,
-        "x3.m_dot": 0.00729230500491,
-        "s4x.m_dot": 0.0539406455196,
-        "p4.m_dot": 0.00287447770767,
-        "x4.m_dot": 0.0101667827126,
-        "s5x.m_dot": 0.0508012421842,
-        "p5.m_dot": 0.00313940333535,
-        "x5.m_dot": 0.0133061860479,
+        "s1.P": 101300.566424,
+        "c1.P": 100392.820752,
+        "s2.P": 101444.196806,
+        "c2.P": 100368.850216,
+        "s3.P": 101595.03765,
+        "c3.P": 100315.246939,
+        "s4.P": 101752.726354,
+        "c4.P": 100223.856522,
+        "s5.P": 101916.550363,
+        "c5.P": 100084.453802,
+        "s0x.m_dot": 0.0644568403283,
+        "s1x.m_dot": 0.0622423306438,
+        "p1.m_dot": 0.00221450968448,
+        "x1.m_dot": 0.00221450968448,
+        "s2x.m_dot": 0.0598328947961,
+        "p2.m_dot": 0.00240943584769,
+        "x2.m_dot": 0.00462394553217,
+        "s3x.m_dot": 0.0572057554473,
+        "p3.m_dot": 0.00262713934889,
+        "x3.m_dot": 0.00725108488105,
+        "s4x.m_dot": 0.0543364328472,
+        "p4.m_dot": 0.00286932260001,
+        "x4.m_dot": 0.0101204074811,
+        "s5x.m_dot": 0.0511985757979,
+        "p5.m_dot": 0.00313785704932,
+        "x5.m_dot": 0.0132582645304,
     },
 }
 
@@ -445,7 +447,8 @@ def test_a_wrong_partial_fails_the_check() -> None:
         warnings.simplefilter("ignore")
         J = s._residuals_and_jacobian(x)[1].toarray()
     fd = fd_jacobian(s, x)
-    assert float(np.max(scaled_error(J, fd, x))) <= TOL
+    e, row = _worst(s, x)  # net of the difference's own error
+    assert e <= TOL, row
     owners = [owner for owner, _ in s._row_kinds(x)]
     for eid, col, factor in WRONG_PARTIALS:
         i = next(k for k, o in enumerate(owners) if o.endswith(f"'{eid}'"))

@@ -31,9 +31,11 @@ from collections import defaultdict
 from functools import cache
 
 import pytest
+from _station_balance import moving_density
 
 import combaero as cb
 from combaero.network import (
+    CrossflowSegmentElement,
     FlowNetwork,
     HoleCd,
     ImpingementArray,
@@ -83,9 +85,13 @@ def _solved() -> list[Key]:
 
 
 @cache
-def _solve(key: Key, with_bypass: bool = True) -> tuple[list[float], list[float], list[float]]:
+def _solve(
+    key: Key, with_bypass: bool = True, law: str | None = None, friction: float = 1.0
+) -> tuple[list[float], list[float], list[float]]:
     """Per row (Gj/Gj_mean, Gc/Gj, P/P0). ``with_bypass=False`` drops the
-    initial crossflow, keeping the jets: the falsification."""
+    initial crossflow, keeping the jets: the falsification. ``law``: the
+    holes' crossflow Cd (default: the shipped one). ``friction``: the
+    channel's f_multiplier."""
     xn, yn, z, mc = key
     rows = _table()[key]
     d = D_JET[xn]
@@ -109,7 +115,7 @@ def _solve(key: Key, with_bypass: bool = True) -> tuple[list[float], list[float]
         z_d=z,
         span=SPAN,
         plate_thickness=d,  # Table 3.1: b = d
-        hole_cd=HoleCd(Cd=PLATE_CD[(xn, yn)]),
+        hole_cd=HoleCd(Cd=PLATE_CD[(xn, yn)], **({} if law is None else {"exit_crossflow": law})),
     )
     bypass = None
     if m_c > 0.0:
@@ -120,6 +126,9 @@ def _solve(key: Key, with_bypass: bool = True) -> tuple[list[float], list[float]
         net.add_node(MassFlowBoundary("feed", m_dot=m_c, Tt=T0, Y=Y_AIR))
         bypass = "feed"
     arr.add_to(net, "supply", "exit", bypass=bypass)
+    for e in net.elements.values():
+        if isinstance(e, CrossflowSegmentElement):
+            e.surface.f_multiplier = friction
     # The default start is warm for impingement networks (#706).
     res = NetworkSolver(net).solve()
     assert res["__success__"], f"{key}: {res.get('__message__')}"
@@ -195,9 +204,11 @@ def test_each_test_solves(key: Key) -> None:
 def test_the_flow_distribution_matches_the_authors_data() -> None:
     """Row-by-row Gj/Gj_mean over all 42 tests (STALLED aside: none).
 
-    Measured 2026-10-28 (#800, the holes' crossflow Cd, Rogers & Hersh
-    1976 by default), worst row per test: z/d >= 2 median 0.021, max 0.085;
-    z/d = 1 up to 0.231. P/P0 mean absolute error 0.0073.
+    Measured 2026-12-28 (#1650, every density at its own static pressure),
+    worst row per test: z/d >= 2 median 0.020, max 0.069; z/d = 1 up to 0.441
+    (B(5,4,1) mc/mj 0.99, row 10: its P/P0 is 0.762 against 0.76 measured,
+    the rest is the hole law, see the authors'-law test below). P/P0 mean
+    absolute error 0.0066, worst 0.073.
 
     NOT strictly like for like: the authors reduced Table D.1's Gj/Gj_mean
     with their own Table 4.1 Cd(Gc/Gj) above each plate's break point
@@ -205,7 +216,10 @@ def test_the_flow_distribution_matches_the_authors_data() -> None:
     generic law. The measured quantity is P/P0. ``cd_crossflow=
     'florschuetz_metzger_su_1982'`` is the authors' law.
 
-    History: #802 (constant Cd) z/d >= 2 max 0.111 (B(5,4,2) mc/mj 1.01,
+    History: #800 to #1650 (the crossflow Cd, Rogers & Hersh 1976 by
+    default) z/d >= 2 median 0.021, max 0.085, z/d = 1 up to 0.231, P/P0
+    0.0073, worst 0.107: both flows of a station at its node's density.
+    #802 (constant Cd) z/d >= 2 max 0.111 (B(5,4,2) mc/mj 1.01,
     row 10), z/d = 1 up to 0.269 (B(5,4,1) mc/mj 0.99, row 4: the stagnant
     rows alternating in sign, #799), P/P0 0.0075. Before #782 (kernels fed
     T0): median 0.021, max 0.100.
@@ -232,8 +246,33 @@ def test_the_flow_distribution_matches_the_authors_data() -> None:
     # 0.02 * 1.98 = 0.04, cannot be told from the data: the guard is
     # 0.100 + 0.04.
     assert max(wide) < 0.14
-    assert max(narrow) < 0.30
-    assert statistics.mean(p_err) < 0.010
+    # The same band on B(5,4,1)'s row 10, measured 3.19: 0.441 + 0.064.
+    assert max(narrow) < 0.51
+    # Main before #1650: 0.0073 and 0.107.
+    assert statistics.mean(p_err) < 0.0070
+    assert max(p_err) < 0.09
+
+
+def test_the_distribution_under_the_authors_own_hole_law() -> None:
+    """Like for like: Table D.1's Gj was reduced with the authors' Table 4.1
+    Cd(Gc/Gj), here in the network too (the plates it covers). P/P0 is
+    measured. 2026-12-28: P/P0 mean 0.0059, worst 0.059; Gj/Gj_mean mean
+    0.039, worst row 0.281. Before #1650: 0.0072, 0.092, 0.047 and 0.350."""
+    p_err: list[float] = []
+    gj_err: list[float] = []
+    for key in _solved():
+        if key[1] == 8 and key[2] > 1 or key[0] == 10 and key[2] > 1:
+            continue  # not a plate of Table 4.1
+        gj, _, p = _solve(key, law="florschuetz_metzger_su_1982")
+        rows = _table()[key]
+        p_err += [abs(a - r["P_P0"]) for a, r in zip(p, rows, strict=True)]
+        gj_err += [abs(a - r["Gj_Gjbar"]) for a, r in zip(gj, rows, strict=True)]
+    print(
+        f"\nauthors' law, {len(p_err) // N_ROWS} tests: P/P0 mean {statistics.mean(p_err):.4f} max"
+        f" {max(p_err):.3f}; Gj/Gj_mean mean {statistics.mean(gj_err):.4f} max {max(gj_err):.3f}"
+    )
+    assert statistics.mean(p_err) < 0.0065 and max(p_err) < 0.075
+    assert statistics.mean(gj_err) < 0.043 and max(gj_err) < 0.32
 
 
 def test_row_ones_crossflow_is_the_bypass() -> None:
@@ -252,51 +291,94 @@ def test_row_ones_crossflow_is_the_bypass() -> None:
     assert max(errs) < 0.15
 
 
-def _jet_compressibility_gap(key: Key, pp0: list[float]) -> float:
-    """Worst row's |Gj/Gj_mean| difference between CR-3630 Eq. 4.1 (the
-    isentropic orifice, constant Cd) and its incompressible form
-    sqrt(1 - P/P0), both applied to the same P/P0 and normalised by their
-    mean: how far compressibility alone moves the split on this test."""
+def _compressible_model(key: Key) -> tuple[list[float], list[float]]:
+    """The authors' model (CR-3630 Eqs. 4.1 to 4.9) with real densities, per
+    row (Gj/Gj_mean, P/P0), marched apart from the network: isentropic jets of
+    one Cd from P0 to the channel's static, and P + G^2/rho one constant along
+    a channel without friction. A row's static is the one at the mean of the
+    momentum fluxes on its two sides. Their closed form, Eq. 4.10, has one
+    density for everything."""
     xn, yn, z, mc = key
-    T0, P0 = _table()[key][0]["T0_K"], _table()[key][0]["P0_kPa"] * 1.0e3
-    g = cb.complete_state(T0, P0, X_AIR).thermo.gamma
-    comp = [p ** (1.0 / g) * math.sqrt(max(1.0 - p ** ((g - 1.0) / g), 0.0)) for p in pp0]
-    inc = [math.sqrt(max(1.0 - p, 0.0)) for p in pp0]
-    cm, im = sum(comp) / len(comp), sum(inc) / len(inc)
-    return max(abs(a / cm - b / im) for a, b in zip(comp, inc, strict=True))
+    row, d = _table()[key][0], D_JET[xn]
+    T0, P0 = row["T0_K"], row["P0_kPa"] * 1.0e3
+    thermo = cb.complete_state(T0, P0, X_AIR)
+    g, rho0 = thermo.thermo.gamma, cb.density(T0, P0, X_AIR)
+    n_holes = round(SPAN / (yn * d))
+    A = SPAN * z * d
+    CdA = PLATE_CD[(xn, yn)] * n_holes * math.pi * d * d / 4.0
+    m_jets = row["Re_j"] * thermo.transport.mu * N_ROWS * n_holes * math.pi * d / 4.0
+
+    def jet(p: float) -> float:
+        head = 2.0 * g / (g - 1.0) * P0 * rho0 * (1.0 - p ** ((g - 1.0) / g))
+        return CdA * p ** (1.0 / g) * math.sqrt(max(head, 0.0))
+
+    def march(K: float) -> tuple[list[float], list[float]]:
+        m, jets, statics = mc * m_jets, [], []
+        for _ in range(N_ROWS):
+            lo, hi = 0.35 * P0, P0
+            for _ in range(60):
+                P = 0.5 * (lo + hi)
+                G = math.sqrt(0.5 * (m * m + (m + jet(P / P0)) ** 2)) / A
+                if P + G * G / moving_density(P, T0, G, X_AIR) > K:
+                    hi = P
+                else:
+                    lo = P
+            jets.append(jet(P / P0))
+            statics.append(P / P0)
+            m += jets[-1]
+        return jets, statics
+
+    lo, hi = 0.6 * P0, 1.3 * P0
+    for _ in range(50):
+        K = 0.5 * (lo + hi)
+        if sum(march(K)[0]) > m_jets:
+            lo = K
+        else:
+            hi = K
+    jets, statics = march(K)
+    return [j * N_ROWS / sum(jets) for j in jets], statics
 
 
 def test_the_network_discretises_the_authors_model() -> None:
-    """At xn/d 5, z/d >= 2 -- low pressure ratio, little wall shear -- the
-    network is the authors' Eq. 4.10 discretised. At xn/d 10 (P0 up to 134
-    kPa through 1.27 mm holes) the compressible jets make the supply
-    measurably more uniform than the incompressible closed form; that is
-    physics the closed form omits.
+    """MODEL VS MODEL, not fidelity: with the authors' assumptions (one Cd, no
+    wall friction) the network is their momentum balance with real densities,
+    solved apart from it. At xn/d 5, z/d 2 and 3 at every bypass, and z/d 1
+    while no jet stagnates (up to 0.2 of the jets' flow).
 
-    MODEL VS MODEL, not fidelity: Eq. 4.10 is the authors' incompressible
-    closed form (constant Cd, no friction, constant density in the jets and
-    the channel); the network is compressible throughout. The bound is
-    therefore the incompressible/compressible gap itself, per test: the
-    network may sit no further from Eq. 4.10 on any row than Eq. 4.1 sits
-    from its own incompressible form on the network's solved P/P0. That gap
-    runs from 0.002 (B(5,8,3) at mc/mj 0) to 0.062 (B(5,4,2) at mc/mj 1.01). It is
-    taken on the solved P/P0 because Table D.1 prints P/P0 to two decimals,
-    which flattens the z/d = 3 tests to one value on all ten rows.
-    Measured 2026-10-27 (#782): the network uses 59-84% of each test's gap,
-    worst row 0.052 against a gap of 0.062 (B(5,4,2) at mc/mj 1.01); with
-    the kernels fed T0 the worst row was 0.041."""
-    worst, used = 0.0, 0.0
+    A friction of 3 %, not none: B(5,4,2) at mc/mj 1.01 does not solve below
+    1 %, and at 3 % the worst row is 6.1e-4 off, that friction's own share.
+    With both flows of a station at its node's density (before #1650) it was
+    0.081, at B(5,4,1) mc/mj 0.2, and 0.074 at that test; no refinement of the
+    chain reduces that.
+
+    Until #1650 this compared with the incompressible Eq. 4.10, within the
+    jets' own compressibility: the channel's was in neither."""
+    worst, n = 0.0, 0
     for key in _solved():
-        xn, yn, z, mc = key
-        if xn != 5 or z == 1:
+        if key[0] != 5 or key[2] == 1 and key[3] > 0.2:
             continue
-        gj, _, p = _solve(key)
-        cf = _closed_form(xn, yn, z, mc)
-        err = max(abs(a - b) for a, b in zip(gj, cf, strict=True))
-        gap = _jet_compressibility_gap(key, p)
-        worst, used = max(worst, err), max(used, err / gap)
-        assert err < gap, (key, err, gap)
-    print(f"\nnetwork vs Eq. 4.10, xn/d 5, z/d >= 2: worst row {worst:.3f}, max {used:.0%} of gap")
+        gj, _, p = _solve(key, law="none", friction=0.03)
+        want_gj, want_p = _compressible_model(key)
+        err = max(abs(a - b) for a, b in zip(gj, want_gj, strict=True))
+        worst, n = max(worst, err), n + 1
+        assert err < 1.0e-3, (key, err)
+        assert max(abs(a - b) for a, b in zip(p, want_p, strict=True)) < 1.0e-4, key
+    assert n == 20
+    print(f"\nnetwork vs the authors' model at real densities, {n} tests: worst row {worst:.1e}")
+
+
+def test_eq_4_10_is_the_low_mach_limit_of_the_reference() -> None:
+    """The march against the authors' closed form: 0.0017 on the slowest test,
+    0.017 on the fastest of z/d >= 2 (B(5,4,2), mc/mj 1.01)."""
+    gaps = {
+        key: max(
+            abs(a - b) for a, b in zip(_compressible_model(key)[0], _closed_form(*key), strict=True)
+        )
+        for key in _solved()
+        if key[0] == 5 and key[2] > 1
+    }
+    assert min(gaps.values()) < 0.002
+    assert max(gaps.values()) < 0.02
 
 
 def test_dropping_the_bypass_scores_worse() -> None:

@@ -320,7 +320,16 @@ def test_the_velocity_ratios_slopes_carry_the_ducts_composition() -> None:
     assert r["__success__"], r["__message__"]
     assert r["h1.m_dot"] < 0.0 < r["h2.m_dot"]
     J = s._residuals_and_jacobian(x)[1].toarray()
-    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+    errors = [
+        scaled_error(J, np.asarray(fd), x)
+        for fd in (fd_jacobian(s, x), fd_jacobian(s, x, 1e-8, adaptive=False))
+    ]
+    kinds = [owner for owner, _ in s._row_kinds(x)]
+    s1 = next(i for i, owner in enumerate(kinds) if "'s1'" in owner)
+    assert max(e for i, e in enumerate(errors[0]) if i != s1) < 1e-6
+    # s1 passes 0.5 g/s, next to its own reversal: its row bends within the
+    # usual step (2.4e-5 off at 1e-6 of h1's flow, 1.3e-7 at 1e-8).
+    assert errors[1][s1] < 3e-6
 
 
 def test_the_velocity_ratios_composition_partials() -> None:

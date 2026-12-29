@@ -13,6 +13,7 @@ import math
 from types import SimpleNamespace
 
 import pytest
+from _station_balance import end_static, moving_density
 from test_hole_supply_drive import _reversing_liner_net
 
 import combaero as cb
@@ -95,8 +96,8 @@ def test_a_duct_that_bleeds_most_of_its_flow_is_accepted(P_out: float, bled_min:
 
 def test_the_credit_is_what_the_station_gives_the_rest() -> None:
     """The band's upper end takes each bled stream at the total pressure that
-    keeps its station's flow work: rebuilt here from the station kernel's own
-    static drop, sum m_i ln(Pt_duct / Pt_neutral) / m_in."""
+    keeps its station's flow work: rebuilt here from the station's
+    momentum, sum m_i ln(Pt_duct / Pt_neutral) / m_in."""
     g = _liner(7500.0)
     r = NetworkSolver(g).solve(timeout=60)
     segs = _segments(g)
@@ -106,14 +107,13 @@ def test_the_credit_is_what_the_station_gives_the_rest() -> None:
     for a, b in zip(segs[:-1], segs[1:], strict=True):
         m_a, m_b = r[f"{a.id}.m_dot"], r[f"{b.id}.m_dot"]
         P = r[f"{a.to_node}.P"]
-        u = 0.5 * (m_a + m_b) / (cb.density(333.0, P, X) * area)
-        T = 333.0 - 0.5 * u**2 / cb.cp_mass(333.0, X)
-        half = cb.station_half_drop(m_a, m_b, P, T, X, area, cb.STATION_KAPPA_BLEED_BASSETT)
+        rho = moving_density(P, 333.0, 0.5 * (m_a + m_b) / area, X)
+        taken = cb.STATION_KAPPA_BLEED_BASSETT * (m_a - m_b) * m_a / (rho * area)
         before, after, drive = (
             _moving_total_P(static, 333.0, _AIR, m, area).Pt
             for static, m in (
-                (P + half.dP, m_a),
-                (P - half.dP, m_b),
+                (end_static(m_a, m_b, P, 333.0, X, area, -0.5 * taken), m_a),
+                (end_static(m_b, m_a, P, 333.0, X, area, 0.5 * taken), m_b),
                 (P, 0.5 * (m_a + m_b)),
             )
         )

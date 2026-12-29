@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import math
 import time
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
+from _station_balance import end_static
 from scipy.optimize import brentq
 from test_second_law_bled_gas_1635 import _liner
 from test_station_chain_jacobian_1157 import _net_error
@@ -212,18 +212,26 @@ def test_the_second_law_accepts_a_heated_or_cooled_chain(regime: str, Q: float) 
 
 
 def _scaled_step(monkeypatch: pytest.MonkeyPatch, factor: float) -> None:
-    own = CrossflowSegmentElement._gas_change  # noqa: SLF001
+    """The stations see the arriving gas ``factor`` of its way off the node's:
+    0, and its heating costs no momentum."""
+    face = CrossflowSegmentElement._station_face  # noqa: SLF001
+    gas = CrossflowSegmentElement._own_exit_gas  # noqa: SLF001
 
-    def scaled(self: CrossflowSegmentElement, *a: object) -> tuple | None:
-        t = own(self, *a)
-        if t is not None:
-            for k in ("dP", "d_dm_a", "d_dP", "d_dT"):
-                setattr(t[0], k, factor * getattr(t[0], k))
-            t[0].d_dY = {k: factor * v for k, v in t[0].d_dY.items()}
-            t[0].extra = {k: factor * v for k, v in t[0].extra.items()}
-        return t
+    def scaled(self: CrossflowSegmentElement, end: str, a: object, b: object, *rest: object):  # noqa: ANN202
+        nid, T = (self.to_node, b.Tt) if end == "to" else (self.from_node, a.Tt)
 
-    monkeypatch.setattr(CrossflowSegmentElement, "_gas_change", scaled)
+        def blended(*args: object) -> tuple[float, list[tuple[str, float]]]:
+            T_own, keys = gas(self, *args)
+            back = [(k, factor * c) for k, c in keys]
+            return T + factor * (T_own - T), [*back, (f"{nid}.Tt", 1.0 - factor)]
+
+        self._own_exit_gas = blended  # noqa: SLF001
+        try:
+            return face(self, end, a, b, *rest)
+        finally:
+            del self._own_exit_gas
+
+    monkeypatch.setattr(CrossflowSegmentElement, "_station_face", scaled)
 
 
 @pytest.mark.parametrize(
@@ -246,7 +254,7 @@ def test_the_second_law_refuses_a_wrong_price_for_heat(
 
 @pytest.mark.parametrize("Q", [0.0, 1.0])
 def test_a_little_heat_hides_no_other_error(monkeypatch: pytest.MonkeyPatch, Q: float) -> None:
-    """A bleed station that gives twice what it should: 1 W on a station
+    """A bleed station that gives more than it should: 1 W on a station
     switched on a band that passed it."""
 
     def bled() -> FlowNetwork:
@@ -258,16 +266,8 @@ def test_a_little_heat_hides_no_other_error(monkeypatch: pytest.MonkeyPatch, Q: 
         return g
 
     assert _solve(bled())[1]["bleed.m_dot"] > 1e-3
-    drop = cb.station_half_drop
-
-    def doubled(*a: object) -> object:
-        r = drop(*a)
-        return SimpleNamespace(
-            **{k: 2.0 * getattr(r, k) for k in dir(r) if k.startswith("d") and k != "d_dY"},
-            d_dY=[2.0 * v for v in r.d_dY],
-        )
-
-    monkeypatch.setattr(cb, "station_half_drop", doubled)
+    # A bleed that takes no axial momentum along: the rest regains too much.
+    monkeypatch.setattr(CrossflowSegmentElement, "_station_kappa", lambda *a: 0.0)
     r = NetworkSolver(bled()).solve(timeout=60)
     assert not r["__success__"]
 
@@ -398,7 +398,7 @@ def _term(m: float, T_own: float, T_node: float) -> object:
     node = NetworkMixtureState(1.0e5, 1.0e5, Tt=T_node, m_dot=m, Y=_AIR)
     pair = (own, node) if m >= 0.0 else (node, own)
     terms = seg._momentum_terms(*pair, {"s0": m, "s2": m})  # noqa: SLF001
-    return next((t[0] for t in terms if t[5].startswith("gas")), None)
+    return next(t[0] for t in terms if t[5] == ("to" if m >= 0.0 else "from"))
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0])
@@ -410,7 +410,7 @@ def test_the_step_belongs_to_the_arriving_end(sign: float) -> None:
     assert full.dP == pytest.approx(-_term(-sign * 0.05, 600.0, 700.0).dP, rel=1e-12)
     small = _term(sign * 0.05e-3, 600.0, 700.0)
     assert small.dP == pytest.approx(1e-6 * full.dP, rel=0.1)
-    assert _term(0.0, 600.0, 700.0) is None
+    assert _term(0.0, 600.0, 700.0).dP == pytest.approx(0.0, abs=1e-9)
 
 
 def test_the_starting_solve_uses_the_compressible_stations() -> None:
@@ -450,13 +450,15 @@ def test_a_mixing_station_counts_a_ducts_own_wall_heat_once(reverse: bool) -> No
     node = a if reverse else b
     assert nid == "n1" and abs(T0_exit - node.Tt) > 1.0
     m = abs(r[f"{seg.id}.m_dot"])
-    step = next(t[0] for t in terms if t[5].startswith("gas"))
-    face = cb.chamber_merge_face_state(m, T0_exit, _X, m, node.P, node.Tt, node.X, 0.0, _A)
-    assert abs(step.dP) == pytest.approx(abs(face.P_face - node.P), rel=1e-9)
+    term = next(t[0] for t in terms if t[5] == ("from" if reverse else "to"))
+    static = node.P + (-1.0 if reverse else 1.0) * term.dP
+    m_other = abs(r["s1.m_dot" if reverse else "s2.m_dot"])
+    gases = {"X": node.X, "own_Tt": T0_exit, "own_X": _X}
+    assert static == pytest.approx(
+        end_static(m, m_other, node.P, node.Tt, area=_A, **gases), rel=1e-9
+    )
     # and that end's total pressure is that gas's
     out = src if reverse else dst
-    half = next(t[0] for t in terms if t[5] == ("from" if reverse else "to"))
-    static = node.P + (-1.0 if reverse else 1.0) * (half.dP + step.dP)
     total = _moving_total_P(static, T0_exit, _AIR, m, _A).Pt
     assert out.Pt == pytest.approx(total, rel=1e-9)
 
@@ -478,10 +480,11 @@ def test_a_tapered_chain_takes_the_step_at_the_stations_own_section(reverse: boo
     node, own, area = (a, b, seg.area_from) if reverse else (b, a, seg.area_to)
     assert seg.area_from != pytest.approx(seg.area_to, rel=0.05)
     m = abs(r["s2.m_dot"])
-    face = cb.chamber_merge_face_state(m, own.Tt, own.X, m, node.P, node.Tt, node.X, 0.0, area)
-    step = next(t[0] for t in terms if t[5].startswith("gas"))
-    assert abs(step.dP) == pytest.approx(face.P_face - node.P, rel=1e-9)
-    assert step.dP * (-1.0 if reverse else 1.0) > 10.0
+    term = next(t[0] for t in terms if t[5] == ("from" if reverse else "to"))
+    static = node.P + (-1.0 if reverse else 1.0) * term.dP
+    expected = end_static(m, m, node.P, node.Tt, node.X, area, own_Tt=own.Tt)
+    assert static == pytest.approx(expected, rel=1e-9)
+    assert static - node.P > 10.0
 
 
 @pytest.mark.parametrize("regime", _REGIMES)

@@ -3115,6 +3115,50 @@ def _moving_total_P(
     )
 
 
+class _Head(NamedTuple):
+    """A dynamic head, with the fields of C++ ``StationHalfDrop``."""
+
+    dP: float
+    d_dm_a: float
+    d_dm_b: float
+    d_dP: float
+    d_dT: float
+    d_dY: list[float]
+
+
+def _moving_head(
+    m: float, P: float, gas: NetworkMixtureState, area: float, K: float, at_T0: bool
+) -> Any:
+    """What gas of ``gas``'s T0 and composition needs to move at ``m`` >= 0
+    from rest to a duct's static ``P``, plus K dynamic heads lost.
+
+    ``at_T0``, the incompressible regime: C++ ``channel_entry_drop``, (1 + K)
+    m^2 / (2 rho A^2) at T0. Else the true head, Pt - P at that static state
+    (#1650). The incompressible one is short by about M^2 / 4 of it with the
+    static density, M^2 / 20 with T0's: at Mach 0.4 and 2 MPa 9 and 2 kPa,
+    where a short segment runs on tens of Pa. Nothing at m <= 0."""
+    if at_T0 or not m > 0.0:
+        return cb.channel_entry_drop(m, P, float(gas.Tt), gas.X, area, K)
+    t = _moving_total_P(P, float(gas.Tt), gas.Y, m, area)
+    dY = [t.dY.get(k, 0.0) for k in range(len(gas.Y))]
+    head = _Head(t.Pt - P, t.dm, 0.0, t.dP - 1.0, t.dT0, dY)
+    if not K:
+        return head
+    at_P = _entry_gas(gas, gas)
+    at_P.P = P
+    st = _moving_static_T(at_P, m, area)
+    lost = _StaticChainedDrop(cb.channel_entry_drop(m, P, st.T, gas.X, area, K), st, False)
+    w = K / (1.0 + K)  # of (1 + K) q
+    return _Head(
+        head.dP + w * lost.dP,
+        head.d_dm_a + w * lost.d_dm_a,
+        0.0,
+        head.d_dP + w * lost.d_dP,
+        head.d_dT + w * lost.d_dT,
+        [d + w * lost.d_dY.get(k, 0.0) for k, d in enumerate(dY)],
+    )
+
+
 class _StationMovingState(NamedTuple):
     """A crossflow station's moving state, for reporting: the node's static
     P, the true Pt and static T of the gas moving at the station's mean flow,
@@ -3332,19 +3376,25 @@ class _StaticChainedDrop:
             self.d_dY[k] = self.d_dY.get(k, 0.0) + float(r.d_dT) * d
 
 
-class _GasChange:
-    """The static pressure an arriving stream loses at a station where its gas
-    turns into the node's (#1640). Heated or mixed at constant flow it changes
-    its density, and momentum takes
+class _StationFace:
+    """The static pressure of a segment's end at a station, as a drop from it
+    to the station's node (to-end) or from the node to it (from-end).
 
-        P_face + m^2 / (rho_own A^2) = P + m^2 / (rho_node A^2),
+    One momentum balance (#1650), the merge chamber's at its main face (C++
+    ``chamber_merge_face_state``), between the end and the node:
 
-    the balance of a merge chamber's main face without side streams (C++
-    ``chamber_merge_face_state``). The station's half-drops are on the node's
-    density alone and leave it out. ``own_keys``: the names the own gas's T0
-    chains through; ``own_Y``: the node its composition is of. ``forward``:
-    at the segment's to-end (a drop along it), else at its from-end,
-    reversed."""
+        P_end + m^2 / (rho_end A^2) = P + G^2 / rho - S / A,
+
+    ``m`` the segment's flow with the gas it has at that end, G^2 the mean of
+    the arriving and the leaving flows' (m / A)^2, S half of what jets bring
+    and bleeds take along the duct (from-end: with the other sign). The two
+    ends of a station add up to its whole balance, each density at its own
+    static pressure. Before, both flows stood at the node's: every merge
+    dropped too little by about gamma M^2, however fine the chain, and the
+    change of the arriving gas was a term of its own (#1640).
+
+    ``side``: S's term, a drop [Pa] with its partials, or None. ``own_keys``,
+    ``own_Y``: what the end's own gas has its T0 and its composition from."""
 
     __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
 
@@ -3352,15 +3402,21 @@ class _GasChange:
         self,
         face: Any,
         P: float,
+        area: float,
+        flows: tuple[float, float, float, float],
+        side: tuple["_StaticChainedDrop", "_StaticChainedDrop"] | None,
         own_keys: list[tuple[str, float]],
         own_Y: str,
-        forward: bool,
+        to_end: bool,
     ) -> None:
-        w = 1.0 if forward else -1.0
+        m, m_a, m_b, m_node = flows
+        w = 1.0 if to_end else -1.0
         self.dP = w * (float(face.P_face) - P)
-        # Even in the segment's signed flow: the kernel takes |m|, forward m.
-        self.d_dm_a = float(face.dPf_dm_main) + float(face.dPf_dm_out)
-        self.d_dm_b = 0.0
+        own = w * float(face.dPf_dm_main) * (1.0 if m >= 0.0 else -1.0)
+        # m_node^2 = (m_a^2 + m_b^2) / 2
+        mean = w * float(face.dPf_dm_out) * (0.5 / m_node if m_node > 0.0 else 0.0)
+        self.d_dm_a = mean * m_a + (own if to_end else 0.0)
+        self.d_dm_b = mean * m_b + (0.0 if to_end else own)
         self.d_dP = w * (float(face.dPf_dP) - 1.0)
         self.d_dT = w * float(face.dPf_dT)
         self.d_dY = {k: w * float(d) for k, d in enumerate(face.dPf_dY) if d != 0.0}
@@ -3370,6 +3426,19 @@ class _GasChange:
         for k, d in enumerate(face.dPf_dY_main):
             if d != 0.0:
                 self.extra[f"{own_Y}.Y[{k}]"] = w * float(d)
+        if side is None:
+            return
+        # S = -w A (half - bare): the kernel's axial impulse.
+        f = -area * float(face.dPf_dJ)
+        for t, sign in zip(side, (f, -f), strict=True):
+            self.d_dm_a += sign * t.d_dm_a
+            self.d_dm_b += sign * t.d_dm_b
+            self.d_dP += sign * t.d_dP
+            self.d_dT += sign * t.d_dT
+            for k, d in t.d_dY.items():
+                self.d_dY[k] = self.d_dY.get(k, 0.0) + sign * d
+            for key, d in t.extra.items():
+                self.extra[key] = self.extra.get(key, 0.0) + sign * d
 
 
 class _ReservoirExitInflow:
@@ -14309,12 +14378,16 @@ class CrossflowSegmentElement(ChannelElement):
     merge chamber reads. Over the station, (P_a - P_b) A gains -J. Normal
     jets (90 deg, every impingement row) bring none.
 
-    CENTRED: a segment carries half of the station at each end, each at its
-    node's own STATIC density (C++ ``station_half_drop``), so every node holds
-    the static pressure at the middle of its station. The node carries T0;
-    the density is taken at the static T of the station's mean flow, the
-    momentum chamber closure's (#782), the same for both halves. Ends are
-    explicit, wired by whoever builds the chain:
+    CENTRED: a segment carries half of the station at each end, so every node
+    holds the static pressure at the middle of its station. Each end is one
+    momentum balance (``_StationFace``, C++ ``chamber_merge_face_state``)
+    between the duct's static there and the node's: the end's gas at its own
+    static pressure, temperature and composition, the node's at the mean of
+    the two sides' momentum fluxes, and half of what jets bring and bleeds
+    take (#1650). Compressible, P + G^2/rho is then constant through a chain
+    of normal jets to rounding; with both flows at the node's density
+    (``station_half_drop``, the equation above) every station was short by
+    about gamma M^2. Ends are explicit, wired by whoever builds the chain:
 
     * ``from_kappa`` with ``prev_seg``: a station at ``from_node``; the flow
       arriving there is ``prev_seg``'s (0 if None: a closed end).
@@ -14366,11 +14439,10 @@ class CrossflowSegmentElement(ChannelElement):
       its end at that station takes the node's P as the duct static, as an
       own station with no half-drop of its own.
 
-    HEAT AND MIXING (#1640): where the arriving gas turns into another one at
-    a station (heat on the node or from a wall, a jet of another T or gas) it
-    changes its speed at constant flow; the ARRIVING segment's end carries the
-    static drop of that (``_GasChange``), the half-drops above being at the
-    node's density alone. A heated chain is then Rayleigh flow.
+    HEAT AND MIXING (#1640): the gas that arrives is balanced with its own
+    density, the node's with the heated or mixed one, so a change of gas at a
+    station costs the static pressure it takes. A heated chain is Rayleigh
+    flow.
 
     Station nodes must be PlenumNodes (Pt = P): the node pressure is the
     channel's static pressure, which is what a side stream sees.
@@ -14802,7 +14874,6 @@ class CrossflowSegmentElement(ChannelElement):
         neighbour element, kind: 'entry', 'from' or 'to')."""
         flows = flows or {}
         m = float(state_in.m_dot)
-        incompressible = self.regime == "incompressible"
         # The heads at the ends belong to the PRESSURE-form row (incompressible,
         # and ribbed or pin-fin in either regime). The mass-flow row carries
         # them in its end states (``_duct_ends``). Asked of the regime, a
@@ -14811,34 +14882,37 @@ class CrossflowSegmentElement(ChannelElement):
         from_moving = self._terminal_end("from") and not self._terminal_at_rest(
             getattr(self, "_upstream_node", None)
         )
-        to_station = self.to_kappa is not None and self._next is not None
-        # Each kernel forms rho from the node's static P and a STATIC T (#782).
-        # The node carries T0; its gas moves at the station's mean flow (the
-        # one arriving and the one leaving), so both segments sharing a station
-        # see the same static state. A duct node with no station downstream
-        # moves at this segment's own flow.
+        # Each kernel forms rho from a static P and a STATIC T (#782): the
+        # nodes carry T0, and their gas moves.
         terms = []
-        step = self._gas_change(state_in, state_out, eval_ctx)
+        faces = {
+            end: self._station_face(end, state_in, state_out, flows, eval_ctx)
+            for end in ("from", "to")
+        }
+        step = faces["to" if m >= 0.0 else "from"]
         entry_K = self._feed_K(pressure_form)
         if entry_K is not None:
             # The entry accelerates the RESERVOIR's gas (#1137): the
-            # from-node's T0 and composition, at the duct's static P at the
-            # to-end (the to-node's, less what the gas's change there takes,
-            # #1640). The to-node's own gas is a merge
+            # from-node's T0 and composition, at the duct's own static state
+            # at the to-end (the station's face, #1650), moving at this
+            # segment's flow. The to-node's own gas is a merge
             # chamber's or a combustor's mixed or burnt one, which charged the
             # entry 23 % low into a 388 K merge and the flow 19 % low into a
             # flame. Reversed the term is 0 with zero partials (C1 at m = 0),
             # so the gas never switches. Its composition partial is the
             # reservoir's too (``gas_node``): a burning combustor or a mixing
             # plenum feeding the segment moves it with the flows (#1146).
-            m_b = flows.get(self._next.id, m) if to_station else m
             gas = _entry_gas(state_in, state_out)
             if step is not None and m > 0.0:
-                gas.P += step[0].dP  # the duct's static, before its gas changes
-            st = _moving_static_T(gas, 0.5 * (m + m_b), self.area_to, incompressible)
-            r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
-            nb = self._next if to_station else None
-            entry = _StaticChainedDrop(r, st, nb is not None, gas_node=self.from_node)
+                gas.P += step[0].dP
+            if pressure_form:
+                st = _moving_static_T(gas, m, self.area_to, True)  # T0: chained in the head
+                at_T0 = self._station_at_T0()
+                r = _moving_head(m, gas.P, gas, self.area_to, entry_K, at_T0)
+            else:
+                st = _moving_static_T(gas, m, self.area_to)
+                r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
+            entry = _StaticChainedDrop(r, st, False, gas_node=self.from_node)
             if step is not None and m > 0.0:
                 for key, v in self._term_partials(step).items():
                     entry.extra[key] = entry.extra.get(key, 0.0) + entry.d_dP * v
@@ -14848,46 +14922,12 @@ class CrossflowSegmentElement(ChannelElement):
                     self.to_node,
                     "a",
                     self.to_node,
-                    nb,
+                    None,
                     "entry",
                 )
             )
-        if self.from_kappa is not None:
-            m_a = flows.get(self._prev.id, 0.0) if self._prev is not None else 0.0
-            t_from = self._half_station(
-                (self.from_node, state_in),
-                m_a,
-                m,
-                self.area_from,
-                self.from_kappa,
-                self._from_sides,
-                flows,
-            )
-            self._with_jets(t_from, getattr(self, "_upstream_node", None), state_in, self.area_from)
-            terms.append(
-                (
-                    t_from,
-                    self.from_node,
-                    "b",
-                    self.from_node,
-                    self._prev,
-                    "from",
-                )
-            )
-        if to_station:
-            m_b = flows.get(self._next.id, m)
-            t_to = self._half_station(
-                (self.to_node, state_out),
-                m,
-                m_b,
-                self.area_to,
-                self.to_kappa,
-                self._to_sides,
-                flows,
-            )
-            self._with_jets(t_to, getattr(self, "_downstream_node", None), state_out, self.area_to)
-            terms.append((t_to, self.to_node, "a", self.to_node, self._next, "to"))
-        elif (
+        terms += [t for t in faces.values() if t is not None]
+        if (
             pressure_form
             and m < 0.0
             and self._terminal_end("to")
@@ -14910,8 +14950,7 @@ class CrossflowSegmentElement(ChannelElement):
             P_duct = float(state_in.P)
             if step is not None:
                 P_duct -= step[0].dP  # reversed, a drop against the segment
-            st = _moving_static_T(state_out, m, self.area_to, True)
-            r = cb.channel_entry_drop(-m, P_duct, st.T, state_out.X, self.area_to, 0.0)
+            r = _moving_head(-m, P_duct, state_out, self.area_to, 0.0, self._station_at_T0())
             inflow = _ReservoirExitInflow(r, self.from_node)
             if step is not None:
                 for key, v in self._term_partials(step).items():
@@ -14967,8 +15006,6 @@ class CrossflowSegmentElement(ChannelElement):
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
             terms.append((_StaticChainedDrop(r, st, False), up_id, "a", up_id, None, "area"))
-        if step is not None:
-            terms.append(step)
         return terms
 
     def _own_exit_gas(
@@ -14989,31 +15026,58 @@ class CrossflowSegmentElement(ChannelElement):
                 return rx
         return float(src.Tt), [(f"{src_id}.Tt", 1.0)]
 
-    def _gas_change(
+    def _station_face(
         self,
+        end: str,
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
+        flows: dict[str, float],
         eval_ctx: EvalContext | None,
     ) -> tuple | None:
-        """The arriving end's ``_GasChange`` term, where that end is a station."""
-        m = float(state_in.m_dot)
-        fwd = m >= 0.0
-        if m == 0.0 or not self._station_end("to" if fwd else "from"):
+        """The ``_StationFace`` term of ``end`` ("from" or "to"), or None where
+        it is no station, or one only a neighbour declares and this segment's
+        gas does not arrive at: the node's static is the duct's there."""
+        if not self._station_end(end):
             return None
-        nid, node, area = (
-            (self.to_node, state_out, self.area_to)
-            if fwd
-            else (self.from_node, state_in, self.area_from)
-        )
-        src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
-        T_own, keys = self._own_exit_gas(state_in, state_out, eval_ctx)
+        m = float(state_in.m_dot)
+        to_end = end == "to"
+        arrives = m > 0.0 if to_end else m < 0.0
+        nid, node, obj, area, nb, kappa, sides = (
+            (self.to_node, state_out, getattr(self, "_downstream_node", None), self.area_to,
+             self._next, self.to_kappa, self._to_sides)
+            if to_end
+            else (self.from_node, state_in, getattr(self, "_upstream_node", None), self.area_from,
+                  self._prev, self.from_kappa, self._from_sides)
+        )  # fmt: skip
+        side = None
+        S = 0.0
+        if kappa is None:
+            if not arrives:
+                return None
+            nb, m_a, m_b = None, m, m
+        else:
+            m_nb = flows.get(nb.id, m if to_end else 0.0) if nb is not None else 0.0
+            m_a, m_b = (m, m_nb) if to_end else (m_nb, m)
+            half = self._half_station((nid, node), m_a, m_b, area, kappa, sides, flows)
+            self._with_jets(half, obj, node, area)
+            bare = self._half_station((nid, node), m_a, m_b, area, 0.0, (), flows)
+            side = (half, bare)
+            S = (-area if to_end else area) * (half.dP - bare.dP)
+        if arrives:
+            T_own, keys = self._own_exit_gas(state_in, state_out, eval_ctx)
+            src_id, src = (self.from_node, state_in) if to_end else (self.to_node, state_out)
+        else:
+            T_own, keys, src_id, src = float(node.Tt), [(f"{nid}.Tt", 1.0)], nid, node
         P = float(node.P)
+        m_node = math.sqrt(0.5 * (m_a**2 + m_b**2))
         face = cb.chamber_merge_face_state(
-            abs(m), T_own, src.X, abs(m), P, float(node.Tt), node.X, 0.0, area,
+            abs(m), T_own, src.X, m_node, P, float(node.Tt), node.X, S, area,
             self._station_at_T0(),
         )  # fmt: skip
-        term = _GasChange(face, P, keys, src_id, fwd)
-        return (term, nid, "a", nid, None, "gas_to" if fwd else "gas_from")
+        term = _StationFace(face, P, area, (m, m_a, m_b, m_node), side, keys, src_id, to_end)
+        if kappa is None:  # one flow, on both sides of the node
+            term.d_dm_a = term.d_dm_b = term.d_dm_a + term.d_dm_b
+        return (term, nid, "a" if to_end else "b", nid, nb, end)
 
     def _chamber_head(
         self, end: str, state_in: NetworkMixtureState, state_out: NetworkMixtureState, m: float
@@ -15024,8 +15088,8 @@ class CrossflowSegmentElement(ChannelElement):
 
         C++ ``channel_entry_drop`` at K_in = 0 and |m|: q = m^2 / (2 rho
         A^2), even in m, at that end's section, at the chamber's static P
-        (the duct-end static to O(q / P)). rho is the incompressible one
-        (T = T0) of the gas the segment carries -- the from-node's for
+        (the duct-end static to O(q / P)); compressible, the true head there
+        (``_moving_head``). rho is that of the gas the segment carries -- the from-node's for
         m >= 0, the to-node's reversed, as ``_duct_ends`` reads. Behind a
         reservoir entry (``entry_K``) that is the entry term's density too
         (#1137), so the two heads cancel to the entry loss K q at one
@@ -15040,7 +15104,7 @@ class CrossflowSegmentElement(ChannelElement):
             if end == "to"
             else (self.from_node, state_in.P, self.area_from, 1.0, "from_head")
         )
-        r = cb.channel_entry_drop(abs(m), P, float(gas.Tt), gas.X, area, 0.0)
+        r = _moving_head(abs(m), P, gas, area, 0.0, self._station_at_T0())
         return (_ChamberHead(r, m, gas_id, sign), node_id, "a", node_id, None, kind)
 
     def _exit_head_lost(self, m_dot: float) -> bool:
@@ -15455,7 +15519,7 @@ class CrossflowSegmentElement(ChannelElement):
             # Its own station, or one a neighbour registers here: the node
             # holds the duct's static, its gas moving, in both directions
             # (#1150).
-            e, de = static_end(self.from_node, state_in, ("from", "gas_from"), -1.0)
+            e, de = static_end(self.from_node, state_in, ("from",), -1.0)
             Pt_in, d_in = closure(e, de, self.area_from, m < 0.0)
         else:
             Pt_in, d_in = terminal(
@@ -15467,7 +15531,7 @@ class CrossflowSegmentElement(ChannelElement):
             )
 
         if self._station_end("to"):
-            e, de = static_end(self.to_node, state_out, ("to", "gas_to"), 1.0)
+            e, de = static_end(self.to_node, state_out, ("to",), 1.0)
             Pt_out, d_out = closure(e, de, self.area_to, m >= 0.0)
         else:
             Pt_out, d_out = terminal(

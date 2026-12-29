@@ -35,9 +35,11 @@ from combaero.network import (
     PressureBoundary,
     RibbedModel,
 )
+from combaero.network.components import NetworkMixtureState, _moving_head
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _fd_jacobian import fd_jacobian, scaled_error  # noqa: E402
+from _station_balance import isentropic_flux  # noqa: E402
 
 _AIR = cb.species.dry_air_mass()
 _BLEED = cb.STATION_KAPPA_BLEED_BASSETT
@@ -249,3 +251,54 @@ def test_the_refusal_at_a_bypass_inlet_names_what_can_be_changed() -> None:
     )
     with pytest.raises(ValueError, match=r"Let 's0' end there without a station\.$"):
         NetworkSolver(g).solve()
+
+
+@pytest.mark.parametrize("K", [0.0, 0.5])
+@pytest.mark.parametrize("dp", [2.0e3, 2.0e4, 5.0e4])
+@pytest.mark.parametrize("feed", _ENDS)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_pressure_form_segment_pays_the_true_head(
+    reverse: bool, feed: str, dp: float, K: float
+) -> None:
+    """Without friction the flow from rest to a static is the isentropic one,
+    at any Mach number (0.17, 0.52 and 0.78 here). The compressible ribbed row paid
+    the incompressible head at the static density, 9 % too much flow at Mach
+    0.78 (#1650)."""
+    if reverse and (K or feed == "chamber"):
+        pytest.skip("no entry loss out of an exit node; a chamber's is the forward case")
+    ends = ("boundary", feed) if reverse else (feed, "boundary")
+    kw = {} if reverse else {"entry_K": K}
+    g = _net(ends, "compressible", ribbed=True, reverse=reverse, dp=dp, **kw)
+    for eid in ("x", "s"):
+        g.elements[eid].surface.f_multiplier = 1e-9
+    _, r, _ = _solve(g)
+    want = _AREA * isentropic_flux(1.0e5 + dp, 300.0, 1.0e5, list(cb.species.dry_air()), K)
+    assert abs(r["x.m_dot"]) == pytest.approx(want, rel=1e-6)
+
+
+@pytest.mark.parametrize("K", [0.0, 0.5])
+@pytest.mark.parametrize("m", [0.02, 0.1])
+def test_the_true_heads_slopes_meet_finite_differences(m: float, K: float) -> None:
+    """In flow, static pressure, T0 and composition (hot wet gas at m / A up
+    to Mach 0.4)."""
+    Y = np.zeros(cb.num_species())
+    for name, y in (("N2", 0.70), ("O2", 0.12), ("CO2", 0.10), ("H2O", 0.08)):
+        Y[cb.species_index_from_name(name)] = y
+
+    def head(m: float, P: float, T: float, Y: np.ndarray) -> object:
+        gas = NetworkMixtureState(P, P, Tt=T, m_dot=m, Y=list(Y))
+        return _moving_head(m, P, gas, _AREA, K, False)
+
+    at = (m, 2.0e5, 900.0, Y)
+    r = head(*at)
+    assert r.dP > 0.0
+    for i, got in enumerate((r.d_dm_a, r.d_dP, r.d_dT)):
+        h = 1e-5 * at[i]
+        up, down = ([v + s * h * (j == i) for j, v in enumerate(at[:3])] for s in (1, -1))
+        fd = (head(*up, Y).dP - head(*down, Y).dP) / (2.0 * h)
+        assert got == pytest.approx(fd, rel=1e-6), ("m", "P", "T0")[i]
+    for k in np.flatnonzero(Y):
+        e = np.zeros_like(Y)
+        e[k] = 1e-5
+        fd = (head(*at[:3], Y + e).dP - head(*at[:3], Y - e).dP) / 2.0e-5
+        assert r.d_dY[k] == pytest.approx(fd, rel=1e-6, abs=1e-6 * r.dP), k

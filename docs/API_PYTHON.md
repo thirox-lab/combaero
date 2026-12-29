@@ -4773,21 +4773,26 @@ each cost 1000 Pa at a dynamic head of 5.7 kPa, which their net flow hides. The
 bleed draws from the arriving flow, as if it lay ahead of the jet.
 `ImpingementArray` rows drained through the target are still refused (#468).
 
-**Heated or mixed gas (#1640).** The formula above takes both flows at the
-node's own density. Where the gas changes at the station (heat on the node, a
-wall's heat, a jet of another temperature or composition) it changes its
-speed, and the arriving segment pays for that:
+**Compressible, and heated or mixed gas (#1640, #1650).** The formula above has
+both flows at one density. The segments balance each end by itself, with the
+gas it has there:
 
-    P_face + m^2 / (rho_arriving A^2) = P + m^2 / (rho_node A^2)
+    P_end + m^2 / (rho_end A^2) = P + G^2 / rho - S / A,   G^2 = (m_a^2 + m_b^2) / (2 A^2)
 
-the momentum balance of a merge chamber's main face
-(`cb.chamber_merge_face_state`), so a heated chain is Rayleigh flow. Before,
-its static pressure stayed flat and its total rose with the heat. A smooth
-compressible segment's own wall heat is in its duct's flow already; its end
-then takes its own exit T0. A pressure-form segment (incompressible, ribbed,
-pin-fin) still leaves its own wall heat out where it ends in no station: in a
-node at rest or a flowing chamber. Cooled gas slows down and gains static
-pressure by the same balance.
+P and rho the node's, S half of the axial momentum that jets bring and bleeds
+take (the kernel of a merge chamber's main face,
+`cb.chamber_merge_face_state`). The two ends of a station add up to the formula
+in the incompressible regime. Compressible, every density stands at its own
+static pressure: normal jets into a duct keep P + m^2/(rho A^2) constant, and
+heat is Rayleigh flow. With both flows at the node's density each station was
+short by about gamma M^2, whatever the refinement: 3.9 % at Mach 0.21, a third
+of a liner's hole drive at Mach 0.6.
+
+A smooth compressible segment's own wall heat is in its duct's flow already;
+its end then takes its own exit T0. A pressure-form segment (incompressible,
+ribbed, pin-fin) still leaves its own wall heat out where it ends in no
+station: in a node at rest or a flowing chamber. Cooled gas slows down and
+gains static pressure by the same balance.
 
 | side stream | `kappa` | source |
 |---|---|---|
