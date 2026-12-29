@@ -13942,7 +13942,9 @@ class ChannelElement(NetworkElement):
         src_id, dst_id = (
             (self.from_node, self.to_node) if forward else (self.to_node, self.from_node)
         )
-        lost = self._exit_head_lost(1.0 if forward else -1.0)
+        # ``_at_static``: a segment's end whose ``Pt`` is its static
+        # (``_duct_ends``, a choked throat).
+        lost = self._exit_head_lost(1.0 if forward else -1.0) or getattr(dst, "_at_static", False)
         known = eval_ctx.composition_directions if eval_ctx is not None else None
         if not derivatives:
             dirs: list[Any] = []
@@ -14145,13 +14147,15 @@ class ChannelElement(NetworkElement):
         dst_id: str,
         m_dot: float,
         f_mult: float,
+        head_lost: bool | None = None,
     ) -> tuple[float, float, dict[str, float]]:
         """(dP, d dP/dm, {name: d dP/d name}) with ``src`` as the upstream node.
 
         Darcy-Weisbach at the upstream static density (the downstream static
         under the solver's compressible-seed proxy, _incompressible_p_ref =
         "outlet"), plus the exit head where the flow discharges into a static
-        sink (#360, #588). dP is odd in m_dot.
+        sink (#360, #588). dP is odd in m_dot. ``head_lost`` overrides whether it
+        does.
         """
         p_ref_outlet = getattr(self, "_incompressible_p_ref", "inlet") == "outlet"
         if p_ref_outlet:
@@ -14184,7 +14188,7 @@ class ChannelElement(NetworkElement):
             self.roughness,
             self.friction_model,
             f_mult,
-            self._exit_head_lost(m_dot),
+            self._exit_head_lost(m_dot) if head_lost is None else head_lost,
             self._friction_diameter(),
         )
         g = float(r.d_dP_dP_static_up)
@@ -14984,9 +14988,11 @@ class CrossflowSegmentElement(ChannelElement):
       to the incompressible row, without the reversed reservoir
       acceleration, and the regimes differed by -21 % forward and up to
       +179 % reversed.
-    * a BARE segment (no station at either end, its neighbours' included, and
-      no ``entry_K``) is a ChannelElement: Pt to Pt, its exit head lost into
-      a PressureBoundary in either direction (``_exit_head_lost``, #1138).
+    * a BARE segment (no station at either end, its neighbours' included, no
+      ``entry_K`` and one section) is a ChannelElement: Pt to Pt, its exit
+      head lost into a PressureBoundary in either direction
+      (``_exit_head_lost``, #1138). One that tapers meets its nodes in the
+      same way, each end in its own section (#1668).
       Every gate reads the one predicate (``_is_bare``, #1150): a segment
       whose only station is a neighbour's is stationed to all of them, and
       its end there has the station's balance as if it had declared it
@@ -15048,7 +15054,8 @@ class CrossflowSegmentElement(ChannelElement):
     def _receives_total(self) -> bool:
         """Static continuity at its stations loses the exit head by
         construction; a bare segment is a ChannelElement, total-receiving
-        (#1138). Read by the report only (``exit_head_recovered``)."""
+        (#1138). Read by the report only (``exit_head_recovered``); a lone
+        taper's is added at its own section (``diagnostics``)."""
         return self._is_bare()
 
     def _reports_duct_rest_ends(self) -> bool:
@@ -15924,7 +15931,55 @@ class CrossflowSegmentElement(ChannelElement):
         return False
 
     def _is_bare(self) -> bool:
-        """No station at either end and no reservoir entry: a ChannelElement.
+        """A lone segment (``_is_lone``) that runs as a ChannelElement: of one
+        section, or incompressible, where a taper costs a total pressure
+        nothing and only the exit head knows the section (``_exit_head``). A
+        compressible one that tapers has its ends in their own sections, like a
+        stationed one, and meets its nodes as a ChannelElement does
+        (``_terminal_at_rest``). In its mean section it passed up to 48 % more
+        than its narrowest one can (#1668)."""
+        return self._is_lone() and (
+            self.area_from == self.area_to or self.regime == "incompressible"
+        )
+
+    def _exit_head(self, m_dot: float, rho: float, area: float) -> tuple[float, float]:
+        """At the section the gas leaves by, not the mean one (#1668)."""
+        own = self.area_to if m_dot >= 0.0 else self.area_from
+        return super()._exit_head(m_dot, rho, area if self.area_from == self.area_to else own)
+
+    def _incompressible_drop(
+        self,
+        src: NetworkMixtureState,
+        dst: NetworkMixtureState,
+        src_id: str,
+        dst_id: str,
+        m_dot: float,
+        f_mult: float,
+        head_lost: bool | None = None,
+    ) -> tuple[float, float, dict[str, float]]:
+        """ChannelElement's, a lone taper's exit head at the section the gas
+        leaves by: the mean section's, which goes as 1 / A^2, to scale."""
+        at = (src, dst, src_id, dst_id, m_dot, f_mult)
+        if head_lost is None:
+            head_lost = self._exit_head_lost(m_dot)
+        whole = super()._incompressible_drop(*at, head_lost)
+        if self.area_from == self.area_to or not head_lost:
+            return whole
+        rest = super()._incompressible_drop(*at, False)
+        own = self.area_to if m_dot >= 0.0 else self.area_from
+        k = (float(self.area) / own) ** 2
+        d = {n: rest[2][n] + k * (v - rest[2][n]) for n, v in whole[2].items()}
+        return (
+            rest[0] + k * (whole[0] - rest[0]),
+            rest[1] + k * (whole[1] - rest[1]),
+            d,
+        )
+
+    def _is_lone_taper(self) -> bool:
+        return self._is_lone() and self.area_from != self.area_to
+
+    def _is_lone(self) -> bool:
+        """No station at either end and no reservoir entry.
 
         The one "has a station" predicate every gate reads (#1150): the
         reservoir ends (``_feed_K``, ``exit_in``), the exit head into a
@@ -16045,8 +16100,7 @@ class CrossflowSegmentElement(ChannelElement):
         to_station = self.to_kappa is not None and self._next is not None
         return to_station or self._terminal_at_rest(self._downstream_node)
 
-    @staticmethod
-    def _terminal_at_rest(node: Any) -> bool:
+    def _terminal_at_rest(self, node: Any) -> bool:
         """Whether a terminal node (a segment end with no station) holds its
         gas at rest: the node's own definition, ``state_at_rest`` (Pt = P).
         A plenum, a combustor and every boundary are at rest; a
@@ -16065,7 +16119,13 @@ class CrossflowSegmentElement(ChannelElement):
         ChannelElement's duct state at a rest end, #888; the exit-head
         report): NetworkNode declares it False, so a node class that sets
         ``is_boundary`` without declaring ``state_at_rest`` is moving here,
-        as it is there. Every shipped boundary declares True."""
+        as it is there. Every shipped boundary declares True.
+
+        A lone segment asks what a ChannelElement does: whether the node takes
+        its head (a boundary at its static pressure) or its total pressure (a
+        plenum, whose Pt is its P)."""
+        if node is not None and self._is_lone():
+            return hasattr(node, "exit_head_lost") and bool(node.exit_head_lost(True))
         return node is None or bool(getattr(node, "state_at_rest", False))
 
     def _seed_flow_applies(self) -> bool:
@@ -16273,6 +16333,24 @@ class CrossflowSegmentElement(ChannelElement):
         # Wall heat the kernel carries leaves the delivering end at its own T0.
         exit_T0, exit_keys = self._own_exit_gas(state_in, state_out, eval_ctx)
 
+        throat = False  # the delivering end is one, and choked
+
+        def at_throat(Pt: float, d: dict[str, float]) -> tuple[float, dict[str, float]]:
+            # The static the mean section has at the throat's Pt*: the kernel's
+            # target instead of Pt* (#1668). The same root; but between two
+            # totals the flow has no bound on its slope as the friction goes to
+            # nothing, and a third to a half of such ducts stalled.
+            A = float(self.area)
+            a = _solver_tools.approach_static_pressure(Pt, exit_T0, abs(m) / A, gas.Y, False)
+            out = {name: float(a.dP_dPt) * v for name, v in d.items()}
+            out[own] = out.get(own, 0.0) + float(a.dP_dG) * (1.0 if m >= 0.0 else -1.0) / A
+            for key, coeff in exit_keys:
+                out[key] = out.get(key, 0.0) + float(a.dP_dTt) * coeff
+            for k, v in enumerate(a.dP_dY):
+                if v != 0.0:
+                    out[f"{gas_id}.Y[{k}]"] = out.get(f"{gas_id}.Y[{k}]", 0.0) + float(v)
+            return float(a.P), out
+
         def closure(
             e: float, de: dict[str, float], A: float, delivers: bool
         ) -> tuple[float, dict[str, float]]:
@@ -16315,6 +16393,8 @@ class CrossflowSegmentElement(ChannelElement):
                 # this one's flow (#1650).
                 d = {}
                 chained(cs, 1.0, d)  # at P*, dPt/dP = 0
+                nonlocal throat
+                throat = True
                 return cs.Pt, d
             u = (Ps - e) / Ps
             w = 1.0 - u * u
@@ -16338,9 +16418,9 @@ class CrossflowSegmentElement(ChannelElement):
                 if not feeds and m != 0.0 and max(self.area_from, self.area_to) > A:
                     # Into a moving chamber through a throat: no less than the
                     # sonic Pt of the flow there (``closure`` far below P*).
-                    Pt, d = closure(0.0, {}, A, True)
-                    if Pt > float(state.Pt):
-                        return Pt, d
+                    c = _solver_tools.sonic_static_pressure(exit_T0, abs(m) / A, gas.Y)
+                    if _moving_total_P(float(c.P), exit_T0, gas.Y, m, A).Pt > float(state.Pt):
+                        return closure(0.0, {}, A, True)
                 return float(state.Pt), {f"{node_id}.Pt": 1.0}
             return closure(float(state.P), {f"{node_id}.P": 1.0}, A, True)
 
@@ -16395,10 +16475,14 @@ class CrossflowSegmentElement(ChannelElement):
             for name, v in self._term_partials(t).items():
                 d_out[name] = d_out.get(name, 0.0) + share * v
 
-        src = copy.copy(state_in)
-        src.Pt = Pt_in
-        dst = copy.copy(state_out)
-        dst.Pt = Pt_out
+        src, dst = copy.copy(state_in), copy.copy(state_out)
+        if throat and m >= 0.0:
+            Pt_out, d_out = at_throat(Pt_out, d_out)
+            dst._at_static = True
+        elif throat:
+            Pt_in, d_in = at_throat(Pt_in, d_in)
+            src._at_static = True
+        src.Pt, dst.Pt = Pt_in, Pt_out
         return src, dst, d_in, d_out
 
     def htc_and_T(self, state: NetworkMixtureState, flows: dict[str, float] | None = None):
@@ -16433,16 +16517,50 @@ class CrossflowSegmentElement(ChannelElement):
                     state_in, state_out, terms
                 )
         else:
+            if self._is_lone_taper():
+                out["exit_head_recovered"] = self._lone_taper_head(state_in, state_out, None)
             return out
         end = self._sonic_end(state_in, state_out, terms, eval_ctx)
         choked = choked or any(t[5] == "pins" for t in terms)
         out["choked"] = float(choked or end is not None)
-        feeds = "from" if float(state_in.m_dot) > 0.0 else "to"
+        m = float(state_in.m_dot)
+        feeds = "from" if m > 0.0 else "to"
+        if self._is_lone_taper():
+            out["exit_head_recovered"] = self._lone_taper_head(state_in, state_out, end)
         if end is not None and not (end == feeds and self._pin_gap() is not None):
             # That end is at Mach 1, not at the pressure of the node there (its
             # first pins' gap is, not the duct).
             out["mach_in" if end == "from" else "mach_out"] = 1.0
         return out
+
+    def _lone_taper_head(
+        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, sonic: str | None
+    ) -> float:
+        """The exit head a node at rest takes up from a lone taper, at the
+        section its gas leaves by; 0 where that end is choked."""
+        m = float(state_in.m_dot)
+        end, node, gas, obj, area = (
+            ("to", state_out, state_in, getattr(self, "_downstream_node", None), self.area_to)
+            if m > 0.0
+            else (
+                "from",
+                state_in,
+                state_out,
+                getattr(self, "_upstream_node", None),
+                self.area_from,
+            )
+        )
+        if (
+            m == 0.0
+            or sonic == end
+            or self._terminal_at_rest(obj)
+            or not bool(getattr(obj, "state_at_rest", False))
+        ):
+            return 0.0
+        a = _solver_tools.approach_static_pressure(
+            float(node.Pt), float(gas.Tt), abs(m) / area, gas.Y, self._station_at_T0()
+        )
+        return float(node.Pt) - float(a.P)
 
     def _surface_duct_machs(
         self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, terms: list[tuple]
