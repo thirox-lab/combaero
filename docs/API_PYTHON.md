@@ -4517,8 +4517,8 @@ set `extrapolated` (reported, not refused).
   duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. On a
   `ThermalWall` their heat is in this momentum too (#1665, C++
   `duct_heated_rise`), Tt linear from the feeding node's to the duct's own exit
-  Tt as in a smooth duct (`rayleigh_in_momentum` = 1); the friction factor is at
-  the feeding node's Tt. The drop at one density, above, is the incompressible
+  Tt as in a smooth duct (`rayleigh_in_momentum` = 1), and the friction factor
+  with it from the Re at one end's Tt to the other's. The drop at one density, above, is the incompressible
   regime's. One segment tapered by up to 30 % is within
   4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
   of 0.4, 15 % at 2).

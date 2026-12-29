@@ -208,11 +208,12 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
 
 // The same duct with wall heat in its momentum (#1665): stagnation temperature
 // Tt_in where the gas enters and Tt_out where it leaves, linear between them as
-// the smooth duct's kernel has it (fanno_rayleigh_channel_flow), and phi spread
-// evenly. d(P + G^2 / rho) = -(f / 2D) G^2 / rho dx from the outlet's static P
+// the smooth duct's kernel has it (fanno_rayleigh_channel_flow). phi_in and
+// phi_out: the whole duct's phi with the friction factor of either end's
+// temperature, linear between. d(P + G^2 / rho) = -(f / 2D) G^2 / rho dx from the outlet's static P
 // back, in DUCT_HEAT_CELLS steps: friction at one Tt (duct_friction_rise), heat
 // between two of them as a jump at constant impulse (chamber_merge_face_state).
-// Tt_in == Tt_out is duct_friction_rise.
+// Tt_in == Tt_out is duct_friction_rise at the mean of the two.
 //
 // A heated flow is fastest at the outlet. A cooled one can be sonic ahead of it,
 // where cooling slows the gas more than friction speeds it up; further up it has
@@ -225,7 +226,8 @@ struct HeatedRise {
   double d_dP = 0.0;       // d/d(P_out) [-]
   double d_dT_in = 0.0;    // [Pa/K]
   double d_dT_out = 0.0;   // [Pa/K]
-  double d_dphi = 0.0;     // [m^3/kg]
+  double d_dphi_in = 0.0;   // [m^3/kg]
+  double d_dphi_out = 0.0;  // [m^3/kg]
   std::vector<double> d_dY;  // [Pa per unit mass fraction]
   bool choked = false;     // ahead of the outlet
 };
@@ -240,8 +242,8 @@ struct HeatedRise {
 constexpr int DUCT_HEAT_CELLS = 8;
 
 HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area, double phi,
-                            int cells = DUCT_HEAT_CELLS);
+                            const std::vector<double>& X, double area, double phi_in,
+                            double phi_out, int cells = DUCT_HEAT_CELLS);
 
 // ---------------------------------------------------------------
 // Merge chamber: main inlet + side streams -> one outlet (#471)

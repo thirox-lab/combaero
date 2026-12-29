@@ -162,7 +162,7 @@ def _flow(PR: float, T_in: float, T_out: float, K: float, cells: int) -> float:
     def over(m: float) -> float:
         G = m / _A
         P = max(float(_solver_tools.sonic_static_pressure(T_out, G, _AIR).P), 1.0e5)
-        P += cb.duct_heated_rise(m, P, T_in, T_out, _X, _A, K * G * G, cells).dP
+        P += cb.duct_heated_rise(m, P, T_in, T_out, _X, _A, K * G * G, K * G * G, cells).dP
         return P + cb.channel_entry_head(m, P, T_in, _X, _A, 0.0).dP - PR * 1.0e5
 
     return brentq(over, 1e-6, 3.0, xtol=1e-13)
@@ -184,13 +184,15 @@ def test_without_heat_it_is_the_friction_rise() -> None:
     """The same value, and the two ends' slopes add up to its one."""
     m, P, T, phi = 0.08, 1.2e5, 450.0, 3.0e4
     a = cb.duct_friction_rise(m, P, T, _X, _A, phi)
-    b = cb.duct_heated_rise(m, P, T, T, _X, _A, phi)
-    near = cb.duct_heated_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, phi)
+    b = cb.duct_heated_rise(m, P, T, T, _X, _A, 0.8 * phi, 1.2 * phi)
+    near = cb.duct_heated_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, phi, phi)
     assert b.dP == a.dP and b.d_dm == a.d_dm and not b.choked
     assert near.dP == pytest.approx(a.dP, rel=1e-3)
     assert b.d_dT_in + b.d_dT_out == pytest.approx(a.d_dT, rel=1e-3)
-    assert b.d_dT_in == pytest.approx(near.d_dT_in, rel=1e-4)
-    at_rest = cb.duct_heated_rise(0.0, P, T, 2.0 * T, _X, _A, 0.0)
+    same = cb.duct_heated_rise(m, P, T, T, _X, _A, phi, phi)
+    assert same.d_dT_in == pytest.approx(near.d_dT_in, rel=1e-4)
+    assert same.d_dphi_in == pytest.approx(near.d_dphi_in, rel=1e-4)
+    at_rest = cb.duct_heated_rise(0.0, P, T, 2.0 * T, _X, _A, 0.0, 0.0)
     assert at_rest.dP == 0.0
 
 
@@ -200,6 +202,7 @@ def test_without_heat_it_is_the_friction_rise() -> None:
         (0.05, 1.3e5, 300.0, 700.0, 2.0, False),
         (0.05, 1.3e5, 900.0, 500.0, 2.0, False),
         (0.12, 1.5e5, 900.0, 420.0, 0.15, True),
+        (0.12, 1.5e5, 900.0, 420.0, 0.0, True),  # what friction hides of the held state
     ],
 )
 def test_the_kernels_slopes(
@@ -207,14 +210,16 @@ def test_the_kernels_slopes(
 ) -> None:
     """By every input, held at Mach 1 or not. Slopes were 6e-8 off at most in
     300 random ducts."""
-    x = [m, P, T_in, T_out, K * (m / _A) ** 2]
+    x = [m, P, T_in, T_out, K * (m / _A) ** 2, 0.6 * K * (m / _A) ** 2]
 
     def dP(v: list[float], X: list[float] = _X) -> float:
-        return cb.duct_heated_rise(*v[:4], X, _A, v[4]).dP
+        return cb.duct_heated_rise(*v[:4], X, _A, *v[4:]).dP
 
-    r = cb.duct_heated_rise(*x[:4], _X, _A, x[4])
+    r = cb.duct_heated_rise(*x[:4], _X, _A, *x[4:])
     assert r.choked is choked
-    for i, name in enumerate(("d_dm", "d_dP", "d_dT_in", "d_dT_out", "d_dphi")):
+    for i, name in enumerate(("d_dm", "d_dP", "d_dT_in", "d_dT_out", "d_dphi_in", "d_dphi_out")):
+        if x[i] == 0.0:
+            continue
         h = 1e-5 * x[i]
         up, down = list(x), list(x)
         up[i] += h
@@ -238,7 +243,7 @@ def test_a_cooled_duct_short_of_its_choke_is_not_called_choked() -> None:
         m = _flow(PR, T_in, T_out, K, cb.DUCT_HEAT_CELLS)
         G = m / _A
         assert 0.9e5 < _solver_tools.sonic_static_pressure(T_out, G, _AIR).P < 1.0e5
-        assert not cb.duct_heated_rise(m, 1.0e5, T_in, T_out, _X, _A, K * G * G).choked
+        assert not cb.duct_heated_rise(m, 1.0e5, T_in, T_out, _X, _A, K * G * G, K * G * G).choked
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -315,3 +320,30 @@ def test_without_a_wall_nothing_changes() -> None:
     # A wall that lets 0.2 W through, 4 mK of the gas.
     same = _solve(_net(1.5, 1500.0, h=1e-6))[1]
     assert same["d0.m_dot"] == pytest.approx(r["d0.m_dot"], rel=1e-5)
+
+
+@pytest.mark.parametrize("ratio", [0.6, 1.0 - 1e-7, 1.5])
+@pytest.mark.parametrize("PR", [1.3, 4.0])
+def test_a_heated_taper(PR: float, ratio: float) -> None:
+    """Its slopes, and its report at its own exit's temperature: a taper of
+    nothing has the constant segment's."""
+    runs = {}
+    for q in (1.0, ratio):
+        g = _net(PR, 1500.0, n=1)
+        e = CrossflowSegmentElement("d0", "a", "b", length=_L, area=_A, area_to=_A * q)
+        e.surface = g.elements["d0"].surface
+        g.elements["d0"] = e
+        s, r = _solve(g)
+        x = np.array(r["__x_solution__"]) * (1.0 + 1e-4)
+        J = s._residuals_and_jacobian(x)[1].toarray()  # noqa: SLF001
+        assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-7
+        assert r["d0.rayleigh_in_momentum"] == 1.0
+        assert r["d0.mach_out"] == pytest.approx(r["d0.M_exit_duct"], rel=1e-9)
+        # The flux of that Mach number at the exit's static pressure and T0.
+        T0, G = _T_out(r, 300.0), r["d0.m_dot"] / (_A * q)
+        P = max(1.0e5, float(_solver_tools.sonic_static_pressure(T0, G, _AIR).P))
+        assert r["d0.M_exit_duct"] == pytest.approx(_mach(G, P, T0), rel=1e-5)
+        runs[q] = r
+    if abs(ratio - 1.0) < 1e-3:
+        for key in ("m_dot", "M_in_duct", "M_exit_duct", "mach_in", "choked"):
+            assert runs[ratio][f"d0.{key}"] == pytest.approx(runs[1.0][f"d0.{key}"], rel=1e-5)

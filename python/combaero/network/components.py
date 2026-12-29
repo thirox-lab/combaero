@@ -3691,8 +3691,9 @@ class _FrictionRise:
     up to 18 % too much flow, and no flow was too much for it (#1661).
 
     ``law``: the correlation's K f(Re) (m / A_c)^2 / rho, times ``part``, Re at
-    the feeding node's T0 (the static T at the end has no bound on its slope at
-    Mach 1, and a pin's f(Re) with it gave a choking duct three roots);
+    the gas's T0, its two ends' where it is heated (the static T at the end has
+    no bound on its slope at Mach 1, and a pin's f(Re) with it gave a choking
+    duct three roots);
     ``dP_end``: what ``P`` is a function of, by unknown; ``span``: the part of
     the duct it is, from the inlet 0 to the outlet 1. With wall heat in the
     momentum (``gas``) C++ ``duct_heated_rise`` (#1665): without it a strongly
@@ -3714,24 +3715,40 @@ class _FrictionRise:
     ) -> None:
         state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
-        T0 = float(state.Tt)
-        mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T0, P, state.X)
-        Re = abs(m) * law.D_c / (law.A_c * mu)
-        f, df = (part * v for v in law.factor(Re))
         q = law.K / (law.A_c * law.A_c) * m * m
+
+        def phi_at(x: float) -> tuple[float, float, list[float], float, float]:
+            # phi = q f(Re) with the Re of T0 at ``x``: by the flow, and by mu
+            # in Re its partials in T0, Y and P.
+            T0 = gas.T(x)
+            mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T0, P, state.X)
+            Re = abs(m) * law.D_c / (law.A_c * mu)
+            f, df = (part * v for v in law.factor(Re))
+            by_mu = q * df * (-Re / mu)
+            dmu_dY = _solver_tools.viscosity_mass_gradient(T0, P, state.X)
+            by_m = (2.0 * q * f + q * df * Re) / abs(m) if m != 0.0 else 0.0
+            return q * f, by_m, [by_mu * float(d) for d in dmu_dY], by_mu * dmu_dT, by_mu * dmu_dP
+
         T_in, T_out = gas.T(span[0]), gas.T(span[1])
         heated = T_in != T_out
+        ends = [phi_at(x) for x in (span if heated else span[:1])]
         if heated:
-            r = cb.duct_heated_rise(abs(m), P, T_in, T_out, state.X, area, q * f)
+            r = cb.duct_heated_rise(abs(m), P, T_in, T_out, state.X, area, ends[0][0], ends[1][0])
+            by_phi = (float(r.d_dphi_in), float(r.d_dphi_out))
+            by_T = (
+                (span[0], float(r.d_dT_in) + by_phi[0] * ends[0][3]),
+                (span[1], float(r.d_dT_out) + by_phi[1] * ends[1][3]),
+            )
         else:
-            r = cb.duct_friction_rise(abs(m), P, T0, state.X, area, q * f)
+            r = cb.duct_friction_rise(abs(m), P, T_in, state.X, area, ends[0][0])
+            by_phi = (float(r.d_dphi),)
+            # At one T0 only by chance where the wall has a heat: half of the
+            # slope to either end's.
+            by_T = tuple((x, 0.5 * (float(r.d_dT) + float(r.d_dphi) * ends[0][3])) for x in span)
         self.choked = heated and bool(r.choked)
-        # phi = q f(Re): by the flow, and by mu in Re.
-        by_mu = float(r.d_dphi) * q * df * (-Re / mu)
-        k = float(r.d_dP) + by_mu * dmu_dP
         self.dP = w * float(r.dP)
         self.d_dm_a = (  # d|m| = w dm, twice w
-            float(r.d_dm) + float(r.d_dphi) * (2.0 * q * f + q * df * Re) / abs(m)
+            float(r.d_dm) + sum(b * e[1] for b, e in zip(by_phi, ends, strict=True))
             if m != 0.0
             else 0.0
         )
@@ -3739,22 +3756,17 @@ class _FrictionRise:
         self.d_dP = 0.0
         self.d_dT = 0.0
         self.d_dY: dict[int, float] = {}
+        k = float(r.d_dP) + sum(b * e[4] for b, e in zip(by_phi, ends, strict=True))
         self.extra: dict[str, float] = {name: w * k * v for name, v in dP_end.items()}
-        gas.add_T(self.extra, 0.0, w * by_mu * dmu_dT)
-        if heated:
-            gas.add_T(self.extra, span[0], w * float(r.d_dT_in))
-            gas.add_T(self.extra, span[1], w * float(r.d_dT_out))
-        else:
-            # At one T0 only by chance where the wall has a heat: half of the
-            # slope to either end's.
-            for x in span:
-                gas.add_T(self.extra, x, 0.5 * w * float(r.d_dT))
-        dmu_dY = _solver_tools.viscosity_mass_gradient(T0, P, state.X)
-        for i, (a, b) in enumerate(zip(r.d_dY, dmu_dY, strict=True)):
-            d = w * (float(a) + by_mu * float(b))
+        for x, d in by_T:
+            gas.add_T(self.extra, x, w * d)
+        by_Y = [float(a) for a in r.d_dY]
+        for b, e in zip(by_phi, ends, strict=True):
+            by_Y = [a + b * d for a, d in zip(by_Y, e[2], strict=True)]
+        for i, d in enumerate(by_Y):
             if d != 0.0:
                 name = f"{src}.Y[{i}]"
-                self.extra[name] = self.extra.get(name, 0.0) + d
+                self.extra[name] = self.extra.get(name, 0.0) + w * d
 
 
 class _PinThroat:

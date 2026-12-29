@@ -288,6 +288,13 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
   const auto slope = [&](const MovingDensity& at, double p) {
     return at.rho - G * G * (1.0 / p - at.st.dT_dP / at.st.T);
   };
+  if (phi == 0.0) {
+    // Nothing, at Mach 1 too, where the slopes below are 0 / 0.
+    FrictionRise none;
+    none.d_dphi = 1.0 / std::max(slope(out_end, P), 1e-6 * out_end.rho);
+    none.d_dY.assign(X.size(), 0.0);
+    return none;
+  }
   // From above: rho >= p / (R Tt) and T_in >= T_out, so the isothermal rise
   // P_in^2 = P^2 + 2 R Tt (phi + G^2 ln(P_in / P)) is no smaller than the
   // root, and phi(P_in) is convex: Newton comes down to it.
@@ -364,8 +371,10 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
 }
 
 HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area, double phi, int cells) {
-  if (!(area > 0.0) || !(P > 0.0) || !(Tt_in > 0.0) || !(Tt_out > 0.0) || !(phi >= 0.0) ||
+                            const std::vector<double>& X, double area, double phi_in, double phi_out,
+                            int cells) {
+  if (!(area > 0.0) || !(P > 0.0) || !(Tt_in > 0.0) || !(Tt_out > 0.0) || !(phi_in >= 0.0) ||
+      !(phi_out >= 0.0) ||
       !(m >= 0.0) || cells < 1) {
     throw std::invalid_argument(
         "duct_heated_rise: area, P and both Tt must be positive, m and phi not negative, "
@@ -374,11 +383,11 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
   HeatedRise out;
   const std::size_t n = X.size();
   if (Tt_in == Tt_out || m == 0.0) {
-    const FrictionRise r = duct_friction_rise(m, P, Tt_out, X, area, phi);
+    const FrictionRise r = duct_friction_rise(m, P, Tt_out, X, area, 0.5 * (phi_in + phi_out));
     out.dP = r.dP;
     out.d_dm = r.d_dm;
     out.d_dP = r.d_dP;
-    out.d_dphi = r.d_dphi;
+    out.d_dphi_in = out.d_dphi_out = 0.5 * r.d_dphi;
     out.d_dY = r.d_dY;
     // By Tt at either end: half of it, to what an even profile gives.
     out.d_dT_in = out.d_dT_out = 0.5 * r.d_dT;
@@ -388,12 +397,13 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
   }
   // The static p on its way up, with its partials.
   struct Static {
-    double p, by_m, by_P, by_in, by_out, by_phi;
+    double p, by_m, by_P, by_in, by_out, by_phi_in, by_phi_out;
     std::vector<double> by_Y;
   };
-  Static s{P, 0.0, 1.0, 0.0, 0.0, 0.0, std::vector<double>(n, 0.0)};
+  Static s{P, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, std::vector<double>(n, 0.0)};
+  double x = 1.0;  // where it is, from the inlet (0) to the outlet (1)
   // Chains a step whose result has the partials (k by p, a by m, t_in and t_out
-  // by the two ends' Tt, f by phi, y by Y).
+  // by the two ends' Tt, f by phi at x, y by Y).
   const auto chain = [&](double p, double k, double a, double t_in, double t_out, double f,
                          const std::vector<double>& y, const std::vector<double>* y2) {
     s.p = p;
@@ -401,22 +411,21 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
     s.by_P *= k;
     s.by_in = k * s.by_in + t_in;
     s.by_out = k * s.by_out + t_out;
-    s.by_phi = k * s.by_phi + f;
+    s.by_phi_in = k * s.by_phi_in + f * (1.0 - x);
+    s.by_phi_out = k * s.by_phi_out + f * x;
     for (std::size_t j = 0; j < n; ++j) {
       s.by_Y[j] = k * s.by_Y[j] + y[j] + (y2 != nullptr ? (*y2)[j] : 0.0);
     }
   };
-  // Tt at a position from the inlet (0) to the outlet (1).
-  const auto Tt_at = [&](double x) { return Tt_in + x * (Tt_out - Tt_in); };
+  const auto Tt_at = [&](double at) { return Tt_in + at * (Tt_out - Tt_in); };
   const std::vector<double> none(n, 0.0);
-  double x = 1.0;
   const auto heat_to = [&](double x_up) {
     const double Tt = Tt_at(x_up);
     const MergeFaceState f = chamber_merge_face_state(m, Tt, X, m, s.p, Tt_at(x), X, 0.0, area,
                                                       false, true);
-    const SonicStaticState son = sonic_static_state(Tt, m / area, X);
-    if (f.choked || f.P_face < son.P) {
+    if (f.choked) {
       out.choked = true;
+      const SonicStaticState son = sonic_static_state(Tt, m / area, X);
       // dP*/dY by a forward difference, as sonic_static_pressure has it.
       const solver::SonicStatic at =
           solver::sonic_static_pressure(Tt, m / area, mole_to_mass(X));
@@ -444,15 +453,18 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
     }
     // Half of the cell on either side.
     const double share = 0.5 * (edge(std::max(k - 1, 0)) - edge(std::min(k + 1, cells)));
+    const double phi = phi_in + x * (phi_out - phi_in);
     const FrictionRise r = duct_friction_rise(m, s.p, Tt_at(x), X, area, phi * share);
     chain(s.p + r.dP, 1.0 + r.d_dP, r.d_dm, r.d_dT * (1.0 - x), r.d_dT * x, r.d_dphi * share,
           r.d_dY, nullptr);
   }
   if (Tt_in == Tt_out) {
-    // The value is duct_friction_rise's; only its slope in either end's Tt
-    // needs the march.
+    // The value is duct_friction_rise's; only the slopes by one end need the
+    // march.
     out.d_dT_in = s.by_in;
     out.d_dT_out = s.by_out;
+    out.d_dphi_in = s.by_phi_in;
+    out.d_dphi_out = s.by_phi_out;
     return out;
   }
   out.dP = s.p - P;
@@ -460,7 +472,8 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
   out.d_dP = s.by_P - 1.0;
   out.d_dT_in = s.by_in;
   out.d_dT_out = s.by_out;
-  out.d_dphi = s.by_phi;
+  out.d_dphi_in = s.by_phi_in;
+  out.d_dphi_out = s.by_phi_out;
   out.d_dY = std::move(s.by_Y);
   return out;
 }
