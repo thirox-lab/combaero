@@ -752,18 +752,23 @@ WallCouplingResult wall_exchange_and_jacobian(
 // reservoirs, z = UA / C, which add up: Z = sum(z). A far stream's C counts
 // with what its other walls can draw from it, W (1 - exp(-UA / W)) each with W
 // on their far side: C + o^2 / (C + o), o their sum; they hold its temperature
-// as more flow would. And beside other walls a wall's z goes over to D / C, D =
+// as more flow would, and W is held likewise, kWallSetHoldDepth walls away. And beside other walls a wall's z goes over to D / C, D =
 // -C ln(1 - K / C) its epsilon-NTU conductance against the stream's mean, with
 // 1 - (g / sum(g))^2, g = 1 / (1 / UA + 1 / C_far) of the held C: a wall that
 // can pass nothing has no part in Z. (Its power 2: with 1 a dead neighbour moves
-// the outlet by 50 K of 1100, from 2 on by nothing; 4 is less accurate, 0.51
-// for 0.40 % below.)
+// the outlet by 50 K of 1100, from 2 on by nothing; 4 is less accurate, by a
+// quarter in parallel flow.)
+// A negative z (counterflow against a smaller stream, whose rise is all at its
+// outlet) goes over to z / (1 - z q), q the other walls' part of either stream
+// by the same g: at high NTU a row of ducts in counterflow left up to 50 times
+// the inlets' span outside them without it.
 // A linear system with positive conductances only. Error of the outlets against
 // the coupled equations, mean over random sets of 3 to 5 streams, % of the
-// inlets' span, at up to 3 / 10 / 50 NTU a wall: 0.4 / 0.7 / 0.8 one stream
-// walled to the others in parallel, 0.4 / 0.9 / 1.9 either way round, 0.7 / 1.6
-// / 2.8 walls between any two. No stream passes the temperatures around it in
-// these sets.
+// inlets' span, at up to 3 / 10 / 50 NTU a wall, either way
+// round: 0.6 / 1.5 / 3.0 one stream walled to the others, 1.0 / 2.2 / 3.9 walls
+// between any two. No stream passes the temperatures around it in these 12,000
+// sets, nor in 16,000 rows of 3 to 10 ducts in counterflow at up to 1,000 NTU
+// beside one to three reservoirs.
 //
 // Several walls of one impingement plate (gap_a, gap_b) do not share a mean
 // temperature: their C is each wall's own view of the gap's gas, from the jets'
@@ -771,6 +776,12 @@ WallCouplingResult wall_exchange_and_jacobian(
 // than its far side. Walls that heat split the gap by what each can pass,
 //   |dT| d C / (C + d),
 // and those that cool likewise: a wall that passes nothing takes nothing.
+// How many walls away a stream's hold is followed. Share of those 16,000 rows
+// with a stream past its surroundings, and the worst in spans of the inlets:
+// 1: 3.1 %, 1.7; 2: 0.4 %, 0.94; 3: 0.05 %, 0.53; 4 and 6: none. The outlets'
+// mean error is the same for all.
+constexpr int kWallSetHoldDepth = 5;
+
 struct WallOnStreams {
   int stream_a = -1;  // the streams this wall shares with others in the set, by
   int stream_b = -1;  // number from 0; -1: its own stream, or a reservoir

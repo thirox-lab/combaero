@@ -236,6 +236,32 @@ def test_a_wall_between_ducts_into_one_node_is_in_each_ones_exit() -> None:
     assert flows[0] < flows[1] < flows[2]
 
 
+@pytest.mark.parametrize("flow", [1e-3, 7e-7, 1e-7])
+def test_a_chamber_walled_to_the_duct_that_feeds_it_keeps_its_energy(flow: float) -> None:
+    """The heat goes round inside the node: next to no flow fades neither side."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("in", m_dot=flow, Tt=900.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("cold", m_dot=flow, Tt=500.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("mc", area=1e-3, surface=ConvectiveSurface(area=0.02)))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=900.0, Y=_AIR))
+    e = ChannelElement("duct", "in", "mc", length=0.3, diameter=0.02)
+    e.surface = ConvectiveSurface(area=0.02)
+    g.add_element(e)
+    g.add_element(ChannelElement("side", "cold", "mc", length=0.1, diameter=0.02))
+    g.add_element(ChannelElement("tail", "mc", "out", length=0.1, diameter=0.03))
+    g.add_wall(ThermalWall("w", "duct", "mc"))
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0())
+    for name, m in (("duct", flow), ("side", flow), ("tail", 2.0 * flow)):
+        x[s._name_to_index[f"{name}.m_dot"]] = m
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    X = list(cb.mass_to_mole(_AIR))
+    mixed = 0.5 * (cb.h_mass(900.0, X) + cb.h_mass(500.0, X))
+    assert cb.h_mass(ctx.nodes["mc"].Tt, X) == pytest.approx(mixed, rel=1e-9)
+    assert _worst_T_slope(s, x) < 1e-6
+
+
 def _variants() -> dict[str, FlowNetwork]:
     """Two and three walls on one stream, each with something of its own that
     a neighbour must feel: its own h (turbulent), k(T), radiation, a flowing
@@ -588,7 +614,7 @@ def test_the_slopes_hold_where_a_shared_stream_fades(flow: float) -> None:
     assert _worst_T_slope(s, x) < 1e-6
 
 
-def _to_a_chamber() -> FlowNetwork:
+def _to_a_chamber(turned: bool = False) -> FlowNetwork:
     """Two ducts walled to each other and both to one chamber."""
     g = FlowNetwork()
     _duct(g, "a", 1e-3, 500.0)
@@ -599,14 +625,15 @@ def _to_a_chamber() -> FlowNetwork:
     g.add_element(ChannelElement("feed", "hot_in", "hot", length=0.1, diameter=0.05))
     g.add_element(ChannelElement("tail", "hot", "hot_out", length=0.1, diameter=0.05))
     for name, ends in (("wa", ("a", "hot")), ("wb", ("b", "hot")), ("ab", ("a", "b"))):
-        g.add_wall(ThermalWall(name, *ends))
+        g.add_wall(ThermalWall(name, *(ends[::-1] if turned else ends)))
     return g
 
 
-def test_the_slopes_hold_where_a_node_takes_part_of_the_heat() -> None:
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_slopes_hold_where_a_node_takes_part_of_the_heat(turned: bool) -> None:
     """A chamber with next to no flow on the far side of a shared stream: its
     walls' heat moves with that flow, twice (its part, and their weight)."""
-    g = _to_a_chamber()
+    g = _to_a_chamber(turned)
     s = NetworkSolver(g)
     x = np.array(s._build_x0())
     for name in ("feed", "tail"):

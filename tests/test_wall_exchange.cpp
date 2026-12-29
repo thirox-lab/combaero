@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -354,6 +355,69 @@ TEST(WallSet, NoStreamPassesItsSurroundings) {
   for (double t : out) {
     EXPECT_GT(t, 582.0);
     EXPECT_LT(t, 1492.0);
+  }
+}
+
+// Three ducts side by side, neighbours in counterflow: at creeping flow the
+// third left at 23,500 K among gases of 527 to 1365 K (review of #1658).
+TEST(WallSet, ARowOfDuctsInCounterflowStaysInItsSurroundings) {
+  const double T[] = {1287.0, 632.0, 428.0};
+  for (double NTU : {3.0, 20.0, 100.0, 1e3, 1e5}) {
+    for (const auto& C : {std::array<double, 3>{0.29, 0.26, 0.11},
+                          std::array<double, 3>{1.0, 1.05, 3.4}, std::array<double, 3>{2.9, 1.0, 2.0}}) {
+      const double UA_1 = NTU * std::min(C[0], C[1]);
+      const double UA_2 = NTU * std::min(C[1], C[2]);
+      const auto r = wall_set_exchange_and_jacobian(
+          {{0, 1, UA_1, C[0], C[1], T[0] - T[1], true, 1.0},
+           {1, 2, UA_2, C[1], C[2], T[1] - T[2], true, 1.0},
+           {2, -1, 1e-6, C[2], kInf, 0.0, false, 1.0}});
+      for (double t : {T[0] - r.Q[0] / C[0], T[1] + (r.Q[0] - r.Q[1]) / C[1], T[2] + r.Q[1] / C[2]}) {
+        EXPECT_GT(t, 428.0 - 1e-6) << NTU << " " << C[0];
+        EXPECT_LT(t, 1287.0 + 1e-6) << NTU << " " << C[0];
+      }
+    }
+  }
+}
+
+// Two rows that need the bound on a negative exponent: without it the first
+// passed its inlets by 1.24 of their span; with the other walls of one stream
+// only, the second by 0.13.
+TEST(WallSet, ANegativeExponentIsBoundByTheOtherWallsOfBothStreams) {
+  struct Row {
+    std::array<double, 3> C, T;
+    double UA_1, UA_2;
+  };
+  for (const Row& w : {Row{{1.08, 2.47, 2.95}, {1116.0, 758.0, 1192.0}, 338.0, 126.0},
+                       Row{{2.95, 1.91, 1.74}, {454.0, 854.0, 842.0}, 568.0, 374.0}}) {
+    const auto r = wall_set_exchange_and_jacobian(
+        {{0, 1, w.UA_1, w.C[0], w.C[1], w.T[0] - w.T[1], true, 1.0},
+         {1, 2, w.UA_2, w.C[1], w.C[2], w.T[1] - w.T[2], true, 1.0}});
+    const auto [lo, hi] = std::minmax_element(w.T.begin(), w.T.end());
+    for (double t : {w.T[0] - r.Q[0] / w.C[0], w.T[1] + (r.Q[0] - r.Q[1]) / w.C[1],
+                     w.T[2] + r.Q[1] / w.C[2]}) {
+      EXPECT_GT(t, *lo - 1e-6) << w.UA_1;
+      EXPECT_LT(t, *hi + 1e-6) << w.UA_1;
+    }
+  }
+}
+
+// Five in a row, the last with a wall to a reservoir at 349 K: it holds all of
+// them. Followed over three walls only, one passed the rest by 0.9 of the span.
+TEST(WallSet, AReservoirHoldsStreamsManyWallsAway) {
+  const std::array<double, 5> C = {2.81, 1.35, 1.13, 1.19, 1.13};
+  const std::array<double, 5> T = {1322.0, 1468.0, 1069.0, 501.0, 1347.0};
+  const std::array<double, 4> UA = {800.0, 632.0, 915.0, 809.0};
+  std::vector<WallOnStreams> walls;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const int k = static_cast<int>(i);
+    walls.push_back({k, k + 1, UA[i], C[i], C[i + 1], T[i] - T[i + 1], true, 1.0});
+  }
+  walls.push_back({4, -1, 86.0, C[4], kInf, T[4] - 349.0, false, 1.0});
+  const auto r = wall_set_exchange_and_jacobian(walls);
+  for (std::size_t i = 0; i < 5; ++i) {
+    const double t = T[i] + ((i > 0 ? r.Q[i - 1] : 0.0) - r.Q[i]) / C[i];
+    EXPECT_GT(t, 349.0 - 1e-6) << i;
+    EXPECT_LT(t, 1468.0 + 1e-6) << i;
   }
 }
 

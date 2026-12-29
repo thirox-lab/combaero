@@ -188,11 +188,17 @@ class _WallExchange:
 
 @dataclass
 class _WallHeat:
-    """The heat a wall gives a node, by its side A (``to_a``) or B."""
+    """The heat a wall gives a node, by its side A (``to_a``) or B; ``passes``:
+    the sides whose uptake it is given by."""
 
     exchange: _WallExchange
-    Q: float
     to_a: bool
+    passes: tuple[_WallCapacity, ...]
+
+    @property
+    def Q(self) -> float:
+        Q = -self.exchange.result.Q if self.to_a else self.exchange.result.Q
+        return Q * math.prod(cap.share for cap in self.passes)
 
     @property
     def element(self) -> str:
@@ -4610,14 +4616,15 @@ class NetworkSolver:
             ctx.wall_results[wall.id] = ex.result
             # Q > 0 flows A -> B (a HeatLoss side takes it out of the network).
             # This side is given the part the other side takes up; its own, its
-            # mixer fades.
-            # Both sides into this node: no net heat there, but each duct's own
-            # exit gas and momentum have their part (#672).
+            # mixer fades. Both sides into this node: no net heat there, so no
+            # mixer to fade it and both are given what both take up, but each
+            # duct's own exit gas and momentum have their part (#672).
+            both = (ex.cap_a, ex.cap_b)
+            one = len(targets) == 2 and targets[0] == targets[1]
             for to_a, target in zip((True, False), targets, strict=False):
                 if target == nid:
-                    Q = -ex.result.Q if to_a else ex.result.Q
-                    Q *= (ex.cap_b if to_a else ex.cap_a).share
-                    out.append(_WallHeat(ex, Q, to_a))
+                    passes = both if one else (ex.cap_b if to_a else ex.cap_a,)
+                    out.append(_WallHeat(ex, to_a, passes))
 
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:
@@ -5652,10 +5659,11 @@ class NetworkSolver:
             at = (x, relay, up, ctx, pass_state)
             for w in wall_contributions:
                 ex = w.exchange
-                other = ex.cap_b if w.to_a else ex.cap_a
-                into = -1.0 if w.to_a else 1.0
-                self._relay_uptake(out, dTt_mix_dQ * into * ex.result.Q, other)
-                f = dTt_mix_dQ * (into * other.share)
+                f = dTt_mix_dQ * (-1.0 if w.to_a else 1.0)
+                for cap in w.passes:
+                    rest = math.prod(q.share for q in w.passes if q is not cap)
+                    self._relay_uptake(out, f * rest * ex.result.Q, cap)
+                f *= math.prod(q.share for q in w.passes)
                 if ex.shared is None:
                     res = ex.result
                     self._relay_wall(
