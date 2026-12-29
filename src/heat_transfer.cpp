@@ -1343,8 +1343,12 @@ struct StreamShare {
 };
 
 StreamShare stream_share(double C, double draw, double beside) {
-  if (!(beside > 0.0) || std::isinf(C)) {
+  if (std::isinf(C)) {
     return {C, 1.0, 0.0, 0.0};
+  }
+  if (!(beside > 0.0)) {
+    // A neighbour at rest draws nothing yet, but takes its part as it starts.
+    return {C, 1.0, 0.0, draw > 0.0 ? -C / draw : 0.0};
   }
   const double sum = draw + beside;
   const double w = draw / sum;

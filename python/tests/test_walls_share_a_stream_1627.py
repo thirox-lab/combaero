@@ -369,6 +369,14 @@ def test_a_neighbours_flow_turns_round_without_a_step() -> None:
     (up, UA_up), (down, UA_down) = outlet(1e-11), outlet(-1e-11)
     assert abs(UA_up / UA_down - 1.0) > 0.2  # the case is a real test
     assert up == pytest.approx(down, abs=1e-4)
+    # At rest the relay has the slope of the flow that starts (it had none).
+    x = x0.copy()
+    own, back, tail = (names[f"{e}.m_dot"] for e in ("c", "c_back", "c_tail"))
+    x[own], x[back], x[tail] = 0.0, 2e-3, 2e-3
+    relay = s._propagate_states(x, with_relay=True, ctx=EvalContext())
+    start = (outlet(1e-12)[0] - outlet(0.0)[0]) / 1e-12
+    assert abs(start) > 1e5
+    assert relay["b_mix"][own]["T"] == pytest.approx(start, rel=1e-4)
     # and on to the flows around it
     assert outlet(1e-6)[0] == pytest.approx(up, abs=5.0)
     assert outlet(-1e-6)[0] == pytest.approx(up, abs=5.0)
@@ -421,6 +429,22 @@ def test_the_total_is_close_to_the_coupled_streams() -> None:
                 assert T.max() - 400.0 > Q
     assert np.mean(shared) < 0.008 and np.max(shared) < 0.06
     assert np.mean(whole) > 0.1
+
+
+@pytest.mark.xfail(strict=True, reason="#1660: driven by the shared stream's inlet T")
+def test_a_small_stream_reaches_the_gas_a_strong_wall_holds() -> None:
+    """A trickle at 1500 K on a cold duct that a wall holds at 500 K."""
+    g = FlowNetwork()
+    _duct(g, "b", 2e-4, 400.0, area=0.2)
+    _duct(g, "c", 2e-6, 1500.0, area=0.2)
+    layers = [WallLayer(1e-3, 20.0)]
+    g.add_wall(
+        ThermalWall("strong", "b", None, side_b=HeatLoss(T_ext=500.0, h=500.0), layers=layers)
+    )
+    g.add_wall(ThermalWall("w", "c", "b", layers=layers))
+    _, r = _solve(g)
+    assert r["b_mix.Tt"] == pytest.approx(500.0, abs=15.0)
+    assert r["c_mix.Tt"] == pytest.approx(500.0, abs=15.0)
 
 
 def test_the_wash_of_a_gap_is_all_that_arrives() -> None:

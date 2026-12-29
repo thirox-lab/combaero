@@ -1581,7 +1581,10 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   random cases). The stream never passes the temperatures around it. Each wall
   is still driven by the stream's inlet temperature, so heat that a hot wall
   gives a colder one through the gas shows in the stream's balance but not in
-  the two walls' own Q: draw the passage in segments where that matters.
+  the two walls' own Q. **That can leave a small stream far off** (#1660): a
+  trickle that enters at 1500 K beside a strong wall to 500 K should leave at
+  500 K and leaves at 1330 K, though the shared stream's outlet is right. Draw
+  the passage in segments where hot and cold walls share it.
   `{wall}.NTU` and `{wall}.effectiveness` are the wall's own.
 - **Model limit:** one lumped exchanger at constant (secant) cp. Over a wide
   span at high NTU the parallel outlets can cross by a little (20 K in a

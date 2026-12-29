@@ -96,6 +96,12 @@ class _Superseded(BaseException):
     on to the next."""
 
 
+#: Flow [kg/s] a stream at rest is given where a wall's slopes need the ratio
+#: of two rates that vanish with it (``_WallReader.exchange``). They are
+#: homogeneous in it: any value does whose heat is below all rounding.
+_FLOW_AT_REST = 1e-30
+
+
 @dataclass(frozen=True)
 class _WallCapacity:
     """Capacity rate C [W/K] of the stream on one wall side and its partials:
@@ -328,11 +334,23 @@ class _WallReader:
         if not any(others for _, others in on):
             result = self._couple(wall, C, counterflow)
             return _WallExchange(wall, a, b, cap_a, cap_b, counterflow, result, [])
+        draw = [0.0 if own is None else float(own.value.draw) for own, _ in on]
+        for i, far in ((0, 1), (1, 0)):
+            own = on[i][0]
+            if own is not None and draw[i] == 0.0 and C[far] == 0.0:
+                # The stream behind the wall is at rest: both rates vanish and
+                # with them every slope, of which this wall's part of the
+                # stream depends on their ratio. A flow too small to be felt.
+                C = tuple(
+                    _FLOW_AT_REST * sum(map(abs, cap.dm.values())) if j == far else cap.C
+                    for j, cap in enumerate((cap_a, cap_b))
+                )
+                draw[i] = _FLOW_AT_REST * own.W.share * sum(map(abs, own.W.dm.values()))
         result = self._couple(
             wall,
             C,
             counterflow,
-            draw=tuple(0.0 if own is None else float(own.value.draw) for own, _ in on),
+            draw=tuple(draw),
             beside=tuple(sum(float(d.value.draw) for d in others) for _, others in on),
         )
         draws = []

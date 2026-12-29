@@ -252,6 +252,20 @@ TEST(WallExchange, DerivativesBesideOtherWallsMatchCentralDifferences) {
 
 // A wall whose other side stands still draws nothing, and the draw fades in
 // with that side's flow; against a reservoir it is UA.
+// A neighbour that draws nothing leaves the wall its whole stream, and takes
+// its part from the first of what it starts to draw (#1658's review: slope 0).
+TEST(WallStreamShare, ANeighbourAtRestHasItsSlope) {
+  auto Q = [](double beside) {
+    return combaero::wall_exchange_and_jacobian(50.0, 900.0, 0.4, 80.0, 400.0, 2.0,
+                                                {1e-4}, 0.1, 0.0, false, 1.7, 0.0,
+                                                beside, 0.0);
+  };
+  const double h = 1e-7;
+  EXPECT_LT(Q(0.0).dQ_dbeside_a, 0.0);
+  EXPECT_NEAR(Q(0.0).dQ_dbeside_a, (Q(h).Q - Q(0.0).Q) / h,
+              1e-5 * std::abs(Q(0.0).dQ_dbeside_a));
+}
+
 TEST(WallStreamDraw, IsWhatTheOtherSideCanTakeUp) {
   using combaero::wall_stream_draw;
   EXPECT_EQ(wall_stream_draw(3.0, 0.0).draw, 0.0);
