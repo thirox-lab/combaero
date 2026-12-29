@@ -11134,14 +11134,16 @@ class ImpingementPlateElement(OrificeElement):
         return None
 
     def _find_gap_end(self, graph: "FlowNetwork") -> "ImpingementCrossflowElement | None":
-        """The last segment down the crossflow chain."""
+        """The last segment of the gap down the crossflow chain. A lead-in
+        beyond it is another array's, or this one's where both its ends open
+        into one plenum."""
         node, seen, last = self.to_node, set(), None
         while node not in seen:
             seen.add(node)
             segments = [
                 e
                 for e in graph.get_downstream_elements(node)
-                if isinstance(e, ImpingementCrossflowElement)
+                if isinstance(e, ImpingementCrossflowElement) and not e.bypass_inlet
             ]
             if not segments:
                 break

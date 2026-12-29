@@ -604,6 +604,77 @@ def test_an_array_run_backwards_is_its_mirror_image(supply: float) -> None:
         assert seen[1][:, 2] == pytest.approx(seen[0][:, 2], rel=0.02)
 
 
+def _rows(r: dict, name: str, n: int) -> np.ndarray:
+    d = r["__element_diag__"]
+    return np.array(
+        [
+            [d[f"{name}__p{i}"]["T_aw"], d[f"{name}__p{i}"]["htc"], r[f"w{name}{i}.Q"]]
+            for i in range(1, n + 1)
+        ]
+    )
+
+
+def _add_rows(g: FlowNetwork, name: str, n: int, near: str, far: str) -> None:
+    a = ImpingementArray(
+        name,
+        n_rows=n,
+        d_jet=2.54e-3,
+        xn_d=5.0,
+        yn_d=4.0,
+        z_d=2.0,
+        span=0.12,
+        plate_thickness=2.54e-3,
+    )
+    a.add_to(g, "supply", far, bypass=near)
+    for i in range(1, n + 1):
+        outside = HeatLoss(T_ext=1200.0, h=1000.0)
+        layers = [WallLayer(1e-3, 20.0)]
+        g.add_wall(ThermalWall(f"w{name}{i}", a.plate_id(i), None, side_b=outside, layers=layers))
+
+
+def test_both_ends_of_an_array_open_into_one_plenum() -> None:
+    """Vented into it: as into an exhaust for each end. The next lead-in down
+    the chain was taken for the gap's end, here the array's own: rows at 360 K
+    with no other gas than the supply's (review of #1662)."""
+    air = cb.species.dry_air_mass()
+    seen = []
+    for common in (True, False):
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("supply", Pt=1.03e5, Tt=300.0, Y=air))
+        ends = ("one", "one") if common else ("near", "far")
+        for n in ("out",) if common else ends:
+            g.add_node(PressureBoundary(n, Pt=1.0e5, Tt=300.0, Y=air))
+        if common:
+            g.add_node(PlenumNode("one"))
+            g.add_element(ChannelElement("vent", "one", "out", length=0.05, diameter=0.4))
+        _add_rows(g, "ia", 8, *ends)
+        r = NetworkSolver(g).solve(timeout=60.0)
+        assert r["__success__"], r["__message__"]
+        assert {g.elements[f"ia__p{i}"]._exit_segment for i in range(1, 9)} == {"ia__x8"}
+        seen.append(_rows(r, "ia", 8))
+    assert seen[0][:, 0] == pytest.approx(300.0, abs=1e-6)
+    assert seen[0] == pytest.approx(seen[1], rel=0.01)
+
+
+def test_two_arrays_fed_where_they_meet() -> None:
+    """900 K gas let in between them runs up one gap and down the other: each is
+    the other's mirror image, to their gaps' end pieces."""
+    air = cb.species.dry_air_mass()
+    g = FlowNetwork()
+    for n, P, T in (("supply", 0.995e5, 300.0), ("near", 0.99e5, 300.0), ("far", 0.99e5, 300.0)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=air))
+    g.add_node(PressureBoundary("side", Pt=1.0e5, Tt=900.0, Y=air))
+    g.add_node(PlenumNode("joint"))
+    g.add_element(ChannelElement("feed", "side", "joint", length=0.05, diameter=0.04))
+    _add_rows(g, "a", 5, "near", "joint")
+    _add_rows(g, "b", 5, "joint", "far")
+    r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    up, down = _rows(r, "a", 5)[::-1], _rows(r, "b", 5)
+    assert up == pytest.approx(down, rel=0.03)
+    assert up[0, 0] == pytest.approx(900.0, abs=1.0)
+
+
 def test_no_step_at_zero_jet_flow_under_gas_from_below() -> None:
     """The residual on either side of a row at rest: 3 to 8e-3 kg/s apart where
     the reference went from the supply's to the exit gas's temperature."""

@@ -321,23 +321,29 @@ class ImpingementArray:
         ]
         out["rows_unresolved"] = unresolved
         out["n_rows_unresolved"] = float(sum(unresolved))
+        # Gas of another temperature let in at either end moves each row's
+        # reference temperature through CR-3936's eta_r: a closure fitted to its
+        # INLINE data. Outside that data -- a staggered array, or a row whose
+        # geometry or Gc/Gj the data do not cover -- it is extrapolated. 1 K is
+        # above solver noise, not a physical band.
+        T_supply = float(plates[0]["Tt_in"])
+        last = segments[-1]
+        foreign = float(last["m_dot"]) < 0.0 and (
+            abs(float(last["Tt_out"]) - T_supply) > BYPASS_DT_TOL_K
+        )
         if self._bypass is not None:
             lead = element_diag[self.segment_id(0)]
             m_c = float(lead["m_dot"])
-            dT = float(lead["Tt_in"]) - float(plates[0]["Tt_in"])
+            dT = float(lead["Tt_in"]) - T_supply
+            foreign = foreign or abs(dT) > BYPASS_DT_TOL_K
             out["m_dot_bypass"] = m_c
             out["bypass_to_jet_flow"] = m_c / m_total if m_total > 0.0 else float("inf")
             out["bypass_Tt_minus_supply"] = dT
-            # A bypass at another temperature moves each row's reference
-            # temperature through CR-3936's eta_r: a closure fitted to its
-            # INLINE data. Outside that data -- a staggered array, or a row
-            # whose geometry or Gc/Gj the data do not cover -- it is
-            # extrapolated. 1 K is above solver noise, not a physical band.
-            outside = self.pattern != "inline" or any(p["eta_r_extrapolated"] for p in plates)
-            out["heat_transfer_outside_source"] = float(abs(dT) > BYPASS_DT_TOL_K and outside)
             # The gap draining back out of the inlet is outside CR-3630: the
             # lead-in then discharges at static continuity (channel_entry_drop
             # is inflow only), a dump nothing in the data checks. Reported,
             # not hidden.
             out["bypass_reversed"] = float(m_c < 0.0)
+        outside = self.pattern != "inline" or any(p["eta_r_extrapolated"] for p in plates)
+        out["heat_transfer_outside_source"] = float(foreign and outside)
         return out

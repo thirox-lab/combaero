@@ -4600,8 +4600,9 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   spent air is inside Florschuetz's h already. The summary reports
   `m_dot_bypass`, `bypass_to_jet_flow`, `bypass_Tt_minus_supply` and the
   rows' `T_aw`, `eta_r` and `bypass_fraction`, and sets
-  `heat_transfer_outside_source` when a bypass more than 1 K off the
-  supply meets a staggered array or a row outside the inline data.
+  `heat_transfer_outside_source` when gas more than 1 K off the supply, by the
+  bypass or in at the exit, meets a staggered array or a row outside the inline
+  data.
 - **Starved rows are reported unresolved (#729).** A strong bypass leaves
   the upstream rows with almost no jet flow. Their plate drop is then a few
   pascals against a gap dynamic head of kilopascals, below what the
@@ -4681,8 +4682,9 @@ arrives, to the other side's temperature.
 `m_c` is the crossflow that arrives at the row, from further down too, for `h`,
 `T_aw` and the hole's Cd alike; the flow that leaves the row counts for none of
 them. What enters at the exit is that array's bypass, with the temperature of the
-node behind the exit. Where gas from both ends meets at a row, both count, each by its
-flow. A row that starves and one that draws read the same gas, so nothing steps where a
+node behind the exit. The gap ends where the array does: another array's lead-in, or
+its own where both ends open into one plenum, is not part of it. Where gas from both
+ends meets at a row, both count, each by its flow. A row that starves and one that draws read the same gas, so nothing steps where a
 jet turns round.
 - Hole Cd (`hole_cd=HoleCd(correlation=..., Cd=...)`): default `'fixed'` at Florschuetz's 0.79 (measured 0.73-0.85), what an unset `Cd` takes; a `Cd` given with a correlation raises (#872);
   alternatives `'IdelchikThick'`, `'Lichtarowicz'` (long hole, l/d 2-10)
