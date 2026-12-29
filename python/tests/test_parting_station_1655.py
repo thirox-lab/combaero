@@ -278,3 +278,29 @@ def test_through_flow_with_a_jet_and_a_bleed(declared: str, regime: str, reverse
     both, r = (_solve(_bled(regime, d, reverse))[1] for d in ("both", declared))
     for i in range(4):
         assert r[f"d{i}.m_dot"] == pytest.approx(both[f"d{i}.m_dot"], rel=1e-6)
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("case", ["branch", "merge"])
+def test_two_segments_that_claim_one_side_are_refused(case: str, own: bool) -> None:
+    """Which of them was the neighbour hung on the order they were added in: 11.36
+    and 0.67 g/s or 3.62 and 9.27 (review of #1666)."""
+    g = FlowNetwork()
+    for n, P in (("a", 1.05e5), ("b", 1.05e5), ("c", 1.0e5), ("d", 1.0e5)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("n"))
+    area = math.pi / 4.0 * 0.012**2
+    kw: dict = {"to_kappa": 0.75} if case == "branch" else {"from_kappa": 0.75}
+    if own:
+        kw |= {"next_seg": "y1"} if case == "branch" else {"prev_seg": "y1"}
+    main = ("a", "n") if case == "branch" else ("n", "c")
+    g.add_element(CrossflowSegmentElement("x", *main, 0.05, area, **kw))
+    for i, end in enumerate(("c", "d") if case == "branch" else ("a", "b"), 1):
+        ends = ("n", end) if case == "branch" else (end, "n")
+        kw = {"prev_seg": "x"} if case == "branch" else {"next_seg": "x", "to_kappa": 0.75}
+        if not (own and i == 1):
+            g.add_element(CrossflowSegmentElement(f"y{i}", *ends, 0.05 * i, area, **kw))
+        else:
+            g.add_element(CrossflowSegmentElement("y1", *ends, 0.05, area))
+    with pytest.raises(ValueError, match="'y1', 'y2'"):
+        NetworkSolver(g).solve(timeout=10.0)

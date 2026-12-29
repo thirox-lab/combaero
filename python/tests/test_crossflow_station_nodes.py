@@ -201,6 +201,6 @@ def test_two_from_stations_at_one_node_are_refused(order: str) -> None:
     for k in order:
         g.add_element(legs[k])
     g.resolve_all_topology()
-    with pytest.raises(ValueError, match=r"is already the station of segments") as exc:
+    with pytest.raises(ValueError, match=r"are each its next_seg at") as exc:
         g.validate()
     assert "'a'" in str(exc.value) and "'b'" in str(exc.value)

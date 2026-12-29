@@ -15135,6 +15135,7 @@ class CrossflowSegmentElement(ChannelElement):
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         super().resolve_topology(graph)
+        self._neighbour_claims: list[tuple[str, str, list[str]]] = []
         self._prev = self._chain_neighbour(graph, "prev")
         self._next = self._chain_neighbour(graph, "next")
         self._elements = graph.elements
@@ -15155,16 +15156,19 @@ class CrossflowSegmentElement(ChannelElement):
             if which == "prev"
             else (self.next_seg, "prev_seg", self.to_node, "from_node")
         )
+        naming = [
+            e
+            for e in graph.elements.values()
+            if isinstance(e, CrossflowSegmentElement)
+            and getattr(e, theirs) == self.id
+            and getattr(e, far) == near
+        ]
+        claims = dict.fromkeys(([name] if name else []) + [e.id for e in naming])
+        if len(claims) > 1:
+            self._neighbour_claims.append((f"{which}_seg", near, list(claims)))
         if name:
             return graph.elements.get(name)
-        for e in graph.elements.values():
-            if (
-                isinstance(e, CrossflowSegmentElement)
-                and getattr(e, theirs) == self.id
-                and getattr(e, far) == near
-            ):
-                return e
-        return None
+        return naming[0] if naming else None
 
     def _side_flows(
         self, graph: "FlowNetwork", nid: str, neighbour: Any
@@ -15297,6 +15301,12 @@ class CrossflowSegmentElement(ChannelElement):
         other read a through-flow as two flows that meet: 5 to 9 % off, and
         no error unless each named the other. A name that is no element left
         the station out (#1611)."""
+        for attr, node, claims in self._neighbour_claims:
+            return (
+                f"segments {claims} are each its {attr} at {node!r}, by its own naming or "
+                "theirs. A chain has one segment on either side of a node: let a branch "
+                "start or end there without naming it (split it through its own node)."
+            )
         for attr, name, nb, node, end in (
             ("prev_seg", self.prev_seg, self._prev, self.from_node, "to_node"),
             ("next_seg", self.next_seg, self._next, self.to_node, "from_node"),
