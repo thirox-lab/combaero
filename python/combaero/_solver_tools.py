@@ -74,8 +74,9 @@ htc_dY_from_properties = _core._htc_dY_from_properties
 wall_coupling_and_jacobian = _core.wall_coupling_and_jacobian
 wall_coupling_and_jacobian_multilayer = _core.wall_coupling_and_jacobian_multilayer
 wall_exchange_and_jacobian = _core.wall_exchange_and_jacobian
+wall_set_exchange_and_jacobian = _core.wall_set_exchange_and_jacobian
+WallOnStreams = _core.WallOnStreams
 wall_resistance_fixed_point_derivatives = _core.wall_resistance_fixed_point_derivatives
-wall_stream_draw = _core.wall_stream_draw
 wall_radiation_sides = _core.wall_radiation_sides
 WallRadiationSides = _core.WallRadiationSides
 wall_adiabatic_face = _core.wall_adiabatic_face
@@ -136,8 +137,9 @@ __all__ = [
     "wall_coupling_and_jacobian",
     "wall_coupling_and_jacobian_multilayer",
     "wall_exchange_and_jacobian",
+    "wall_set_exchange_and_jacobian",
+    "WallOnStreams",
     "wall_resistance_fixed_point_derivatives",
-    "wall_stream_draw",
     "wall_radiation_sides",
     "WallRadiationSides",
     "wall_adiabatic_face",

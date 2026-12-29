@@ -8670,14 +8670,6 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("dQ_dR_wall", &WallCouplingResult::dQ_dR_wall,
                     "Jacobian: dQ/d(t/k) of any one layer, = dQ/dR_fouling "
                     "[W^2/(m^2*K)] (#932)")
-      .def_readonly("dQ_dbeside_a", &WallCouplingResult::dQ_dbeside_a,
-                    "dQ/d(beside_a) [K] (#1627)")
-      .def_readonly("dQ_dbeside_b", &WallCouplingResult::dQ_dbeside_b,
-                    "dQ/d(beside_b) [K]")
-      .def_readonly("dQ_ddraw_a", &WallCouplingResult::dQ_ddraw_a,
-                    "dQ/d(draw_a) [K]")
-      .def_readonly("dQ_ddraw_b", &WallCouplingResult::dQ_ddraw_b,
-                    "dQ/d(draw_b) [K]")
       .def_readonly("dUA_dh_a", &WallCouplingResult::dUA_dh_a,
                     "dUA/dh_a [m^2] (wall_exchange_and_jacobian)")
       .def_readonly("dUA_dh_b", &WallCouplingResult::dUA_dh_b,
@@ -8736,31 +8728,52 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         py::arg("T_aw_a"), py::arg("C_a"), py::arg("h_b"), py::arg("T_aw_b"),
         py::arg("C_b"), py::arg("t_over_k_layers"), py::arg("A"),
         py::arg("R_fouling") = 0.0, py::arg("counterflow") = false,
-        py::arg("draw_a") = 0.0, py::arg("draw_b") = 0.0, py::arg("beside_a") = 0.0,
-        py::arg("beside_b") = 0.0,
         "Heat two streams exchange through a wall, epsilon-NTU (#627).\n\n"
         "Q = eps(NTU, C_r) C_min (T_aw_a - T_aw_b), T_aw at each stream's inlet.\n"
         "  C_a, C_b    : capacity rates |m| cp [W/K]; inf for a node side "
         "(a reservoir)\n"
-        "  counterflow : the streams run opposite ways along the wall\n"
-        "  draw_a, draw_b, beside_a, beside_b : where a stream washes several\n"
-        "      walls (#1627), what this wall and what the others draw from it,\n"
-        "      per side [W/K] (wall_stream_draw); it exchanges with the share\n"
-        "      draw / (draw + beside), with all of the stream if beside = 0\n\n"
+        "  counterflow : the streams run opposite ways along the wall\n\n"
         "Returns: WallCouplingResult with Q and analytic Jacobians, including\n"
         "dQ_dC_a and dQ_dC_b.");
 
-  py::class_<WallDraw>(m, "WallDraw", "A wall's weight on a stream that others share (#1627)")
-      .def_readonly("draw", &WallDraw::draw, "[W/K]")
-      .def_readonly("d_dUA", &WallDraw::d_dUA, "[-]")
-      .def_readonly("d_dW", &WallDraw::d_dW, "[-]")
-      .def_readonly("d_duptake", &WallDraw::d_duptake, "[W/K]");
-  m.def("wall_stream_draw", &wall_stream_draw, py::arg("UA"), py::arg("W"),
-        py::arg("uptake") = 1.0,
-        "What a wall draws from a stream that others share [W/K] (#1627):\n"
-        "uptake W (1 - exp(-UA / W)), W the capacity rate of the flow that\n"
-        "washes its other side (inf for a reservoir), uptake the part of the\n"
-        "heat a node there takes up. With analytic partials.");
+  py::class_<WallOnStreams>(
+      m, "WallOnStreams",
+      "One wall of a set that shares streams (#1627): the streams by number\n"
+      "(-1: its own, or a reservoir), its UA [W/K], both capacity rates [W/K]\n"
+      "(inf: a reservoir), the drive T_aw_a - T_aw_b at the inlets [K], the\n"
+      "arrangement, and the share of its heat the far side takes up.")
+      .def(py::init([](int stream_a, int stream_b, double UA, double C_a, double C_b,
+                       double dT, bool counterflow, double share) {
+             return WallOnStreams{stream_a, stream_b, UA, C_a, C_b, dT, counterflow, share};
+           }),
+           py::arg("stream_a"), py::arg("stream_b"), py::arg("UA"), py::arg("C_a"),
+           py::arg("C_b"), py::arg("dT"), py::arg("counterflow") = false,
+           py::arg("share") = 1.0)
+      .def_readonly("stream_a", &WallOnStreams::stream_a)
+      .def_readonly("stream_b", &WallOnStreams::stream_b)
+      .def_readonly("UA", &WallOnStreams::UA, "[W/K]")
+      .def_readonly("C_a", &WallOnStreams::C_a, "[W/K]")
+      .def_readonly("C_b", &WallOnStreams::C_b, "[W/K]")
+      .def_readonly("dT", &WallOnStreams::dT, "[K]")
+      .def_readonly("counterflow", &WallOnStreams::counterflow)
+      .def_readonly("share", &WallOnStreams::share, "[-]");
+  py::class_<WallSetResult>(
+      m, "WallSetResult",
+      "The heat of walls that share streams, and its Jacobian [i][j]: wall i's\n"
+      "heat by wall j's input (wall_set_exchange_and_jacobian).")
+      .def_readonly("Q", &WallSetResult::Q, "Per wall [W], positive A->B")
+      .def_readonly("dQ_dUA", &WallSetResult::dQ_dUA, "[K]")
+      .def_readonly("dQ_dC_a", &WallSetResult::dQ_dC_a, "[K]")
+      .def_readonly("dQ_dC_b", &WallSetResult::dQ_dC_b, "[K]")
+      .def_readonly("dQ_ddT", &WallSetResult::dQ_ddT, "[W/K]")
+      .def_readonly("dQ_dshare", &WallSetResult::dQ_dshare, "[W]");
+  m.def("wall_set_exchange_and_jacobian", &wall_set_exchange_and_jacobian,
+        py::arg("walls"),
+        "Heat of walls that share streams (#1627).\n\n"
+        "Every stream has one mean temperature that all its walls drive against:\n"
+        "exact for walls between a stream and reservoirs, epsilon-NTU for one\n"
+        "wall alone, and no stream passes the temperatures around it.\n\n"
+        "Returns: WallSetResult with each wall's Q and analytic Jacobians.");
 
   m.def("wall_resistance_fixed_point_derivatives",
         &wall_resistance_fixed_point_derivatives, py::arg("T_hot"),

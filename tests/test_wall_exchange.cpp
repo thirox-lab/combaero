@@ -160,129 +160,213 @@ TEST(WallExchange, DerivativesMatchCentralDifferences) {
   }
 }
 
-// #1627: n walls between one stream and reservoirs, each told what the others
-// draw (UA against a reservoir). Their heat adds up to the exact solution of
-// C dT/dx = sum_i UA_i (T_i - T), and the stream stays below the hottest.
-// With its full capacity for each wall it passed it.
-TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
-  const double T_in = 400.0;
-  const double T_wall[] = {1500.0, 1100.0, 350.0};
-  const double h[] = {900.0, 300.0, 2000.0};
-  for (double C : {0.2, 1.0, 5.0, 100.0}) {
-    double UA[3];
-    double sum = 0.0;
-    double mean = 0.0;
-    for (int i = 0; i < 3; ++i) {
-      UA[i] = combaero::wall_stream_draw(
-                  exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).UA, kInf)
-                  .draw;
-      sum += UA[i];
-      mean += UA[i] * T_wall[i];
-    }
-    mean /= sum;
-    double Q = 0.0;
-    double alone = 0.0;
-    for (int i = 0; i < 3; ++i) {
-      Q -= wall_exchange_and_jacobian(h[i], T_in, C, kHb, T_wall[i], kInf, kLayers, kA, 0.0,
-                                      false, UA[i], 0.0, sum - UA[i], 0.0)
-               .Q;
-      alone -= exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).Q;
-    }
-    const double exact = C * (mean - T_in) * -std::expm1(-sum / C);
-    EXPECT_NEAR(Q, exact, 1e-12 * std::abs(exact)) << C;
-    EXPECT_LT(T_in + Q / C, 1500.0) << C;
-    if (C < 0.5) {
-      EXPECT_GT(T_in + alone / C, 1500.0) << C;  // what it was
+TEST(WallExchange, ConductanceDerivativesMatchCentralDifferences) {
+  const auto UA = [](double h_a, double h_b, double r) {
+    return wall_exchange_and_jacobian(h_a, kTa, 1.0, h_b, kTb, 2.0, {r}, kA, 0.0, false);
+  };
+  const double r0 = kLayers[0];
+  const WallCouplingResult r = UA(kHa, kHb, r0);
+  const double h = 1e-6;
+  const double by_a = (UA(kHa * (1 + h), kHb, r0).UA - UA(kHa * (1 - h), kHb, r0).UA) / (2 * h * kHa);
+  const double by_b = (UA(kHa, kHb * (1 + h), r0).UA - UA(kHa, kHb * (1 - h), r0).UA) / (2 * h * kHb);
+  const double by_r = (UA(kHa, kHb, r0 * (1 + h)).UA - UA(kHa, kHb, r0 * (1 - h)).UA) / (2 * h * r0);
+  EXPECT_NEAR(r.dUA_dh_a, by_a, 1e-7 * by_a);
+  EXPECT_NEAR(r.dUA_dh_b, by_b, 1e-7 * by_b);
+  EXPECT_NEAR(r.dUA_dR_wall, by_r, 1e-7 * std::abs(by_r));
+}
+
+namespace {
+using combaero::wall_set_exchange_and_jacobian;
+using combaero::WallOnStreams;
+using combaero::WallSetResult;
+
+double& input_of(WallOnStreams& w, int k) {
+  return k == 0 ? w.UA : k == 1 ? w.C_a : k == 2 ? w.C_b : k == 3 ? w.dT : w.share;
+}
+
+const std::vector<std::vector<double>>& slopes_of(const WallSetResult& r, int k) {
+  return k == 0   ? r.dQ_dUA
+         : k == 1 ? r.dQ_dC_a
+         : k == 2 ? r.dQ_dC_b
+         : k == 3 ? r.dQ_ddT
+                  : r.dQ_dshare;
+}
+
+// Every slope of every heat, by central differences.
+void expect_slopes(const std::vector<WallOnStreams>& walls, double tol) {
+  const WallSetResult r = wall_set_exchange_and_jacobian(walls);
+  double most = 0.0;
+  for (double Q : r.Q) {
+    most = std::max(most, std::abs(Q));
+  }
+  for (std::size_t j = 0; j < walls.size(); ++j) {
+    for (int k = 0; k < 5; ++k) {
+      auto up = walls;
+      auto down = walls;
+      const double v = input_of(up[j], k);
+      if (std::isinf(v) || v == 0.0) {
+        continue;
+      }
+      const double h = 1e-5 * std::abs(v);
+      input_of(up[j], k) += h;
+      input_of(down[j], k) -= h;
+      const auto Up = wall_set_exchange_and_jacobian(up).Q;
+      const auto Down = wall_set_exchange_and_jacobian(down).Q;
+      for (std::size_t i = 0; i < walls.size(); ++i) {
+        const double fd = (Up[i] - Down[i]) / (2.0 * h);
+        EXPECT_NEAR(slopes_of(r, k)[i][j], fd, tol * most / std::abs(v))
+            << "wall " << i << " by input " << k << " of wall " << j;
+      }
     }
   }
 }
+}  // namespace
 
-TEST(WallExchange, NothingBesideIsTheWallAlone) {
+TEST(WallSet, OneWallAloneIsEpsilonNtu) {
   for (bool cf : {false, true}) {
     for (const Case& c : kCases) {
       const WallCouplingResult alone = exchange(c.C_a, c.C_b, cf);
-      const WallCouplingResult own = wall_exchange_and_jacobian(
-          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1.3, 0.4, 0.0, 0.0);
-      EXPECT_EQ(alone.Q, own.Q);
-      EXPECT_EQ(alone.dQ_dh_a, own.dQ_dh_a);
-      EXPECT_EQ(alone.dQ_dC_a, own.dQ_dC_a);
-      EXPECT_EQ(own.dQ_ddraw_a, 0.0);
-      const WallCouplingResult trace = wall_exchange_and_jacobian(
-          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1.3, 0.4, 1e-9, 1e-9);
-      EXPECT_NEAR(trace.Q, alone.Q, 1e-6 * std::abs(alone.Q));
-    }
-  }
-}
-
-TEST(WallExchange, DerivativesBesideOtherWallsMatchCentralDifferences) {
-  constexpr int kN = 11;
-  struct P {
-    double v[kN];
-  };
-  for (bool cf : {false, true}) {
-    for (const Case& c : kCases) {
-      const P p0{{kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers[0], 0.9, 1.1, 1.3, 0.4}};
-      auto at = [&](const P& p) {
-        return wall_exchange_and_jacobian(p.v[0], p.v[1], p.v[2], p.v[3], p.v[4], p.v[5],
-                                          {p.v[6]}, kA, 0.0, cf, p.v[7], p.v[8], p.v[9], p.v[10]);
-      };
-      const WallCouplingResult r = at(p0);
-      const double dQ[kN] = {r.dQ_dh_a,    r.dQ_dT_aw_a, r.dQ_dC_a,    r.dQ_dh_b,
-                             r.dQ_dT_aw_b, r.dQ_dC_b,    r.dQ_dR_wall, r.dQ_ddraw_a,
-                             r.dQ_ddraw_b, r.dQ_dbeside_a, r.dQ_dbeside_b};
-      const double dUA[kN] = {r.dUA_dh_a, 0, 0, r.dUA_dh_b, 0, 0, r.dUA_dR_wall, 0, 0, 0, 0};
-      for (int i = 0; i < kN; ++i) {
-        if (std::isinf(p0.v[i])) {
+      for (int stream : {-1, 0}) {
+        if (stream == 0 && std::isinf(c.C_a)) {
           continue;
         }
-        P up = p0;
-        P down = p0;
-        const double step = 1e-6 * p0.v[i];
-        up.v[i] += step;
-        down.v[i] -= step;
-        const double fd = (at(up).Q - at(down).Q) / (2.0 * step);
-        EXPECT_NEAR(dQ[i], fd, 1e-6 * std::abs(fd) + 1e-9 * std::abs(r.Q) / p0.v[i])
-            << cf << " " << c.C_a << " " << c.C_b << " input " << i;
-        const double fdUA = (at(up).UA - at(down).UA) / (2.0 * step);
-        EXPECT_NEAR(dUA[i], fdUA, 1e-6 * std::abs(fdUA) + 1e-9 * r.UA / p0.v[i]) << i;
+        const auto r = wall_set_exchange_and_jacobian(
+            {{stream, -1, alone.UA, c.C_a, c.C_b, kTa - kTb, cf, 1.0}});
+        EXPECT_NEAR(r.Q[0], alone.Q, 1e-12 * std::abs(alone.Q)) << c.C_a << " " << c.C_b;
+        // A neighbour that hardly conducts leaves it alone.
+        const auto pair = wall_set_exchange_and_jacobian(
+            {{0, -1, alone.UA, c.C_a, c.C_b, kTa - kTb, cf, 1.0},
+             {0, -1, 1e-9 * alone.UA, c.C_a, 1.0, 100.0, cf, 1.0}});
+        if (!std::isinf(c.C_a)) {
+          EXPECT_NEAR(pair.Q[0], alone.Q, 1e-5 * std::abs(alone.Q));
+        }
       }
     }
   }
 }
 
-// A wall whose other side stands still draws nothing, and the draw fades in
-// with that side's flow; against a reservoir it is UA.
-// A neighbour that draws nothing leaves the wall its whole stream, and takes
-// its part from the first of what it starts to draw (#1658's review: slope 0).
-TEST(WallStreamShare, ANeighbourAtRestHasItsSlope) {
-  auto Q = [](double beside) {
-    return combaero::wall_exchange_and_jacobian(50.0, 900.0, 0.4, 80.0, 400.0, 2.0,
-                                                {1e-4}, 0.1, 0.0, false, 1.7, 0.0,
-                                                beside, 0.0);
-  };
-  const double h = 1e-7;
-  EXPECT_LT(Q(0.0).dQ_dbeside_a, 0.0);
-  EXPECT_NEAR(Q(0.0).dQ_dbeside_a, (Q(h).Q - Q(0.0).Q) / h,
-              1e-5 * std::abs(Q(0.0).dQ_dbeside_a));
+// Each wall's own heat, not only their sum: UA_i times the mean of T_i - T(x)
+// along C dT/dx = sum UA_i (T_i - T).
+TEST(WallSet, ExactBetweenAStreamAndReservoirs) {
+  const std::vector<double> UA = {3.0, 1.0, 0.5};
+  const std::vector<double> T = {1500.0, 900.0, 600.0};
+  const double T_in = 400.0;
+  double sum = 0.0;
+  double T_eq = 0.0;
+  for (std::size_t i = 0; i < 3; ++i) {
+    sum += UA[i];
+    T_eq += UA[i] * T[i];
+  }
+  T_eq /= sum;
+  for (double C : {1e-6, 1e-2, 1.0, 1e3}) {
+    std::vector<WallOnStreams> walls;
+    for (std::size_t i = 0; i < 3; ++i) {
+      walls.push_back({-1, 0, UA[i], kInf, C, T[i] - T_in, false, 1.0});
+    }
+    const auto r = wall_set_exchange_and_jacobian(walls);
+    const double mean = T_eq + (T_in - T_eq) * -std::expm1(-sum / C) * C / sum;
+    for (std::size_t i = 0; i < 3; ++i) {
+      EXPECT_NEAR(r.Q[i], UA[i] * (T[i] - mean), 1e-9 * UA[i] * T[i]) << C;
+    }
+  }
 }
 
-TEST(WallStreamDraw, IsWhatTheOtherSideCanTakeUp) {
-  using combaero::wall_stream_draw;
-  EXPECT_EQ(wall_stream_draw(3.0, 0.0).draw, 0.0);
-  EXPECT_EQ(wall_stream_draw(3.0, kInf).draw, 3.0);
-  EXPECT_EQ(wall_stream_draw(3.0, kInf, 0.0).draw, 0.0);
-  double last = 0.0;
-  for (double W : {1e-9, 1e-3, 1.0, 1e3}) {
-    const auto r = wall_stream_draw(3.0, W, 0.8);
-    EXPECT_NEAR(r.draw, 0.8 * W * -std::expm1(-3.0 / W), 1e-12) << W;
-    EXPECT_GT(r.draw, last);
-    last = r.draw;
-    const double h = 1e-6;
-    auto fd = [&](double a, double b, double step) { return (a - b) / (2.0 * step); };
-    EXPECT_NEAR(r.d_dUA, fd(wall_stream_draw(3.0 + h, W, 0.8).draw,
-                            wall_stream_draw(3.0 - h, W, 0.8).draw, h), 1e-7) << W;
-    EXPECT_NEAR(r.d_dW, fd(wall_stream_draw(3.0, W * (1 + h), 0.8).draw,
-                           wall_stream_draw(3.0, W * (1 - h), 0.8).draw, W * h), 1e-6) << W;
-    EXPECT_NEAR(r.d_duptake, r.draw / 0.8, 1e-12) << W;
+TEST(WallSet, SlopesMatchCentralDifferences) {
+  // Streams 0 to 2 all walled to each other, one to a reservoir, one to a
+  // stream of its own that takes up a part, both arrangements.
+  for (double C : {1e-3, 0.3, 2.0}) {
+    expect_slopes({{0, 1, 0.7, C, 1.0, 900.0, false, 1.0},
+                   {1, 2, 0.4, 1.02, 3.0, -300.0, true, 1.0},
+                   {2, 0, 0.2, 2.9, 1.05 * C, -600.0, true, 1.0},
+                   {-1, 1, 1.5, kInf, 1.0, 250.0, false, 1.0},
+                   {2, -1, 0.9, 3.1, kInf, 120.0, false, 0.6}},
+                  1e-6);
+  }
+  // Balanced counterflow at 20 NTU, where the least resistance holds.
+  expect_slopes({{0, 1, 20.0, 1.0, 1.0, 500.0, true, 1.0},
+                 {0, -1, 0.3, 1.0, 2.0, -200.0, false, 1.0},
+                 {1, -1, 0.3, 1.0, 2.0, 300.0, true, 1.0}},
+                1e-6);
+}
+
+// Two dead ends and what flows beside them: each slope is that of the flow
+// that starts, and a set with nothing in motion has none (#1245).
+TEST(WallSet, StreamsAtRest) {
+  const auto ring = [](double C_1, double C_2) {
+    return std::vector<WallOnStreams>{{0, 1, 0.3, C_1, 2.0, 500.0, false, 1.0},
+                                      {1, 2, 0.3, 2.1, C_2, 500.0, false, 1.0},
+                                      {2, 3, 0.3, C_2, 3.0, 100.0, false, 1.0},
+                                      {3, 0, 0.3, 3.1, C_1, -1100.0, false, 1.0}};
+  };
+  const auto rest = wall_set_exchange_and_jacobian(ring(0.0, 0.0));
+  EXPECT_NEAR(rest.Q[0] - rest.Q[3], 0.0, 1e-9);  // through stream 0, none kept
+  EXPECT_NEAR(rest.Q[1] - rest.Q[2], 0.0, 1e-9);
+  const double h = 1e-7;
+  const auto on = wall_set_exchange_and_jacobian(ring(h, 0.0));
+  for (std::size_t i = 0; i < 4; ++i) {
+    const double fd = (on.Q[i] - rest.Q[i]) / h;
+    EXPECT_NEAR(rest.dQ_dC_a[i][0] + rest.dQ_dC_b[i][3], fd, 1e-4 * std::abs(fd) + 1e-3) << i;
+  }
+  // A stream that starts takes heat from one at rest that others keep warm.
+  const auto warm = [](double C_0) {
+    return wall_set_exchange_and_jacobian({{0, 1, 0.3, C_0, 0.0, -600.0, false, 1.0},
+                                           {1, -1, 0.5, 0.0, kInf, -500.0, false, 1.0}});
+  };
+  const double start = (warm(h).Q[0] - warm(0.0).Q[0]) / h;
+  EXPECT_LT(start, -100.0);
+  EXPECT_NEAR(warm(0.0).dQ_dC_a[0][0], start, 1e-4 * std::abs(start));
+  const auto still = wall_set_exchange_and_jacobian(
+      {{0, 1, 0.3, 0.0, 0.0, 500.0, false, 1.0}, {1, -1, 0.3, 0.0, 0.0, 500.0, false, 1.0}});
+  for (std::size_t i = 0; i < 2; ++i) {
+    EXPECT_EQ(still.Q[i], 0.0);
+    for (std::size_t j = 0; j < 2; ++j) {
+      EXPECT_EQ(still.dQ_dC_a[i][j], 0.0);
+      EXPECT_EQ(still.dQ_dC_b[i][j], 0.0);
+    }
+  }
+}
+
+// A neighbour with nothing flowing behind it takes nothing and holds nothing.
+TEST(WallSet, AWallToStillGasLeavesTheOtherAlone) {
+  for (const Case& c : kCases) {
+    if (std::isinf(c.C_a)) {
+      continue;
+    }
+    const WallCouplingResult alone = exchange(c.C_a, c.C_b, true);
+    const auto pair = wall_set_exchange_and_jacobian(
+        {{0, -1, alone.UA, c.C_a, c.C_b, kTa - kTb, true, 1.0},
+         {0, -1, 5.0, c.C_a, 0.0, 800.0, false, 1.0}});
+    EXPECT_NEAR(pair.Q[0], alone.Q, 1e-9 * std::abs(alone.Q)) << c.C_a << " " << c.C_b;
+    EXPECT_NEAR(pair.Q[1], 0.0, 1e-20);
+  }
+}
+
+// Three streams at 20 to 37 NTU, one against the others: the hot one left at
+// 310 K among gases of 582 to 1492 K where the least resistance was not held.
+TEST(WallSet, NoStreamPassesItsSurroundings) {
+  const double C[] = {0.621, 0.651, 0.313};
+  const double T[] = {582.0, 1492.0, 845.0};
+  const auto r = wall_set_exchange_and_jacobian(
+      {{0, 1, 19.44, C[0], C[1], T[0] - T[1], true, 1.0},
+       {0, 2, 6.3, C[0], C[2], T[0] - T[2], true, 1.0},
+       {1, 2, 11.58, C[1], C[2], T[1] - T[2], false, 1.0}});
+  const double out[] = {T[0] - (r.Q[0] + r.Q[1]) / C[0], T[1] + (r.Q[0] - r.Q[2]) / C[1],
+                        T[2] + (r.Q[1] + r.Q[2]) / C[2]};
+  for (double t : out) {
+    EXPECT_GT(t, 582.0);
+    EXPECT_LT(t, 1492.0);
+  }
+}
+
+// A ring of walls at 1e6 NTU in balanced counterflow, found in a creeping
+// network: with no least resistance the set is singular.
+TEST(WallSet, ARingOfPerfectContactsStaysFinite) {
+  const auto r = wall_set_exchange_and_jacobian({{0, 1, 0.19, 4.7e-8, 1.2e-8, 657.0, true, 1.0},
+                                                 {2, 1, 0.065, 4.1e-8, 1.0e-8, -535.0, true, 1.0},
+                                                 {-1, 0, 0.87, 9e-4, 4.8e-8, -213.0, false, 1.0},
+                                                 {0, 2, 0.091, 4.4e-8, 4.4e-8, 1192.0, true, 1.0},
+                                                 {2, 1, 0.13, 4.1e-8, 1.0e-8, -535.0, false, 1.0}});
+  for (double Q : r.Q) {
+    EXPECT_LT(std::abs(Q), 0.87 * 1200.0);
   }
 }

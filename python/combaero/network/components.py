@@ -1482,8 +1482,9 @@ class WallLayer:
 
 
 class _WallSlopes(NamedTuple):
-    """What a wall's heat, or its conductance UA, moves with: the sides' h and
-    T_aw, and for a radiating face its stream's Tt, P and composition."""
+    """What a wall's heat, its conductance UA or its drive moves with: the
+    sides' h and T_aw, and for a radiating face its stream's Tt, P and
+    composition."""
 
     h_a: float
     T_aw_a: float
@@ -1495,11 +1496,6 @@ class _WallSlopes(NamedTuple):
     Tt_b: float = 0.0
     P_b: float = 0.0
     Y_b: list[float] | None = None
-
-
-#: A coupling's slopes in the draws on the streams it shares (#1627): C++
-#: ``WallCouplingResult``'s fields.
-_SHARING = ("dQ_dbeside_a", "dQ_dbeside_b", "dQ_ddraw_a", "dQ_ddraw_b")
 
 
 class _WallCoupling:
@@ -1520,12 +1516,12 @@ class _WallCoupling:
         "UA",
         "effectiveness",
         "dQ_dR_wall",
-        *_SHARING,
     )
 
     def __init__(
         self,
         res: Any,
+        drive: float,
         dQ_dh_b_factor: float = 1.0,
         dR_wall: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
         *,
@@ -1541,7 +1537,10 @@ class _WallCoupling:
         self.dQ_dT_aw_b = res.dQ_dT_aw_b + g * dR_wall[1]
         self.dQ_dh_a = res.dQ_dh_a + g * dR_wall[2]
         self.dQ_dh_b = (res.dQ_dh_b + g * dR_wall[3]) * dQ_dh_b_factor
-        #: UA's own slopes: a wall beside this one reads it in its draw (#1627).
+        #: The drive and UA with their slopes: what the walls that share a
+        #: stream with this one read of it (#1627).
+        self.drive = drive
+        self.d_drive = _WallSlopes(0.0, 1.0, 0.0, -1.0)
         self.dUA = _WallSlopes(
             h_a=res.dUA_dh_a + res.dUA_dR_wall * dR_wall[2],
             T_aw_a=res.dUA_dR_wall * dR_wall[0],
@@ -2274,8 +2273,6 @@ class ThermalWall:
         A_conv_a: float,
         C_a: float = math.inf,
         gas_a: "tuple[float, float, Any] | None" = None,
-        draw: tuple[float, float] = (0.0, 0.0),
-        beside: tuple[float, float] = (0.0, 0.0),
     ) -> _WallCoupling | _RadiativeWallCoupling:
         """A HeatLoss wall's exchange (#970): ``compute_coupling`` with side B
         the external reservoir (h, T_ext, C = inf), so Q > 0 leaves side A's
@@ -2295,8 +2292,6 @@ class ThermalWall:
             False,
             gas_a=gas_a,
             gas_b=None,
-            draw=draw,
-            beside=beside,
         )
 
     @property
@@ -2348,8 +2343,6 @@ class ThermalWall:
         counterflow: bool = False,
         gas_a: "tuple[float, float, Any] | None" = None,
         gas_b: "tuple[float, float, Any] | None" = None,
-        draw: tuple[float, float] = (0.0, 0.0),
-        beside: tuple[float, float] = (0.0, 0.0),
     ) -> _WallCoupling | _RadiativeWallCoupling:
         """Compute heat transfer rate and wall temperature using analytical Jacobians.
 
@@ -2370,11 +2363,6 @@ class ThermalWall:
         gas_a, gas_b : tuple | None
             Each side's stream state (Tt [K], P [Pa], Y), read by that side's
             radiation (``radiation_a`` / ``radiation_b``) only.
-        draw, beside : tuple[float, float]
-            Where side A's or side B's stream washes other walls too (#1627):
-            what this wall and what those draw from it [W/K]
-            (C++ ``wall_stream_draw``). The wall exchanges with its share of
-            the stream, with all of it where nothing is beside it.
 
         Returns
         -------
@@ -2419,8 +2407,6 @@ class ThermalWall:
                 r_b if per_side else 1.0,
                 gas_a,
                 gas_b,
-                draw,
-                beside,
             )
 
         def profile(t_over_k: list[float]) -> list[float]:
@@ -2510,11 +2496,10 @@ class ThermalWall:
             A_eff,
             self.R_fouling,
             counterflow,
-            *draw,
-            *beside,
         )
         return _WallCoupling(
             res,
+            float(T_aw_a) - float(T_aw_b),
             dQ_dh_b_factor=r_b if per_side else 1.0,
             dR_wall=kT or (0.0, 0.0, 0.0, 0.0),
             profile=prof,
@@ -2539,8 +2524,6 @@ class ThermalWall:
         r_b: float,
         gas_a: "tuple[float, float, Any] | None",
         gas_b: "tuple[float, float, Any] | None",
-        draw: tuple[float, float],
-        beside: tuple[float, float],
     ) -> _RadiativeWallCoupling:
         """compute_coupling with radiation on a face (#793), per unit of side
         A's area (h_b, and side B's radiation coefficient, scaled by r_b).
@@ -2653,11 +2636,10 @@ class ThermalWall:
             A_eff,
             self.R_fouling,
             counterflow,
-            *draw,
-            *beside,
         )
 
-        # Chain: Q(s, R_wall), and UA(s, R_wall) alike, s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
+        # Chain: Q(s, R_wall), and UA and the drive alike,
+        # s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
         # p = [T_aw_a, h_a, T_aw_b, h_b, R_wall, T_src_a, k_a, T_src_b, k_b].
         S = [list(row) for row in rad.d]
         n_p = len(S[0])
@@ -2719,8 +2701,9 @@ class ThermalWall:
             UA=res.UA,
             effectiveness=res.effectiveness,
             dQ_dR_wall=res.dQ_dR_wall,
-            **{name: getattr(res, name) for name in _SHARING},
             dUA=dUA,
+            drive=float(rad.T_a) - float(rad.T_b),
+            d_drive=chain([0.0, 1.0, 0.0, -1.0], 0.0),
             dQ_dh_a=dQ.h_a,
             dQ_dT_aw_a=dQ.T_aw_a,
             dQ_dh_b=dQ.h_b,

@@ -668,16 +668,9 @@ struct WallCouplingResult {
   double dQ_dC_b = 0.0;      // dQ/dC_b [K]
   double UA = 0.0;           // overall conductance [W/K]
   double effectiveness = 0.0;  // Q / (C_min dT) [-] (0 when C_min dT = 0)
-  // Walls that share a stream (#1627): this heat's partials in what the walls
-  // beside this one draw from side A's (B's) stream, and in what it draws
-  // itself (wall_stream_draw); and UA's own partials, which a draw reads.
-  double dQ_dbeside_a = 0.0;     // [K]
-  double dQ_dbeside_b = 0.0;     // [K]
-  double dQ_ddraw_a = 0.0;       // [K]
-  double dQ_ddraw_b = 0.0;       // [K]
-  double dUA_dh_a = 0.0;         // dUA/dh_a [m^2]
-  double dUA_dh_b = 0.0;         // dUA/dh_b [m^2]
-  double dUA_dR_wall = 0.0;      // dUA/d(t/k) [W^2/(m^2*K^2)]
+  double dUA_dh_a = 0.0;       // dUA/dh_a [m^2]
+  double dUA_dh_b = 0.0;       // dUA/dh_b [m^2]
+  double dUA_dR_wall = 0.0;    // dUA/d(t/k) [W^2/(m^2*K^2)]
   // dQ/d(t/k) of any one layer, = dQ/dR_fouling [W^2/(m^2*K)] (#932): Q moves
   // with the layers' resistances only through their sum. A caller whose t/k
   // depends on temperature (k(T)) chains it through this.
@@ -738,42 +731,62 @@ WallCouplingResult wall_coupling_and_jacobian(
 //   counterflow  Q = dT G / (1 + G / C_max),  G = UA g(UA (1/C_min - 1/C_max))
 // with g(x) = (1 - e^-x) / x. Derivatives analytic; Q and its T_aw, h
 // derivatives are the linear coupling's at NTU -> 0.
-//   draw_a, draw_b, beside_a, beside_b: where one stream washes several walls
-//     (#1627), what this wall and what the others draw from it, on each side
-//     [W/K] (wall_stream_draw). It then exchanges with the share draw / (draw +
-//     beside) of the stream; with nothing beside it, with all of it. The shares
-//     add up to 1, so the stream passes no T_aw it exchanges with. With its
-//     full capacity for each wall it could: gas heated to 2294 K by 1500 K.
 WallCouplingResult wall_exchange_and_jacobian(
     double h_a, double T_aw_a, double C_a,
     double h_b, double T_aw_b, double C_b,
     const std::vector<double> &t_over_k_layers,
     double A,
     double R_fouling,
-    bool counterflow,
-    double draw_a = 0.0,
-    double draw_b = 0.0,
-    double beside_a = 0.0,
-    double beside_b = 0.0);
+    bool counterflow);
 
-// What a wall draws from a stream that others share (#1627), per kelvin: its
-// weight there,
-//   draw = uptake W (1 - exp(-UA / W)),
-// W [W/K] the capacity rate of the flow that washes its other side (+inf for a
-// reservoir: draw = UA), uptake the part of the heat a node there takes up
-// (1, or less with next to no flow). Between one stream and reservoirs the
-// walls' heat then adds up to the exact one, C (T* - T_in) (1 - exp(-sum UA /
-// C)) with T* the reservoirs' UA-weighted mean. A wall whose other side stands
-// still passes no heat and takes no share, and takes one up smoothly as that
-// flow starts, either way. By UA alone it did neither: a dead wall cut its
-// neighbour's heat by a third, and a reversal stepped the outlet by 115 K.
-struct WallDraw {
-  double draw = 0.0;       // [W/K]
-  double d_dUA = 0.0;      // [-]
-  double d_dW = 0.0;       // [-]
-  double d_duptake = 0.0;  // [W/K]
+// Walls that share streams (#1627). Each wall alone against a stream's whole
+// capacity rate keeps to its epsilon-NTU limit, and two together could heat a
+// gas past the gas that heats it (2294 K by 1500 K). Here every stream has one
+// mean temperature that all its walls drive against:
+//   theta  = its rise over the inlet = sum(heat into it) psi(Z / C) / C,
+//            psi(y) = 1 / (1 - e^-y) - 1 / y, Z = sum(D) of its walls,
+//   Q      = D (dT + theta_a) for a wall that shares only stream a,
+//   Q (1/D_a + 1/D_b - 1/K) = dT + theta_a - theta_b where it shares both,
+// with K the wall's epsilon-NTU conductance and D = -C ln(1 - K / C) the one
+// it has against the stream's mean. There, C is the stream's capacity rate plus
+// what its other walls can draw from it, W (1 - exp(-UA / W)) each with W on
+// their far side: they hold its temperature as more flow would.
+// The bracket of a wall that shares both is WALL_SET_LEAST_RESISTANCE / UA at
+// least.
+// A linear system, exact for walls between a stream and reservoirs, epsilon-NTU
+// for one wall alone. No stream passes the temperatures around it: none in
+// 26,000 random sets of up to 10 NTU a wall, in counterflow of up to 50 a few in
+// 10,000. Mean error of the outlets against the coupled equations
+// 1.1, 2.4 and 4.4 % of that span at up to 3, 10 and 50 NTU a wall.
+//
+// Least resistance between the means of two streams that both wash other walls,
+// in units of 1 / UA, its value where the difference of the two runs even along
+// the wall. In balanced counterflow the resistance that gives epsilon-NTU for
+// the wall alone falls below 0 from some 5 NTU (the means cross), and a ring of
+// such walls would drive heat round. Scan, 2,500 random sets each, mean error
+// at up to 3 / 10 / 50 NTU a wall in mixed flow: 1.11 / 2.43 / 4.36 % at 0.02,
+// 1.11 / 2.44 / 4.38 at 0.2, 1.11 / 2.47 / 4.42 at 0.5, 1.24 / 2.68 / 4.59 at 1.
+constexpr double WALL_SET_LEAST_RESISTANCE = 0.2;
+
+struct WallOnStreams {
+  int stream_a = -1;  // the streams this wall shares with others in the set, by
+  int stream_b = -1;  // number from 0; -1: its own stream, or a reservoir
+  double UA = 0.0;    // [W/K]
+  double C_a = 0.0;   // capacity rates [W/K], +inf: a reservoir
+  double C_b = 0.0;
+  double dT = 0.0;    // T_aw_a - T_aw_b at the inlets [K]
+  bool counterflow = false;
+  double share = 1.0;  // of Q that goes into the streams: below 1 where a node
+                       // on the far side takes up no more [-]
 };
-WallDraw wall_stream_draw(double UA, double W, double uptake = 1.0);
+
+struct WallSetResult {
+  std::vector<double> Q;  // per wall [W], positive A->B
+  // [i][j]: dQ_i by wall j's UA [K], C_a and C_b [K], dT [W/K], share [W]
+  std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
+};
+
+WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &walls);
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
 // sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),

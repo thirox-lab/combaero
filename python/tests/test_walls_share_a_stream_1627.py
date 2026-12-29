@@ -2,10 +2,10 @@
 
 Each wall used to exchange with the stream's whole capacity rate. Every wall
 alone kept to the epsilon-NTU limit, and two together could heat a gas past
-the gas that heated it. A wall now takes its share of the stream, in proportion
-to what it can draw from it: its conductance, limited by the flow that washes
-its other side (``wall_stream_draw``). The walls beside it enter its heat, and
-its slopes, through their draws.
+the gas that heated it. Walls that share streams are solved together now, each
+stream at one mean temperature that all its walls drive against (C++
+``wall_set_exchange_and_jacobian``), and each wall's heat moves with what all
+the others read.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from combaero.network import (
     HeatLoss,
     ImpingementArray,
     MassFlowBoundary,
+    MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
     PlenumNode,
@@ -33,7 +34,6 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
-from combaero.network import solver as solver_module
 from combaero.network._eval_context import EvalContext
 
 _AIR = list(cb.species.dry_air_mass())
@@ -279,15 +279,15 @@ def test_the_slopes_meet_finite_differences(name: str, monkeypatch: pytest.Monke
         assert _worst_T_slope(s, z) < 1e-6
 
     # Without the neighbours' part they are wrong: the check can see it.
-    exchange = solver_module._WallReader.exchange
+    chained = NetworkSolver._shared_heat_slopes
 
-    def alone(self: object, wall: object) -> object:
-        ex = exchange(self, wall)
-        if ex is not None:
-            ex.draws.clear()
-        return ex
+    def own(self: NetworkSolver, shared: object, i: int, *a: object) -> np.ndarray:
+        chained(self, shared, i, *a)
+        by = np.zeros_like(shared.by_inputs[i])
+        by[5 * i : 5 * i + 5] = shared.by_inputs[i][5 * i : 5 * i + 5]
+        return by @ shared.inputs
 
-    monkeypatch.setattr(solver_module._WallReader, "exchange", alone)
+    monkeypatch.setattr(NetworkSolver, "_shared_heat_slopes", own)
     assert _worst_T_slope(s, x) > 1e-4
 
 
@@ -382,58 +382,90 @@ def test_a_neighbours_flow_turns_round_without_a_step() -> None:
     assert outlet(-1e-6)[0] == pytest.approx(up, abs=5.0)
 
 
-def _coupled(
-    UA: np.ndarray, H: np.ndarray, T: np.ndarray, counter: np.ndarray, T_in: float
-) -> float:
-    """Heat [W] a stream of 1 W/K takes from others through walls side by side,
-    from their coupled equations: dT/dx = A T, each known at its own inlet."""
-    n = len(UA)
-    A = np.zeros((n + 1, n + 1))
-    A[0, 0], A[0, 1:] = -UA.sum(), UA
-    turn = np.where(counter, -1.0, 1.0)
-    for i in range(n):
-        A[i + 1, 0] = turn[i] * UA[i] / H[i]
-        A[i + 1, i + 1] = -A[i + 1, 0]
+def _coupled(C: np.ndarray, T: np.ndarray, turn: np.ndarray, walls: list[tuple]) -> np.ndarray:
+    """The outlets of streams side by side, walls (a, b, UA) between them, from
+    their coupled equations: dT/dx = A T, each known at its own inlet."""
+    n = len(C)
+    A = np.zeros((n, n))
+    for a, b, UA in walls:
+        for p, q in ((a, b), (b, a)):
+            A[p, p] -= turn[p] * UA / C[p]
+            A[p, q] += turn[p] * UA / C[p]
     step = A / 2**16  # exp(A) by squaring: A can be defective
-    end = np.linalg.matrix_power(np.eye(n + 1) + step + step @ step / 2.0, 2**16)
-    M, rhs = np.eye(n + 1), np.r_[T_in, T]
-    M[1:][counter] = end[1:][counter]
-    return float((end @ np.linalg.solve(M, rhs))[0] - T_in)
+    end = np.linalg.matrix_power(np.eye(n) + step + step @ step / 2.0, 2**16)
+    M = np.where(turn[:, None] < 0.0, end, np.eye(n))
+    start = np.linalg.solve(M, T)
+    return np.where(turn > 0.0, end @ start, start)
 
 
-def test_the_total_is_close_to_the_coupled_streams() -> None:
-    """Two or three streams beside one, UA 0.1 to 3 and capacity rates 0.03 to
-    30 times its own, either way round: 0.5 % of the inlets' span off on average
-    and 4 % at worst; 14 % and 114 % with the whole stream for each wall."""
+def _outlets(
+    C: np.ndarray, T: np.ndarray, turn: np.ndarray, walls: list[tuple], together: bool
+) -> np.ndarray:
+    """The same by the kernel, all walls of a set or each on its own."""
+    washes = np.bincount([s for a, b, _ in walls for s in (a, b)], minlength=len(C))
+    ends = [
+        [s if together and washes[s] > 1 else -1 for s in pair] for pair in (w[:2] for w in walls)
+    ]
+    heat = _solver_tools.wall_set_exchange_and_jacobian(
+        [
+            _solver_tools.WallOnStreams(*e, UA, C[a], C[b], T[a] - T[b], turn[a] != turn[b])
+            for e, (a, b, UA) in zip(ends, walls, strict=True)
+        ]
+    ).Q
+    out = T.copy()
+    for (a, b, _), Q in zip(walls, heat, strict=True):
+        out[a] -= Q / C[a]
+        out[b] += Q / C[b]
+    return out
+
+
+@pytest.mark.parametrize("arrangement", ["star", "mesh"])
+def test_every_outlet_is_close_to_the_coupled_streams(arrangement: str) -> None:
+    """Three to five streams, walls from one to all others or between any two,
+    0.1 to 3 NTU each, either way round: every stream's outlet. With the whole
+    stream for each wall 5 and 7 % off on average, up to 45 %."""
     rng = np.random.default_rng(7)
-    shared, whole = [], []
-    exchange = _solver_tools.wall_exchange_and_jacobian
-    for _ in range(400):
-        n = int(rng.integers(2, 4))
-        UA, H = 10.0 ** rng.uniform(-1.0, 0.5, n), 10.0 ** rng.uniform(-1.5, 1.5, n)
-        H = np.maximum(H, 0.1 * UA)  # beyond, exp(A) cannot be inverted
-        T, counter = rng.uniform(700.0, 1800.0, n), rng.random(n) < 0.5
-        want = _coupled(UA, H, T, counter, 400.0)
-        draw = [_solver_tools.wall_stream_draw(u, w).draw for u, w in zip(UA, H, strict=True)]
-        for out, mine in ((shared, draw), (whole, [0.0] * n)):
-            Q = 0.0
-            for i in range(n):
-                h = 2.0 * UA[i]  # on 1 m2, both sides
-                rest = sum(mine) - mine[i]
-                Q -= exchange(
-                    h, 400.0, 1.0, h, T[i], H[i], [], 1.0, 0.0, bool(counter[i]), mine[i], 0.0,
-                    rest, 0.0,
-                ).Q  # fmt: skip
-            out.append(abs(Q - want) / (T.max() - 400.0))
-            if out is shared:
-                assert T.max() - 400.0 > Q
-    assert np.mean(shared) < 0.008 and np.max(shared) < 0.06
-    assert np.mean(whole) > 0.1
+    shared, alone = [], []
+    for _ in range(300):
+        n = int(rng.integers(3, 6))
+        C, T = 10.0 ** rng.uniform(-1.0, 1.0, n), rng.uniform(300.0, 1500.0, n)
+        turn = rng.choice([-1.0, 1.0], n)
+        pairs = [(a, b) for a in range(n) for b in range(a + 1, n)]
+        pairs = (
+            pairs[: n - 1] if arrangement == "star" else [p for p in pairs if rng.random() < 0.6]
+        )
+        if len(pairs) < 2:
+            continue
+        walls = [(a, b, min(C[a], C[b]) * 10.0 ** rng.uniform(-1.0, 0.5)) for a, b in pairs]
+        want = _coupled(C, T, turn, walls)
+        for off, together in ((shared, True), (alone, False)):
+            got = _outlets(C, T, turn, walls, together)
+            off.append(np.abs(got - want).max() / np.ptp(T))
+            if together:
+                assert T.min() - 1e-9 < got.min() and got.max() < T.max() + 1e-9
+    assert np.mean(shared) < 0.03 and np.max(shared) < 0.2
+    assert np.mean(alone) > 0.1
 
 
-@pytest.mark.xfail(strict=True, reason="#1660: driven by the shared stream's inlet T")
+def test_segments_come_closer_to_the_coupled_streams() -> None:
+    """A passage drawn in 2 and 4 pieces: the error falls with their number
+    squared, for the small streams too. Shares of the stream fell with the
+    number only, behind each wall with the whole stream (review of #1658)."""
+    C, T = np.array([1.0, 0.1, 5.0]), np.array([400.0, 1500.0, 900.0])
+    turn, walls = np.ones(3), [(0, 1, 0.3), (0, 2, 1.5)]
+    want, off = _coupled(C, T, turn, walls), []
+    for pieces in (1, 2, 4, 8):
+        t = T
+        for _ in range(pieces):
+            t = _outlets(C, t, turn, [(a, b, UA / pieces) for a, b, UA in walls], True)
+        off.append(np.abs(t - want).max())
+    assert off[0] < 75.0
+    assert all(b < 0.35 * a for a, b in zip(off, off[1:], strict=False))
+
+
 def test_a_small_stream_reaches_the_gas_a_strong_wall_holds() -> None:
-    """A trickle at 1500 K on a cold duct that a wall holds at 500 K."""
+    """A trickle at 1500 K on a cold duct that a wall holds at 500 K. It left at
+    412 K with the whole of the duct's stream, at 1322 K with a share of it."""
     g = FlowNetwork()
     _duct(g, "b", 2e-4, 400.0, area=0.2)
     _duct(g, "c", 2e-6, 1500.0, area=0.2)
@@ -443,24 +475,87 @@ def test_a_small_stream_reaches_the_gas_a_strong_wall_holds() -> None:
     )
     g.add_wall(ThermalWall("w", "c", "b", layers=layers))
     _, r = _solve(g)
-    assert r["b_mix.Tt"] == pytest.approx(500.0, abs=15.0)
-    assert r["c_mix.Tt"] == pytest.approx(500.0, abs=15.0)
+    assert r["b_mix.Tt"] == pytest.approx(500.0, abs=10.0)
+    assert r["c_mix.Tt"] == pytest.approx(500.0, abs=10.0)
 
 
-def test_the_wash_of_a_gap_is_all_that_arrives() -> None:
-    """A row's wall draws on the hot duct by the gap flow that washes it, its
-    own jets and what comes along the gap, at the plate's feed."""
-    g = _array(1, creeping=False)
-    s, r = _solve(g)
-    x = np.array(r["__x_solution__"])
-    ctx = EvalContext()
-    s._propagate_states(x, with_relay=False, ctx=ctx)
-    reader = solver_module._WallReader(s, x, ctx)
-    plate, _ = reader.sides(g.walls["w6_0"])
-    W = s._wash_capacity(plate, x, ctx)
-    cp = cb.cp_mass(600.0, list(cb.mass_to_mole(_AIR)))
-    assert pytest.approx((r["ia__p6.m_dot"] + r["ia__x5.m_dot"]) * cp, rel=1e-12) == W.C
-    assert r["ia__x5.m_dot"] > r["ia__p6.m_dot"]
+def _through(orientation: str = "aligned") -> tuple[NetworkSolver, np.ndarray]:
+    """Duct b between a hot and a cold one, with 400 K gas at one end and
+    1500 K at the other."""
+    g = FlowNetwork()
+    _duct(g, "b", 1e-3, 400.0)
+    _duct(g, "a", 1e-3, 1500.0)
+    _duct(g, "c", 1e-3, 300.0)
+    g.add_node(PressureBoundary("warm", Pt=1.0e5, Tt=1500.0, Y=_AIR))
+    g.add_element(ChannelElement("b_back", "warm", "b_mix", length=0.1, diameter=0.02))
+    g.add_wall(ThermalWall("ab", "a", "b", orientation=orientation))
+    g.add_wall(ThermalWall("bc", "b", "c"))
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0())
+    x[s._name_to_index["b_back.m_dot"]] = 2e-3
+    return s, x
+
+
+def test_a_shared_stream_turns_round_without_a_step() -> None:
+    """The gas of a duct at rest would carry heat from wall to wall, by the h of
+    the end it last came from. The other ducts' outlets do not step."""
+    s, x0 = _through()
+    m = s._name_to_index["b.m_dot"]
+
+    def outlets(flow: float) -> list[float]:
+        x = x0.copy()
+        x[m] = flow
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx)
+        return [float(ctx.nodes[n].Tt) for n in ("a_mix", "c_mix")]
+
+    assert outlets(1e-13) == pytest.approx(outlets(-1e-13), abs=1e-3)
+    assert outlets(0.0) == pytest.approx(outlets(1e-13), abs=1e-3)
+    # and it does carry heat as soon as it flows
+    assert outlets(2e-6)[1] > outlets(0.0)[1] + 5.0
+
+
+@pytest.mark.parametrize("flow", [3e-7, -6e-7, 1e-4])
+def test_the_slopes_hold_where_a_shared_stream_fades(flow: float) -> None:
+    s, x = _through("opposed")
+    x[s._name_to_index["b.m_dot"]] = flow
+    assert _worst_T_slope(s, x) < 1e-6
+
+
+def _to_a_chamber() -> FlowNetwork:
+    """Two ducts walled to each other and both to one chamber."""
+    g = FlowNetwork()
+    _duct(g, "a", 1e-3, 500.0)
+    _duct(g, "b", 2e-3, 700.0)
+    g.add_node(MassFlowBoundary("hot_in", m_dot=1e-2, Tt=1500.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("hot", area=3e-3, surface=ConvectiveSurface(area=0.05)))
+    g.add_node(PressureBoundary("hot_out", Pt=1.0e5, Tt=1500.0, Y=_AIR))
+    g.add_element(ChannelElement("feed", "hot_in", "hot", length=0.1, diameter=0.05))
+    g.add_element(ChannelElement("tail", "hot", "hot_out", length=0.1, diameter=0.05))
+    for name, ends in (("wa", ("a", "hot")), ("wb", ("b", "hot")), ("ab", ("a", "b"))):
+        g.add_wall(ThermalWall(name, *ends))
+    return g
+
+
+def test_the_slopes_hold_where_a_node_takes_part_of_the_heat() -> None:
+    """A chamber with next to no flow on the far side of a shared stream: its
+    walls' heat moves with that flow, twice (its part, and their weight)."""
+    g = _to_a_chamber()
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0())
+    for name in ("feed", "tail"):
+        x[s._name_to_index[f"{name}.m_dot"]] = 4e-7
+    assert _worst_T_slope(s, x) < 1e-6
+
+
+def test_a_node_side_is_a_reservoir_however_many_walls_it_has() -> None:
+    """Two walls to one node share nothing there; it was a stream of infinite
+    capacity to the set, and the heat not a number."""
+    s, r = _solve(_to_a_chamber())
+    assert set(s._wall_sets) == {"wa", "wb", "ab"}
+    assert s._shared_streams == {"a", "b"}
+    assert 500.0 < r["a_mix.Tt"] < 1500.0
+    assert r["wa.Q"] < 0.0
 
 
 def test_a_node_waits_for_what_its_walls_neighbours_read() -> None:

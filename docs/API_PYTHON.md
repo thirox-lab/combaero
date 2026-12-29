@@ -1570,22 +1570,23 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   the wall, `"opposed"` at opposite ends. With the flow signs it decides
   parallel or counter flow, so a flow that reverses flips the arrangement --
   continuously, since it passes zero flow, where both forms meet.
-- **Several walls on one stream share it (#1627).** Walls on one element (or
-  washed by the gas of one node, as an impingement gap) lie side by side along
-  it, and each exchanges with a part of the stream in proportion to what it can
-  draw from it, `W (1 - exp(-UA / W))` with W the capacity rate of the flow on
-  its other side (UA against a reservoir, nothing where that gas stands still;
-  C++ `wall_stream_draw`). Against reservoirs their heat adds up to the exact
-  solution. Between finite streams the total was 0.5 % of the inlets'
-  temperature span off the coupled solution on average, 4 % at worst (400
-  random cases). The stream never passes the temperatures around it. Each wall
-  is still driven by the stream's inlet temperature, so heat that a hot wall
-  gives a colder one through the gas shows in the stream's balance but not in
-  the two walls' own Q. **That can leave a small stream far off** (#1660): a
-  trickle that enters at 1500 K beside a strong wall to 500 K should leave at
-  500 K and leaves at 1330 K, though the shared stream's outlet is right. Draw
-  the passage in segments where hot and cold walls share it.
-  `{wall}.NTU` and `{wall}.effectiveness` are the wall's own.
+- **Several walls on one stream are solved together (#1627).** Walls on one
+  element (or washed by the gas of one node, as an impingement gap) lie side by
+  side along it. Each stream has one mean temperature that all its walls drive
+  against, so what one wall gives the gas another takes from it (C++
+  `wall_set_exchange_and_jacobian`). Between a stream and reservoirs every
+  wall's heat is exact; between finite streams the outlets are 1.1 % of the
+  inlets' temperature span off the coupled solution on average at up to 3 NTU a
+  wall, 2.4 % at up to 10 (random sets, both arrangements), and segmenting a
+  passage in two cuts that by about four. No stream passes the temperatures
+  around it (beyond some 20 NTU a wall in counterflow it can, rarely).
+  - Every wall of such a set reads the gas behind all the others: the rows of a
+    liner on one hot duct depend on each other. Twenty rows take half as long
+    again to solve as with each wall on its own.
+  - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
+    wall to wall only in part, none at rest.
+  - `{wall}.NTU` and `{wall}.effectiveness` are the wall's own, with the whole
+    stream and no other wall.
 - **Model limit:** one lumped exchanger at constant (secant) cp. Over a wide
   span at high NTU the parallel outlets can cross by a little (20 K in a
   1300 K span at NTU 5.4); segment the wall for more.
