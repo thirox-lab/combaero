@@ -25,6 +25,7 @@ from combaero.network import (
     MassFlowBoundary,
     MomentumChamberNode,
     NetworkSolver,
+    OrificeElement,
     PinFinModel,
     PlenumNode,
     PressureBoundary,
@@ -214,6 +215,63 @@ def test_a_pin_fin_duct_chokes_between_its_pins(S_D: float, reverse: bool, segme
     surface.f_multiplier = 1.0
     assert _solve(g)[1]["d.choked"] == 1.0
     assert _slope_error(g) < 1e-6
+
+
+def _pin_chain(n: int, rows: int, ratio: float, PR: float, reverse: bool = False) -> FlowNetwork:
+    """``rows`` pin rows in ``n`` segments, the outlet ``ratio`` of the inlet,
+    from rest (forwards by an ``entry_K``) into 1 bar."""
+    g = _chain(n, 0.05, PR * 1.0e5, reverse, taper=1.0 - ratio)
+    for e in g.elements.values():
+        e.surface = ConvectiveSurface(area=0.004, model=PinFinModel(N_rows=rows // n))
+    return g
+
+
+@pytest.mark.parametrize("PR", [1.5, 4.0])
+@pytest.mark.parametrize("ratio", [0.6, 1.3, 2.0])
+def test_a_tapered_pin_fin_duct_chokes_at_its_narrowest_gap(ratio: float, PR: float) -> None:
+    """The first row's in a widening one, the last's in a contracting one,
+    against a segment for each row: 3 to 33 % too much with the last row's in
+    both (review of #1664), 7 % at 0.6 with the gap of the mean section."""
+    one, each = (_solve(_pin_chain(n, 4, ratio, PR))[1] for n in (1, 4))
+    assert one["d0.m_dot"] == pytest.approx(each["d0.m_dot"], rel=0.02)
+    assert one["d0.choked"] == 1.0
+    # The duct ahead of the first pins is not at Mach 1; nor is it where they
+    # choke.
+    assert one["d0.M_in_duct"] == pytest.approx(each["d0.M_in_duct"], rel=0.05)
+    assert one["d0.M_in_duct"] < 0.5 and one["d0.mach_in"] < 0.5
+
+
+@pytest.mark.parametrize("PR", [1.5, 4.0])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_widening_pin_segments_choke_behind_a_station(reverse: bool, PR: float) -> None:
+    """Two segments, the second fed by a station's static."""
+    g = _pin_chain(2, 4, 2.0, PR, reverse)
+    r = _solve(g)[1]
+    flow = _solve(_pin_chain(4, 4, 2.0, PR, reverse))[1]["d0.m_dot"]
+    assert r["d0.m_dot"] == pytest.approx(flow, rel=0.02)
+    # Hot gas joining there: the station's temperature moves with the flows.
+    g.add_node(PressureBoundary("hot", Pt=2.0 * PR * 1.0e5, Tt=1200.0, Y=_AIR))
+    g.add_element(OrificeElement("j", "hot", "s1", Cd=0.8, correlation="fixed", diameter=5e-3))
+    assert _solve(g)[1]["s1.Tt"] > 310.0
+    assert _slope_error(g) < 1e-6
+
+
+def test_choked_pins_leave_a_plenum_its_head() -> None:
+    """Their exit is slower than sound and meets the plenum's total; only a
+    sonic exit loses its head."""
+    heads = []
+    for bore in (0.0199, 0.0205, 0.03):
+        g = _between(3.0e5, 1.0e5)
+        g.add_node(PlenumNode("p"))
+        g.add_element(
+            ChannelElement("d", "a", "p", length=0.05, diameter=_D, surface=_surface(True))
+        )
+        g.add_element(ChannelElement("t", "p", "b", length=0.05, diameter=bore))
+        r = _solve(g)[1]
+        heads.append((r["d.choked"], r["d.exit_head_recovered"]))
+    assert [c for c, _ in heads] == [0.0, 1.0, 1.0]
+    assert heads[1][1] == pytest.approx(heads[0][1], rel=0.2)
+    assert heads[2][1] == 0.0
 
 
 def test_a_choked_exit_recovers_no_head() -> None:

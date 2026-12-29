@@ -4508,11 +4508,12 @@ set `extrapolated` (reported, not refused).
   leaves by back to the inlet (#1659), and choke (#1661): a ribbed duct where a
   smooth one does, in its own section without the ribs' blockage; a pin-fin duct
   also between the pins of its last row, whose gap is `S/D`'s share of the duct
-  (0.60 at 2.5). `choked` is 1 for either; `M_in_duct` and `M_exit_duct` are the
+  (0.60 at 2.5), or of its first in a widening segment. `choked` is 1 for either; `M_in_duct` and `M_exit_duct` are the
   duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. Their own
   wall heat is not in this momentum (#1665). The drop at one density, above,
-  is the incompressible regime's. One tapered segment is within 1 to 4 % of the
-  same duct in 16; divide a strongly widening one.
+  is the incompressible regime's. One segment tapered by up to 30 % is within
+  4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
+  of 0.4, 15 % at 2).
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
   walls come from the base correlation and the channel average is the
   same area-weighted combination. The result exposes `h_ribbed` and `h_smooth`
@@ -4840,7 +4841,8 @@ a chamber or a station:
 - a straight or contracting duct chokes at the end the gas leaves by, which then
   stands at the sonic pressure P* of its flow, not at the pressure behind it;
 - a widening one at its inlet;
-- a pin-fin one between the pins of its last row, where the gap is narrower (#1661);
+- a pin-fin one between its pins, at the narrowest of those two (#1661), its duct
+  slower than sound;
 - `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end;
 - what pressure is left over is lost behind the throat, as over a shock.
 A duct that bleeds much at its first row can so choke before that row, with the
@@ -4941,7 +4943,8 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 - **`dP_momentum` is what the row applies (#1155).** The pressure-form row
   (incompressible, or a ribbed / pin-fin surface) subtracts every momentum
   term in full, and reports their sum (a compressible ribbed or pin-fin one's
-  friction, with the speed the gas gains by it, is not among them, #1659): the
+  friction, with the speed the gas gains by it, is not among them, #1659; what a
+  choke at its exit or between its pins leaves over is): the
   station halves, the entry's
   (1 + K) q, a reversed exit's reservoir head, the exit head into a chamber
   and a taper's Bernoulli term. The compressible mass-flow row carries the
