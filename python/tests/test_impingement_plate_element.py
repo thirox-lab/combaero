@@ -14,6 +14,7 @@ import math
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
+from _station_balance import end_static
 
 import combaero as cb
 from combaero.network import (
@@ -202,28 +203,26 @@ def _static_T(Tt: float, P: float, G: float, X: list[float]) -> float:
     return 0.5 * (lo + hi)
 
 
-def test_the_momentum_term_is_half_of_each_station_at_its_own_density() -> None:
-    """Each half at its node's STATIC density (#782): the node carries T0, and
-    the station's gas moves at the mean of the flows arriving and leaving."""
+def test_the_momentum_term_is_each_stations_balance_at_its_own_densities() -> None:
+    """The duct's static at either end from its station's momentum, the end's
+    gas and the node's each at its own STATIC density (#782, #1650)."""
     seg = _segment_with_neighbours()
     m, m_arr, m_next = 0.02, 0.015, 0.026
     st_in, st_out = _state(m, P=1.0e5), _state(m, P=0.95e5)
     dP = seg._momentum_drop_value(st_in, st_out, {"x1": m_arr, "x3": m_next})
     X = list(cb.species.dry_air())
     A = 2 * D * 0.1
-    T_in = _static_T(300.0, 1.0e5, 0.5 * (m_arr + m) / A, X)
-    T_out = _static_T(300.0, 0.95e5, 0.5 * (m + m_next) / A, X)
-    r_in, r_out = cb.density(T_in, 1.0e5, X), cb.density(T_out, 0.95e5, X)
-    # Normal injection (kappa = 0): each half at its node's density. The
-    # segment's own flow appears in both halves and leaves the own-flow term
-    # m^2 (1/r_in - 1/r_out)/2.
-    expected = 0.5 * ((m**2 - m_arr**2) / r_in + (m_next**2 - m**2) / r_out) / (A * A)
-    assert dP == pytest.approx(expected, rel=1e-9)
-    # The case tells the conventions apart: at T0 the term is off by more
-    # than the tolerance (M ~ 0.1 here, so by about 0.2 %).
-    r0_in, r0_out = cb.density(300.0, 1.0e5, X), cb.density(300.0, 0.95e5, X)
-    at_T0 = 0.5 * ((m**2 - m_arr**2) / r0_in + (m_next**2 - m**2) / r0_out) / (A * A)
-    assert abs(at_T0 / expected - 1.0) > 1e-4
+    # Normal injection (kappa = 0): no axial momentum joins or leaves.
+    P_in = end_static(m, m_arr, 1.0e5, 300.0, X, A)
+    P_out = end_static(m, m_next, 0.95e5, 300.0, X, A)
+    expected = (1.0e5 - P_in) + (P_out - 0.95e5)
+    assert dP == pytest.approx(expected, rel=1e-7)
+    # Halves at the nodes' densities (before #1650) are off by about gamma M^2
+    # (M ~ 0.1 here).
+    T = [_static_T(300.0, P, G / A, X) for P, G in ((1.0e5, 0.0175), (0.95e5, 0.023))]
+    r_in, r_out = cb.density(T[0], 1.0e5, X), cb.density(T[1], 0.95e5, X)
+    halves = 0.5 * ((m**2 - m_arr**2) / r_in + (m_next**2 - m**2) / r_out) / (A * A)
+    assert 1.005 < expected / halves < 1.03
 
 
 def test_segment_residual_jacobian_matches_central_differences() -> None:

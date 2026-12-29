@@ -360,7 +360,10 @@ def test_the_jacobian_is_analytic_and_complete(case: str, regime: str) -> None:
     # nudges, on main and on #1352 alike. The reversed case keeps 1e-5: its
     # gap drains at a near-zero drive, whose sub-floor curvature a 1e-4 step
     # does not resolve (1.9e-2).
-    flow_rel = 1e-4 if (case, regime) == ("series", "compressible") else 1e-5
+    # Incompressible, the rows are quadratic in the flows and Richardson's
+    # difference is exact at any step: 1e-3 is clear of the pressures' round-off
+    # (8.4e-6 at 1e-5, 7.5e-7 at 1e-4, 1.0e-7 at 1e-3, #1650).
+    flow_rel = 1e-3 if regime == "incompressible" else 1e-4 if case == "series" else 1e-5
     worst, missing, *_ = _jacobian_error(_set_regime(net, regime), flow_rel)
     assert missing == 0
     assert worst < (1e-6 if regime == "incompressible" else 1e-4), worst

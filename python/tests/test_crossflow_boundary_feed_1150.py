@@ -28,6 +28,7 @@ neighbour's flows the one whose station is its own (to 1e-9).
 from __future__ import annotations
 
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -408,11 +409,15 @@ def _hot(regime: str, entry_K: float | None = None) -> FlowNetwork:
     return g
 
 
-def test_the_lossless_entry_accelerates_the_reservoirs_gas() -> None:
+def test_the_lossless_entry_accelerates_the_reservoirs_gas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The implicit entry is entry_K = 0's, so its head is at the density
     of the gas it carries, the reservoir's (#1137), not the station's mixed
-    gas: regime gap -0.075 % (5.68978e-3 incompressible, 5.69403e-3
-    compressible). At the station's gas it was +4.6 %."""
-    inc = _x(_hot("incompressible"))
-    com = _x(_hot("compressible"))
-    assert abs((inc - com) / com) < 0.005, (inc, com)
+    gas: the regimes meet as the drive goes, +0.585 % apart at 2 kPa and
+    +0.058 % at 200 Pa. At the station's gas it was +4.6 % at any drive."""
+    for drive, bound in ((DP, 7e-3), (0.1 * DP, 7e-4)):
+        monkeypatch.setattr(sys.modules[__name__], "DP", drive)
+        inc = _x(_hot("incompressible"))
+        com = _x(_hot("compressible"))
+        assert abs((inc - com) / com) < bound, (drive, inc, com)

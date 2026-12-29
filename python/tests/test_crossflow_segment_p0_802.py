@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
+from _station_balance import end_static
 
 import combaero as cb
 from combaero.network import (
@@ -65,10 +66,9 @@ def _P0(P: float, G: float) -> float:
     return P * math.exp((cb.s_mass(T0, X_AIR, P) - cb.s_mass(T, X_AIR, P)) / R_AIR)
 
 
-def _half_drop_normal(m_a: float, m_b: float, P: float, A: float) -> float:
-    """Half a normal-injection station's static drop at its own static density."""
-    rho = P / (R_AIR * _static_T(T0, P, 0.5 * (m_a + m_b) / A))
-    return 0.5 * (m_b * m_b - m_a * m_a) / (rho * A * A)
+def _end(m: float, m_other: float, P: float, A: float) -> float:
+    """The duct's static at a normal-injection station of node static P."""
+    return end_static(m, m_other, P, T0, X_AIR, A)
 
 
 def _fanno(seg: ImpingementCrossflowElement, P0: float, P_exit_static: float) -> float:
@@ -118,10 +118,10 @@ def test_the_exit_segment_passes_what_its_true_stagnation_state_drives() -> None
     A, P, frac = seg.area, 1.3e5, 0.9
     m = 0.02
     for _ in range(60):  # m at 85% of the true choked flow
-        e_in = P - _half_drop_normal(frac * m, m, P, A)
+        e_in = _end(m, frac * m, P, A)
         P0 = _P0(e_in, m / A)
         m = 0.5 * m + 0.5 * 0.85 * _fanno(seg, P0, 1.0)
-    e_in = P - _half_drop_normal(frac * m, m, P, A)
+    e_in = _end(m, frac * m, P, A)
     P0 = _P0(e_in, m / A)
     assert P0 / P - 1.0 > 0.15  # a real test: the dynamic head is large
     assert _fanno(seg, P, 1.0) < m  # fed P as P0, the duct chokes below m
@@ -149,7 +149,7 @@ def test_a_mid_array_segment_runs_between_its_end_statics() -> None:
     x1, _ = _exit_pair()
     A, P = x1.area, 1.3e5
     m_a, m, m_b = 0.02, 0.03, 0.04  # arriving at c1, x1, leaving c2
-    e_in = P - _half_drop_normal(m_a, m, P, A)
+    e_in = _end(m, m_a, P, A)
     P0 = _P0(e_in, m / A)
     lo, hi = 1.0, e_in
     for _ in range(200):
@@ -162,7 +162,7 @@ def test_a_mid_array_segment_runs_between_its_end_statics() -> None:
     # c2's own static: the outlet static less half of c2 (solved by fixed point).
     P2 = e_out
     for _ in range(50):
-        P2 = e_out - _half_drop_normal(m, m_b, P2, A)
+        P2 += e_out - _end(m, m_b, P2, A)
     assert e_in / P0 < 0.9  # M ~ 0.4 at the duct inlet
 
     # x1's own prev segment is None (c1 is a closed end in _exit_pair), so
@@ -236,10 +236,11 @@ def test_an_array_passes_what_the_false_choke_refused() -> None:
     negative and the diagnostics raised out of solve() (from 0.041 kg/s).
     It also reported every exit segment choked (M_exit_duct 1.0) at flows
     where the true duct runs at M ~ 0.35."""
-    _, r = _solve(_array(0.043, n=6))
+    _, r = _solve(_array(0.042, n=6))
     d = r["__element_diag__"]["a__x6"]
     assert d["choked"] == 0.0
-    assert 0.65 < d["M_in_duct"] < d["M_exit_duct"] < 0.75
+    # 0.043 kg/s until #1650, at Mach 0.75: the array chokes at 0.0422.
+    assert 0.82 < d["M_in_duct"] < d["M_exit_duct"] < 0.90
     _, r = _solve(_array(0.03, n=6))
     assert r["__element_diag__"]["a__x6"]["M_exit_duct"] == pytest.approx(0.35, abs=0.02)
 

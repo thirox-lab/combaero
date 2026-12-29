@@ -723,9 +723,9 @@ class SecondLawReport:
 
         Over the station, with m the arriving flow and h its head, q m runs
         on, s m leaves through the side, and ``jets`` bring axial momentum J
-        (along the arriving flow). The momentum balance
-        (side_stream_momentum.h) puts the duct's statics at P + D and P - D, P
-        the node's, at mid-station:
+        (along the arriving flow). The momentum balance the segments' ends
+        obey (``_StationFace``) puts the duct's statics either side of the
+        node's, at mid-station; to first order at P + D and P - D,
 
             D = (q^2 - 1 + kappa s) h - J / 2A,  kappa = STATION_KAPPA_BLEED_BASSETT
 
@@ -741,7 +741,7 @@ class SecondLawReport:
         (no credit due), where no flow both arrives along the duct and stays
         in it, or where a tee or junction shares the station (its streams are
         not read here)."""
-        from .components import _moving_static_T, _moving_total_P
+        from .components import _moving_static_T
 
         station = getattr(self.net.nodes[nid], "_crossflow_station", None)
         if station is None:
@@ -776,22 +776,24 @@ class SecondLawReport:
                 joining.append((-out, P))
         if leaving <= 0.0:
             return None
-        q, s = onward / arriving, leaving / arriving
         seg = station.arriving or station.leaving
         incompressible = seg.regime == "incompressible"
         T = _moving_static_T(st, station.mean_flow(flows), station.area, incompressible).T
         rho = float(cb.density(T, P, list(st.X)))
-        head = (arriving / station.area) ** 2 / (2.0 * rho)
         J = J if m_a > 0.0 else -J
-        D = (q**2 - 1.0 + cb.STATION_KAPPA_BLEED_BASSETT * s) * head - J / (2.0 * station.area)
+        taken = cb.STATION_KAPPA_BLEED_BASSETT * leaving * arriving / (rho * station.area)
+        S = 0.5 * (J - taken)  # [N], half on either side
+        m_node = math.sqrt(0.5 * (arriving**2 + onward**2))
 
-        def total(static: float, m: float) -> float:
-            if incompressible:
-                return static + (m / station.area) ** 2 / (2.0 * rho)
-            return _moving_total_P(static, st.Tt, list(st.Y), m, station.area).Pt
+        def total(m: float, side: float) -> float:
+            X, Tt = list(st.X), float(st.Tt)
+            face = cb.chamber_merge_face_state(
+                m, Tt, X, m_node, P, Tt, X, side, station.area, incompressible
+            )
+            return float(face.Pt_face)
 
-        balance = arriving * math.log(total(P + D, arriving))
-        balance -= onward * math.log(total(P - D, onward))
+        balance = arriving * math.log(total(arriving, S))
+        balance -= onward * math.log(total(onward, -S))
         balance += sum(m * math.log(Pt) for m, Pt in joining)
         # What the flows do not close (rounding) is no pressure of the bled gas's.
         balance -= (arriving - onward + sum(m for m, _ in joining) - leaving) * math.log(P)

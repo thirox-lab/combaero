@@ -6244,6 +6244,21 @@ class NetworkSolver:
             return not node.main_face_state(state, m_main=m_main)[0] > 0.0
         return bool(node.main_face_choked(state, m_main))
 
+    def _stations_entered_past_sonic(self, x: np.ndarray, ctx: EvalContext) -> list[str]:
+        """The crossflow stations a segment would have to enter faster than
+        sound (#1650, ``stations_entered_past_sonic``)."""
+        out: set[str] = set()
+        for e in self.network.elements.values():
+            if not isinstance(e, CrossflowSegmentElement) or e.regime == "incompressible":
+                continue
+            a, b = (
+                self._get_node_state(self.network.nodes[n], x, ctx)
+                for n in (e.from_node, e.to_node)
+            )
+            a.m_dot = b.m_dot = float(x[self._unknown_indices[e.id][0]])
+            out.update(e.stations_entered_past_sonic(a, b, self._network_flows(e, x), ctx))
+        return sorted(out)
+
     @staticmethod
     def _chain_chamber_face(elem_jac: dict, face: dict[str, dict[str, float]]) -> None:
         """Replace the element's partials in what it was handed of a merge
@@ -9359,6 +9374,14 @@ class NetworkSolver:
         # reference for the rest of its solve.
         _absent = object()
         started = time.time()
+        # A chain's stations once more, now at their moving gas's density
+        # (``CrossflowSegmentElement._station_at_T0``): closer to the
+        # compressible root. In one step from cold it is less robust.
+        chains = [
+            self.network.elements[eid]
+            for eid in overrides
+            if isinstance(self.network.elements[eid], CrossflowSegmentElement)
+        ]
         original_p_ref = {e.id: e.__dict__.get("_incompressible_p_ref", _absent) for e in ref_elems}
         seed: np.ndarray | None = None
         try:
@@ -9366,6 +9389,8 @@ class NetworkSolver:
                 self.network.elements[elem_id].regime = fallback_regime
             for e in ref_elems:
                 e._incompressible_p_ref = p_ref
+            for e in chains:
+                e._stands_in = True
             self.network.resolve_all_topology()
             self._in_warmstart_proxy = True
             # No maxfev cap: the outlet-referenced system is stiffer than
@@ -9386,14 +9411,6 @@ class NetworkSolver:
                     seed = np.asarray(candidate, dtype=float)
             else:
                 self._record_proxy_refusal(f"{p_ref}-referenced", proxy_sol)
-            # A chain's stations once more, now at their moving gas's density
-            # (``CrossflowSegmentElement._station_at_T0``): closer to the
-            # compressible root. In one step from cold it is less robust.
-            chains = [
-                self.network.elements[eid]
-                for eid in overrides
-                if isinstance(self.network.elements[eid], CrossflowSegmentElement)
-            ]
             if seed is not None and chains:
                 seed = self._seed_with_moving_stations(
                     chains, seed, use_jac, timeout - (time.time() - started)
@@ -9408,6 +9425,8 @@ class NetworkSolver:
             seed = None
         finally:
             self._in_warmstart_proxy = False
+            for e in chains:
+                e.__dict__.pop("_stands_in", None)
             for elem_id, regime in original_regimes.items():
                 self.network.elements[elem_id].regime = regime
             for e in ref_elems:
@@ -10823,6 +10842,18 @@ class NetworkSolver:
                 and nid not in _supersonic
                 and self._main_face_choked(nid, node, final_x, ctx_check)
             ]
+            _fast_inlets = self._stations_entered_past_sonic(final_x, ctx_check)
+            if _fast_inlets and not (_supersonic or _choked_faces):
+                success = False
+                consistent = False
+                outcome = SolveOutcome.INCONSISTENT
+                message = (
+                    f"Converged with a duct leaving crossflow station(s) {_fast_inlets} faster "
+                    "than sound: its static pressure there is below the sonic one of its flow in "
+                    "its section, which no duct's inlet has. The section is a throat: it is the "
+                    "narrowest after the station, or more flow joins there than it can carry. "
+                    "Lower the pressure ratio, or give the duct more area."
+                )
             if _choked_faces and not _supersonic:
                 success = False
                 consistent = False

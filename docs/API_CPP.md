@@ -1913,6 +1913,8 @@ constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 // d_dY: d/d(mass fractions) of the gas at fixed (P, T), one per species (#1146).
 struct StationHalfDrop { double dP, d_dm_a, d_dm_b, d_dP, d_dT, d_dm_in, d_dm_out;
                          std::vector<double> d_dY; };
+// Both flows at the node's density: exact incompressible. The segments close
+// their ends by chamber_merge_face_state (#1650).
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
                                   const std::vector<double>& X, double area, double kappa,
                                   double m_in = 0.0, double m_out = 0.0);
@@ -1924,6 +1926,10 @@ StationHalfDrop segment_area_change_drop(double m, double P, double T,
 // Reservoir entry into a duct: (1 + K_in) max(m, 0)^2 / (2 rho A^2);
 // 0 for reversed flow (m < 0, outflow into a reservoir), C1 through m = 0.
 StationHalfDrop channel_entry_drop(double m, double P, double T,
+                                   const std::vector<double>& X, double area, double K_in);
+// The same with the gas's compressible states (#1650): Pt - P at static P and
+// stagnation temperature Tt, plus K_in heads lost; exact at any Mach number.
+StationHalfDrop channel_entry_head(double m, double P, double Tt,
                                    const std::vector<double>& X, double area, double K_in);
 
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):

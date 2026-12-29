@@ -20,6 +20,7 @@ import math
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian
+from _station_balance import end_static
 
 import combaero as cb
 from combaero.network import (
@@ -97,7 +98,7 @@ def test_the_station_balances_the_jets_momentum(regime: str) -> None:
         b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
         a.m_dot = b.m_dot = float(r[f"{eid}.m_dot"])
         for t in el._momentum_terms(a, b, s._network_flows(el, x)):
-            if t[1] == "st":
+            if t[1] == "st" and t[5] in ("from", "to"):
                 halves += t[0].dP
     # The same halves without the jet: the station's kappa = 0 drop.
     rho_terms = 0.0
@@ -110,12 +111,19 @@ def test_the_station_balances_the_jets_momentum(regime: str) -> None:
         el._station_jets = lambda node, station: (0.0, {})  # type: ignore[method-assign]
         try:
             for t in el._momentum_terms(a, b, s._network_flows(el, x)):
-                if t[1] == "st":
+                if t[1] == "st" and t[5] in ("from", "to"):
                     rho_terms += t[0].dP
         finally:
             el._station_jets = saved  # type: ignore[method-assign]
     assert m_b == pytest.approx(m_a + m_h, rel=1e-9)
-    assert halves == pytest.approx(rho_terms - J / AREA, rel=1e-9, abs=1e-9)
+    if regime == "incompressible":
+        assert halves == pytest.approx(rho_terms - J / AREA, rel=1e-9, abs=1e-9)
+        return
+    # Compressible the ends' densities follow their own statics (#1650).
+    Tt, T_in = float(st.Tt), float(r["s0.Tt_in"]) if "s0.Tt_in" in r else 300.0
+    a = end_static(m_a, m_b, P, Tt, X, AREA, 0.5 * J, own_Tt=T_in)
+    b = end_static(m_b, m_a, P, Tt, X, AREA, -0.5 * J)
+    assert halves == pytest.approx(a - b, rel=1e-6)
 
 
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])

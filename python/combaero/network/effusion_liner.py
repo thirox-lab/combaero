@@ -19,7 +19,7 @@ station into the gas node::
                     panel1    panel2    ...   panelN     (into gas)
 
 * Each station is a BLEED: the segments carry Bassett's separating
-  straight-run momentum (kappa = 0.75, half per side; ``station_half_drop``).
+  straight-run momentum (kappa = 0.75, half per side; ``_StationFace``).
 * ``s0`` enters the duct from ``coolant_in`` as a reservoir (``entry_K``);
   ``sN`` dumps into ``coolant_out`` (static continuity).
 * Each panel is DUCT-FED: its Cd is McGreehan-Schotsch with the supply-side

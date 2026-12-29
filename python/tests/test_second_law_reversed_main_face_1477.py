@@ -5,8 +5,8 @@ chamber leaves both ways: through the tail and back through the declared main
 inlet, the hot-gas duct. With the jets entering at 90 deg and the flow leaving
 both ends, the impulse balance puts the stagnant main end above the tail's
 static by about rho u^2: Pt 120,330 Pa at the main face against 120,289 Pa
-mixed (the tail's). The reversed duct runs from the face to its 120,300 Pa
-boundary, a 30 Pa friction loss. The second law booked its upstream end at
+mixed (the tail's), then. The reversed duct runs from the face to its boundary
+(120,300 Pa then, 120,150 Pa here since #1650), a friction loss. The second law booked its upstream end at
 the mixed Pt, read an 11 Pa gain (sigma_norm -9.4e-5) and refused the root;
 forward flow was already booked at the face at the duct's downstream end
 (#471).
@@ -41,13 +41,20 @@ pytestmark = pytest.mark.slow
 _Y = list(cb.mole_to_mass(cb.species.dry_air()))
 
 
+#: The hot-gas feed [Pa]. 1.203e5 until #1650: the liner's bleeds regain more now,
+#: its outlet takes more of the coolant, and the duct ran forward at that.
+_PT_GAS = 1.2015e5
+
+
 def _pb(name: str, Pt: float, Tt: float) -> PressureBoundary:
     b = PressureBoundary(name)
     b.Pt, b.Tt, b.Y = Pt, Tt, _Y
     return b
 
 
-def _liner_into_chamber(d: float = 1.0e-3, pitch: float = 6.0e-3) -> FlowNetwork:
+def _liner_into_chamber(
+    d: float = 1.0e-3, pitch: float = 6.0e-3, Pt_gas: float = _PT_GAS
+) -> FlowNetwork:
     """#1131's sweep cases a90|chamber|cout1.25|d1.00 (default) and d3.27."""
     g = FlowNetwork()
     g.add_node(_pb("cin", 2.5e5, 600.0))
@@ -65,7 +72,7 @@ def _liner_into_chamber(d: float = 1.0e-3, pitch: float = 6.0e-3) -> FlowNetwork
         angle_deg=90.0,
         hole_cd=HoleCd(),
     )
-    g.add_node(_pb("gas_in", 1.2e5 + 300.0, 1500.0))
+    g.add_node(_pb("gas_in", Pt_gas, 1500.0))
     g.add_node(_pb("exit", 1.2e5, 1500.0))
     g.add_node(MomentumChamberNode("ch", main_inlet="duct"))
     g.add_element(ChannelElement("duct", "gas_in", "ch", length=0.2, diameter=0.08))
@@ -85,19 +92,19 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
     assert r["__second_law__"]["duct"]["verdict"] == "pass"
     # Booked from the face the solver hands the duct (its Pt at the chamber
     # end, duct.Pt_out) to gas_in: sigma_norm = ln(Pt_face / Pt_gas_in).
-    expected = math.log(r["duct.Pt_out"] / (1.2e5 + 300.0))
+    expected = math.log(r["duct.Pt_out"] / _PT_GAS)
     assert r["__second_law__"]["duct"]["sigma_norm"] == pytest.approx(expected, rel=1e-6)
 
 
 def test_a_proxy_root_with_a_reversed_main_seeds_the_solve(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#1131's path, on a neighbour of its liner (pitch 17 mm; 14 mm solves
-    cold since #1634), started cold (a chain takes the proxy first since
+    """#1131's path, on a neighbour of its liner (pitch 16 mm, the gas at
+    its 120,300 Pa; 14 mm solves cold since #1634, at 18 mm the duct runs forward), started cold (a chain takes the proxy first since
     #1640): the cold attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
     the second law and seeds the compressible solve, whose root passes too."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
-        r = NetworkSolver(_liner_into_chamber(3.27e-3, 17.0e-3)).solve(timeout=60.0)
+        r = NetworkSolver(_liner_into_chamber(3.27e-3, 16.0e-3, 1.203e5)).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert r["duct.m_dot"] < 0.0 and not r.get("__second_law_failures__")
     assert "warm-start auto-retry" in str(r["__message__"])

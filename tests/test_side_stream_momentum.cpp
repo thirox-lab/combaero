@@ -677,6 +677,111 @@ TEST(ChannelEntryDrop, AReversedFlowDischargesAtStaticContinuity) {
   EXPECT_EQ(combaero::channel_entry_drop(0.0, P, T, X, A, 0.5).dP, 0.0);
 }
 
+// channel_entry_head (#1650): Pt - P by entropy at any Mach number, plus K_in
+// heads at the moving density, rising with m through Mach 1; the
+// incompressible head at low Mach.
+TEST(ChannelEntryHead, IsTheIsentropicHeadAtAnyMachNumber) {
+  const auto X = air();
+  const double P = 1.0e5, Tt = 300.0, A = 1e-3;
+  double last = 0.0;
+  for (double m : {0.001, 0.05, 0.2, 0.4, 0.45, 0.6, 1.0}) {  // Mach 1 at 0.44
+    const auto st = combaero::chamber_static_state(Tt, P, m / A, X);
+    const auto r = combaero::channel_entry_head(m, P, Tt, X, A, 0.0);
+    EXPECT_NEAR(r.dP, P * std::expm1(st.lnPtP), 1e-12 * P) << m;
+    EXPECT_GT(r.dP, last) << m;
+    last = r.dP;
+    const double rho = combaero::density(st.T, P, X);
+    const auto k = combaero::channel_entry_head(m, P, Tt, X, A, 0.5);
+    EXPECT_NEAR(k.dP - r.dP, 0.25 * m * m / (rho * A * A), 1e-10 * k.dP) << m;
+  }
+  const double low = combaero::channel_entry_drop(0.001, P, Tt, X, A, 0.5).dP;
+  EXPECT_NEAR(combaero::channel_entry_head(0.001, P, Tt, X, A, 0.5).dP, low, 1e-5 * low);
+  for (double m : {0.0, -0.1}) {
+    const auto r = combaero::channel_entry_head(m, P, Tt, X, A, 0.5);
+    EXPECT_EQ(r.dP, 0.0);
+    EXPECT_EQ(r.d_dm_a, 0.0);
+    EXPECT_EQ(r.d_dY.size(), X.size());
+  }
+}
+
+TEST(ChannelEntryHead, DerivativesMatchCentralDifferencesOnBothSidesOfMachOne) {
+  const auto X = air();
+  const double A = 1e-3;
+  for (double m : {0.05, 0.4, 0.5, 0.7}) {
+    for (double K : {0.0, 0.5}) {
+      auto f = [&](double a, double p, double t) {
+        return combaero::channel_entry_head(a, p, t, X, A, K).dP;
+      };
+      const auto r = combaero::channel_entry_head(m, 1.0e5, 300.0, X, A, K);
+      const double fm = (f(m * (1 + 1e-6), 1e5, 300.0) - f(m * (1 - 1e-6), 1e5, 300.0)) / (2e-6 * m);
+      const double fP = (f(m, 1e5 + 1.0, 300.0) - f(m, 1e5 - 1.0, 300.0)) / 2.0;
+      const double fT = (f(m, 1e5, 300.0 + 1e-3) - f(m, 1e5, 300.0 - 1e-3)) / 2e-3;
+      EXPECT_NEAR(r.d_dm_a, fm, 1e-6 * std::abs(fm)) << m << " " << K;
+      EXPECT_NEAR(r.d_dP, fP, 1e-6 * std::abs(fP)) << m << " " << K;
+      EXPECT_NEAR(r.d_dT, fT, 1e-6 * std::abs(fT)) << m << " " << K;
+    }
+  }
+}
+
+// outlet_subsonic (#1650): P + rho u^2 has the same value at a supersonic P,
+// so a station known by it alone had two. The face now falls with the node's
+// P all the way; with one flow and one gas it is the node's P itself.
+TEST(ChamberMergeFace, AStationHasOnePressurePerBalance) {
+  const auto X = air();
+  const double T = 300.0, A = 5e-4, m = 0.237168;
+  auto face = [&](double P, double m_in, double J, bool station) {
+    return combaero::chamber_merge_face_state(m_in, T, X, m, P, T, X, J, A, false, station);
+  };
+  // The balance alone: 78 kPa stood for 141 kPa.
+  EXPECT_NEAR(face(78000.0, m, 0.0, false).P_face, 141400.0, 50.0);
+  const double P_star = combaero::sonic_static_state(T, m / A, X).P;
+  for (double P : {0.2 * P_star, 0.9 * P_star, 0.9999 * P_star, 1.0001 * P_star, 2.0 * P_star}) {
+    const auto f = face(P, m, 0.0, true);
+    EXPECT_NEAR(f.P_face, P, 1e-7 * P) << P / P_star;
+    EXPECT_EQ(f.outlet_past_sonic, P < P_star) << P / P_star;
+  }
+  for (double m_in : {0.9 * m, 0.97 * m, 1.02 * m}) {
+    for (double J : {-2.0, 0.0, 2.0}) {
+      double last = 0.0;
+      for (double P = 0.3 * P_star; P < 3.0 * P_star; P *= 1.01) {
+        const double Pf = face(P, m_in, J, true).P_face;
+        EXPECT_GE(Pf, last) << P / P_star << " " << m_in << " " << J;
+        last = Pf;
+      }
+    }
+  }
+}
+
+TEST(ChamberMergeFace, AStationsDerivativesMatchCentralDifferencesPastMachOne) {
+  const auto X = air();
+  auto X2 = X;
+  X2[combaero::species_index_from_name("N2")] -= 0.1;
+  X2[combaero::species_index_from_name("H2O")] += 0.1;
+  const double A = 5e-4, m = 0.2372, P = 6.0e4, T = 330.0, J = -3.0;
+  auto f = [&](double mm, double mo, double p, double t, double tm, double j) {
+    return combaero::chamber_merge_face_state(mm, tm, X, mo, p, t, X2, j, A, false, true);
+  };
+  for (double mm : {0.05, 0.12, 0.25}) {  // the face subsonic, and choked
+    const auto r = f(mm, m, P, T, 310.0, J);
+    ASSERT_TRUE(r.outlet_past_sonic);
+    auto check = [&](double got, double up, double down, double h, const char* what) {
+      const double fd = (up - down) / (2.0 * h);
+      EXPECT_NEAR(got, fd, 1e-6 * std::abs(fd) + 1e-7) << what << " " << mm;
+    };
+    check(r.dPf_dm_main, f(mm + 1e-7, m, P, T, 310.0, J).P_face,
+          f(mm - 1e-7, m, P, T, 310.0, J).P_face, 1e-7, "m_main");
+    check(r.dPf_dP, f(mm, m, P + 1.0, T, 310.0, J).P_face, f(mm, m, P - 1.0, T, 310.0, J).P_face,
+          1.0, "P");
+    check(r.dPf_dT, f(mm, m, P, T + 1e-2, 310.0, J).P_face, f(mm, m, P, T - 1e-2, 310.0, J).P_face,
+          1e-2, "Tt");
+    check(r.dPf_dT_main, f(mm, m, P, T, 310.0 + 1e-2, J).P_face,
+          f(mm, m, P, T, 310.0 - 1e-2, J).P_face, 1e-2, "Tt_main");
+    check(r.dPf_dJ, f(mm, m, P, T, 310.0, J + 1e-4).P_face, f(mm, m, P, T, 310.0, J - 1e-4).P_face,
+          1e-4, "J");
+    EXPECT_EQ(r.dPf_dm_out, 0.0);
+  }
+}
+
 // ---- supply-side crossflow ratio (#471) ------------------------------------
 
 TEST(CrossflowRatio, IsTheMeanDuctVelocityOverTheStaticIdealJet) {
