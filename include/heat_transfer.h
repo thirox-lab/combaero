@@ -779,7 +779,8 @@ WallCouplingResult wall_exchange_and_jacobian(
 // How many walls away a stream's hold is followed. Share of those 16,000 rows
 // with a stream past its surroundings, and the worst in spans of the inlets:
 // 1: 3.1 %, 1.7; 2: 0.4 %, 0.94; 3: 0.05 %, 0.53; 4 and 6: none. The outlets'
-// mean error is the same for all.
+// mean error is the same for all. Rows of 12 to 20 ducts at 1,000 NTU need 8
+// (0.4 % pass with 5); up to 100 NTU 5 is enough for them too.
 constexpr int kWallSetHoldDepth = 5;
 
 struct WallOnStreams {
