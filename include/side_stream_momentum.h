@@ -153,6 +153,32 @@ StationHalfDrop channel_entry_head(double m, double P, double Tt,
                                    const std::vector<double>& X, double area,
                                    double K_in);
 
+// Friction in a duct of constant section, from the static P at the end the gas
+// leaves by back to the one it enters by (#1659), compressible and adiabatic:
+// rho dP + G^2 dln(rho^-1) = -(f / 2D) G^2 dx integrates to
+//   int_P^(P + dP) rho dp - G^2 ln(rho_in / rho_out) = phi,
+//   phi = int (f / 2D) G^2 dx   [kg^2 / (m^4 s^2)],
+// rho(p) the moving gas's at stagnation temperature Tt. phi holds the friction
+// alone, dP what the gas gains in speed too: friction's own acceleration, which
+// a drop phi / rho leaves out (18 % too much flow at Mach 1 for f L / D 1.3).
+// The Fanno line for any friction that goes as G^2 / rho with a factor the
+// density leaves alone (a rib or pin correlation's). Unique and smooth for P at or
+// above the flow's sonic pressure, where a duct's exit is; dP rises as sqrt(phi)
+// from there. The integral by 8-point Gauss, a panel per factor 2 in p.
+// Partials analytic; d_dm at a fixed phi. m >= 0, along the duct; a P below the
+// sonic pressure is not refused, but no duct has such an exit.
+struct FrictionRise {
+  double dP = 0.0;      // P_in - P_out, both static [Pa]
+  double d_dm = 0.0;    // [Pa/(kg/s)]
+  double d_dP = 0.0;    // d/d(P_out) [-]
+  double d_dT = 0.0;    // d/d(Tt) [Pa/K]
+  double d_dphi = 0.0;  // [m^3/kg]
+  std::vector<double> d_dY;  // [Pa per unit mass fraction]
+};
+
+FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
+                                double area, double phi);
+
 // ---------------------------------------------------------------
 // Merge chamber: main inlet + side streams -> one outlet (#471)
 // ---------------------------------------------------------------

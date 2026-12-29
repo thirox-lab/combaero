@@ -998,6 +998,20 @@ PYBIND11_MODULE(_core, m) {
         "of gas at static P moving at m >= 0 with stagnation temperature Tt,\n"
         "plus K_in m^2 / (2 rho A^2). Exact at any Mach number, rising with m;\n"
         "zero at m <= 0. Derivatives in d_dm_a, d_dP, d_dT (by Tt), d_dY.");
+  py::class_<combaero::FrictionRise>(m, "FrictionRise")
+      .def_readonly("dP", &combaero::FrictionRise::dP)
+      .def_readonly("d_dm", &combaero::FrictionRise::d_dm)
+      .def_readonly("d_dP", &combaero::FrictionRise::d_dP)
+      .def_readonly("d_dT", &combaero::FrictionRise::d_dT)
+      .def_readonly("d_dphi", &combaero::FrictionRise::d_dphi)
+      .def_readonly("d_dY", &combaero::FrictionRise::d_dY);
+  m.def("duct_friction_rise", &combaero::duct_friction_rise, py::arg("m"), py::arg("P"),
+        py::arg("Tt"), py::arg("X"), py::arg("area"), py::arg("phi"),
+        "Static pressure at the inlet of a duct of constant section over the one\n"
+        "P at its outlet (#1659), for phi = int (f / 2D) (m / area)^2 dx of\n"
+        "friction and the acceleration that comes with it, adiabatic at\n"
+        "stagnation temperature Tt: the Fanno line, solved from the outlet, so a\n"
+        "state for any flow m >= 0 whose sonic pressure is not above P.");
 
   m.attr("CROSSFLOW_VI_FLOOR") = combaero::CROSSFLOW_VI_FLOOR;
   py::class_<combaero::CrossflowRatio>(m, "CrossflowRatio")

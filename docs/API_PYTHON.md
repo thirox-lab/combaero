@@ -2440,7 +2440,7 @@ fluid. Three modes:
     - **The bore against its pipe** (#788, 0.8.0). The pipe the bore is in line with, on either side and however drawn, is compared with it to `ORIFICE_BORE_PIPE_RTOL` (1e-6 relative). In line means that nothing else meets at the node between them (dead ends and closed plates aside). Equal is **no orifice**: zero loss, the row is `Pt_in - Pt_out = 0` with Jacobian +1/-1 (row kind "p"), `beta = 1`, and the resolve preview reports `pass_through = 1`; this is how an orifice is switched off without editing the network. A bore larger than such a pipe is refused (`ValueError`). At a node other elements share the orifice is a hole in that node's wall, of any size against a pipe there (#1540): every pipe there counts with a beta of at most 0.90 (`orifice_approach.BETA_LIMIT`), one no wider than the bore included, so the flow rises steadily as a bore grows past the pipe that feeds it, and a loss remains. An orifice wider than 0.90 of its pipe passes less where it shares the node with a trace of anything else than in line with it: nothing at 0.90; at the pipe's own size, where the orifice alone sets the flow, 14 % less (Cd 0.7) or 21 % (0.6) for the pipe before it, and for the one behind by the ratio `(1/Cd - 1) / (1/Cd - 0.81)`: 22 % less at Cd 0.6, 31 % at 0.7, 43 % at 0.8. Between two pipes the difference has no bound, as in line the loss vanishes at the pipe's size. Until 0.8.0 a bore at or above the pipe silently became a wall hole (beta = 0, and only in that direction); that fallback is gone. Write a lumped Cd*A restriction as `OrificeElement(..., in_pipe=False)` (GUI: untick "In a pipe"): no pipe diameter, beta = 0 both ways, no recovery. Its metering Cd (Reader-Harris/Gallagher) is then evaluated as for a plenum-fed orifice, at D = 1 m; the old fallback used D = 10 d.
     - **The bore against an adjacent momentum chamber** (#1016). The same rule with areas: the bore's own geometric area (for `EffusionPlateElement`, `FilmCoolingElement`, `SlotFilmElement` and `ImpingementPlateElement` the total hole area; never Cd A) against the area of a `MomentumChamberNode` the element opens into or draws from, compared on the equivalent diameter to `ORIFICE_BORE_PIPE_RTOL`. Larger is refused at `resolve_topology` (`ValueError` naming the element, the chamber and both areas), whether or not `in_pipe`; equal is no orifice (the pass-through row above; the resolve preview's `pass_through` source names the chamber); smaller is unchanged, even with Cd A close to the chamber area. Only a chamber area that states the geometry is compared: a user's area or Dh, or one inherited from a channel or another area-bearing neighbour. Not compared: the `DEFAULT_CHAMBER_AREA` placeholder of a chamber nothing sizes, a merge chamber's area inherited from an orifice as its `main_inlet`, and, with `in_pipe=False`, an area inherited from a channel (that pipe's end; the bore against the pipe is the rule above, which `in_pipe=False` waives). `EffectiveAreaConnectionElement` (a Cd A, no bore) and `DiameterDischargeCoefficientConnectionElement` are not checked.
   - **Incompressible channels:** the friction and exit-head density is the upstream node's along the flow, with a switch at zero flow (#1542): the drop is zero there from both sides, and never reads the outlet's gas. It is taken at the duct's own inlet static state, the node's (Pt, T) at the duct's flux (#651), not at the node's static pressure.
-  - **Ribbed and pin-fin channels**, in both regimes, take density and viscosity from the end the gas comes from too (#1539), with a plain switch on the flow's sign: their drop and its slope vanish at zero flow.
+  - **Ribbed and pin-fin channels** switch with the flow's sign too (#1539): their drop and its slope vanish at zero flow. Incompressible, density and viscosity are those of the end the gas comes from; compressible, the drop follows the Fanno line and the viscosity is taken at the feeding node's Tt (#1659).
   - **Cold start:** on networks driven by pressure boundaries alone, the cold-start pressure guess of an interior node is clamped to the boundaries' range.
   - A fraction loss (`ConstantFractionLoss`, `LinearThetaFractionLoss`) takes an optional design flow `m_ref` [kg/s]: at and above it the loss is exactly the fraction; below it the loss scales with the dynamic head (`1 - (1 - r^2)^3`, `r = |m_dot|/m_ref`, C2) and vanishes at zero flow.
   - Set `m_ref` wherever the flow may run low or reverse. A constant fraction holds a pressure difference at zero flow, and a reversing flow cannot be carried through it.
@@ -3143,7 +3143,8 @@ channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05,
 # "M_in_duct" / "M_exit_duct"); incompressible, the residual's density state,
 # Tt at the approach static P where the node holds a total pressure. An end on
 # a moving node (MomentumChamberNode, Pt > P) reports its node's static state;
-# ribbed / pin-fin surfaces and CrossflowSegmentElement keep the node states.
+# a compressible ribbed / pin-fin channel its own states at both ends (#1661), an
+# incompressible one the inlet's; CrossflowSegmentElement keeps the node states.
 # "P_in" ... "Tt_out" stay the nodes'. Reporting only; the heat-transfer
 # correlation was already at the duct's inlet static state (#636).
 
@@ -4502,6 +4503,17 @@ set `extrapolated` (reported, not refused).
   half that for one, 1 for four). For two walls this is Han's measured passage
   `fbar` exactly. It returns `(f_D, df_D/dRe)`; only the smooth walls depend on
   Re. Nothing multiplies pipe friction.
+- **Compressible ribbed and pin-fin ducts** (channels and crossflow segments)
+  follow the Fanno line of that friction, from the pressure at the end the gas
+  leaves by back to the inlet (#1659), and choke (#1661): a ribbed duct where a
+  smooth one does, in its own section without the ribs' blockage; a pin-fin duct
+  also between the pins of its last row, whose gap is `S/D`'s share of the duct
+  (0.60 at 2.5), or of its first in a widening segment. `choked` is 1 for either; `M_in_duct` and `M_exit_duct` are the
+  duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. Their own
+  wall heat is not in this momentum (#1665). The drop at one density, above,
+  is the incompressible regime's. One segment tapered by up to 30 % is within
+  4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
+  of 0.4, 15 % at 2).
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
   walls come from the base correlation and the channel average is the
   same area-weighted combination. The result exposes `h_ribbed` and `h_smooth`
@@ -4829,17 +4841,14 @@ a chamber or a station:
 - a straight or contracting duct chokes at the end the gas leaves by, which then
   stands at the sonic pressure P* of its flow, not at the pressure behind it;
 - a widening one at its inlet;
-- `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end;
+- a pin-fin one between its pins, those next to the end just named (#1661);
+- `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end (with pins it is
+  the duct's, below 1);
 - what pressure is left over is lost behind the throat, as over a shock.
 A duct that bleeds much at its first row can so choke before that row, with the
-ducts behind it subsonic. An incompressible segment has no limit, nor has yet a
-ribbed or pin-fin one with no station at either end (#1661). A solve whose
+ducts behind it subsonic. An incompressible segment has no limit. A solve whose
 root would have a straight duct *start* faster than sound is refused and names
 the station.
-
-The flow of a choked ribbed duct is up to 18 % above the Fanno flow of the same
-friction (fL/D 1.3): its pressure row leaves out the acceleration that friction
-causes (#1659).
 
 A smooth compressible segment's own wall heat is in its duct's flow already;
 its end then takes its own exit T0. A pressure-form segment (incompressible,
@@ -4929,11 +4938,14 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   segments choked early: CR-3630 D.2 B(5,4,1) at mc/mj 1.01 runs its exit
   segment at 81% of its true choked flow, not at 99.7% of the false one. The
   diagnostics `choked`, `M_in_duct` and `M_exit_duct` report this duct (a
-  ribbed or pin-fin channel has none and does not report them, #1212); they
+  ribbed or pin-fin segment's own ends since #1661); they
   used to report every exit segment choked.
 - **`dP_momentum` is what the row applies (#1155).** The pressure-form row
   (incompressible, or a ribbed / pin-fin surface) subtracts every momentum
-  term in full, and reports their sum: the station halves, the entry's
+  term in full, and reports their sum (a compressible ribbed or pin-fin one's
+  friction, with the speed the gas gains by it, is not among them, #1659; what a
+  choke at its exit or between its pins leaves over is): the
+  station halves, the entry's
   (1 + K) q, a reversed exit's reservoir head, the exit head into a chamber
   and a taper's Bernoulli term. The compressible mass-flow row carries the
   dynamic heads in its end closures, so it reports the station halves and

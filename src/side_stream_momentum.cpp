@@ -1,7 +1,9 @@
 #include "side_stream_momentum.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 #include "composition.h"
@@ -219,6 +221,134 @@ StationHalfDrop channel_entry_head(double m, double P, double Tt,
            loss * (sx.dT_dX[j] / st.T - species_molar_mass(j) / 1000.0 / MW);
   }
   out.d_dY = mole_gradient_to_mass(X, g);
+  return out;
+}
+
+namespace {
+
+// rho of the gas moving at mass flux G and stagnation temperature Tt.
+struct MovingDensity {
+  double rho;
+  ChamberStaticState st;
+};
+
+MovingDensity moving_density(double Tt, double P, double G, const std::vector<double>& X,
+                             double R) {
+  const ChamberStaticState st = chamber_static_state(Tt, P, G, X);
+  return {P / (R * st.T), st};
+}
+
+// int_a^b f(p) dp for a smooth f that rises like p: 8-point Gauss-Legendre on
+// panels that at most double p.
+template <typename F>
+void gauss_over_pressure(double a, double b, F&& add) {
+  constexpr std::array<double, 4> x = {0.1834346424956498, 0.5255324099163290,
+                                       0.7966664774136267, 0.9602898564975363};
+  constexpr std::array<double, 4> w = {0.3626837833783620, 0.3137066458778873,
+                                       0.2223810344533745, 0.1012285362903763};
+  const int panels = std::max(1, static_cast<int>(std::ceil(std::log2(b / a))));
+  const double ratio = std::pow(b / a, 1.0 / panels);
+  double lo = a;
+  for (int k = 0; k < panels; ++k) {
+    // One panel: b - a as given, not from a power of b / a.
+    const double hi = k + 1 == panels ? b : lo * ratio;
+    const double mid = 0.5 * (lo + hi);
+    const double half = 0.5 * (hi - lo);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      add(mid - half * x[i], half * w[i]);
+      add(mid + half * x[i], half * w[i]);
+    }
+    lo = hi;
+  }
+}
+
+}  // namespace
+
+FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
+                                double area, double phi) {
+  if (!(area > 0.0) || !(P > 0.0) || !(Tt > 0.0) || !(phi >= 0.0) || !(m >= 0.0)) {
+    throw std::invalid_argument(
+        "duct_friction_rise: area, P and Tt must be positive, m and phi not negative");
+  }
+  const double G = m / area;
+  const double R = specific_gas_constant(X);
+  const MovingDensity out_end = moving_density(Tt, P, G, X, R);
+  // g = d(phi)/d(P_in) = rho - G^2 dln(rho)/dP: 0 at Mach 1.
+  const auto slope = [&](const MovingDensity& at, double p) {
+    return at.rho - G * G * (1.0 / p - at.st.dT_dP / at.st.T);
+  };
+  // From above: rho >= p / (R Tt) and T_in >= T_out, so the isothermal rise
+  // P_in^2 = P^2 + 2 R Tt (phi + G^2 ln(P_in / P)) is no smaller than the
+  // root, and phi(P_in) is convex: Newton comes down to it.
+  double P_in = std::sqrt(P * P + 2.0 * R * Tt * phi);
+  for (int i = 0; i < 60; ++i) {
+    const double next = std::sqrt(P * P + 2.0 * R * Tt * (phi + G * G * std::log(P_in / P)));
+    const bool done = next - P_in <= 1e-3 * P_in;
+    P_in = next;
+    if (done) {
+      break;
+    }
+  }
+  P_in = std::max(P_in, P);
+  FrictionRise out;
+  double rise = P_in - P;
+  MovingDensity in_end = out_end;
+  for (int i = 0; i < 60; ++i) {
+    P_in = P + rise;
+    in_end = moving_density(Tt, P_in, G, X, R);
+    double sum = 0.0;
+    gauss_over_pressure(P, P_in, [&](double p, double w) {
+      sum += w * moving_density(Tt, p, G, X, R).rho;
+    });
+    const double miss = sum - G * G * std::log(in_end.rho / out_end.rho) - phi;
+    const double g = slope(in_end, P_in);
+    if (!(g > 0.0) || !(rise > 0.0)) {
+      break;
+    }
+    const double step = miss / g;
+    rise = std::max(rise - step, 0.0);
+    if (std::abs(step) <= 1e-13 * P_in) {
+      break;
+    }
+  }
+  P_in = P + rise;
+  in_end = moving_density(Tt, P_in, G, X, R);
+  out.dP = rise;
+
+  // phi(P_in, P, m, Tt, X) held: dP_in/dz = -(d phi/dz) / g_in.
+  const std::size_t n = X.size();
+  const double ln_ratio = std::log(in_end.rho / out_end.rho);
+  double by_G = -2.0 * G * ln_ratio;
+  double by_T = 0.0;
+  std::vector<double> by_X(n, 0.0);
+  const double MW = mwmix(X) / 1000.0;
+  // d ln(rho) by G, Tt and X_j at fixed p, times c.
+  const auto add_dlnrho = [&](const ChamberStaticState& st, double p, double c) {
+    const ChamberStaticStateDX sx = chamber_static_state_dX(Tt, p, G, X);
+    by_G -= c * st.dT_dG / st.T;
+    by_T -= c * st.dT_dTt / st.T;
+    for (std::size_t j = 0; j < n; ++j) {
+      by_X[j] += c * (species_molar_mass(j) / 1000.0 / MW - sx.dT_dX[j] / st.T);
+    }
+  };
+  if (rise > 0.0) {
+    gauss_over_pressure(P, P_in, [&](double p, double w) {
+      const MovingDensity at = moving_density(Tt, p, G, X, R);
+      add_dlnrho(at.st, p, w * at.rho);
+    });
+  }
+  add_dlnrho(in_end.st, P_in, -G * G);
+  add_dlnrho(out_end.st, P, G * G);
+  const double g_in = std::max(slope(in_end, P_in), 1e-6 * in_end.rho);
+  const double g_out = slope(out_end, P);
+  out.d_dphi = 1.0 / g_in;
+  out.d_dP = g_out / g_in - 1.0;
+  out.d_dm = -by_G / g_in / area;
+  out.d_dT = -by_T / g_in;
+  for (double& d : by_X) {
+    d /= -g_in;
+  }
+  out.d_dY = mole_gradient_to_mass(X, by_X);
   return out;
 }
 

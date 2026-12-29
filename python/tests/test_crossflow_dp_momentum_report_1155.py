@@ -123,7 +123,8 @@ def _row_applied(el: object, a: object, b: object, flows: dict, terms: list) -> 
     """The momentum drop the row itself applies: every term zeroed, minus in
     full. Pressure-form row: the residual difference (exact). Mass-flow row:
     the Pt the duct ends gain back, which the Fanno closure then sees."""
-    zeroed = [(_Zeroed(tt[0]), *tt[1:]) for tt in terms]
+    # Friction is a term of a compressible ribbed row (#1659), not momentum.
+    zeroed = [(_Zeroed(tt[0]) if tt[5] != "friction" else tt[0], *tt[1:]) for tt in terms]
     if el.residual_scale_kind == "mdot":
         s1, d1, _, _ = el._duct_ends(a, b, terms)
         s0, d0, _, _ = el._duct_ends(a, b, zeroed)

@@ -949,3 +949,87 @@ TEST(CompositionPartials, JetImpulseMatchesCentralDifferencesOnBothBranches) {
     EXPECT_EQ(d, 0.0);
   }
 }
+
+// ---------------------------------------------------------------
+// duct_friction_rise (#1659): the Fanno line from the outlet
+// ---------------------------------------------------------------
+
+// phi put together again from the states between: the trapezoid of
+// rho dp less G^2 ln(rho_in / rho_out).
+TEST(DuctFrictionRise, HoldsTheFannoLine) {
+  const std::vector<double> X = air();
+  const double A = 5e-4;
+  const double Tt = 600.0;
+  const double R = combaero::specific_gas_constant(X);
+  for (double m : {1e-3, 0.03, 0.1}) {
+    const double Ps = combaero::sonic_static_state(Tt, m / A, X).P;
+    for (double over : {1.0, 1.2, 3.0}) {
+      const double P = std::max(Ps * over, 1.0e4);
+      for (double f : {0.01, 1.0, 100.0}) {
+        const double phi = f * (m / A) * (m / A);
+        const auto r = combaero::duct_friction_rise(m, P, Tt, X, A, phi);
+        const auto rho = [&](double p) {
+          return p / (R * combaero::chamber_static_state(Tt, p, m / A, X).T);
+        };
+        constexpr int n = 2000;
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i) {
+          const double a = P * std::pow(1.0 + r.dP / P, static_cast<double>(i) / n);
+          const double b = P * std::pow(1.0 + r.dP / P, static_cast<double>(i + 1) / n);
+          sum += 0.5 * (rho(a) + rho(b)) * (b - a);
+        }
+        const double back = sum - (m / A) * (m / A) * std::log(rho(P + r.dP) / rho(P));
+        EXPECT_NEAR(back, phi, 2e-5 * phi) << m << " " << over << " " << f;
+      }
+    }
+  }
+}
+
+TEST(DuctFrictionRise, SlowFlowIsFrictionAlone) {
+  const std::vector<double> X = air();
+  const double phi = 2.0;
+  const auto r = combaero::duct_friction_rise(1e-4, 1e5, 300.0, X, 5e-4, phi);
+  const double rho = 1e5 / (combaero::specific_gas_constant(X) * 300.0);
+  EXPECT_NEAR(r.dP, phi / rho, 1e-4 * phi / rho);
+  EXPECT_NEAR(r.d_dphi, 1.0 / rho, 1e-4 / rho);
+  const auto none = combaero::duct_friction_rise(0.0, 1e5, 300.0, X, 5e-4, 0.0);
+  EXPECT_EQ(none.dP, 0.0);
+  EXPECT_EQ(none.d_dm, 0.0);
+  EXPECT_NEAR(none.d_dP, 0.0, 1e-15);
+  EXPECT_THROW(combaero::duct_friction_rise(-1e-4, 1e5, 300.0, X, 5e-4, phi), std::invalid_argument);
+  EXPECT_THROW(combaero::duct_friction_rise(1e-4, 1e5, 300.0, X, 5e-4, -phi), std::invalid_argument);
+}
+
+TEST(DuctFrictionRise, SlopesMatchCentralDifferences) {
+  const auto Y = combaero::mole_to_mass(air());
+  const double A = 5e-4;
+  const auto rise = [&](double m, double P, double Tt, double phi, const std::vector<double>& y) {
+    return combaero::duct_friction_rise(m, P, Tt, combaero::mass_to_mole(y), A, phi);
+  };
+  for (double m : {0.01, 0.1}) {
+    const double Ps = combaero::sonic_static_state(700.0, m / A, air()).P;
+    for (double P : {1.05 * Ps, 2.5 * Ps}) {
+      const double phi = 0.7 * (m / A) * (m / A);
+      const auto r = rise(m, P, 700.0, phi, Y);
+      const auto diff = [&](double hm, double hP, double hT, double hphi) {
+        return rise(m + hm, P + hP, 700.0 + hT, phi + hphi, Y).dP -
+               rise(m - hm, P - hP, 700.0 - hT, phi - hphi, Y).dP;
+      };
+      EXPECT_NEAR(r.d_dm, diff(1e-5 * m, 0, 0, 0) / (2e-5 * m), 1e-6 * std::abs(r.d_dm));
+      EXPECT_NEAR(r.d_dP, diff(0, 1e-5 * P, 0, 0) / (2e-5 * P), 1e-6 * (1.0 + std::abs(r.d_dP)));
+      EXPECT_NEAR(r.d_dT, diff(0, 0, 7e-3, 0) / 1.4e-2, 1e-6 * std::abs(r.d_dT));
+      EXPECT_NEAR(r.d_dphi, diff(0, 0, 0, 1e-5 * phi) / (2e-5 * phi), 1e-6 * r.d_dphi);
+      for (std::size_t k = 0; k < Y.size(); ++k) {
+        if (Y[k] < 1e-3) {
+          continue;
+        }
+        auto up = Y;
+        auto down = Y;
+        up[k] += 1e-5;
+        down[k] -= 1e-5;
+        const double fd = (rise(m, P, 700.0, phi, up).dP - rise(m, P, 700.0, phi, down).dP) / 2e-5;
+        EXPECT_NEAR(r.d_dY[k], fd, 2e-6 * r.dP + 1e-6 * std::abs(fd)) << k;
+      }
+    }
+  }
+}
