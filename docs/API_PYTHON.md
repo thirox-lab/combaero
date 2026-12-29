@@ -4827,14 +4827,22 @@ each cost 1000 Pa at a dynamic head of 5.7 kPa, which their net flow hides. The
 bleed draws from the arriving flow, as if it lay ahead of the jet.
 `ImpingementArray` rows drained through the target are still refused (#468).
 
+**A station the gas leaves both ways (#1655),** as in a closed ring manifold fed
+at one of its stations: each stream takes its dynamic head from the node's static
+pressure (by flow, in the mean of the two), without a loss for the turn. The
+node holds the mean static over the station, and the mean is taken on either side
+of the point where the gas stands still. Declare the feeding node a reservoir
+(`entry_K` on the first segment, no from-station) to charge a loss.
+
 **Compressible, and heated or mixed gas (#1640, #1650).** The formula above has
 both flows at one density. The segments balance each end by itself, with the
 gas it has there:
 
     P_end + m^2 / (rho_end A^2) = P + G^2 / rho - S / A,   G^2 = (m_a^2 + m_b^2) / (2 A^2)
 
-P and rho the node's, S half of the axial momentum that jets bring and bleeds
-take (the kernel of a merge chamber's main face,
+with `(m_a^2 + m_b^2 + m_a m_b) / (2 A^2)` where the gas parts, m_a < 0 < m_b
+(below). P and rho the node's, S half of the axial momentum that jets bring and
+bleeds take (the kernel of a merge chamber's main face,
 `cb.chamber_merge_face_state`). The two ends of a station add up to the formula
 in the incompressible regime. Compressible, every density stands at its own
 static pressure: normal jets into a duct keep P + m^2/(rho A^2) constant, and

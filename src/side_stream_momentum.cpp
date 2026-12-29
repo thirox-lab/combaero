@@ -149,6 +149,17 @@ StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
   return out;
 }
 
+StationImpulseFlow station_impulse_flow(double m_a, double m_b) {
+  const double part = m_a < 0.0 && m_b > 0.0 ? 1.0 : 0.0;
+  StationImpulseFlow out;
+  out.m = std::sqrt(0.5 * (m_a * m_a + m_b * m_b + part * m_a * m_b));
+  if (out.m > 0.0) {
+    out.d_dm_a = 0.5 * (m_a + 0.5 * part * m_b) / out.m;
+    out.d_dm_b = 0.5 * (m_b + 0.5 * part * m_a) / out.m;
+  }
+  return out;
+}
+
 StationHalfDrop segment_area_change_drop(double m, double P, double T,
                                          const std::vector<double>& X, double area_from,
                                          double area_to) {

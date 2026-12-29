@@ -97,6 +97,19 @@ namespace combaero {
 // at Mach 0.21, #1650). The segments therefore take from it only what jets and
 // bleeds carry (kappa's part) and close each end by chamber_merge_face_state,
 // every density at its own static pressure.
+//
+// The node's own momentum flux is the mean over the station (streams that enter
+// or leave along its length, P + rho u^2 constant between them, the node at the
+// mean static): (m_a^2 + m_b^2) / 2 by the trapezoid rule. Where the gas parts,
+// m_a < 0 < m_b, u passes zero on the way, and the rule holds on either side of
+// that point, their lengths as their flows: (m_a^2 + m_b^2 + m_a m_b) / 2
+// (#1655). The two streams' mean total pressure, by flow, is then the node's
+// static: each has its head from it, nothing lost and nothing free. Taken
+// across the point, a gas that enters a closed ring and leaves both ways stood
+// at the node's static with a dynamic head on top that nobody had paid, and the
+// second law refused the ring. Continuous where one flow stops, with a corner
+// in that flow. Where the streams meet, m_a > 0 > m_b, the rule across stays:
+// what they lose there has no such bound.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 
@@ -115,6 +128,16 @@ struct StationHalfDrop {
   // drop is.
   std::vector<double> d_dY;
 };
+
+// The flow m >= 0 whose impulse m^2 / (rho A^2) over the node's static is the
+// station's: from the signed flows at its from- and its to-side.
+struct StationImpulseFlow {
+  double m = 0.0;       // [kg/s]
+  double d_dm_a = 0.0;  // [-]
+  double d_dm_b = 0.0;  // [-]
+};
+
+StationImpulseFlow station_impulse_flow(double m_a, double m_b);
 
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
                                   const std::vector<double>& X, double area,

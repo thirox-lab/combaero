@@ -3452,10 +3452,10 @@ class _StationFace:
         w = 1.0 if to_end else -1.0
         self.dP = w * (float(face.P_face) - P)
         own = w * float(face.dPf_dm_main) * (1.0 if m >= 0.0 else -1.0)
-        # m_node^2 = (m_a^2 + m_b^2) / 2
-        mean = w * float(face.dPf_dm_out) * (0.5 / m_node if m_node > 0.0 else 0.0)
-        self.d_dm_a = mean * m_a + (own if to_end else 0.0)
-        self.d_dm_b = mean * m_b + (0.0 if to_end else own)
+        mean = w * float(face.dPf_dm_out)
+        at_node = cb.station_impulse_flow(m_a, m_b)
+        self.d_dm_a = mean * at_node.d_dm_a + (own if to_end else 0.0)
+        self.d_dm_b = mean * at_node.d_dm_b + (0.0 if to_end else own)
         self.d_dP = w * (float(face.dPf_dP) - 1.0)
         self.d_dT = w * float(face.dPf_dT)
         self.d_dY = {k: w * float(d) for k, d in enumerate(face.dPf_dY) if d != 0.0}
@@ -14926,7 +14926,8 @@ class CrossflowSegmentElement(ChannelElement):
     between the duct's static there and the node's: the end's gas at its own
     static pressure, temperature and composition, the node's at the mean of
     the two sides' momentum fluxes, and half of what jets bring and bleeds
-    take (#1650). Compressible, P + G^2/rho is then constant through a chain
+    take (#1650). Where the gas parts, the mean is taken on either side of
+    where it stands still (#1655, C++ ``station_impulse_flow``). Compressible, P + G^2/rho is then constant through a chain
     of normal jets to rounding; with both flows at the node's density
     (``station_half_drop``, the equation above) every station was short by
     about gamma M^2. Ends are explicit, wired by whoever builds the chain:
@@ -15747,7 +15748,7 @@ class CrossflowSegmentElement(ChannelElement):
         else:
             T_own, keys, src_id, src = float(node.Tt), [(f"{nid}.Tt", 1.0)], nid, node
         P = float(node.P)
-        m_node = math.sqrt(0.5 * (m_a**2 + m_b**2))
+        m_node = float(cb.station_impulse_flow(m_a, m_b).m)
         face = cb.chamber_merge_face_state(
             abs(m), T_own, src.X, m_node, P, float(node.Tt), node.X, S, area,
             self._station_at_T0(), True,
