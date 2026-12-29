@@ -66,7 +66,7 @@ def isentropic_flux(Pt: float, Tt: float, P: float, X: list[float], K: float = 0
         total = P * math.exp((cb.s_mass(Tt, X, P) - cb.s_mass(T, X, P)) / R)
         return s0 - cb.s_mass(Tt, X, total + K * G * G / (2.0 * rho))
 
-    lo, hi = 0.0, 0.95 * P / math.sqrt(R * Tt) * 1.3
+    lo, hi = 0.0, 2.0 * P / math.sqrt(R * Tt)  # Mach 1 at 1.3 of it
     for _ in range(80):
         G = 0.5 * (lo + hi)
         if excess(G) > 0.0:

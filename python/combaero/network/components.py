@@ -3106,6 +3106,18 @@ def _moving_total_P(
     the partials are the residual's, negated.
     """
     c = _solver_tools.momentum_chamber_residual_and_jacobian(P, 0.0, m_dot, T0, Y, area, False)
+    if c.bounded:
+        # Past Mach 1 the closure is the chamber's continuation (#788); a duct
+        # end's own Pt goes on rising with its flow. Before #1650 the value
+        # was the one and the slopes the other's.
+        h = cb.channel_entry_head(abs(m_dot), P, T0, cb.mass_to_mole(Y), area, 0.0)
+        return _MovingTotalP(
+            float(P) + h.dP,
+            1.0 + h.d_dP,
+            h.d_dT,
+            h.d_dm_a if m_dot >= 0.0 else -h.d_dm_a,
+            _kernel_dY(h),
+        )
     return _MovingTotalP(
         float(P) + float(c.q_dyn),
         -float(c.d_res_dP),
@@ -3115,48 +3127,18 @@ def _moving_total_P(
     )
 
 
-class _Head(NamedTuple):
-    """A dynamic head, with the fields of C++ ``StationHalfDrop``."""
-
-    dP: float
-    d_dm_a: float
-    d_dm_b: float
-    d_dP: float
-    d_dT: float
-    d_dY: list[float]
-
-
 def _moving_head(
     m: float, P: float, gas: NetworkMixtureState, area: float, K: float, at_T0: bool
 ) -> Any:
     """What gas of ``gas``'s T0 and composition needs to move at ``m`` >= 0
     from rest to a duct's static ``P``, plus K dynamic heads lost.
 
-    ``at_T0``, the incompressible regime: C++ ``channel_entry_drop``, (1 + K)
-    m^2 / (2 rho A^2) at T0. Else the true head, Pt - P at that static state
-    (#1650). The incompressible one is short by about M^2 / 4 of it with the
-    static density, M^2 / 20 with T0's: at Mach 0.4 and 2 MPa 9 and 2 kPa,
-    where a short segment runs on tens of Pa. Nothing at m <= 0."""
-    if at_T0 or not m > 0.0:
-        return cb.channel_entry_drop(m, P, float(gas.Tt), gas.X, area, K)
-    t = _moving_total_P(P, float(gas.Tt), gas.Y, m, area)
-    dY = [t.dY.get(k, 0.0) for k in range(len(gas.Y))]
-    head = _Head(t.Pt - P, t.dm, 0.0, t.dP - 1.0, t.dT0, dY)
-    if not K:
-        return head
-    at_P = _entry_gas(gas, gas)
-    at_P.P = P
-    st = _moving_static_T(at_P, m, area)
-    lost = _StaticChainedDrop(cb.channel_entry_drop(m, P, st.T, gas.X, area, K), st, False)
-    w = K / (1.0 + K)  # of (1 + K) q
-    return _Head(
-        head.dP + w * lost.dP,
-        head.d_dm_a + w * lost.d_dm_a,
-        0.0,
-        head.d_dP + w * lost.d_dP,
-        head.d_dT + w * lost.d_dT,
-        [d + w * lost.d_dY.get(k, 0.0) for k, d in enumerate(dY)],
-    )
+    ``at_T0``, the incompressible regime: C++ ``channel_entry_drop``. Else the
+    true head, C++ ``channel_entry_head`` (#1650): at Mach 0.4 and 2 MPa the
+    incompressible one is 9 kPa short with the static density, 2 kPa with
+    T0's, where a short segment runs on tens of Pa."""
+    kernel = cb.channel_entry_drop if at_T0 else cb.channel_entry_head
+    return kernel(m, P, float(gas.Tt), gas.X, area, K)
 
 
 class _StationMovingState(NamedTuple):
@@ -3393,10 +3375,15 @@ class _StationFace:
     dropped too little by about gamma M^2, however fine the chain, and the
     change of the arriving gas was a term of its own (#1640).
 
+    The node's P + G^2/rho has the same value at a second, supersonic P; the
+    kernel continues it below Mach 1's P* (``outlet_subsonic``), so that the
+    subsonic one is the only root. ``beyond``: past that, or the end past its
+    own Mach 1; the solver refuses such a root.
+
     ``side``: S's term, a drop [Pa] with its partials, or None. ``own_keys``,
     ``own_Y``: what the end's own gas has its T0 and its composition from."""
 
-    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra", "beyond")
 
     def __init__(
         self,
@@ -3410,6 +3397,8 @@ class _StationFace:
         to_end: bool,
     ) -> None:
         m, m_a, m_b, m_node = flows
+        #: No state of the section carries this: a bound, not a solution.
+        self.beyond = bool(face.choked or face.outlet_past_sonic)
         w = 1.0 if to_end else -1.0
         self.dP = w * (float(face.P_face) - P)
         own = w * float(face.dPf_dm_main) * (1.0 if m >= 0.0 else -1.0)
@@ -3439,6 +3428,36 @@ class _StationFace:
                 self.d_dY[k] = self.d_dY.get(k, 0.0) + sign * d
             for key, d in t.extra.items():
                 self.extra[key] = self.extra.get(key, 0.0) + sign * d
+
+
+class _ChokedExit:
+    """What a duct's end holds over a node at rest whose pressure is below the
+    sonic one of its flow (#1650): its static is P* = G sqrt(R T* / gamma*),
+    not the node's, as the mass-flow row's kernel has it. A drop P* - P_node
+    of this segment's signed flow; its gas ``keys`` (T0) and ``src`` (Y)."""
+
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
+
+    def __init__(
+        self,
+        son: Any,
+        P_node: float,
+        m: float,
+        area: float,
+        keys: list[tuple[str, float]],
+        src: str,
+    ) -> None:
+        w = 1.0 if m >= 0.0 else -1.0
+        self.dP = w * (float(son.P) - P_node)
+        self.d_dm_a = float(son.dP_dG) / area  # d|m| = w dm, twice w
+        self.d_dm_b = 0.0
+        self.d_dP = -w
+        self.d_dT = 0.0
+        self.d_dY: dict[int, float] = {}
+        self.extra: dict[str, float] = {k: w * float(son.dP_dTt) * c for k, c in keys}
+        for k, d in enumerate(son.dP_dY):
+            if d != 0.0:
+                self.extra[f"{src}.Y[{k}]"] = w * float(d)
 
 
 class _ReservoirExitInflow:
@@ -14903,7 +14922,8 @@ class CrossflowSegmentElement(ChannelElement):
             # reservoir's too (``gas_node``): a burning combustor or a mixing
             # plenum feeding the segment moves it with the flows (#1146).
             gas = _entry_gas(state_in, state_out)
-            if step is not None and m > 0.0:
+            at_face = step is not None and m > 0.0
+            if at_face:
                 gas.P += step[0].dP
             if pressure_form:
                 st = _moving_static_T(gas, m, self.area_to, True)  # T0: chained in the head
@@ -14913,7 +14933,7 @@ class CrossflowSegmentElement(ChannelElement):
                 st = _moving_static_T(gas, m, self.area_to)
                 r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
             entry = _StaticChainedDrop(r, st, False, gas_node=self.from_node)
-            if step is not None and m > 0.0:
+            if at_face:
                 for key, v in self._term_partials(step).items():
                     entry.extra[key] = entry.extra.get(key, 0.0) + entry.d_dP * v
             terms.append(
@@ -15006,7 +15026,55 @@ class CrossflowSegmentElement(ChannelElement):
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
             terms.append((_StaticChainedDrop(r, st, False), up_id, "a", up_id, None, "area"))
+        choked = self._choked_exit(state_in, state_out, eval_ctx) if pressure_form else None
+        if choked is not None:
+            terms.append(choked)
         return terms
+
+    #: Set by the solver while an incompressible chain stands in for this
+    #: compressible one, to start its solve (``_outlet_ref_incompressible_seed``).
+    _stands_in = False
+
+    def _choked_exit(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> tuple["_ChokedExit", str, str, str, None, str] | None:
+        """The ``_ChokedExit`` term of a pressure-form segment that discharges
+        into a node at rest below its flow's sonic pressure, None elsewhere.
+
+        Compressible ribbed and pin-fin rows, which had no limit to their flow
+        (Mach 1.6 at a pressure ratio of 3), and the incompressible stand-in a
+        compressible solve starts from: without it that one carried up to 15 %
+        more than the ducts can, its stations came out below their own sonic
+        pressure, and the solve began with every duct choked."""
+        if self.regime == "incompressible" and not self._stands_in:
+            return None
+        m = float(state_in.m_dot)
+        end, nid, node, obj, area = (
+            ("to", self.to_node, state_out, getattr(self, "_downstream_node", None), self.area_to)
+            if m > 0.0
+            else (
+                "from", self.from_node, state_in, getattr(self, "_upstream_node", None),
+                self.area_from,
+            )
+        )  # fmt: skip
+        if m == 0.0 or not self._terminal_end(end) or not self._terminal_at_rest(obj):
+            return None
+        T0, keys = self._own_exit_gas(state_in, state_out, eval_ctx)
+        src_id, src = (self.from_node, state_in) if m > 0.0 else (self.to_node, state_out)
+        son = _solver_tools.sonic_static_pressure(T0, abs(m) / area, src.Y)
+        if not float(son.P) > float(node.P):
+            return None
+        return (
+            _ChokedExit(son, float(node.P), m, area, keys, src_id),
+            nid,
+            "a",
+            nid,
+            None,
+            "choke",
+        )
 
     def _own_exit_gas(
         self,
@@ -15072,12 +15140,27 @@ class CrossflowSegmentElement(ChannelElement):
         m_node = math.sqrt(0.5 * (m_a**2 + m_b**2))
         face = cb.chamber_merge_face_state(
             abs(m), T_own, src.X, m_node, P, float(node.Tt), node.X, S, area,
-            self._station_at_T0(),
+            self._station_at_T0(), True,
         )  # fmt: skip
         term = _StationFace(face, P, area, (m, m_a, m_b, m_node), side, keys, src_id, to_end)
         if kappa is None:  # one flow, on both sides of the node
             term.d_dm_a = term.d_dm_b = term.d_dm_a + term.d_dm_b
         return (term, nid, "a" if to_end else "b", nid, nb, end)
+
+    def stations_beyond_sonic(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        flows: dict[str, float] | None,
+        eval_ctx: EvalContext | None = None,
+    ) -> list[str]:
+        """The station nodes at this segment's ends whose balance has no
+        subsonic state (``_StationFace.beyond``)."""
+        faces = (
+            self._station_face(end, state_in, state_out, flows or {}, eval_ctx)
+            for end in ("from", "to")
+        )
+        return [t[1] for t in faces if t is not None and t[0].beyond]
 
     def _chamber_head(
         self, end: str, state_in: NetworkMixtureState, state_out: NetworkMixtureState, m: float
@@ -15585,6 +15668,12 @@ class CrossflowSegmentElement(ChannelElement):
             out["choked"] = float(flow.choked)
             out["M_in_duct"] = float(flow.M_in)
             out["M_exit_duct"] = float(flow.M_exit)
+        elif self.regime != "incompressible":
+            # The end is at Mach 1, not at the pressure of the node behind it.
+            choked = any(t[5] == "choke" for t in terms)
+            out["choked"] = float(choked)
+            if choked:
+                out["mach_out"] = 1.0
         return out
 
 

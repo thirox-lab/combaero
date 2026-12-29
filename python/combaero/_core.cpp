@@ -992,6 +992,12 @@ PYBIND11_MODULE(_core, m) {
         py::arg("T"), py::arg("X"), py::arg("area"), py::arg("K_in"),
         "Static drop entering a duct from a reservoir: (1 + K_in) m|m| /\n"
         "(2 rho A^2), at the duct density. Derivative in d_dm_a.");
+  m.def("channel_entry_head", &combaero::channel_entry_head, py::arg("m"), py::arg("P"),
+        py::arg("Tt"), py::arg("X"), py::arg("area"), py::arg("K_in"),
+        "channel_entry_drop with the gas's compressible states (#1650): Pt - P\n"
+        "of gas at static P moving at m >= 0 with stagnation temperature Tt,\n"
+        "plus K_in m^2 / (2 rho A^2). Exact at any Mach number, rising with m;\n"
+        "zero at m <= 0. Derivatives in d_dm_a, d_dP, d_dT (by Tt), d_dY.");
 
   m.attr("CROSSFLOW_VI_FLOOR") = combaero::CROSSFLOW_VI_FLOOR;
   py::class_<combaero::CrossflowRatio>(m, "CrossflowRatio")
@@ -1121,6 +1127,7 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("Pt_face", &combaero::MergeFaceState::Pt_face)
       .def_readonly("M_face", &combaero::MergeFaceState::M_face)
       .def_readonly("choked", &combaero::MergeFaceState::choked)
+      .def_readonly("outlet_past_sonic", &combaero::MergeFaceState::outlet_past_sonic)
       .def_readonly("dPf_dm_main", &combaero::MergeFaceState::dPf_dm_main)
       .def_readonly("dPf_dm_out", &combaero::MergeFaceState::dPf_dm_out)
       .def_readonly("dPf_dJ", &combaero::MergeFaceState::dPf_dJ)
@@ -1141,6 +1148,7 @@ PYBIND11_MODULE(_core, m) {
         py::arg("m_main"), py::arg("Tt_main"), py::arg("X_main"), py::arg("m_out"),
         py::arg("P"), py::arg("Tt"), py::arg("X"), py::arg("side_momentum"),
         py::arg("area"), py::arg("incompressible") = false,
+        py::arg("outlet_subsonic") = false,
         "Main-inlet face of a merge chamber from the exact (compressible)\n"
         "impulse balance over a constant-area control volume: face static P\n"
         "on the subsonic root, up to Mach 1; face Pt from the\n"
@@ -1151,7 +1159,11 @@ PYBIND11_MODULE(_core, m) {
         "dPtf_dT/dPtf_dT_main fields are with respect to Tt and Tt_main);\n"
         "side_momentum: sum of the side streams' streamwise impulse.\n"
         "incompressible: the low-Mach limit, densities at the chamber P and\n"
-        "the stagnation temperatures; linear in P_face, no choking (#588).");
+        "the stagnation temperatures; linear in P_face, no choking (#588).\n"
+        "outlet_subsonic: P is known by this balance alone (a crossflow\n"
+        "station, #1650): below its sonic value the outlet's impulse goes on\n"
+        "falling with P, so that one balance has one P; such a P sets\n"
+        "outlet_past_sonic and is no solution.");
 
   py::class_<combaero::DuctStaticState>(m, "DuctStaticState")
       .def_readonly("T", &combaero::DuctStaticState::T)

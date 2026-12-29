@@ -4788,6 +4788,17 @@ heat is Rayleigh flow. With both flows at the node's density each station was
 short by about gamma M^2, whatever the refinement: 3.9 % at Mach 0.21, a third
 of a liner's hole drive at Mach 0.6.
 
+**Choking (#1650).** A duct reaches Mach 1 at its end first, and which end
+that is decides what happens:
+- Into a node at rest below the sonic pressure P* of the flow, the end stays at
+  P*: the flow is the choked one. Smooth compressible, ribbed and pin-fin
+  segments alike (`choked` 1, exit Mach 1); an incompressible one has no limit.
+- At a station it is the end of the road. `P + G^2/rho` has its least value at
+  Mach 1, so a duct whose flow would pass it has no steady state there: a duct
+  that bleeds much at its first row chokes before that row. The solve is
+  refused and names the station. Lower the pressure ratio or the bleed, or give
+  the duct more area.
+
 A smooth compressible segment's own wall heat is in its duct's flow already;
 its end then takes its own exit T0. A pressure-form segment (incompressible,
 ribbed, pin-fin) still leaves its own wall heat out where it ends in no

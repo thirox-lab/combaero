@@ -108,10 +108,12 @@ def _impingement(array: ImpingementArray) -> FlowNetwork:
     return g
 
 
-def _liner(**kw) -> tuple[FlowNetwork, EffusionLiner]:
+def _liner(
+    P_in: float = 1.5e5, P_out: float = 1.1e5, **kw: object
+) -> tuple[FlowNetwork, EffusionLiner]:
     g = FlowNetwork()
-    g.add_node(PressureBoundary("cin", Pt=1.5e5, Tt=600.0, Y=Y_AIR))
-    g.add_node(PressureBoundary("cout", Pt=1.1e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PressureBoundary("cin", Pt=P_in, Tt=600.0, Y=Y_AIR))
+    g.add_node(PressureBoundary("cout", Pt=P_out, Tt=600.0, Y=Y_AIR))
     g.add_node(PressureBoundary("gas", Pt=1.0e5, Tt=1500.0, Y=Y_AIR))
     liner = EffusionLiner(
         "ln", n_segments=3, length=0.152, width=0.152, duct_height=0.01, hole_diameter=3.27e-3,
@@ -430,8 +432,8 @@ def test_inlet_crossflow_none_on_a_duct_fed_panel_is_reported() -> None:
     # The term off is the caller's choice, not hidden: the duct's U1/Vi is
     # still reported, the Cd does not read it, and Cd_inlet_crossflow_ignored
     # says the panel is taken as plenum-fed. Panel 2 of a 3-station liner.
-    def panel(spec: HoleCd | None) -> dict:
-        g, liner = _liner(**({} if spec is None else {"hole_cd": spec}))
+    def panel(spec: HoleCd | None, **feed: float) -> dict:
+        g, liner = _liner(**feed, **({} if spec is None else {"hole_cd": spec}))
         r = NetworkSolver(g).solve()
         assert r["__success__"], r.get("__message__")
         return r["__element_diag__"][liner.panel_id(2)]
@@ -474,17 +476,16 @@ def test_inlet_crossflow_none_on_a_duct_fed_panel_is_reported() -> None:
     assert off_t["Cd"] == pytest.approx(0.196, abs=0.001)
     assert off_t["m_dot"] / off["m_dot"] - 1.0 == pytest.approx(-0.011, abs=0.002)
     # supply_recovery=1.0: the plain Cd total -> static, the full head
-    # recovered (the co-aligned behaviour): this panel bleeds 3.3x the static
-    # drive's. The duct, at Mach 0.7, has its static below the holes' exit: the
-    # head alone drives them, and U1/Vi (on the station static's jet velocity,
-    # McGreehan-Schotsch's definition) has no bound.
-    off_t = panel(HoleCd(inlet_crossflow="none", supply_recovery=1.0))
+    # recovered (the co-aligned behaviour). Fed with 1.3e5 Pa: at 1.5e5 the
+    # first row bleeds so much that the duct before it chokes (#1650).
+    feed = {"P_in": 1.3e5, "P_out": 1.06e5}
+    off = panel(HoleCd(inlet_crossflow="none", supply_drive="static"), **feed)
+    off_t = panel(HoleCd(inlet_crossflow="none", supply_recovery=1.0), **feed)
     assert off_t["Cd_supply_recovery_fraction"] == 1.0
     assert off_t["Cd_supply_recovery_ratio"] == 1.0
-    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(1.182, abs=0.002)
-    assert off_t["Cd_inlet_crossflow_U1_over_Vi"] > 1000.0
-    assert off_t["Cd"] == pytest.approx(0.802, abs=0.001)
-    assert off_t["m_dot"] / off["m_dot"] == pytest.approx(3.35, abs=0.02)
+    assert off_t["Cd"] == pytest.approx(0.804, abs=0.001)
+    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(1.225, abs=0.002)
+    assert off_t["m_dot"] / off["m_dot"] == pytest.approx(3.06, abs=0.02)
 
 
 @pytest.mark.parametrize(

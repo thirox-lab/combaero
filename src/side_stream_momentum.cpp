@@ -191,12 +191,44 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
   return out;
 }
 
+StationHalfDrop channel_entry_head(double m, double P, double Tt,
+                                   const std::vector<double>& X, double area,
+                                   double K_in) {
+  if (!(area > 0.0) || !(P > 0.0) || !(Tt > 0.0)) {
+    throw std::invalid_argument("channel_entry_head: area, P and Tt must be positive");
+  }
+  StationHalfDrop out;
+  if (!(m > 0.0)) {
+    out.d_dY.assign(X.size(), 0.0);
+    return out;
+  }
+  const double G = m / area;
+  const ChamberStaticState st = chamber_static_state(Tt, P, G, X);
+  const ChamberStaticStateDX sx = chamber_static_state_dX(Tt, P, G, X);
+  const double Pt = P * std::exp(st.lnPtP);
+  // K_in dynamic heads, G^2 / (2 rho) = G^2 R T / (2 P).
+  const double loss = 0.5 * K_in * G * G * specific_gas_constant(X) * st.T / P;
+  out.dP = P * std::expm1(st.lnPtP) + loss;
+  out.d_dm_a = (Pt * st.dln_dG + loss * (2.0 / G + st.dT_dG / st.T)) / area;
+  out.d_dP = std::expm1(st.lnPtP) + Pt * st.dln_dP + loss * (st.dT_dP / st.T - 1.0 / P);
+  out.d_dT = Pt * st.dln_dTt + loss * st.dT_dTt / st.T;
+  const double MW = mwmix(X) / 1000.0;
+  std::vector<double> g(X.size());
+  for (std::size_t j = 0; j < X.size(); ++j) {
+    g[j] = Pt * sx.dlnPtP_dX[j] +
+           loss * (sx.dT_dX[j] / st.T - species_molar_mass(j) / 1000.0 / MW);
+  }
+  out.d_dY = mole_gradient_to_mass(X, g);
+  return out;
+}
+
 MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
                                         const std::vector<double>& X_main,
                                         double m_out, double P, double Tt,
                                         const std::vector<double>& X,
                                         double side_momentum, double area,
-                                        bool incompressible) {
+                                        bool incompressible,
+                                        bool outlet_subsonic) {
   if (!(area > 0.0) || !(P > 0.0) || !(Tt > 0.0) || !(Tt_main > 0.0)) {
     throw std::invalid_argument(
         "chamber_merge_face_state: area, P, Tt and Tt_main must be positive");
@@ -258,12 +290,23 @@ MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
   const ChamberStaticState cs = chamber_static_state(Tt, P, std::abs(m_out) / A, X);
   // Outlet momentum flux per area, m|m| / (rho A^2) = m|m| R Ts / (P A^2).
   const double q = m_out * std::abs(m_out) * R * cs.T / (P * A * A);
-  const double Pi = P + q - J / A;
-  const double dPi_dP = 1.0 + q * (cs.dT_dP / cs.T - 1.0 / P);
-  const double dPi_dmout =
+  double Pi = P + q - J / A;
+  double dPi_dP = 1.0 + q * (cs.dT_dP / cs.T - 1.0 / P);
+  double dPi_dmout =
       2.0 * std::abs(m_out) * R * cs.T / (P * A * A) + q * (cs.dT_dG * s_out / A) / cs.T;
-  const double dPi_dTt = q * cs.dT_dTt / cs.T;
+  double dPi_dTt = q * cs.dT_dTt / cs.T;
   const double dPi_dJ = -1.0 / A;
+  const bool past = outlet_subsonic && cs.M > 1.0;
+  SonicFace son;  // of the outlet's gas, past its Mach 1
+  if (past) {
+    // The static keeps the part of the impulse it has at Mach 1, as the
+    // choked face below: Pi = P / part, whatever the flux.
+    son = sonic_face(Tt, X);
+    Pi = P / son.part - J / A;
+    dPi_dP = 1.0 / son.part;
+    dPi_dmout = 0.0;
+    dPi_dTt = -P / (son.part * son.part) * son.dpart_dTt;
+  }
 
   // Main face: static (P_f, T_f) from the impulse and the main stream's
   // stagnation Tt_main (#578; T_main was read as static before):
@@ -328,6 +371,7 @@ MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
   MergeFaceState out;
   out.P_face = P_f;
   out.choked = choked;
+  out.outlet_past_sonic = past;
   const double u_f = choked ? sonic.a : Gm * Rm * T_f / P_f;
   out.M_face = choked ? Pi_sonic / Pi : u_f / speed_of_sound(T_f, X_main);
   // Pt_f = P_f exp((s(Tt_main) - s(T_f)) / R_m), consistent with the main
@@ -380,7 +424,11 @@ MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
     const ChamberStaticStateDX cx = chamber_static_state_dX(Tt, P, std::abs(m_out) / A, X);
     std::vector<double> gPf(n), gPt(n), gPfm(n), gPtm(n);
     for (std::size_t j = 0; j < n; ++j) {
-      through_Pi(q * (-species_molar_mass(j) / 1000.0 / MW + cx.dT_dX[j] / cs.T), gPf[j], gPt[j]);
+      double dPi_dX = q * (-species_molar_mass(j) / 1000.0 / MW + cx.dT_dX[j] / cs.T);
+      if (past) {
+        dPi_dX = -P / (son.part * son.part) * son.dpart_dX[j];
+      }
+      through_Pi(dPi_dX, gPf[j], gPt[j]);
     }
     if (choked) {
       for (std::size_t j = 0; j < n; ++j) {

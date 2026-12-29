@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 
 import combaero as cb
+from combaero import _solver_tools
 from combaero.network import (
     ChannelElement,
     ConvectiveSurface,
@@ -35,7 +36,7 @@ from combaero.network import (
     PressureBoundary,
     RibbedModel,
 )
-from combaero.network.components import NetworkMixtureState, _moving_head
+from combaero.network.components import NetworkMixtureState, _moving_head, _moving_total_P
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _fd_jacobian import fd_jacobian, scaled_error  # noqa: E402
@@ -277,10 +278,10 @@ def test_a_pressure_form_segment_pays_the_true_head(
 
 
 @pytest.mark.parametrize("K", [0.0, 0.5])
-@pytest.mark.parametrize("m", [0.02, 0.1])
+@pytest.mark.parametrize("m", [0.02, 0.1, 0.35])
 def test_the_true_heads_slopes_meet_finite_differences(m: float, K: float) -> None:
     """In flow, static pressure, T0 and composition (hot wet gas at m / A up
-    to Mach 0.4)."""
+    to Mach 1.3)."""
     Y = np.zeros(cb.num_species())
     for name, y in (("N2", 0.70), ("O2", 0.12), ("CO2", 0.10), ("H2O", 0.08)):
         Y[cb.species_index_from_name(name)] = y
@@ -302,3 +303,173 @@ def test_the_true_heads_slopes_meet_finite_differences(m: float, K: float) -> No
         e[k] = 1e-5
         fd = (head(*at[:3], Y + e).dP - head(*at[:3], Y - e).dP) / 2.0e-5
         assert r.d_dY[k] == pytest.approx(fd, rel=1e-6, abs=1e-6 * r.dP), k
+
+
+@pytest.mark.parametrize(
+    ("feed", "PR"),
+    [("boundary", 1.95), ("boundary", 3.0), ("chamber", 1.95), ("chamber", 3.0), ("chamber", 5.0)],
+)
+def test_a_pressure_form_segment_chokes(feed: str, PR: float) -> None:
+    """Nearly without friction it passes the isentropic choked flow of its
+    inlet's total pressure, and no more. The row had no limit to its flow:
+    Mach 1.6 at a pressure ratio of 3 (#1650)."""
+    g = _net((feed, "boundary"), "compressible", ribbed=True, dp=(PR - 1.0) * 1.0e5)
+    for eid in ("x", "s"):
+        g.elements[eid].surface.f_multiplier = 1e-2
+    _, r, _ = _solve(g)
+    X = list(cb.species.dry_air())
+    choked = max(isentropic_flux(PR * 1.0e5, 300.0, p * PR * 1.0e5, X) for p in np.linspace(0.5, 0.56, 13))  # fmt: skip
+    assert r["x.m_dot"] == pytest.approx(_AREA * choked, rel=5e-3)
+    assert r["x.m_dot"] < _AREA * choked * (1.0 + 1e-4)
+    d = r["__element_diag__"]["s"]
+    assert d["choked"] == 1.0 and d["mach_out"] == 1.0
+    # The slopes with ordinary friction: this close to Mach 1 (the station at
+    # 1.0017 P*) a row bends within any step a difference can take.
+    for eid in ("x", "s"):
+        g.elements[eid].surface.f_multiplier = 0.5
+    s, r, x = _solve(g)
+    assert r["__element_diag__"]["s"]["choked"] == 1.0
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+
+
+def _fast_chain(
+    PR: float, *, n: int = 3, d: float = 5e-4, length: float = 0.06, bleed: bool = True
+) -> FlowNetwork:
+    """The review of #1654: a smooth chain with a hole at every station."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=PR * 1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    side = 0.5e5 if bleed else 1.02e5 * PR
+    g.add_node(PressureBoundary("side", Pt=side, Tt=300.0, Y=_AIR))
+    nodes = ["in", *(f"n{i}" for i in range(n)), "out"]
+    for i in range(n):
+        g.add_node(PlenumNode(f"n{i}"))
+        ends = (f"n{i}", "side") if bleed else ("side", f"n{i}")
+        g.add_element(OrificeElement(f"h{i}", *ends, Cd=0.7, correlation="fixed", diameter=d))
+    for i in range(n + 1):
+        k: dict = {"entry_K": 0.0} if i == 0 else {"from_kappa": _BLEED, "prev_seg": f"s{i - 1}"}
+        if i < n:
+            k |= {"to_kappa": _BLEED, "next_seg": f"s{i + 1}"}
+        g.add_element(
+            CrossflowSegmentElement(f"s{i}", nodes[i], nodes[i + 1], length=length, area=_AREA, **k)
+        )
+    return g
+
+
+def _over_sonic(r: dict, n: int) -> list[float]:
+    """Each station's static pressure over the sonic one of its flux."""
+    out = []
+    for i in range(n):
+        flux = float(np.hypot(r[f"s{i}.m_dot"], r[f"s{i + 1}.m_dot"])) / 2**0.5 / _AREA
+        out.append(r[f"n{i}.P"] / _solver_tools.sonic_static_pressure(300.0, flux, _AIR).P)
+    return out
+
+
+@pytest.mark.parametrize("bleed", [True, False])
+@pytest.mark.parametrize("d", [5e-4, 2e-3])
+@pytest.mark.parametrize("PR", [1.5, 1.9, 2.15, 2.4])
+def test_a_fast_chain_ends_on_the_subsonic_side(PR: float, d: float, bleed: bool) -> None:
+    """P + rho u^2 has a second, supersonic pressure, and chains from a ratio
+    of 1.8 ended there with success: 78 kPa for 141, the holes' flow 45 % low."""
+    _, r, x = _solve(_fast_chain(PR, d=d, bleed=bleed))
+    assert min(_over_sonic(r, 3)) > 1.1
+    P = [r[f"n{i}.P"] for i in range(3)]
+    if bleed and d == 5e-4 and PR == 2.15:
+        assert pytest.approx([141381.0, 135091.0, 126935.0], abs=2.0) == P
+    # From below the sonic pressures, the same root or none.
+    s = NetworkSolver(_fast_chain(PR, d=d, bleed=bleed))
+    s._build_x0()
+    low = x.copy()
+    for i in range(3):
+        for key in ("P", "Pt"):
+            j = s._name_to_index.get(f"n{i}.{key}")
+            if j is not None:
+                low[j] *= 0.4
+    again = s.solve(timeout=30.0, x0=low)
+    if again["__success__"]:
+        assert [again[f"n{i}.P"] for i in range(3)] == pytest.approx(P, rel=1e-6)
+
+
+def test_a_duct_choked_at_a_bleed_is_refused_by_name() -> None:
+    """Three holes of a fortieth of the duct: the first segment carries the
+    most and reaches Mach 1 at its bleed at a ratio of 1.70. Beyond, no
+    subsonic flow balances there."""
+    kw = {"d": 2e-3, "length": 0.002}
+    _, r, _ = _solve(_fast_chain(1.69, **kw))
+    assert min(_over_sonic(r, 3)) > 1.0
+    r = NetworkSolver(_fast_chain(1.9, **kw)).solve(timeout=30.0)
+    assert not r["__success__"]
+    assert "'n0'" in r["__message__"] and "past the sonic limit" in r["__message__"]
+
+
+def test_the_stand_in_knows_that_a_duct_chokes() -> None:
+    """The incompressible chain a compressible solve starts from: 9 % too much
+    flow at a ratio of 2.15, its stations below their own sonic pressure."""
+    g = _fast_chain(2.15, bleed=False)
+    root = NetworkSolver(g).solve(timeout=30.0)
+    s = NetworkSolver(g)
+    s._build_x0()
+    seed = s._outlet_ref_incompressible_seed()
+    assert seed is not None
+    at = {n: float(seed[i]) for n, i in s._name_to_index.items()}
+    at |= {f"n{i}.P": at.get(f"n{i}.P", at.get(f"n{i}.Pt")) for i in range(3)}
+    assert min(_over_sonic(at, 3)) > 1.02
+    assert at["s0.m_dot"] == pytest.approx(root["s0.m_dot"], rel=0.05)
+    assert not any("_stands_in" in e.__dict__ for e in g.elements.values())
+
+
+@pytest.mark.parametrize("m", [0.3, -0.3])
+def test_the_choked_ends_slopes_meet_finite_differences(m: float) -> None:
+    """P* - P of the end the gas leaves by, either way, in the flow, that
+    node's pressure, and the arriving gas's T0 and composition."""
+    Y = np.array(_AIR, dtype=float)
+    g = FlowNetwork()
+    for n in ("a", "b"):
+        g.add_node(PressureBoundary(n, Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("st"))
+    pair = (("x", "a", "st"), ("s", "st", "b")) if m > 0.0 else (("s", "a", "st"), ("x", "st", "b"))
+    for eid, p, q in pair:
+        own = {"from_kappa": _BLEED, "prev_seg": pair[0][0]} if p == "st" else {"entry_K": 0.0}
+        own |= {"to_kappa": _BLEED, "next_seg": pair[1][0]} if q == "st" else {}
+        g.add_element(_seg(eid, p, q, "compressible", True, **own))
+    g.resolve_all_topology()
+    e = g.elements["s"]
+
+    def term(m: float, P: float, T: float, Y: np.ndarray) -> tuple:
+        out = NetworkMixtureState(P, P, Tt=400.0, m_dot=m, Y=_AIR)
+        src = NetworkMixtureState(3.0e5, 3.0e5, Tt=T, m_dot=m, Y=list(Y))
+        return e._choked_exit(*((src, out) if m > 0.0 else (out, src)), None)
+
+    at = (m, 1.0e5, 700.0)
+    t, node, *_ = term(*at, Y)
+    assert node == ("b" if m > 0.0 else "a")
+    assert np.sign(t.dP) == np.sign(m)
+    got = (t.d_dm_a, t.d_dP, t.extra["st.Tt"])
+    for i, slope in enumerate(got):
+        h = 1e-6 * abs(at[i])
+        up, down = ([v + s * h * (j == i) for j, v in enumerate(at)] for s in (1, -1))
+        fd = (term(*up, Y)[0].dP - term(*down, Y)[0].dP) / (2.0 * h)
+        assert slope == pytest.approx(fd, rel=1e-6), ("m", "P", "T0")[i]
+    moved = np.zeros_like(Y)  # a change that keeps the sum, as the relay's do
+    n2, o2 = (cb.species_index_from_name(s) for s in ("N2", "O2"))
+    moved[n2], moved[o2] = 1e-5, -1e-5
+    fd = (term(*at, Y + moved)[0].dP - term(*at, Y - moved)[0].dP) / 2.0
+    slope = sum(t.extra.get(f"st.Y[{k}]", 0.0) * moved[k] for k in (n2, o2))
+    assert slope == pytest.approx(fd, rel=1e-6)
+
+
+@pytest.mark.parametrize("m", [0.2, 0.3, -0.3])
+def test_a_duct_ends_total_pressure_has_its_own_slopes_past_mach_1(m: float) -> None:
+    """Value and slopes of one closure on both sides (Mach 1 at 0.22 kg/s
+    here); past it the slopes were the chamber's continuation, 5 to 65 % off."""
+    at = (1.0e5, 300.0, m)
+
+    def Pt(*v: float) -> float:
+        return _moving_total_P(v[0], v[1], _AIR, v[2], _AREA).Pt
+
+    t = _moving_total_P(*at[:2], _AIR, m, _AREA)
+    for i, slope in enumerate((t.dP, t.dT0, t.dm)):
+        h = 1e-6 * abs(at[i])
+        up, down = ([v + s * h * (j == i) for j, v in enumerate(at)] for s in (1, -1))
+        assert slope == pytest.approx((Pt(*up) - Pt(*down)) / (2.0 * h), rel=1e-6)

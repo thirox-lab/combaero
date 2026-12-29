@@ -579,9 +579,12 @@ def test_second_law_holds_inside_the_band_and_on_a_liner() -> None:
 
 
 def _liner_net(spec: HoleCd | None = None, chamber: bool = False) -> FlowNetwork:
+    """Holes that recover the duct's head bleed over 11 % at the first row,
+    and the duct before it chokes at 1.37e5 Pa (#1650): fed with less there."""
+    recovers = spec is not None and bool(spec.supply_recovery)
     g = FlowNetwork()
-    g.add_node(PressureBoundary("cin", Pt=1.5e5, Tt=600.0, Y=Y_AIR))
-    g.add_node(PressureBoundary("cout", Pt=1.1e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PressureBoundary("cin", Pt=1.3e5 if recovers else 1.5e5, Tt=600.0, Y=Y_AIR))
+    g.add_node(PressureBoundary("cout", Pt=1.06e5 if recovers else 1.1e5, Tt=600.0, Y=Y_AIR))
     liner = EffusionLiner(
         "ln", n_segments=3, length=0.152, width=0.152, duct_height=0.01,
         hole_diameter=3.27e-3, wall_thickness=6.3e-3, pitch_x=15.24e-3, pitch_y=15.24e-3,

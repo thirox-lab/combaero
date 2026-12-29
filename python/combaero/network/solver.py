@@ -6244,6 +6244,22 @@ class NetworkSolver:
             return not node.main_face_state(state, m_main=m_main)[0] > 0.0
         return bool(node.main_face_choked(state, m_main))
 
+    def _stations_beyond_sonic(self, x: np.ndarray, ctx: EvalContext) -> list[str]:
+        """The crossflow stations no subsonic flow of their duct can hold
+        (#1650): the node past its section's sonic limit, or a segment's end
+        there past its own (``_StationFace.beyond``)."""
+        out: set[str] = set()
+        for e in self.network.elements.values():
+            if not isinstance(e, CrossflowSegmentElement) or e.regime == "incompressible":
+                continue
+            a, b = (
+                self._get_node_state(self.network.nodes[n], x, ctx)
+                for n in (e.from_node, e.to_node)
+            )
+            a.m_dot = b.m_dot = float(x[self._unknown_indices[e.id][0]])
+            out.update(e.stations_beyond_sonic(a, b, self._network_flows(e, x), ctx))
+        return sorted(out)
+
     @staticmethod
     def _chain_chamber_face(elem_jac: dict, face: dict[str, dict[str, float]]) -> None:
         """Replace the element's partials in what it was handed of a merge
@@ -9359,6 +9375,14 @@ class NetworkSolver:
         # reference for the rest of its solve.
         _absent = object()
         started = time.time()
+        # A chain's stations once more, now at their moving gas's density
+        # (``CrossflowSegmentElement._station_at_T0``): closer to the
+        # compressible root. In one step from cold it is less robust.
+        chains = [
+            self.network.elements[eid]
+            for eid in overrides
+            if isinstance(self.network.elements[eid], CrossflowSegmentElement)
+        ]
         original_p_ref = {e.id: e.__dict__.get("_incompressible_p_ref", _absent) for e in ref_elems}
         seed: np.ndarray | None = None
         try:
@@ -9366,6 +9390,8 @@ class NetworkSolver:
                 self.network.elements[elem_id].regime = fallback_regime
             for e in ref_elems:
                 e._incompressible_p_ref = p_ref
+            for e in chains:
+                e._stands_in = True
             self.network.resolve_all_topology()
             self._in_warmstart_proxy = True
             # No maxfev cap: the outlet-referenced system is stiffer than
@@ -9386,14 +9412,6 @@ class NetworkSolver:
                     seed = np.asarray(candidate, dtype=float)
             else:
                 self._record_proxy_refusal(f"{p_ref}-referenced", proxy_sol)
-            # A chain's stations once more, now at their moving gas's density
-            # (``CrossflowSegmentElement._station_at_T0``): closer to the
-            # compressible root. In one step from cold it is less robust.
-            chains = [
-                self.network.elements[eid]
-                for eid in overrides
-                if isinstance(self.network.elements[eid], CrossflowSegmentElement)
-            ]
             if seed is not None and chains:
                 seed = self._seed_with_moving_stations(
                     chains, seed, use_jac, timeout - (time.time() - started)
@@ -9408,6 +9426,8 @@ class NetworkSolver:
             seed = None
         finally:
             self._in_warmstart_proxy = False
+            for e in chains:
+                e.__dict__.pop("_stands_in", None)
             for elem_id, regime in original_regimes.items():
                 self.network.elements[elem_id].regime = regime
             for e in ref_elems:
@@ -10823,6 +10843,18 @@ class NetworkSolver:
                 and nid not in _supersonic
                 and self._main_face_choked(nid, node, final_x, ctx_check)
             ]
+            _choked_stations = self._stations_beyond_sonic(final_x, ctx_check)
+            if _choked_stations and not (_supersonic or _choked_faces):
+                success = False
+                consistent = False
+                outcome = SolveOutcome.INCONSISTENT
+                message = (
+                    f"Converged with crossflow station(s) {_choked_stations} past the sonic "
+                    "limit of their duct: P + rho u^2 there is below the least any flow of "
+                    "that mass flux has in the section, so the duct cannot carry the flow "
+                    "and the state is a bound, not a solution. The duct chokes: lower the "
+                    "pressure ratio or the flow through it, or give it more area."
+                )
             if _choked_faces and not _supersonic:
                 success = False
                 consistent = False

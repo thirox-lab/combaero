@@ -246,10 +246,13 @@ def test_the_second_law_refuses_a_wrong_price_for_heat(
     a band for the heat's Mach path or the closure's resolution let the last
     three through (the review of #1651)."""
     net = {"Q": Q, "feed": (m, 0.0), "length": 2e-3, "recovered": True}
-    assert NetworkSolver(_chain(regime, **net)).solve(timeout=60)["__success__"]
-    _scaled_step(monkeypatch, factor)
     r = NetworkSolver(_chain(regime, **net)).solve(timeout=60)
-    assert not r["__success__"]
+    assert r["__success__"]
+    _scaled_step(monkeypatch, factor)
+    # From the right root: from cold some of these stall, refused by nobody.
+    x0 = np.array(r["__x_solution__"])
+    r = NetworkSolver(_chain(regime, **net)).solve(timeout=60, x0=x0)
+    assert not r["__success__"] and "s1" in r["__second_law_failures__"], r["__message__"]
 
 
 @pytest.mark.parametrize("Q", [0.0, 1.0])

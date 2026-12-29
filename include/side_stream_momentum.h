@@ -140,6 +140,19 @@ StationHalfDrop channel_entry_drop(double m, double P, double T,
                                    const std::vector<double>& X, double area,
                                    double K_in);
 
+// The same entry with the gas's own compressible states (#1650): what it needs
+// to stand at static P moving at m >= 0, from rest at stagnation temperature
+// Tt, plus K_in dynamic heads lost,
+//   dP = Pt(P, Tt, m / A) - P + K_in m^2 / (2 rho A^2),
+// rho at the moving static state, Pt by entropy (chamber_static_state). At
+// Mach M it is above channel_entry_drop's head by about M^2 / 4 of it. Rises
+// with m at any Mach number: past Mach 1 it is the state's own Pt, not the
+// chamber closure's continuation, so one drive has one flow. Zero at m <= 0,
+// C1 there. Partials analytic, d_dT by Tt.
+StationHalfDrop channel_entry_head(double m, double P, double Tt,
+                                   const std::vector<double>& X, double area,
+                                   double K_in);
+
 // ---------------------------------------------------------------
 // Merge chamber: main inlet + side streams -> one outlet (#471)
 // ---------------------------------------------------------------
@@ -175,6 +188,7 @@ struct MergeFaceState {
   double Pt_face = 0.0;  // [Pa]
   double M_face = 0.0;   // [-]; choked: the least impulse at Mach 1 over the one there is
   bool choked = false;
+  bool outlet_past_sonic = false;  // P below the outlet's sonic one (outlet_subsonic)
   // d/d(m_main, m_out, J, P, Tt, Tt_main), all analytic; the dT/dT_main
   // field suffixes name the stagnation temperatures Tt and Tt_main (implicit function
   // theorem through the static-state solves, #578).
@@ -194,12 +208,26 @@ struct MergeFaceState {
 // choke:
 //   P_f  = P + m_out^2 / (rho A^2) - J / A - m_main^2 / (rho_main A^2)
 //   Pt_f = P_f + m_main^2 / (2 rho_main A^2)
+//
+// outlet_subsonic: for an outlet whose static P alone is known, a crossflow
+// station (#1650). A chamber's P answers to its own closure; a station's enters
+// only here, and P + rho u^2 has the same value at a second, supersonic P: at
+// fixed Tt and G its slope is d(P + rho u^2) = -rho T ds, zero at Mach 1. Fast
+// chains ended there with success. Below the sonic P* the impulse is therefore
+// continued as P (1 + gamma*): the static keeps the part of it that it has at
+// Mach 1, as in the choked face, so one balance has one P. The two undo each
+// other: with one flow and one gas P_f = P through Mach 1, slope 1. (Mirrored
+// about P*, as the chamber's closure, the impulse is flat there and the face
+// choked: P_f stood still while P fell, and a third of the fast chains with a
+// solution did not solve.) Its slope steps at P*. A root below
+// (`outlet_past_sonic`) is no solution: the station cannot carry its flow.
 MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
                                         const std::vector<double>& X_main,
                                         double m_out, double P, double Tt,
                                         const std::vector<double>& X,
                                         double side_momentum, double area,
-                                        bool incompressible = false);
+                                        bool incompressible = false,
+                                        bool outlet_subsonic = false);
 
 // Streamwise impulse of a jet discharged from stagnation (Pt, Tt) into static
 // P, per unit cos(theta): J = m w.
