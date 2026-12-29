@@ -14978,8 +14978,8 @@ class CrossflowSegmentElement(ChannelElement):
       a PressureBoundary in either direction (``_exit_head_lost``, #1138).
       Every gate reads the one predicate (``_is_bare``, #1150): a segment
       whose only station is a neighbour's is stationed to all of them, and
-      its end at that station takes the node's P as the duct static, as an
-      own station with no half-drop of its own.
+      its end there has the station's balance as if it had declared it
+      (``_station_here``).
 
     HEAT AND MIXING (#1640): the gas that arrives is balanced with its own
     density, the node's with the heated or mixed one, so a change of gas at a
@@ -15135,14 +15135,36 @@ class CrossflowSegmentElement(ChannelElement):
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         super().resolve_topology(graph)
-        self._prev = graph.elements.get(self.prev_seg) if self.prev_seg else None
-        self._next = graph.elements.get(self.next_seg) if self.next_seg else None
+        self._prev = self._chain_neighbour(graph, "prev")
+        self._next = self._chain_neighbour(graph, "next")
         self._elements = graph.elements
         self._station_error = self._station_node_error(graph)
         self._neighbour_error = self._named_neighbour_error()
         self._register_stations(graph)
         self._from_sides = self._side_flows(graph, self.from_node, self._prev)
         self._to_sides = self._side_flows(graph, self.to_node, self._next)
+
+    def _chain_neighbour(self, graph: "FlowNetwork", which: str) -> NetworkElement | None:
+        """The segment this one goes on from (``which`` "prev") or into
+        ("next"): the one it names, or the one that names it. Named by one of
+        the two only, the other took it for a side stream, or its own end for a
+        closed one: 35 % too much flow and 41 % too little in a duct with three
+        bleeds (review of #1666)."""
+        name, theirs, near, far = (
+            (self.prev_seg, "next_seg", self.from_node, "to_node")
+            if which == "prev"
+            else (self.next_seg, "prev_seg", self.to_node, "from_node")
+        )
+        if name:
+            return graph.elements.get(name)
+        for e in graph.elements.values():
+            if (
+                isinstance(e, CrossflowSegmentElement)
+                and getattr(e, theirs) == self.id
+                and getattr(e, far) == near
+            ):
+                return e
+        return None
 
     def _side_flows(
         self, graph: "FlowNetwork", nid: str, neighbour: Any

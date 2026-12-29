@@ -112,8 +112,8 @@ namespace combaero {
 // the flow), the feed's own head lost at the node: 0.148 RMS and +0.04 in the
 // mean, 0.209 and -0.17 before. Cross-source accuracy. A sharp tee loses more:
 // Idelchik's diagram 7-29 adds 0.3 (welded) or 1.5 (threaded) heads of a leg.
-// Where the streams meet, m_a > 0 > m_b, the mean of the ends stays: each loses
-// at least its share of what they bring.
+// Where the streams meet, m_a > 0 > m_b, the mean of the ends stays: by flow they
+// lose |m_a m_b| / (2 rho A^2) in the mean, never gain.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 

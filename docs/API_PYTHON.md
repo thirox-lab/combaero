@@ -4837,7 +4837,7 @@ such a loss into the element that feeds the station. An `entry_K` on one of the
 two segments charges that one alone and sends more gas the other way.
 
 A station is one balance for both its segments, whichever of the two declares it
-(`from_kappa` with `prev_seg`, or `to_kappa` with `next_seg`).
+(`from_kappa` with `prev_seg`, or `to_kappa` with `next_seg`) or names the other.
 
 **Compressible, and heated or mixed gas (#1640, #1650).** The formula above has
 both flows at one density. The segments balance each end by itself, with the

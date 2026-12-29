@@ -235,3 +235,46 @@ def test_against_bassetts_measured_tee() -> None:
     rms, rms_before = (math.sqrt(sum(e * e for e in v) / len(v)) for v in (ours, before))
     assert rms == pytest.approx(0.148, abs=0.002)
     assert rms_before == pytest.approx(0.209, abs=0.002)
+
+
+def _bled(regime: str, declared: str, reverse: bool = False) -> FlowNetwork:
+    """A duct of four segments with a bleed and a jet at each of three stations,
+    its stations declared by both segments, by one, or named by one only."""
+    g = FlowNetwork()
+    hi, lo = (1.0e5, 1.05e5) if reverse else (1.05e5, 1.0e5)
+    for n, P, T in (("in", hi, 300.0), ("out", lo, 300.0), ("low", 0.8e5, 300.0), ("jet", 1.3e5, 500.0)):  # fmt: skip
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    names = ["in", "s1", "s2", "s3", "out"]
+    for n in names[1:-1]:
+        g.add_node(PlenumNode(n))
+    for i in range(4):
+        kw: dict = {"regime": regime, "area": math.pi / 4.0 * 0.012**2}
+        if i > 0:
+            kw |= {"from_kappa": 0.75, "prev_seg": f"d{i - 1}"}
+        if i < 3:
+            kw |= {"to_kappa": 0.75, "next_seg": f"d{i + 1}"}
+        for key in {
+            "both": (),
+            "from": ("to_kappa", "next_seg"),
+            "to": ("from_kappa", "prev_seg"),
+            "names back": ("next_seg",),
+            "names on": ("prev_seg",),
+        }[declared]:
+            kw.pop(key, None)
+        g.add_element(CrossflowSegmentElement(f"d{i}", names[i], names[i + 1], 0.05, **kw))
+    for n in names[1:-1]:
+        for name, ends, d in (("b", (n, "low"), 3e-3), ("j", ("jet", n), 2e-3)):
+            g.add_element(
+                OrificeElement(f"{name}{n}", *ends, Cd=0.7, correlation="fixed", diameter=d)
+            )
+    return g
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize("declared", ["from", "to", "names back", "names on"])
+def test_through_flow_with_a_jet_and_a_bleed(declared: str, regime: str, reverse: bool) -> None:
+    """The duct declared on both sides, whatever part of it is written down."""
+    both, r = (_solve(_bled(regime, d, reverse))[1] for d in ("both", declared))
+    for i in range(4):
+        assert r[f"d{i}.m_dot"] == pytest.approx(both[f"d{i}.m_dot"], rel=1e-6)
