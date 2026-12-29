@@ -441,3 +441,42 @@ def test_a_contraction_into_a_narrow_chamber_starts_at_its_throat() -> None:
         g.add_element(ChannelElement("l", "p", "b", length=0.05, diameter=behind))
         g.add_element(CrossflowSegmentElement("d", "a", "p", 0.05, _A, area_to=0.5 * _A))
         _solve(g)
+
+
+@pytest.mark.parametrize("PR", [2.27, 2.37, 2.47])
+def test_a_contraction_into_a_chamber_of_one_and_a_half(PR: float) -> None:
+    """The incompressible stand-in it starts from has the throat's limit too:
+    without it that began at 0.193 kg/s where 0.129 pass, and stalled."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=PR * 1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("p", area=0.75 * _A))
+    behind = math.sqrt(4.0 * 0.75 * _A / math.pi)
+    g.add_element(ChannelElement("l", "p", "b", length=0.1, diameter=behind))
+    g.add_element(CrossflowSegmentElement("d", "a", "p", 0.05, _A, area_to=0.5 * _A))
+    _solve(g)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("PR", [1.03, 3.0])
+def test_the_report_at_a_chamber_is_in_the_ends_own_section(PR: float, reverse: bool) -> None:
+    """A widening duct into a chamber reported Mach 1.13 there, at PR 3, and
+    0.40 for 0.31 at 1.03: the mean section's."""
+    r = _solve(_net(2.0, PR, into="chamber", reverse=reverse))[1]
+    G, X = abs(r["d.m_dot"]) / (2.0 * _A), cb.mass_to_mole(_AIR)
+    P = max(r["p.P"], float(_solver_tools.sonic_static_pressure(300.0, G, _AIR).P))
+    M = r["d.mach_in" if reverse else "d.mach_out"]
+    assert M <= 1.0 + 1e-9
+    if r["p.P"] == P:
+        T = r["p.T"]
+        assert pytest.approx(G / cb.density(T, P, X) / cb.speed_of_sound(T, X), rel=1e-6) == M
+
+
+def test_a_choked_end_at_a_chamber_reports_its_own_speed() -> None:
+    """The sonic one, not that of the chamber's lower pressure."""
+    r = _solve(_net(0.5, 3.0, into="chamber", reverse=True))[1]
+    son = _solver_tools.sonic_static_pressure(300.0, abs(r["d.m_dot"]) / (0.5 * _A), _AIR)
+    assert r["p.P"] < 0.9 * float(son.P)
+    a = cb.fanno_state_at_mach(abs(r["d.m_dot"]) / (0.5 * _A), 300.0, 1.0, cb.mass_to_mole(_AIR))
+    assert r["d.mach_in"] == 1.0
+    assert r["d.velocity"] == pytest.approx(cb.speed_of_sound(a.T, cb.mass_to_mole(_AIR)), rel=1e-6)

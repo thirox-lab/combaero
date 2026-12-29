@@ -15947,9 +15947,12 @@ class CrossflowSegmentElement(ChannelElement):
         compressible one that tapers has its ends in their own sections, like a
         stationed one, and meets its nodes as a ChannelElement does
         (``_terminal_at_rest``). In its mean section it passed up to 48 % more
-        than its narrowest one can (#1668)."""
+        than its narrowest one can (#1668). So does the incompressible stand-in
+        a compressible solve starts from: with no limit it began at half again
+        the flow a throat passes and stalled (review of #1670)."""
         return self._is_lone() and (
-            self.area_from == self.area_to or self.regime == "incompressible"
+            self.area_from == self.area_to
+            or (self.regime == "incompressible" and not self._stands_in)
         )
 
     def _exit_head(self, m_dot: float, rho: float, area: float) -> tuple[float, float]:
@@ -16174,9 +16177,7 @@ class CrossflowSegmentElement(ChannelElement):
         entry's full (1 + K) q there put 1759 Pa on an entry_K = 0 segment
         whose row is the no-entry_K one, which reported 4e-14."""
         if self._is_lone_taper():
-            # What a channel has none of: its entry and exit heads are not in
-            # its report either.
-            return float(sum(t[0].dP for t in terms if t[5] == "area"))
+            return 0.0  # as a channel's: its heads are not in its report either
         if self.residual_scale_kind != "mdot":
             return float(sum(t[0].dP for t in terms if t[5] != "friction"))
         share = self._entry_share()
@@ -16619,7 +16620,15 @@ class CrossflowSegmentElement(ChannelElement):
                     )
                 )
             if not bool(getattr(obj, "state_at_rest", False)):
-                continue  # a moving node's state is the duct's
+                # A moving node's static state, as a channel's end there, but in
+                # this end's section and no faster than sound.
+                T, P = float(node.T), float(node.P)
+                if not incompressible:
+                    sonic_P = float(_solver_tools.sonic_static_pressure(gas.Tt, G, gas.Y).P)
+                    if sonic_P > P:
+                        T, P = self._moving_T(gas, sonic_P, m, A), sonic_P
+                at = cb.complete_state(T, P, gas.X)
+                mach = G / at.thermo.rho / at.thermo.a
             out["mach_in" if end == "from" else "mach_out"] = mach
             if end == "from":
                 out |= _element_reference_block(
