@@ -136,6 +136,9 @@ class _PassState:
     lagged_nodes: set[str] = field(default_factory=set)
     #: The film gases (``FILM_INF_PREFIX`` keys) read ahead of the order.
     lagged_films: set[str] = field(default_factory=set)
+    #: What a reader in progress has read ahead, nodes and films, where it asks
+    #: (``_WallReader``): what it read stands until one of them is derived.
+    reading: set[str] | None = None
     #: The relay package each lagged key hands its readers this pass
     #: (``LaggedLoop.seeds``), or None on a pass that is not seeded.
     seeds: dict[str, dict[int, dict]] | None = None
@@ -153,3 +156,10 @@ class _PassState:
     #: their given state (``NetworkSolver._mixing_boundaries``): read ahead
     #: of the order they lag, as a node does (#1263).
     mixing: frozenset[str] = frozenset()
+
+    def read_ahead(self, key: str, lagged: set[str]) -> None:
+        """Note that ``key`` was read ahead of the order, into ``lagged``."""
+        self.lagged_read = True
+        lagged.add(key)
+        if self.reading is not None:
+            self.reading.add(key)

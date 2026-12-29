@@ -2238,6 +2238,24 @@ WallCouplingResult wall_exchange_and_jacobian(
     double h_b, double T_aw_b, double C_b,
     const std::vector<double>& t_over_k_layers, double A,
     double R_fouling, bool counterflow);
+
+// Walls that share streams (#1627), solved together: every stream has one mean
+// temperature that all its walls drive against. Exact between a stream and
+// reservoirs, epsilon-NTU for one wall alone; heat_transfer.h has the equations.
+struct WallOnStreams {
+    int stream_a, stream_b;  // shared streams by number from 0; -1: not shared
+    double UA, C_a, C_b;     // [W/K], C = +inf for a reservoir
+    double dT;               // T_aw_a - T_aw_b at the inlets [K]
+    bool counterflow;
+    double share;            // of Q that goes into the streams [-]
+    int gap_a, gap_b;        // impingement gaps it shares with other walls of the plate; -1: none
+};
+struct WallSetResult {
+    std::vector<double> Q;   // per wall [W], positive A->B
+    // [i][j]: wall i's Q by wall j's input
+    std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
+};
+WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams>& walls);
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
 // A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face
@@ -2460,6 +2478,9 @@ struct WallCouplingResult {
     double UA;             // Overall conductance [W/K] (wall_exchange_and_jacobian only)
     double effectiveness;  // Q / (C_min dT) [-] (wall_exchange_and_jacobian only)
     double dQ_dR_wall;     // ∂Q/∂(t/k) = ∂Q/∂R_fouling [W²/(m²·K)]
+    // wall_exchange_and_jacobian only
+    double dUA_dh_a, dUA_dh_b;                // [m²]
+    double dUA_dR_wall;                       // [W²/(m²·K²)]
 };
 ```
 

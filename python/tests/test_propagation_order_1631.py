@@ -16,7 +16,7 @@ import test_liner_film_695 as liner_film
 import test_slot_film_element as slot_film
 from test_impingement_crossflow_channel_1624 import _starved_array
 
-from combaero.network import FlowNetwork, NetworkSolver, PressureBoundary
+from combaero.network import FlowNetwork, HeatLoss, NetworkSolver, PressureBoundary, ThermalWall
 from combaero.network._eval_context import EvalContext, _PassState
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
@@ -99,7 +99,7 @@ def test_few_nodes_of_a_loop_are_read_ahead(monkeypatch: pytest.MonkeyPatch) -> 
     for seed in range(20):
         s = NetworkSolver(FAMILIES["impingement"](seed)[0])
         ahead += sum(len(_passes(s, x, monkeypatch)[0]) for x in _points(s, seed))
-    s = NetworkSolver(_gap_run_backwards())
+    s = NetworkSolver(_rows_apart(_gap_run_backwards()))
     for seed in range(10):
         backwards += sum(len(_passes(s, x, monkeypatch)[0]) for x in _points(s, seed)[1:])
     assert backwards < 80
@@ -123,12 +123,12 @@ def test_a_row_reads_only_gas_that_reaches_it() -> None:
 
 
 def test_a_wall_reads_its_rows_bypass() -> None:
-    s = NetworkSolver(_starved_array(0.02))
+    s = NetworkSolver(_rows_apart(_starved_array(0.02)))
     x = np.array(s._build_x0())
     names = [f"ia__{e}.m_dot" for e in ("x0", "x1", "x2", "x3")]
     x[[s._name_to_index[n] for n in names]] = 1e-2
     x[s._name_to_index["ia__p4.m_dot"]] = 1e-3
-    assert s._wall_reads(x)["ia__c4"] == {"hot_in", "supply", "ia__c3", "bypass"}
+    assert s._wall_reads(x)["ia__c4"] == {"supply", "ia__c3", "bypass"}
 
 
 @pytest.mark.parametrize(
@@ -147,6 +147,20 @@ def test_films_too(build: Callable[[], FlowNetwork], monkeypatch: pytest.MonkeyP
         assert _passes(s, x, monkeypatch)[0] <= _on_a_loop(s, x)
 
 
+def _rows_apart(g: FlowNetwork) -> FlowNetwork:
+    """The array with each row's wall to 1200 K gas of its own: on one hot duct
+    every row reads the gas behind all the others' walls (#1627)."""
+    for wall in list(g.walls.values()):
+        del g.walls[wall.id]
+        plate = next(e for e in wall.endpoints if e != "hot")
+        g.add_wall(
+            ThermalWall(
+                wall.id, plate, None, layers=wall.layers, side_b=HeatLoss(T_ext=1200.0, h=300.0)
+            )
+        )
+    return g
+
+
 def _gap_run_backwards() -> FlowNetwork:
     """Exit gas at 900 K runs up the gap and out through most of the holes."""
     g = _starved_array(None)
@@ -159,10 +173,10 @@ def _gap_run_backwards() -> FlowNetwork:
 @pytest.mark.parametrize(
     ("build", "ahead", "passes"),
     [
-        (lambda: _starved_array(None), set(), 1),  # every row blows
-        (lambda: _starved_array(0.002), set(), 1),  # with a weak bypass
+        (lambda: _rows_apart(_starved_array(None)), set(), 1),  # every row blows
+        (lambda: _rows_apart(_starved_array(0.002)), set(), 1),  # with a weak bypass
         # Reversed rows feed the supply that every row reads: one loop.
-        (_gap_run_backwards, {"supply"}, 4),
+        (lambda: _rows_apart(_gap_run_backwards()), {"supply"}, 4),
     ],
     ids=["blowing", "bypass", "backwards"],
 )
@@ -178,6 +192,21 @@ def test_an_array_with_walls(
     seen = _passes(s, np.array(r["__x_solution__"]), monkeypatch)
     assert seen[0] == ahead
     assert len(seen) <= passes
+
+
+@pytest.mark.parametrize("bypass", [None, 0.002])
+def test_rows_on_one_hot_duct_are_a_loop(
+    bypass: float | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each row's heat depends on the gas behind all the others' walls (#1627):
+    read ahead, and settled in a few passes."""
+    s = NetworkSolver(_starved_array(bypass))
+    r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    x = np.array(r["__x_solution__"])
+    seen = _passes(s, x, monkeypatch)
+    assert seen[0] and seen[0] <= _on_a_loop(s, x)
+    assert len(seen) <= 4
 
 
 def test_the_states_do_not_depend_on_the_order(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1481,10 +1481,28 @@ class WallLayer:
         return self.thickness / k_safe
 
 
+class _WallSlopes(NamedTuple):
+    """What a wall's heat, its conductance UA or its drive moves with: the
+    sides' h and T_aw, and for a radiating face its stream's Tt, P and
+    composition."""
+
+    h_a: float
+    T_aw_a: float
+    h_b: float
+    T_aw_b: float
+    Tt_a: float = 0.0
+    P_a: float = 0.0
+    Y_a: list[float] | None = None
+    Tt_b: float = 0.0
+    P_b: float = 0.0
+    Y_b: list[float] | None = None
+
+
 class _WallCoupling:
     """A WallCouplingResult read through per-side areas (#887) and k(T)
-    layers (#932): the kernel's fields as they are, plus ``kT`` -- the part of
-    dQ/d(T_aw_a, T_aw_b, h_a, h_b) that moves through the layers' k(T) -- and
+    layers (#932): the kernel's fields as they are, plus the part that moves
+    through the layers' k(T) (``dR_wall``: d(R_wall)/d(T_aw_a, T_aw_b, h_a,
+    h_b)) and
     dQ/dh_b in side B's own h (the kernel saw h_b A_b / A_a), together with
     per-evaluation wall diagnostics (``profile``, ``layer_k``,
     ``kT_converged``, ``layers_in_range``) so ``ThermalWall`` and ``WallLayer``
@@ -1503,8 +1521,9 @@ class _WallCoupling:
     def __init__(
         self,
         res: Any,
+        drive: float,
         dQ_dh_b_factor: float = 1.0,
-        kT: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
+        dR_wall: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
         *,
         profile: list[float] | None = None,
         layer_k: list[float] | None = None,
@@ -1513,10 +1532,21 @@ class _WallCoupling:
     ) -> None:
         for name in self._FIELDS:
             setattr(self, name, getattr(res, name))
-        self.dQ_dT_aw_a = res.dQ_dT_aw_a + kT[0]
-        self.dQ_dT_aw_b = res.dQ_dT_aw_b + kT[1]
-        self.dQ_dh_a = res.dQ_dh_a + kT[2]
-        self.dQ_dh_b = (res.dQ_dh_b + kT[3]) * dQ_dh_b_factor
+        g = res.dQ_dR_wall
+        self.dQ_dT_aw_a = res.dQ_dT_aw_a + g * dR_wall[0]
+        self.dQ_dT_aw_b = res.dQ_dT_aw_b + g * dR_wall[1]
+        self.dQ_dh_a = res.dQ_dh_a + g * dR_wall[2]
+        self.dQ_dh_b = (res.dQ_dh_b + g * dR_wall[3]) * dQ_dh_b_factor
+        #: The drive and UA with their slopes: what the walls that share a
+        #: stream with this one read of it (#1627).
+        self.drive = drive
+        self.d_drive = _WallSlopes(0.0, 1.0, 0.0, -1.0)
+        self.dUA = _WallSlopes(
+            h_a=res.dUA_dh_a + res.dUA_dR_wall * dR_wall[2],
+            T_aw_a=res.dUA_dR_wall * dR_wall[0],
+            h_b=(res.dUA_dh_b + res.dUA_dR_wall * dR_wall[3]) * dQ_dh_b_factor,
+            T_aw_b=res.dUA_dR_wall * dR_wall[1],
+        )
         self.profile: list[float] = list(profile) if profile is not None else []
         self.layer_k: list[float] = list(layer_k) if layer_k is not None else []
         self.kT_converged: bool = bool(kT_converged)
@@ -2467,13 +2497,11 @@ class ThermalWall:
             self.R_fouling,
             counterflow,
         )
-        if kT is not None:
-            g = res.dQ_dR_wall
-            kT = (g * kT[0], g * kT[1], g * kT[2], g * kT[3])
         return _WallCoupling(
             res,
+            float(T_aw_a) - float(T_aw_b),
             dQ_dh_b_factor=r_b if per_side else 1.0,
-            kT=kT or (0.0, 0.0, 0.0, 0.0),
+            dR_wall=kT or (0.0, 0.0, 0.0, 0.0),
             profile=prof,
             layer_k=list(ks),
             kT_converged=kT_converged,
@@ -2610,10 +2638,10 @@ class ThermalWall:
             counterflow,
         )
 
-        # Chain: Q(s, R_wall), s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
+        # Chain: Q(s, R_wall), and UA and the drive alike,
+        # s = (H_a, T*_a, H_b, T*_b) = S(p, R_wall),
         # p = [T_aw_a, h_a, T_aw_b, h_b, R_wall, T_src_a, k_a, T_src_b, k_b].
         S = [list(row) for row in rad.d]
-        dQ_ds = [res.dQ_dh_a, res.dQ_dT_aw_a, res.dQ_dh_b, res.dQ_dT_aw_b]
         n_p = len(S[0])
         dR_dp = [0.0] * n_p
         if kT_dR is not None:
@@ -2623,22 +2651,34 @@ class ThermalWall:
             for j in range(n_p):
                 if j != 4:
                     dR_dp[j] = sum(K[i] * S[i][j] for i in range(4)) / (1.0 - KS_R)
-        dQ_dp = [0.0] * n_p
-        for j in range(n_p):
-            if j == 4:
-                continue
-            ds = [S[i][j] + S[i][4] * dR_dp[j] for i in range(4)]
-            dQ_dp[j] = sum(dQ_ds[i] * ds[i] for i in range(4)) + res.dQ_dR_wall * dR_dp[j]
 
-        def stream_partials(face: _RadiationFace, j_src: int, j_k: int) -> tuple:
-            d_src, d_k = dQ_dp[j_src], dQ_dp[j_k]
-            dY = None
-            if face.dk_dY is not None:
-                dY = [d_k * v for v in face.dk_dY]
-            return d_src * face.dTsrc_dTt + d_k * face.dk_dTt, d_k * face.dk_dP, dY
+        def chain(d_ds: list[float], d_dR: float) -> _WallSlopes:
+            d_dp = [0.0] * n_p
+            for j in range(n_p):
+                if j == 4:
+                    continue
+                ds = [S[i][j] + S[i][4] * dR_dp[j] for i in range(4)]
+                d_dp[j] = sum(d_ds[i] * ds[i] for i in range(4)) + d_dR * dR_dp[j]
 
-        dTt_a, dP_a, dY_a = stream_partials(face_a, 5, 6)
-        dTt_b, dP_b, dY_b = stream_partials(face_b, 7, 8)
+            def stream_partials(face: _RadiationFace, j_src: int, j_k: int) -> tuple:
+                d_src, d_k = d_dp[j_src], d_dp[j_k]
+                dY = None
+                if face.dk_dY is not None:
+                    dY = [d_k * v for v in face.dk_dY]
+                return d_src * face.dTsrc_dTt + d_k * face.dk_dTt, d_k * face.dk_dP, dY
+
+            return _WallSlopes(
+                # The profile saw h at the WALL_HTC_KNEE floor: flat below it.
+                d_dp[1] if float(h_a) >= cb.WALL_HTC_KNEE else 0.0,
+                d_dp[0],
+                (d_dp[3] if float(h_b) >= cb.WALL_HTC_KNEE else 0.0) * r_b,
+                d_dp[2],
+                *stream_partials(face_a, 5, 6),
+                *stream_partials(face_b, 7, 8),
+            )
+
+        dQ = chain([res.dQ_dh_a, res.dQ_dT_aw_a, res.dQ_dh_b, res.dQ_dT_aw_b], res.dQ_dR_wall)
+        dUA = chain([res.dUA_dh_a, 0.0, res.dUA_dh_b, 0.0], res.dUA_dR_wall)
         # The radiative fluxes: per unit of each face's own area, and in W.
         radiation: dict[str, float] = {}
         if face_a.kind:
@@ -2661,17 +2701,19 @@ class ThermalWall:
             UA=res.UA,
             effectiveness=res.effectiveness,
             dQ_dR_wall=res.dQ_dR_wall,
-            dQ_dT_aw_a=dQ_dp[0],
-            # The profile saw h at the WALL_HTC_KNEE floor: flat below it.
-            dQ_dh_a=dQ_dp[1] if float(h_a) >= cb.WALL_HTC_KNEE else 0.0,
-            dQ_dT_aw_b=dQ_dp[2],
-            dQ_dh_b=(dQ_dp[3] if float(h_b) >= cb.WALL_HTC_KNEE else 0.0) * r_b,
-            rad_dQ_dTt_a=dTt_a,
-            rad_dQ_dP_a=dP_a,
-            rad_dQ_dY_a=dY_a,
-            rad_dQ_dTt_b=dTt_b,
-            rad_dQ_dP_b=dP_b,
-            rad_dQ_dY_b=dY_b,
+            dUA=dUA,
+            drive=float(rad.T_a) - float(rad.T_b),
+            d_drive=chain([0.0, 1.0, 0.0, -1.0], 0.0),
+            dQ_dh_a=dQ.h_a,
+            dQ_dT_aw_a=dQ.T_aw_a,
+            dQ_dh_b=dQ.h_b,
+            dQ_dT_aw_b=dQ.T_aw_b,
+            rad_dQ_dTt_a=dQ.Tt_a,
+            rad_dQ_dP_a=dQ.P_a,
+            rad_dQ_dY_a=dQ.Y_a,
+            rad_dQ_dTt_b=dQ.Tt_b,
+            rad_dQ_dP_b=dQ.P_b,
+            rad_dQ_dY_b=dQ.Y_b,
             radiation=radiation,
             profile=prof,
             layer_k=list(ks),

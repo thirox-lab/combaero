@@ -1360,9 +1360,539 @@ WallCouplingResult wall_exchange_and_jacobian(
   result.dQ_dC_b = dT * k.dK_dCb;
   result.dQ_dR_wall = dT * k.dK_dUA * unit.dQ_dR_wall;
   result.UA = UA;
+  result.dUA_dh_a = unit.dQ_dh_a;
+  result.dUA_dh_b = unit.dQ_dh_b;
+  result.dUA_dR_wall = unit.dQ_dR_wall;
   const double C_min = std::min(C_a, C_b);
   result.effectiveness = (C_min > 0.0 && std::isfinite(C_min)) ? k.K / C_min : 0.0;
   return result;
+}
+
+namespace {
+// A value with its partials in every input of a set of walls (as many as there
+// are walls: DualN has a fixed number).
+struct SetDual {
+  double v = 0.0;
+  std::vector<double> d;
+
+  explicit SetDual(std::size_t n, double value = 0.0) : v(value), d(n, 0.0) {}
+  // this += f x
+  void add(double f, const SetDual &x) {
+    v += f * x.v;
+    slope(f, x);
+  }
+  // d(this) += f dx
+  void slope(double f, const SetDual &x) {
+    for (std::size_t i = 0; f != 0.0 && i < d.size(); ++i) {
+      d[i] += f * x.d[i];
+    }
+  }
+};
+
+// Number of transfer units against a stream's mean temperature, d = -ln(1 -
+// K / C), K the epsilon-NTU conductance of UA between C and C_far; and its
+// partials. In closed form: K / C is 1 to rounding long before d is large.
+struct MeanNtu {
+  double d;
+  double d_dUA;
+  double d_dC;
+  double d_dCfar;
+};
+
+MeanNtu mean_ntu(double UA, double C, double C_far, bool counterflow) {
+  const double N = UA / C;
+  const double r = std::isinf(C_far) ? 0.0 : C / C_far;
+  // By N and r; then N_UA = 1 / C, N_C = -N / C, r_C = r / C, r_far = -r / C_far.
+  double d = 0.0;
+  double d_dN = 0.0;
+  double d_dr = 0.0;
+  if (r == 0.0) {
+    d = N;
+    d_dN = 1.0;
+    // The limit of both arrangements' slope in r does not enter: r_C = 0.
+  } else if (!counterflow) {
+    // 1 - K / C = (r + E) / (1 + r), E = exp(-N (1 + r))
+    const double E = std::exp(-N * (1.0 + r));
+    const double q = -std::expm1(-N * (1.0 + r)) / (1.0 + r);  // K / C
+    d = q < 0.5 ? -std::log1p(-q) : std::log1p(r) - std::log(r + E);
+    d_dN = E * (1.0 + r) / (r + E);
+    d_dr = (std::expm1(-N * (1.0 + r)) + (1.0 + r) * N * E) / ((1.0 + r) * (r + E));
+  } else {
+    // 1 / (1 - K / C) = 1 + N g, g = (e^x - 1) / x, x = N (1 - r)
+    const double x = N * (1.0 - r);
+    if (x < 30.0) {
+      const bool small = std::abs(x) < 1e-4;
+      const double g = small ? 1.0 + x / 2.0 + x * x / 6.0 : std::expm1(x) / x;
+      const double gp =
+          small ? 0.5 + x / 3.0 + x * x / 8.0 : (std::exp(x) - g) / x;
+      const double f = 1.0 + N * g;
+      d = std::log1p(N * g);
+      d_dN = (g + N * gp * (1.0 - r)) / f;
+      d_dr = -N * N * gp / f;
+    } else {  // r < 1: e^x taken out
+      const double E = std::exp(-x);
+      d = x + std::log((1.0 - r * E) / (1.0 - r));
+      const double by_x = 1.0 + r * E / (1.0 - r * E);
+      d_dN = by_x * (1.0 - r);
+      d_dr = -by_x * N + 1.0 / (1.0 - r) - E / (1.0 - r * E);
+    }
+  }
+  const double r_far = r == 0.0 ? 0.0 : -r / C_far;
+  return {d, d_dN / C, (-d_dN * N + d_dr * r) / C, d_dr * r_far};
+}
+
+// psi(z) = 1 / (1 - e^-z) - 1 / z, the mean rise of a stream over its whole one
+// where it goes as 1 - e^(-z x) along the wall: 1/2 where it is even, 1 where it
+// is all at the inlet, 0 where it is all at the outlet; psi(-z) = 1 - psi(z).
+std::pair<double, double> mean_rise(double z) {
+  const double y = std::abs(z);
+  double psi = 0.0;
+  double dpsi = 0.0;
+  if (y < 1e-2) {
+    psi = 0.5 + y / 12.0 - y * y * y / 720.0;
+    dpsi = 1.0 / 12.0 - y * y / 240.0;
+  } else {
+    const double e = -std::expm1(-y);
+    psi = 1.0 / e - 1.0 / y;
+    dpsi = 1.0 / (y * y) - std::exp(-y) / (e * e);
+    if (z < 0.0) {  // 1 - psi(y) without its rounding
+      psi = 1.0 / y - std::exp(-y) / e;
+    }
+    return {psi, dpsi};
+  }
+  return {z < 0.0 ? 1.0 - psi : psi, dpsi};
+}
+
+// Nodes tied to ground and to each other by conductances: solves for their
+// potentials under given sources (rows; a column per case), in place. Star to
+// mesh, node by node: no subtraction, so a stream next to rest keeps its small
+// tie beside large ones.
+struct StreamNetwork {
+  std::vector<double> anchor;
+  std::vector<std::vector<double>> tie;
+
+  explicit StreamNetwork(std::size_t n) : anchor(n, 0.0), tie(n, std::vector<double>(n, 0.0)) {}
+
+  void solve(std::vector<std::vector<double>> &x) const {
+    const std::size_t n = anchor.size();
+    std::vector<double> ground = anchor;
+    auto g = tie;
+    std::vector<double> total(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      total[k] = ground[k];
+      for (std::size_t j = k + 1; j < n; ++j) {
+        total[k] += g[k][j];
+      }
+      for (std::size_t i = k + 1; i < n; ++i) {
+        const double f = g[i][k] / total[k];
+        ground[i] += f * ground[k];
+        for (std::size_t j = k + 1; j < n; ++j) {
+          g[i][j] += j == i ? 0.0 : f * g[k][j];
+        }
+        for (std::size_t c = 0; c < x[i].size(); ++c) {
+          x[i][c] += f * x[k][c];
+        }
+      }
+    }
+    for (std::size_t k = n; k-- > 0;) {
+      for (std::size_t c = 0; c < x[k].size(); ++c) {
+        for (std::size_t j = k + 1; j < n; ++j) {
+          x[k][c] += g[k][j] * x[j][c];
+        }
+        x[k][c] /= total[k];
+      }
+    }
+  }
+};
+}  // namespace
+
+WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &walls) {
+  const std::size_t n = walls.size();
+  const std::size_t inputs = 5 * n;  // UA, C_a, C_b, dT, share of each wall
+  std::size_t streams = 0;
+  double UA_max = 0.0;
+  for (const auto &w : walls) {
+    if ((w.stream_a >= 0 && std::isinf(w.C_a)) || (w.stream_b >= 0 && std::isinf(w.C_b))) {
+      throw std::invalid_argument(
+          "wall_set_exchange_and_jacobian: a shared stream needs a finite capacity rate");
+    }
+    streams = std::max({streams, static_cast<std::size_t>(w.stream_a + 1),
+                        static_cast<std::size_t>(w.stream_b + 1)});
+    UA_max = std::max(UA_max, w.UA);
+  }
+  // A stream at rest: every rate that vanishes with it does so in the same
+  // proportion, and only the ratios count. Below all rounding of the heat.
+  const double rest = 1e-30 * (UA_max > 0.0 ? UA_max : 1.0);
+  const auto input = [&](std::size_t j, std::size_t k, double v) {
+    SetDual x(inputs, v);
+    x.d[5 * j + k] = 1.0;
+    return x;
+  };
+
+  // Where a set of streams is at rest with nothing that flows behind any of
+  // their walls, no heat passes, whichever one starts (#1245).
+  std::vector<bool> warm(streams, false);
+  std::vector<bool> still(n, true);
+  for (bool more = true; more;) {
+    more = false;
+    for (std::size_t j = 0; j < n; ++j) {
+      const auto &w = walls[j];
+      const auto is_warm = [&](int S) { return S >= 0 && warm[static_cast<std::size_t>(S)]; };
+      if (still[j] && (w.C_a > 0.0 || w.C_b > 0.0 || is_warm(w.stream_a) || is_warm(w.stream_b))) {
+        still[j] = false;
+        more = true;
+        for (const int S : {w.stream_a, w.stream_b}) {
+          if (S >= 0) {
+            warm[static_cast<std::size_t>(S)] = true;
+          }
+        }
+      }
+    }
+  }
+
+  struct Side {
+    int stream;
+    SetDual C;      // of the stream itself
+    SetDual draw;   // what the wall can draw from it
+    SetDual shape;  // its part of the exponent z of the stream's rise
+    SetDual reach;  // 1 / (1 / UA + 1 / the far side's held C): its weight in
+                    // the stream's mean C
+  };
+  std::vector<std::array<SetDual, 2>> rates;
+  for (std::size_t j = 0; j < n; ++j) {
+    rates.push_back({input(j, 1, std::max(walls[j].C_a, rest)),
+                     input(j, 2, std::max(walls[j].C_b, rest))});
+  }
+  // The walls of one gap: what each can pass, and the C that goes with it.
+  std::vector<std::array<SetDual, 2>> asks(n, {SetDual(inputs), SetDual(inputs)});
+  const auto gap_of = [&](std::size_t j, std::size_t s) {
+    return s == 0 ? walls[j].gap_a : walls[j].gap_b;
+  };
+  for (std::size_t j = 0; j < n; ++j) {
+    for (std::size_t s = 0; s < 2; ++s) {
+      if (gap_of(j, s) < 0 || walls[j].dT == 0.0) {
+        continue;
+      }
+      const auto &w = walls[j];
+      const SetDual &C = rates[j][s];
+      const SetDual &far = rates[j][1 - s];
+      const ExchangeK k = exchange_conductance(
+          std::max(w.UA, rest), std::numeric_limits<double>::infinity(), far.v, false);
+      SetDual d(inputs, w.share * k.K);
+      d.d[5 * j] += w.share * k.dK_dUA;
+      d.slope(w.share * k.dK_dCb, far);
+      d.d[5 * j + 4] += k.K;
+      // d C / (C + d), C possibly infinite
+      const double f = 1.0 / (1.0 + d.v / C.v);
+      const double g = d.v / (C.v + d.v);
+      SetDual &ask = asks[j][s];
+      const double T = std::abs(w.dT);
+      ask.v = T * d.v * f;
+      ask.slope(T * f * f, d);
+      ask.slope(std::isinf(C.v) ? 0.0 : T * g * g, C);
+      ask.d[5 * j + 3] += std::copysign(d.v * f, w.dT);
+    }
+  }
+  const auto raw = rates;
+  for (std::size_t j = 0; j < n; ++j) {
+    for (std::size_t s = 0; s < 2; ++s) {
+      if (!(asks[j][s].v > 0.0) || std::isinf(raw[j][s].v)) {
+        continue;
+      }
+      // Q > 0 leaves side a: a wall heats the gap on its side b.
+      const bool heats = (walls[j].dT > 0.0) == (s == 1);
+      SetDual all = asks[j][s];
+      bool alone = true;
+      for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t q = 0; q < 2; ++q) {
+          if (i != j && gap_of(i, q) == gap_of(j, s) && asks[i][q].v > 0.0 &&
+              (walls[i].dT > 0.0) == (heats == (q == 1))) {
+            all.add(1.0, asks[i][q]);
+            alone = false;
+          }
+        }
+      }
+      if (!alone) {
+        const double part = asks[j][s].v / all.v;
+        SetDual C(inputs, raw[j][s].v * part);
+        C.slope(part, raw[j][s]);
+        C.slope(raw[j][s].v / all.v, asks[j][s]);
+        C.slope(-raw[j][s].v * part / all.v, all);
+        rates[j][s] = std::move(C);
+      }
+    }
+  }
+  std::vector<std::array<Side, 2>> sides;
+  std::vector<SetDual> UA;
+  for (std::size_t j = 0; j < n; ++j) {
+    const auto &w = walls[j];
+    UA.push_back(input(j, 0, std::max(w.UA, rest)));
+    const auto side = [&](std::size_t s) {
+      const int stream = still[j] ? -1 : (s == 0 ? w.stream_a : w.stream_b);
+      return Side{stream, rates[j][s], SetDual(inputs), SetDual(inputs), SetDual(inputs)};
+    };
+    sides.push_back({side(0), side(1)});
+  }
+
+  std::vector<SetDual> Z(streams, SetDual(inputs));  // sum of the shapes
+  std::vector<SetDual> reach(streams, SetDual(inputs));
+  std::vector<SetDual> Y;
+  // The sum of what the stream's other walls have. Summed, not the total less
+  // its own: what is left can be far below the rounding of either.
+  const auto beside = [&](std::size_t j, std::size_t s, SetDual Side::*what) {
+    SetDual sum(inputs);
+    for (std::size_t i = 0; sides[j][s].stream >= 0 && i < n; ++i) {
+      for (std::size_t q = 0; i != j && q < 2; ++q) {
+        if (sides[i][q].stream == sides[j][s].stream) {
+          sum.add(1.0, sides[i][q].*what);
+        }
+      }
+    }
+    return sum;
+  };
+  // Each stream as its other walls hold it, from their far streams as they are
+  // held themselves, so many walls away.
+  std::vector<std::array<SetDual, 2>> holds = rates;
+  for (int depth = 0; depth < kWallSetHoldDepth; ++depth) {
+    for (std::size_t j = 0; j < n; ++j) {
+      for (std::size_t s = 0; s < 2; ++s) {
+        if (sides[j][s].stream < 0) {
+          continue;
+        }
+        // The exchange with this stream as a reservoir.
+        const SetDual &far = holds[j][1 - s];
+        const double share = walls[j].share;
+        const ExchangeK k = exchange_conductance(
+            UA[j].v, std::numeric_limits<double>::infinity(), far.v, false);
+        SetDual draw(inputs, std::max(share * k.K, rest));
+        draw.slope(share * k.dK_dUA, UA[j]);
+        draw.slope(share * k.dK_dCb, far);
+        draw.d[5 * j + 4] += k.K;
+        sides[j][s].draw = std::move(draw);
+      }
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+      for (std::size_t s = 0; s < 2; ++s) {
+        const SetDual &C = sides[j][s].C;
+        const SetDual others = beside(j, s, &Side::draw);
+        if (others.v > 0.0) {
+          // C + o^2 / (C + o)
+          const double h = others.v / (C.v + others.v);
+          SetDual more(inputs, C.v + others.v * h);
+          more.slope(1.0 - h * h, C);
+          more.slope(h * (2.0 - h), others);
+          holds[j][s] = std::move(more);
+        }
+      }
+    }
+  }
+  for (std::size_t j = 0; j < n; ++j) {
+    for (std::size_t s = 0; s < 2; ++s) {
+      Side &side = sides[j][s];
+      const SetDual &far = holds[j][1 - s];
+      if (side.stream >= 0) {
+        const double f = std::isinf(far.v) ? 0.0 : UA[j].v / far.v;
+        side.reach.v = UA[j].v / (1.0 + f);
+        side.reach.slope(1.0 / (1.0 + f) / (1.0 + f), UA[j]);
+        side.reach.slope(f / (1.0 + f) * (f / (1.0 + f)), far);
+        reach[static_cast<std::size_t>(side.stream)].add(1.0, side.reach);
+      }
+    }
+  }
+  for (std::size_t j = 0; j < n; ++j) {
+    const std::array<SetDual, 2> &held = holds[j];
+    // Each stream's exponent by this wall, and its conductance between means.
+    SetDual resistance(inputs, 1.0 / UA[j].v);
+    resistance.slope(-1.0 / UA[j].v / UA[j].v, UA[j]);
+    // What the other walls have of each stream, o / (g + o) by their reach, and
+    // of the two together, 1 - (1 - q_a) (1 - q_b).
+    const std::array<SetDual, 2> others = {beside(j, 0, &Side::reach), beside(j, 1, &Side::reach)};
+    std::array<SetDual, 2> theirs = {SetDual(inputs), SetDual(inputs)};
+    for (std::size_t s = 0; s < 2; ++s) {
+      if (others[s].v > 0.0) {
+        const double sum = sides[j][s].reach.v + others[s].v;
+        theirs[s].v = others[s].v / sum;
+        theirs[s].slope(sides[j][s].reach.v / sum / sum, others[s]);
+        theirs[s].slope(-theirs[s].v / sum, sides[j][s].reach);
+      }
+    }
+    SetDual either(inputs, theirs[0].v + theirs[1].v - theirs[0].v * theirs[1].v);
+    either.slope(1.0 - theirs[1].v, theirs[0]);
+    either.slope(1.0 - theirs[0].v, theirs[1]);
+    for (std::size_t s = 0; s < 2; ++s) {
+      Side &side = sides[j][s];
+      const SetDual &own = held[s];
+      const SetDual &far = held[1 - s];
+      const double turn = walls[j].counterflow ? -1.0 : 1.0;
+      if (std::isinf(side.C.v)) {
+        continue;  // a reservoir: no rise
+      }
+      const double by_far = std::isinf(far.v) ? 0.0 : turn / far.v;
+      const double b = 1.0 / side.C.v + by_far;
+      SetDual &z = side.shape;
+      z.v = UA[j].v * b;
+      z.slope(b, UA[j]);
+      z.slope(-UA[j].v / side.C.v / side.C.v, side.C);
+      z.slope(-UA[j].v * by_far / far.v, far);
+      if (z.v < 0.0 && either.v > 0.0) {
+        // z / (1 - z q): between its walls a stream's rise is not all at its end.
+        const double f = 1.0 / (1.0 - z.v * either.v);
+        SetDual less(inputs, z.v * f);
+        less.slope(f * f, z);
+        less.slope(less.v * less.v, either);
+        z = std::move(less);
+      }
+      if (others[s].v > 0.0) {
+        // Beside other walls: w z + (1 - w) D / C, w = (g / (g + sum g))^2.
+        const MeanNtu m = mean_ntu(UA[j].v, own.v, far.v, walls[j].counterflow);
+        SetDual D(inputs, own.v * m.d);
+        D.slope(own.v * m.d_dUA, UA[j]);
+        D.slope(m.d + own.v * m.d_dC, own);
+        D.slope(own.v * m.d_dCfar, far);
+        // Its own part by itself: 1 - theirs is rounding beside z at rest.
+        const double g = side.reach.v / (side.reach.v + others[s].v);
+        SetDual w(inputs, g * g);
+        w.slope(-2.0 * g, theirs[s]);
+        const double rest_of = 1.0 - w.v;
+        const double at_mean = D.v / side.C.v;
+        SetDual mixed(inputs, w.v * z.v + rest_of * at_mean);
+        mixed.slope(w.v, z);
+        mixed.slope(z.v - at_mean, w);
+        mixed.slope(rest_of / side.C.v, D);
+        mixed.slope(-rest_of * at_mean / side.C.v, side.C);
+        z = std::move(mixed);
+      }
+      if (side.stream >= 0) {
+        Z[static_cast<std::size_t>(side.stream)].add(1.0, z);
+      } else {
+        // Nothing else washes it: its mean rise is this wall's heat.
+        const auto [psi, dpsi] = mean_rise(z.v);
+        resistance.v += psi / side.C.v;
+        resistance.slope(dpsi / side.C.v, z);
+        resistance.slope(-psi / side.C.v / side.C.v, side.C);
+      }
+    }
+    SetDual between(inputs);
+    if (!still[j]) {
+      between.v = 1.0 / resistance.v;
+      between.slope(-between.v * between.v, resistance);
+    }
+    Y.push_back(std::move(between));
+  }
+
+  // The streams' mean rises theta are the potentials of a network: each stream
+  // tied to its inlet by G = C / psi(Z), to others by the walls between
+  // them, and to 0 by the walls to what no other wall shares.
+  std::vector<SetDual> G;
+  StreamNetwork net(streams);
+  std::vector<std::vector<double>> theta(streams, std::vector<double>(1, 0.0));
+  for (std::size_t S = 0; S < streams; ++S) {
+    if (!(reach[S].v > 0.0)) {
+      G.emplace_back(inputs, 1.0);  // no wall on this number
+      net.anchor[S] += 1.0;
+      continue;
+    }
+    // Its walls' C differ by the span of their secant cp: their mean by reach.
+    SetDual C(inputs);
+    for (const bool slopes : {false, true}) {
+      for (const auto &wall : sides) {
+        for (const Side &side : wall) {
+          if (side.stream != static_cast<int>(S)) {
+            continue;
+          }
+          const double f = side.reach.v / reach[S].v;
+          if (slopes) {
+            C.slope(f, side.C);
+            C.slope((side.C.v - C.v) / reach[S].v, side.reach);
+          } else {
+            C.v += f * side.C.v;
+          }
+        }
+      }
+    }
+    // C / psi(Z) theta = the heat into it
+    const auto [psi, dpsi] = mean_rise(Z[S].v);
+    SetDual tie(inputs, C.v / psi);
+    tie.slope(1.0 / psi, C);
+    tie.slope(-C.v * (dpsi / psi) / psi, Z[S]);
+    net.anchor[S] += tie.v;
+    G.push_back(std::move(tie));
+  }
+  // The heat into the streams a wall shares: row by row, Q > 0 leaves a's.
+  const auto into = [&](std::size_t j, std::vector<std::vector<double>> &rows, std::size_t col,
+                        double heat) {
+    for (std::size_t s = 0; s < 2; ++s) {
+      if (sides[j][s].stream >= 0) {
+        rows[static_cast<std::size_t>(sides[j][s].stream)][col] += s == 0 ? -heat : heat;
+      }
+    }
+  };
+  for (std::size_t j = 0; j < n; ++j) {
+    const double passed = walls[j].share * Y[j].v;
+    const int a = sides[j][0].stream;
+    const int b = sides[j][1].stream;
+    if (a >= 0 && b >= 0) {
+      net.tie[static_cast<std::size_t>(a)][static_cast<std::size_t>(b)] += passed;
+      net.tie[static_cast<std::size_t>(b)][static_cast<std::size_t>(a)] += passed;
+    } else if (a >= 0 || b >= 0) {
+      net.anchor[static_cast<std::size_t>(std::max(a, b))] += passed;
+    }
+    into(j, theta, 0, passed * walls[j].dT);
+  }
+  net.solve(theta);
+
+  WallSetResult out;
+  const auto between_means = [&](std::size_t j, const std::vector<std::vector<double>> &rise,
+                                 std::size_t col) {
+    double d = 0.0;
+    for (std::size_t s = 0; s < 2; ++s) {
+      if (sides[j][s].stream >= 0) {
+        const double t = rise[static_cast<std::size_t>(sides[j][s].stream)][col];
+        d += s == 0 ? t : -t;
+      }
+    }
+    return d;
+  };
+  std::vector<double> drive;
+  for (std::size_t j = 0; j < n; ++j) {
+    drive.push_back(walls[j].dT + between_means(j, theta, 0));
+    out.Q.push_back(Y[j].v * drive[j]);
+  }
+  // Their slopes: the same network, driven by what each input moves at fixed
+  // rises.
+  std::vector<std::vector<double>> dtheta(streams, std::vector<double>(inputs, 0.0));
+  for (std::size_t i = 0; i < inputs; ++i) {
+    for (std::size_t j = 0; j < n; ++j) {
+      double heat = walls[j].share * Y[j].d[i] * drive[j];
+      if (i == 5 * j + 3) {
+        heat += walls[j].share * Y[j].v;
+      } else if (i == 5 * j + 4) {
+        heat += out.Q[j];
+      }
+      into(j, dtheta, i, heat);
+    }
+    for (std::size_t S = 0; S < streams; ++S) {
+      dtheta[S][i] -= G[S].d[i] * theta[S][0];
+    }
+  }
+  net.solve(dtheta);
+  const auto part = [&](std::size_t k) {
+    std::vector<std::vector<double>> d(n, std::vector<double>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = 0; j < n; ++j) {
+        const std::size_t col = 5 * j + k;
+        d[i][j] = Y[i].d[col] * drive[i] +
+                  Y[i].v * ((i == j && k == 3 ? 1.0 : 0.0) + between_means(i, dtheta, col));
+      }
+    }
+    return d;
+  };
+  out.dQ_dUA = part(0);
+  out.dQ_dC_a = part(1);
+  out.dQ_dC_b = part(2);
+  out.dQ_ddT = part(3);
+  out.dQ_dshare = part(4);
+  return out;
 }
 
 std::array<double, 4> wall_resistance_fixed_point_derivatives(

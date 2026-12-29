@@ -1570,6 +1570,33 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   the wall, `"opposed"` at opposite ends. With the flow signs it decides
   parallel or counter flow, so a flow that reverses flips the arrangement --
   continuously, since it passes zero flow, where both forms meet.
+- **Several walls on one stream are solved together (#1627).** Walls on one
+  element lie side by side along it. Each stream has one mean temperature that
+  all its walls drive against, so what one wall gives the gas another takes from
+  it (C++ `wall_set_exchange_and_jacobian`). Between a stream and reservoirs every
+  wall's heat is exact; between finite streams the outlets are on average 0.6 %
+  (one stream walled to others) and 1.0 % (walls between any two) of the
+  inlets' temperature span off the coupled solution at up to 3 NTU a wall, 1.5
+  and 2.2 % at up to 10. Drawing a passage in two segments cuts that by six in
+  parallel flow and by three in counterflow. A stream stays within the
+  temperatures around it, but for up to some 30 K in creeping ducts in counterflow
+  above 50 NTU a wall (cp varies along them) and rows of 12 ducts and more at
+  1,000 NTU.
+  - Every wall of such a set reads the gas behind all the others: the rows of a
+    liner on one hot duct depend on each other, and the solve takes 1.5 to 2
+    times as long.
+  - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
+    wall to wall only in part, none at rest.
+  - Several walls on one impingement plate split the gap's gas: those that heat it
+    by what each can pass, those that cool it likewise.
+  - A recuperator above some 5 NTU whose ducts have other walls too is as far off as
+    with each wall on its own (30 K of 600 with 0.1 NTU of loss on each side at 7
+    NTU, 37 for 28 K at 10). Above 10 NTU it is further off, 54 for 29 K at 20:
+    draw it in segments.
+  - A wall between two ducts that end in one node, also a single one, is part of
+    each duct's own exit gas, by which its momentum goes.
+  - `{wall}.NTU` and `{wall}.effectiveness` are the wall's own, with the whole
+    stream and no other wall.
 - **Model limit:** one lumped exchanger at constant (secant) cp. Over a wide
   span at high NTU the parallel outlets can cross by a little (20 K in a
   1300 K span at NTU 5.4); segment the wall for more.
