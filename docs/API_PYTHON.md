@@ -4514,9 +4514,12 @@ set `extrapolated` (reported, not refused).
   smooth one does, in its own section without the ribs' blockage; a pin-fin duct
   also between the pins of its last row, whose gap is `S/D`'s share of the duct
   (0.60 at 2.5), or of its first in a widening segment. `choked` is 1 for either; `M_in_duct` and `M_exit_duct` are the
-  duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. Their own
-  wall heat is not in this momentum (#1665). The drop at one density, above,
-  is the incompressible regime's. One segment tapered by up to 30 % is within
+  duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. On a
+  `ThermalWall` their heat is in this momentum too (#1665, C++
+  `duct_heated_rise`), Tt linear from the feeding node's to the duct's own exit
+  Tt as in a smooth duct (`rayleigh_in_momentum` = 1); the friction factor is at
+  the feeding node's Tt. The drop at one density, above, is the incompressible
+  regime's. One segment tapered by up to 30 % is within
   4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
   of 0.4, 15 % at 2).
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
@@ -4875,9 +4878,9 @@ ducts behind it subsonic. An incompressible segment has no limit. A solve whose
 root would have a straight duct *start* faster than sound is refused and names
 the station.
 
-A smooth compressible segment's own wall heat is in its duct's flow already;
-its end then takes its own exit T0. A pressure-form segment (incompressible,
-ribbed, pin-fin) still leaves its own wall heat out where it ends in no
+A compressible segment's own wall heat is in its duct's flow already, smooth,
+ribbed or pin-fin (#1665); its end then takes its own exit T0. An incompressible
+segment still leaves its own wall heat out where it ends in no
 station: in a node at rest or a flowing chamber. Cooled gas slows down and
 gains static pressure by the same balance.
 

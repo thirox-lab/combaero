@@ -983,6 +983,23 @@ PYBIND11_MODULE(_core, m) {
         "brings no axial momentum (#1184). m_leaving = max(m_a - m_b, 0) +\n"
         "min(m_in, m_out): give the sums of the side flows that enter and that\n"
         "leave where a station has both (#1609).");
+  m.attr("DUCT_HEAT_CELLS") = combaero::DUCT_HEAT_CELLS;
+  py::class_<combaero::HeatedRise>(m, "HeatedRise")
+      .def_readonly("dP", &combaero::HeatedRise::dP)
+      .def_readonly("d_dm", &combaero::HeatedRise::d_dm)
+      .def_readonly("d_dP", &combaero::HeatedRise::d_dP)
+      .def_readonly("d_dT_in", &combaero::HeatedRise::d_dT_in)
+      .def_readonly("d_dT_out", &combaero::HeatedRise::d_dT_out)
+      .def_readonly("d_dphi", &combaero::HeatedRise::d_dphi)
+      .def_readonly("d_dY", &combaero::HeatedRise::d_dY)
+      .def_readonly("choked", &combaero::HeatedRise::choked);
+  m.def("duct_heated_rise", &combaero::duct_heated_rise, py::arg("m"), py::arg("P"),
+        py::arg("Tt_in"), py::arg("Tt_out"), py::arg("X"), py::arg("area"), py::arg("phi"),
+        py::arg("cells") = combaero::DUCT_HEAT_CELLS,
+        "duct_friction_rise with wall heat in the momentum (#1665): stagnation\n"
+        "temperature linear from Tt_in to Tt_out, phi spread evenly, marched from\n"
+        "the outlet's static P back to the inlet. choked: sonic ahead of the\n"
+        "outlet, where a cooled flow is fastest; the static is held there.");
   py::class_<combaero::StationImpulseFlow>(m, "StationImpulseFlow")
       .def_readonly("m", &combaero::StationImpulseFlow::m)
       .def_readonly("d_dm_a", &combaero::StationImpulseFlow::d_dm_a)

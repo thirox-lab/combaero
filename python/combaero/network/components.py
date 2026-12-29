@@ -3659,6 +3659,30 @@ class _FeedHead:
             self.extra[name] = self.extra.get(name, 0.0) + w * d
 
 
+class _DuctGas(NamedTuple):
+    """The gas of a compressible ribbed or pin-fin duct: the feeding node's
+    state and id, and the T0 it leaves at with its keys, where the wall's heat
+    is in the momentum (#1665; else the feeding node's). Linear between, as the
+    smooth duct's kernel has it."""
+
+    state: NetworkMixtureState
+    src: str
+    T_out: float
+    keys: list[tuple[str, float]]
+
+    def T(self, x: float) -> float:
+        """T0 at ``x`` of the way from the inlet to the outlet."""
+        T_in = float(self.state.Tt)
+        return T_in + x * (self.T_out - T_in)
+
+    def add_T(self, out: dict[str, float], x: float, d: float) -> None:
+        """Chain ``d`` by T0 at ``x`` into ``out``."""
+        name = f"{self.src}.Tt"
+        out[name] = out.get(name, 0.0) + (1.0 - x) * d
+        for key, c in self.keys if x != 0.0 else ():
+            out[key] = out.get(key, 0.0) + x * d * c
+
+
 class _FrictionRise:
     """A ribbed or pin-fin duct's friction at its own compressible states, as a
     drop of its signed flow (#1659): C++ ``duct_friction_rise`` from the static
@@ -3669,10 +3693,13 @@ class _FrictionRise:
     ``law``: the correlation's K f(Re) (m / A_c)^2 / rho, times ``part``, Re at
     the feeding node's T0 (the static T at the end has no bound on its slope at
     Mach 1, and a pin's f(Re) with it gave a choking duct three roots);
-    ``dP_end``: what ``P`` is a function of, by unknown; ``gas``: the feeding
-    node's state and id."""
+    ``dP_end``: what ``P`` is a function of, by unknown; ``span``: the part of
+    the duct it is, from the inlet 0 to the outlet 1. With wall heat in the
+    momentum (``gas``) C++ ``duct_heated_rise`` (#1665): without it a strongly
+    heated duct passed up to 53 % too much. ``choked``: sonic ahead of the
+    outlet, a cooled one."""
 
-    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra", "choked")
 
     def __init__(
         self,
@@ -3681,17 +3708,24 @@ class _FrictionRise:
         m: float,
         P: float,
         dP_end: dict[str, float],
-        gas: tuple[NetworkMixtureState, str],
+        gas: _DuctGas,
         area: float,
+        span: tuple[float, float] = (0.0, 1.0),
     ) -> None:
-        state, src = gas
+        state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
         T0 = float(state.Tt)
         mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T0, P, state.X)
         Re = abs(m) * law.D_c / (law.A_c * mu)
         f, df = (part * v for v in law.factor(Re))
         q = law.K / (law.A_c * law.A_c) * m * m
-        r = cb.duct_friction_rise(abs(m), P, T0, state.X, area, q * f)
+        T_in, T_out = gas.T(span[0]), gas.T(span[1])
+        heated = T_in != T_out
+        if heated:
+            r = cb.duct_heated_rise(abs(m), P, T_in, T_out, state.X, area, q * f)
+        else:
+            r = cb.duct_friction_rise(abs(m), P, T0, state.X, area, q * f)
+        self.choked = heated and bool(r.choked)
         # phi = q f(Re): by the flow, and by mu in Re.
         by_mu = float(r.d_dphi) * q * df * (-Re / mu)
         k = float(r.d_dP) + by_mu * dmu_dP
@@ -3706,8 +3740,15 @@ class _FrictionRise:
         self.d_dT = 0.0
         self.d_dY: dict[int, float] = {}
         self.extra: dict[str, float] = {name: w * k * v for name, v in dP_end.items()}
-        by_Tt = w * (float(r.d_dT) + by_mu * dmu_dT)
-        self.extra[f"{src}.Tt"] = self.extra.get(f"{src}.Tt", 0.0) + by_Tt
+        gas.add_T(self.extra, 0.0, w * by_mu * dmu_dT)
+        if heated:
+            gas.add_T(self.extra, span[0], w * float(r.d_dT_in))
+            gas.add_T(self.extra, span[1], w * float(r.d_dT_out))
+        else:
+            # At one T0 only by chance where the wall has a heat: half of the
+            # slope to either end's.
+            for x in span:
+                gas.add_T(self.extra, x, 0.5 * w * float(r.d_dT))
         dmu_dY = _solver_tools.viscosity_mass_gradient(T0, P, state.X)
         for i, (a, b) in enumerate(zip(r.d_dY, dmu_dY, strict=True)):
             d = w * (float(a) + by_mu * float(b))
@@ -3720,7 +3761,8 @@ class _PinThroat:
     """What the duct's static ahead of its last pin row holds over ``P``, where
     the gap between the pins (``gap``, of the duct's ``area``) would have to pass
     more than its sonic flow (#1661): the subsonic static in the duct of the
-    total pressure at which the gap is at Mach 1. Else ``dP`` 0, no term. The
+    total pressure at which the gap is at Mach 1, its gas at T0 ``at_row`` of the
+    way through the duct. Else ``dP`` 0, no term. The
     last row is the one that chokes in a straight or a contracting duct, every
     row before it has more pressure; in a widening one the first
     (``_inlet_throat``)."""
@@ -3732,13 +3774,14 @@ class _PinThroat:
         m: float,
         P: float,
         dP_end: dict[str, float],
-        gas: tuple[NetworkMixtureState, str],
+        gas: _DuctGas,
         area: float,
         gap: float,
+        at_row: float,
     ) -> None:
-        state, src = gas
+        state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
-        T0 = float(state.Tt)
+        T0 = gas.T(at_row)
         son = _solver_tools.sonic_static_pressure(T0, abs(m) / gap, state.Y)
         head = cb.channel_entry_head(abs(m), float(son.P), T0, state.X, gap, 0.0)
         at = _solver_tools.approach_static_pressure(
@@ -3758,7 +3801,7 @@ class _PinThroat:
         )
         self.extra = {name: -w * v for name, v in dP_end.items()}
         by_T = w * (k * (c * float(son.dP_dTt) + head.d_dT) + float(at.dP_dTt))
-        self.extra[f"{src}.Tt"] = self.extra.get(f"{src}.Tt", 0.0) + by_T
+        gas.add_T(self.extra, at_row, by_T)
         for i, (a, b, e) in enumerate(zip(son.dP_dY, head.d_dY, at.dP_dY, strict=True)):
             d = w * (k * (c * float(a) + float(b)) + float(e))
             if d != 0.0:
@@ -3772,7 +3815,7 @@ def _surface_friction_terms(
     m: float,
     P: float,
     dP: dict[str, float],
-    gas: tuple[NetworkMixtureState, str],
+    gas: _DuctGas,
     area: float,
     own: str,
 ) -> list[tuple[Any, str]]:
@@ -3791,13 +3834,13 @@ def _surface_friction_terms(
         for name, d in ((own, term.d_dm_a), *term.extra.items()):
             dP[name] = dP.get(name, 0.0) + w * d
 
-    add(_FrictionRise(law, f_mult / law.rows, m, P, dP, gas, area), "friction")
-    throat = _PinThroat(m, P, dP, gas, area, law.blockage * area)
+    ahead = (law.rows - 1) / law.rows  # of the last row, of the duct and its heat
+    add(_FrictionRise(law, f_mult / law.rows, m, P, dP, gas, area, (ahead, 1.0)), "friction")
+    throat = _PinThroat(m, P, dP, gas, area, law.blockage * area, ahead)
     if throat.dP != 0.0:
         add(throat, "pins")
     if law.rows > 1:
-        rest = f_mult * (law.rows - 1) / law.rows
-        add(_FrictionRise(law, rest, m, P, dP, gas, area), "friction")
+        add(_FrictionRise(law, f_mult * ahead, m, P, dP, gas, area, (0.0, ahead)), "friction")
     return out
 
 
@@ -3828,13 +3871,13 @@ class _ChamberStatic:
         self,
         m: float,
         chamber: tuple[NetworkMixtureState, str],
-        gas: tuple[NetworkMixtureState, str],
+        gas: _DuctGas,
         area: float,
     ) -> None:
-        (node, nid), (state, src) = chamber, gas
+        (node, nid), state, src = chamber, gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
         a = _solver_tools.approach_static_pressure(
-            float(node.Pt), float(state.Tt), abs(m) / area, state.Y, False
+            float(node.Pt), gas.T_out, abs(m) / area, state.Y, False
         )
         self.choked = bool(a.choked)
         self.dP = w * (float(a.P) - float(node.Pt))
@@ -3845,7 +3888,7 @@ class _ChamberStatic:
         self.d_dY: dict[int, float] = {}
         self.extra: dict[str, float] = {f"{nid}.Pt": w * (float(a.dP_dPt) - 1.0)}
         for k, d in (
-            (f"{src}.Tt", a.dP_dTt),
+            *((key, float(a.dP_dTt) * c) for key, c in gas.keys),
             *((f"{src}.Y[{i}]", d) for i, d in enumerate(a.dP_dY)),
         ):
             if d != 0.0:
@@ -13766,7 +13809,10 @@ class ChannelElement(NetworkElement):
         return dP, dP_dm + d.pop(f"{self.id}.m_dot", 0.0), d
 
     def _surface_residuals(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
         """Pt_from - Pt_to = dP(m) of a ribbed or pin-fin channel, the drop
         following the flow as a smooth duct's does (#1539): it read the
@@ -13789,7 +13835,7 @@ class ChannelElement(NetworkElement):
             own = f"{self.id}.m_dot"
             res = state_in.Pt - state_out.Pt
             row = {own: 0.0, f"{self.from_node}.Pt": 1.0, f"{self.to_node}.Pt": -1.0}
-            for t in self._surface_duct(state_in, state_out).terms:
+            for t in self._surface_duct(state_in, state_out, eval_ctx).terms:
                 res -= t.dP
                 for name, d in ((own, t.d_dm_a), *t.extra.items()):
                     row[name] = row.get(name, 0.0) - d
@@ -13807,8 +13853,29 @@ class ChannelElement(NetworkElement):
             return self._ribbed_friction()
         return self._pin_fin_friction() if isinstance(model, PinFinModel) else None
 
+    def _own_exit_gas(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> tuple[float, list[tuple[str, float]]]:
+        """(T0, its keys) of the gas this duct delivers: the feeding node's,
+        or its own wall-heated exit's where the row carries that heat in the
+        momentum: a compressible one's, smooth, or ribbed and pin-fin (#1665)."""
+        fwd = float(state_in.m_dot) >= 0.0
+        src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
+        dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
+        if self.regime == "compressible" and not getattr(self, "_rayleigh_suspended", False):
+            rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
+            if rx is not None:
+                return rx
+        return float(src.Tt), [(f"{src_id}.Tt", 1.0)]
+
     def _surface_duct(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None = None,
     ) -> _SurfaceDuct:
         """A compressible ribbed or pin-fin channel's own states, from the end
         its gas leaves by to the one it enters by (#1659, #1661): the exit
@@ -13830,6 +13897,7 @@ class ChannelElement(NetworkElement):
         own = f"{self.id}.m_dot"
         P, dP = Pt, {f"{nid}.Pt": 1.0}
         terms: list[Any] = []
+        gas = _DuctGas(src, src_id, *self._own_exit_gas(state_in, state_out, eval_ctx))
 
         def add(term: Any) -> None:
             nonlocal P
@@ -13839,18 +13907,18 @@ class ChannelElement(NetworkElement):
                 dP[name] = dP.get(name, 0.0) + w * d
 
         if not self._exit_head_lost(m):
-            add(_ChamberStatic(m, (node, nid), (src, src_id), area))
-        son = _solver_tools.sonic_static_pressure(float(src.Tt), abs(m) / area, src.Y)
+            add(_ChamberStatic(m, (node, nid), gas, area))
+        son = _solver_tools.sonic_static_pressure(gas.T_out, abs(m) / area, src.Y)
         choked = sonic_exit = float(son.P) > P
         if sonic_exit:
-            add(_ChokedExit(son, P, dict(dP), m, area, [(f"{src_id}.Tt", 1.0)], src_id))
+            add(_ChokedExit(son, P, dict(dP), m, area, gas.keys, src_id))
         P_exit = P
         for term, kind in _surface_friction_terms(
             self._surface_friction(), self.surface.f_multiplier, m, P, dict(dP),
-            (src, src_id), area, own,
+            gas, area, own,
         ):  # fmt: skip
             add(term)
-            choked = choked or kind == "pins"
+            choked = choked or kind == "pins" or term.choked
         P_inlet = P
         add(_FeedHead(_moving_head(abs(m), P, src, area, 0.0, False), m, dict(dP), src_id))
         return _SurfaceDuct(terms, P_inlet, P_exit, choked, sonic_exit)
@@ -14099,7 +14167,7 @@ class ChannelElement(NetworkElement):
         f_mult = self.surface.f_multiplier if self.surface else 1.0
 
         if self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
-            return self._surface_residuals(state_in, state_out)
+            return self._surface_residuals(state_in, state_out, eval_ctx)
 
         if self.regime == "compressible":
             # Mass-flow form, like the compressible orifice: m - m_calc, with
@@ -14266,6 +14334,17 @@ class ChannelElement(NetworkElement):
         at rest (``_rest_end_states``): ``_rest_end_state_from_duct``."""
         return self._rest_end_state_from_duct
 
+    def _delivered(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None,
+    ) -> NetworkMixtureState:
+        """The feeding node's gas at the T0 the duct delivers it at."""
+        gas = copy.copy(state_in if float(state_in.m_dot) >= 0.0 else state_out)
+        gas.Tt = self._own_exit_gas(state_in, state_out, eval_ctx)[0]
+        return gas
+
     @staticmethod
     def _moving_T(gas: NetworkMixtureState, P: float, m: float, area: float) -> float:
         """Static T of ``gas``'s T0 at static ``P`` and flow ``m``."""
@@ -14337,11 +14416,12 @@ class ChannelElement(NetworkElement):
             # the other, which its residual does not read, keeps the node's.
             src = state_in if m > 0.0 else state_out
             if self.regime == "compressible":
-                duct = self._surface_duct(state_in, state_out)
-                P_ends = (duct.P_feeds, duct.P_delivers)
-                for i, P in enumerate(P_ends if m > 0.0 else P_ends[::-1]):
+                duct = self._surface_duct(state_in, state_out, eval_ctx)
+                out = self._delivered(state_in, state_out, eval_ctx)
+                both = ((src, duct.P_feeds), (out, duct.P_delivers))
+                for i, (gas, P) in enumerate(both if m > 0.0 else both[::-1]):
                     if at_rest[i]:
-                        ends[i] = (self._moving_T(src, P, m, area), P, list(src.X))
+                        ends[i] = (self._moving_T(gas, P, m, area), P, list(src.X))
                 return ends
             feed = self._surface_rest_feed(src, m, area, forward=m > 0.0)
             if feed is not None:
@@ -14406,7 +14486,7 @@ class ChannelElement(NetworkElement):
         law = self._surface_friction()
         surface_duct = None
         if law is not None and self.regime == "compressible" and self.area:
-            surface_duct = self._surface_duct(state_in, state_out)
+            surface_duct = self._surface_duct(state_in, state_out, eval_ctx)
         choked = bool(flow.choked) if flow is not None else False
         choked = choked or (surface_duct is not None and surface_duct.sonic_exit)
         end_in, end_out = self._rest_end_states(state_in, state_out, flow, eval_ctx=eval_ctx)
@@ -14516,8 +14596,17 @@ class ChannelElement(NetworkElement):
             duct = {
                 "choked": float(surface_duct.choked),
                 "M_in_duct": self._duct_mach(src, surface_duct.P_feeds, m_diag, self.area),
-                "M_exit_duct": self._duct_mach(src, surface_duct.P_delivers, m_diag, self.area),
+                "M_exit_duct": self._duct_mach(
+                    self._delivered(state_in, state_out, eval_ctx),
+                    surface_duct.P_delivers,
+                    m_diag,
+                    self.area,
+                ),
             }
+            into = (self.to_node, state_out), (self.from_node, state_in)
+            into = into if m_diag >= 0.0 else into[::-1]
+            if self._rayleigh_exit_state(*into[0], *into[1], eval_ctx=eval_ctx) is not None:
+                duct["rayleigh_in_momentum"] = 1.0
         if flow is not None:
             # The duct's own Fanno solution: inlet and exit Mach inside the
             # duct (mach_in / mach_out at an end on a node at rest), and
@@ -15657,13 +15746,14 @@ class CrossflowSegmentElement(ChannelElement):
         ends = {"from": getattr(self, "_upstream_node", None)}
         ends["to"] = getattr(self, "_downstream_node", None)
         area = {"from": self.area_from, "to": self.area_to}
+        gas = _DuctGas(up, up_id, *self._own_exit_gas(state_in, state_out, eval_ctx))
         if self._terminal_end(delivers) and not self._terminal_at_rest(ends[delivers]):
             # Into a moving chamber: the duct's exit TOTAL meets its Pt (#802),
             # as ``_duct_ends``' terminal has it. Without it the exit static
             # met it, as into a plenum, and the regimes differed O(q). The gas
             # is what the segment carries (#1137).
             nid, node = (self.to_node, state_out) if fwd else (self.from_node, state_in)
-            exit_static = _ChamberStatic(m, (node, nid), (up, up_id), area[delivers])
+            exit_static = _ChamberStatic(m, (node, nid), gas, area[delivers])
             kind = "exit_head" if fwd else "from_head"
             terms.append((exit_static, nid, "a", nid, None, kind))
         choked = self._choked_exit(state_in, state_out, faces + terms, eval_ctx)
@@ -15676,7 +15766,7 @@ class CrossflowSegmentElement(ChannelElement):
             f_mult = self.surface.f_multiplier
             w = 1.0 if fwd else -1.0
             for rise, kind in _surface_friction_terms(
-                law, f_mult, m, P, dict(dP), (up, up_id), area[delivers], f"{self.id}.m_dot"
+                law, f_mult, m, P, dict(dP), gas, area[delivers], f"{self.id}.m_dot"
             ):
                 terms.append((rise, up_id, "a", up_id, None, kind))
                 P, dP = P + w * rise.dP, dict(dP)
@@ -15704,12 +15794,15 @@ class CrossflowSegmentElement(ChannelElement):
         return terms
 
     def _surface_duct(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        eval_ctx: EvalContext | None = None,
     ) -> _SurfaceDuct:
         """A stationed segment's ends and friction are momentum terms
         (``_compressible_end_terms``); a bare one is a ChannelElement."""
         if self._is_bare():
-            return super()._surface_duct(state_in, state_out)
+            return super()._surface_duct(state_in, state_out, eval_ctx)
         return _SurfaceDuct([], float(state_in.P), float(state_out.P), False, False)
 
     def _delivering_static(
@@ -15768,24 +15861,6 @@ class CrossflowSegmentElement(ChannelElement):
             return None
         term = _ChokedExit(son, P, dP, m, area, keys, src_id)
         return (term, nid, "a", nid, None, "choke")
-
-    def _own_exit_gas(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        eval_ctx: EvalContext | None,
-    ) -> tuple[float, list[tuple[str, float]]]:
-        """(T0, its keys) of the gas this segment delivers: the feeding
-        node's, or its own wall-heated exit's where the kernel carries that
-        heat in the momentum."""
-        fwd = float(state_in.m_dot) >= 0.0
-        src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
-        dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
-        if self.residual_scale_kind == "mdot":
-            rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
-            if rx is not None:
-                return rx
-        return float(src.Tt), [(f"{src_id}.Tt", 1.0)]
 
     def _station_face(
         self,
@@ -16543,14 +16618,16 @@ class CrossflowSegmentElement(ChannelElement):
             choked = self._is_bare() and out["choked"] == 1.0  # its channel's
             if not self._is_bare():
                 out["M_in_duct"], out["M_exit_duct"] = self._surface_duct_machs(
-                    state_in, state_out, terms
+                    state_in, state_out, terms, eval_ctx
                 )
         else:
             if self._is_lone_taper():
                 out |= self._lone_taper_report(state_in, state_out, None, eval_ctx)
             return out
         end = self._sonic_end(state_in, state_out, terms, eval_ctx)
-        choked = choked or any(t[5] == "pins" for t in terms)
+        choked = choked or any(
+            t[5] == "pins" or (t[5] == "friction" and t[0].choked) for t in terms
+        )
         out["choked"] = float(choked or end is not None)
         m = float(state_in.m_dot)
         feeds = "from" if m > 0.0 else "to"
@@ -16639,7 +16716,11 @@ class CrossflowSegmentElement(ChannelElement):
         return out
 
     def _surface_duct_machs(
-        self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, terms: list[tuple]
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        terms: list[tuple],
+        eval_ctx: EvalContext | None = None,
     ) -> tuple[float, float]:
         """Mach numbers of a compressible ribbed or pin-fin segment where its
         gas enters and where it leaves, each in its own section."""
@@ -16647,7 +16728,7 @@ class CrossflowSegmentElement(ChannelElement):
         gas, w = (state_in, 1.0) if m >= 0.0 else (state_out, -1.0)
         A_in, A_out = (self.area_from, self.area_to)[:: 1 if m >= 0.0 else -1]
         P, _ = self._delivering_static(state_in, state_out, terms)
-        M_out = self._duct_mach(gas, P, m, A_out)
+        M_out = self._duct_mach(self._delivered(state_in, state_out, eval_ctx), P, m, A_out)
         inlet = self._inlet_throat(state_in, state_out, terms)
         if inlet is not None and inlet.choked:  # the row holds the throat instead
             if self._pin_gap() is None:

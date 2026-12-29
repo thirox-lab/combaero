@@ -363,6 +363,108 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
   return out;
 }
 
+HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
+                            const std::vector<double>& X, double area, double phi, int cells) {
+  if (!(area > 0.0) || !(P > 0.0) || !(Tt_in > 0.0) || !(Tt_out > 0.0) || !(phi >= 0.0) ||
+      !(m >= 0.0) || cells < 1) {
+    throw std::invalid_argument(
+        "duct_heated_rise: area, P and both Tt must be positive, m and phi not negative, "
+        "cells at least 1");
+  }
+  HeatedRise out;
+  const std::size_t n = X.size();
+  if (Tt_in == Tt_out || m == 0.0) {
+    const FrictionRise r = duct_friction_rise(m, P, Tt_out, X, area, phi);
+    out.dP = r.dP;
+    out.d_dm = r.d_dm;
+    out.d_dP = r.d_dP;
+    out.d_dphi = r.d_dphi;
+    out.d_dY = r.d_dY;
+    // By Tt at either end: half of it, to what an even profile gives.
+    out.d_dT_in = out.d_dT_out = 0.5 * r.d_dT;
+    if (m == 0.0) {
+      return out;
+    }
+  }
+  // The static p on its way up, with its partials.
+  struct Static {
+    double p, by_m, by_P, by_in, by_out, by_phi;
+    std::vector<double> by_Y;
+  };
+  Static s{P, 0.0, 1.0, 0.0, 0.0, 0.0, std::vector<double>(n, 0.0)};
+  // Chains a step whose result has the partials (k by p, a by m, t_in and t_out
+  // by the two ends' Tt, f by phi, y by Y).
+  const auto chain = [&](double p, double k, double a, double t_in, double t_out, double f,
+                         const std::vector<double>& y, const std::vector<double>* y2) {
+    s.p = p;
+    s.by_m = k * s.by_m + a;
+    s.by_P *= k;
+    s.by_in = k * s.by_in + t_in;
+    s.by_out = k * s.by_out + t_out;
+    s.by_phi = k * s.by_phi + f;
+    for (std::size_t j = 0; j < n; ++j) {
+      s.by_Y[j] = k * s.by_Y[j] + y[j] + (y2 != nullptr ? (*y2)[j] : 0.0);
+    }
+  };
+  // Tt at a position from the inlet (0) to the outlet (1).
+  const auto Tt_at = [&](double x) { return Tt_in + x * (Tt_out - Tt_in); };
+  const std::vector<double> none(n, 0.0);
+  double x = 1.0;
+  const auto heat_to = [&](double x_up) {
+    const double Tt = Tt_at(x_up);
+    const MergeFaceState f = chamber_merge_face_state(m, Tt, X, m, s.p, Tt_at(x), X, 0.0, area,
+                                                      false, true);
+    const SonicStaticState son = sonic_static_state(Tt, m / area, X);
+    if (f.choked || f.P_face < son.P) {
+      out.choked = true;
+      // dP*/dY by a forward difference, as sonic_static_pressure has it.
+      const solver::SonicStatic at =
+          solver::sonic_static_pressure(Tt, m / area, mole_to_mass(X));
+      chain(son.P, 0.0, son.dP_dG / area, son.dP_dTt * (1.0 - x_up), son.dP_dTt * x_up, 0.0,
+            at.dP_dY, nullptr);
+    } else {
+      chain(f.P_face, f.dPf_dP, f.dPf_dm_main + f.dPf_dm_out,
+            f.dPf_dT_main * (1.0 - x_up) + f.dPf_dT * (1.0 - x),
+            f.dPf_dT_main * x_up + f.dPf_dT * x, 0.0, f.dPf_dY, &f.dPf_dY_main);
+    }
+    x = x_up;
+  };
+  // Fine at both ends, r^2 (3 - 2 r) of the way back at r = k / cells: next to
+  // Mach 1 the static leaves P* as the root of the distance, and that is at the
+  // outlet of a heated duct and can be at the inlet of a cooled one.
+  const auto edge = [&](int k) {
+    const double r = static_cast<double>(k) / cells;
+    return 1.0 - r * r * (3.0 - 2.0 * r);
+  };
+  // Friction first and last: next to a sonic outlet a jump back to hotter gas
+  // passes Mach 1 before any friction has slowed it, a choke that is not there.
+  for (int k = 0; k <= cells; ++k) {
+    if (k > 0) {
+      heat_to(edge(k));
+    }
+    // Half of the cell on either side.
+    const double share = 0.5 * (edge(std::max(k - 1, 0)) - edge(std::min(k + 1, cells)));
+    const FrictionRise r = duct_friction_rise(m, s.p, Tt_at(x), X, area, phi * share);
+    chain(s.p + r.dP, 1.0 + r.d_dP, r.d_dm, r.d_dT * (1.0 - x), r.d_dT * x, r.d_dphi * share,
+          r.d_dY, nullptr);
+  }
+  if (Tt_in == Tt_out) {
+    // The value is duct_friction_rise's; only its slope in either end's Tt
+    // needs the march.
+    out.d_dT_in = s.by_in;
+    out.d_dT_out = s.by_out;
+    return out;
+  }
+  out.dP = s.p - P;
+  out.d_dm = s.by_m;
+  out.d_dP = s.by_P - 1.0;
+  out.d_dT_in = s.by_in;
+  out.d_dT_out = s.by_out;
+  out.d_dphi = s.by_phi;
+  out.d_dY = std::move(s.by_Y);
+  return out;
+}
+
 MergeFaceState chamber_merge_face_state(double m_main, double Tt_main,
                                         const std::vector<double>& X_main,
                                         double m_out, double P, double Tt,

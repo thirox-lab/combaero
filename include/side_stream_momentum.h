@@ -206,6 +206,43 @@ struct FrictionRise {
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi);
 
+// The same duct with wall heat in its momentum (#1665): stagnation temperature
+// Tt_in where the gas enters and Tt_out where it leaves, linear between them as
+// the smooth duct's kernel has it (fanno_rayleigh_channel_flow), and phi spread
+// evenly. d(P + G^2 / rho) = -(f / 2D) G^2 / rho dx from the outlet's static P
+// back, in DUCT_HEAT_CELLS steps: friction at one Tt (duct_friction_rise), heat
+// between two of them as a jump at constant impulse (chamber_merge_face_state).
+// Tt_in == Tt_out is duct_friction_rise.
+//
+// A heated flow is fastest at the outlet. A cooled one can be sonic ahead of it,
+// where cooling slows the gas more than friction speeds it up; further up it has
+// no subsonic state. The static is then held at the sonic one, the pressure left
+// over is lost there, and ``choked`` says so. It takes more heat than a wall of
+// that friction gives (Reynolds analogy): 1 of 120 random cooled ducts within it.
+struct HeatedRise {
+  double dP = 0.0;         // P_in - P_out, both static [Pa]
+  double d_dm = 0.0;       // [Pa/(kg/s)]
+  double d_dP = 0.0;       // d/d(P_out) [-]
+  double d_dT_in = 0.0;    // [Pa/K]
+  double d_dT_out = 0.0;   // [Pa/K]
+  double d_dphi = 0.0;     // [m^3/kg]
+  std::vector<double> d_dY;  // [Pa per unit mass fraction]
+  bool choked = false;     // ahead of the outlet
+};
+
+// Error of the flow against 200 steps, in %, by steps; random ducts of f L / 2D
+// 0.1 to 50 at pressure ratios 1.02 to 8, heat within the Reynolds analogy:
+//   steps              4       8       16      32
+//   heated,  max of 120  0.15    0.044   0.012   0.003
+//   cooled,  max of 120  0.55    0.11    0.024   0.005
+// Second order, no plateau: 8 is where the largest is a tenth of a percent, at
+// 1 ms a call. Cooled past the analogy, sonic inside, it is first order: 2.6 at 8.
+constexpr int DUCT_HEAT_CELLS = 8;
+
+HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
+                            const std::vector<double>& X, double area, double phi,
+                            int cells = DUCT_HEAT_CELLS);
+
 // ---------------------------------------------------------------
 // Merge chamber: main inlet + side streams -> one outlet (#471)
 // ---------------------------------------------------------------

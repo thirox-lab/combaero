@@ -1942,6 +1942,13 @@ StationHalfDrop channel_entry_head(double m, double P, double Tt,
 struct FrictionRise { double dP, d_dm, d_dP, d_dT, d_dphi; std::vector<double> d_dY; };
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi);
+// The same with wall heat in the momentum (#1665): stagnation temperature linear
+// from Tt_in to Tt_out. choked: sonic ahead of the outlet (cooled ducts only).
+struct HeatedRise { double dP, d_dm, d_dP, d_dT_in, d_dT_out, d_dphi;
+                    std::vector<double> d_dY; bool choked; };
+HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
+                            const std::vector<double>& X, double area, double phi,
+                            int cells = DUCT_HEAT_CELLS);  // 8
 
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):
 // U1 = (m_a + m_b)/(2 rho A) at the station, Vi = isentropic velocity from
