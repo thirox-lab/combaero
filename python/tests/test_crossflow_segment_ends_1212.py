@@ -307,7 +307,7 @@ def test_the_true_heads_slopes_meet_finite_differences(m: float, K: float) -> No
 
 @pytest.mark.parametrize(
     ("feed", "PR"),
-    [("boundary", 1.95), ("boundary", 3.0), ("chamber", 1.95), ("chamber", 3.0), ("chamber", 5.0)],
+    [("boundary", 1.95), ("boundary", 3.0), ("chamber", 2.0), ("chamber", 3.0), ("chamber", 5.0)],
 )
 def test_a_pressure_form_segment_chokes(feed: str, PR: float) -> None:
     """Nearly without friction it passes the isentropic choked flow of its
@@ -469,13 +469,15 @@ def test_a_choked_tapers_slopes_meet_finite_differences(
 @pytest.mark.parametrize("taper", [0.8, 1.25])
 @pytest.mark.parametrize("station", ["to", "from"])
 @pytest.mark.parametrize("m", [0.15, -0.15])
+@pytest.mark.parametrize("end", ["boundary", "chamber"])
 def test_a_tapers_row_follows_its_gas(
-    m: float, station: str, taper: float, ribbed: bool, ratio: float
+    end: str, m: float, station: str, taper: float, ribbed: bool, ratio: float
 ) -> None:
     """The row's slopes in the feeding node's pressure, T0 and composition, in
-    the far pressure and in the flow, choked (ratio 2.5) and not, from rest and
-    from a station. In a network the first gas has a fixed T0."""
-    g = _net(("boundary", "boundary"), "compressible", station=station, taper=taper, ribbed=ribbed)
+    the far pressure and in the flow, choked (ratio 2.5) and not, from and to
+    rest, a moving chamber and a station. In a network the first gas has a
+    fixed T0."""
+    g = _net((end, end), "compressible", station=station, taper=taper, ribbed=ribbed)
     g.resolve_all_topology()
     e = g.elements["x"]
     up_id, down_id = (e.from_node, e.to_node) if m > 0.0 else (e.to_node, e.from_node)
@@ -529,6 +531,77 @@ def test_a_duct_widening_from_rest_chokes_at_its_inlet(ribbed: bool, reverse: bo
     choked = max(isentropic_flux(2.0e5, 300.0, p * 2.0e5, X) for p in np.linspace(0.5, 0.56, 13))
     A = (0.8 if reverse else 1.0) * _AREA
     assert abs(r["x.m_dot"]) == pytest.approx(A * choked, rel=1e-3)
+
+
+def _taper_from_rest(PR: float, against: bool, feed: float | None = None) -> float:
+    """Flow of a ribbed 5 to 7 cm2 taper and a straight duct behind it, from
+    rest (or a chamber of area ``feed``) to 1 bar, declared either way."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=PR * 1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("st"))
+    start = "in"
+    if feed is not None:
+        g.add_node(MomentumChamberNode("mc", area=feed))
+        g.add_element(LosslessConnectionElement("l", *(("mc", "in") if against else ("in", "mc"))))
+        start = "mc"
+    A, B = 5e-4, 7e-4 if feed is None else 5e-4
+    taper, tail = {"area": A, "area_to": B}, {"area": B}
+    if against:
+        g.add_element(
+            _seg("x", "out", "st", "compressible", True, to_kappa=_BLEED, next_seg="s", **tail)
+        )
+        taper = {"area": B, "area_to": A}
+        g.add_element(
+            _seg("s", "st", start, "compressible", True, from_kappa=_BLEED, prev_seg="x", **taper)
+        )
+    else:
+        g.add_element(
+            _seg("x", start, "st", "compressible", True, to_kappa=_BLEED, next_seg="s", **taper)
+        )
+        g.add_element(
+            _seg("s", "st", "out", "compressible", True, from_kappa=_BLEED, prev_seg="x", **tail)
+        )
+    return abs(_solve(g)[1]["x.m_dot"])
+
+
+@pytest.mark.parametrize("PR", [1.02, 1.05, 1.10, 1.6, 2.5])
+def test_a_ribbed_taper_from_rest_is_the_same_both_ways(PR: float) -> None:
+    """Fed at its declared to-end it took its head at the far end's static in
+    the near end's section: 1.5 % too much at Mach 0.18, 30 % at 0.40."""
+    assert _taper_from_rest(PR, True) == pytest.approx(_taper_from_rest(PR, False), rel=1e-6)
+
+
+@pytest.mark.parametrize("PR", [1.05, 1.6, 3.0])
+@pytest.mark.parametrize("area", [6e-4, 1e-3, 3e-3])
+@pytest.mark.parametrize("against", [False, True])
+def test_a_ribbed_duct_takes_a_chambers_total_whatever_its_area(
+    PR: float, area: float, against: bool
+) -> None:
+    """The chamber's own static, with the duct's section, passed 7 to 16 % more
+    than the duct chokes at from a larger chamber."""
+    X = list(cb.species.dry_air())
+    limit = _AREA * max(isentropic_flux(PR * 1.0e5, 300.0, p * PR * 1.0e5, X) for p in np.linspace(0.5, 0.56, 13))  # fmt: skip
+    m = _taper_from_rest(PR, against, area)
+    assert m < limit
+    # The larger the chamber, the nearer to rest its gas is.
+    same = _taper_from_rest(PR, against, _AREA)
+    assert m == pytest.approx(same, rel=0.02)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("ribbed", [False, True])
+@pytest.mark.parametrize("taper", [0.8, 1.25])
+def test_a_choked_taper_says_so_and_where(taper: float, ribbed: bool, reverse: bool) -> None:
+    """Contracting at the end it delivers by, widening at its inlet."""
+    g = _net(
+        ("boundary", "boundary"), "compressible", station="to" if reverse else "from",
+        taper=1.0 / taper if reverse else taper, ribbed=ribbed, reverse=reverse, dp=1.4e5,
+    )  # fmt: skip
+    d = _solve(g)[1]["__element_diag__"]["x"]
+    assert d["choked"] == 1.0
+    inlet, outlet = ("mach_out", "mach_in") if reverse else ("mach_in", "mach_out")
+    assert d[outlet if taper < 1.0 else inlet] == 1.0
 
 
 def test_a_widening_duct_chokes_at_its_inlet_and_not_before() -> None:

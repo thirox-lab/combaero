@@ -4791,13 +4791,14 @@ of a liner's hole drive at Mach 0.6.
 **Choking (#1650).** A compressible segment passes at most the flow that is
 sonic at its narrowest section, smooth, ribbed or pin-fin, into a node at rest,
 a chamber or a station:
-- a straight or contracting duct chokes at the end the gas leaves by (`choked`
-  1), which then stands at the sonic pressure P* of its flow, not at the
-  pressure behind it;
+- a straight or contracting duct chokes at the end the gas leaves by, which then
+  stands at the sonic pressure P* of its flow, not at the pressure behind it;
 - a widening one at its inlet;
+- `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end;
 - what pressure is left over is lost behind the throat, as over a shock.
 A duct that bleeds much at its first row can so choke before that row, with the
-ducts behind it subsonic. An incompressible segment has no limit. A solve whose
+ducts behind it subsonic. An incompressible segment has no limit, nor has yet a
+ribbed or pin-fin one with no station at either end (#1661). A solve whose
 root would have a straight duct *start* faster than sound is refused and names
 the station.
 
