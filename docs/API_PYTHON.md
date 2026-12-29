@@ -4602,7 +4602,8 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   rows' `T_aw`, `eta_r` and `bypass_fraction`, and sets
   `heat_transfer_outside_source` when gas more than 1 K off the supply, by the
   bypass or in at the exit, meets a staggered array or a row outside the inline
-  data.
+  data, and where no row blows (no source has a gap without jets). The supply's
+  temperature is that of the first row that blows.
 - **Starved rows are reported unresolved (#729).** A strong bypass leaves
   the upstream rows with almost no jet flow. Their plate drop is then a few
   pascals against a gap dynamic head of kilopascals, below what the

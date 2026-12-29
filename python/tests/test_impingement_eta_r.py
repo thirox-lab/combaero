@@ -144,3 +144,65 @@ def test_the_reference_temperature_is_in_the_jacobian(regime: str) -> None:
     assert float(res["byp.Tt"]) > 400.0
     assert float(d["ia__p1"]["T_aw"]) > 330.0
     assert np.isfinite(float(d["ia__p5"]["T_aw"]))
+
+
+def _flag(
+    supply: float, near: float, T_near: float, exit_: float, T_exit: float, T_wall: float = 0.0
+) -> tuple[float, list[float], float]:
+    """The flag, the rows' flows and the near end's of a staggered array between
+    three pressures [bar], its plates before gas of ``T_wall`` or adiabatic."""
+    from combaero.network import (
+        FlowNetwork,
+        HeatLoss,
+        ImpingementArray,
+        NetworkSolver,
+        PressureBoundary,
+        ThermalWall,
+        WallLayer,
+    )
+
+    Y = cb.species.dry_air_mass()
+    g = FlowNetwork()
+    for name, P, T in (("s", supply, 300.0), ("n", near, T_near), ("e", exit_, T_exit)):
+        g.add_node(PressureBoundary(name, Pt=P * 1e5, Tt=T, Y=Y))
+    a = ImpingementArray(
+        "ia", n_rows=6, d_jet=2e-3, xn_d=5.0, yn_d=5.0, z_d=3.0, span=0.1, plate_thickness=2e-3,
+        pattern="staggered",
+    )  # fmt: skip
+    a.add_to(g, "s", "e", bypass="n")
+    for i in range(1, 7) if T_wall else ():
+        gas = HeatLoss(T_ext=T_wall, h=1000.0)
+        g.add_wall(
+            ThermalWall(f"w{i}", a.plate_id(i), None, side_b=gas, layers=[WallLayer(1e-3, 20.0)])
+        )
+    r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    s = a.summarize(r["__element_diag__"])
+    return s["heat_transfer_outside_source"], s["rows_m_dot"], s["m_dot_bypass"]
+
+
+def test_the_flag_asks_what_enters_the_gap() -> None:
+    """Gas counts at the end where it enters, against a row that blows; the
+    array's own heated air is not another's (review of #1662)."""
+    # From the exit to an outlet at the near end, below blowing rows.
+    flag, rows, m_n = _flag(1.03, 0.98, 300.0, 1.0, 900.0)
+    assert flag == 1.0 and min(rows) > 0.0 and m_n < 0.0
+    # The same with the supply's own gas, past hot walls.
+    flag, rows, m_n = _flag(1.03, 0.98, 300.0, 1.0, 300.0, T_wall=1200.0)
+    assert flag == 0.0 and min(rows) > 0.0 and m_n < 0.0
+    # Vented at both ends, past hot walls: 900 K beyond them never enters.
+    flag, rows, m_n = _flag(1.03, 1.0, 900.0, 1.0, 900.0, T_wall=1200.0)
+    assert flag == 0.0 and min(rows) > 0.0 and m_n < 0.0
+
+
+def test_the_flag_where_row_1_draws() -> None:
+    """Its gas is the gap's, not the supply's."""
+    flag, rows, m_n = _flag(1.0, 1.1, 900.0, 0.994, 300.0)
+    assert m_n > 0.0 and rows[0] < 0.0 < rows[-1]
+    assert flag == 1.0
+
+
+def test_no_jet_in_the_gap_is_outside_every_source() -> None:
+    flag, rows, _ = _flag(0.985, 0.99, 300.0, 1.0, 900.0)
+    assert max(rows) < 0.0
+    assert flag == 1.0

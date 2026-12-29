@@ -325,17 +325,19 @@ class ImpingementArray:
         # reference temperature through CR-3936's eta_r: a closure fitted to its
         # INLINE data. Outside that data -- a staggered array, or a row whose
         # geometry or Gc/Gj the data do not cover -- it is extrapolated. 1 K is
-        # above solver noise, not a physical band.
-        T_supply = float(plates[0]["Tt_in"])
+        # above solver noise, not a physical band. The supply's temperature is
+        # that of a row that blows (a row that draws passes the gap's); with
+        # none there is no jet in the gap, and nothing in the data is like it.
+        jets = [float(p["Tt_in"]) for p in plates if p["m_dot"] > 0.0]
+        T_supply = jets[0] if jets else float(plates[0]["Tt_in"])
         last = segments[-1]
-        foreign = float(last["m_dot"]) < 0.0 and (
-            abs(float(last["Tt_out"]) - T_supply) > BYPASS_DT_TOL_K
-        )
+        enters = [float(last["Tt_out"])] if last["m_dot"] < 0.0 else []
         if self._bypass is not None:
             lead = element_diag[self.segment_id(0)]
             m_c = float(lead["m_dot"])
             dT = float(lead["Tt_in"]) - T_supply
-            foreign = foreign or abs(dT) > BYPASS_DT_TOL_K
+            if m_c > 0.0:
+                enters.append(float(lead["Tt_in"]))
             out["m_dot_bypass"] = m_c
             out["bypass_to_jet_flow"] = m_c / m_total if m_total > 0.0 else float("inf")
             out["bypass_Tt_minus_supply"] = dT
@@ -345,5 +347,6 @@ class ImpingementArray:
             # not hidden.
             out["bypass_reversed"] = float(m_c < 0.0)
         outside = self.pattern != "inline" or any(p["eta_r_extrapolated"] for p in plates)
-        out["heat_transfer_outside_source"] = float(foreign and outside)
+        foreign = any(abs(T - T_supply) > BYPASS_DT_TOL_K for T in enters)
+        out["heat_transfer_outside_source"] = float(not jets or (foreign and outside))
         return out
