@@ -3025,9 +3025,10 @@ documents:
   status: implemented
   verdict: The basis of the shipped junction closures (bound K forms, bleed kappa 0.75, the control volume
     under Mynard's Unified0D). Its digitised figures are a 'selected'-role dataset, not independent accuracy.
+    K4 (Fig. 8, 90 deg, psi 1) scores the crossflow station whose gas parts, 0.148 RMS cross-source (#1655).
   read_for: [tee K forms (12 K), '#272 K_straight / Tier-1 M->0 gap', joining alpha, bleed stations (#471),
     Gardel 1970 comparison model]
-  issues: [177, 183, 186, 188, 271, 272, 276, 295, 301, 311, 478, 479, 508, 533]
+  issues: [177, 183, 186, 188, 271, 272, 276, 295, 301, 311, 478, 479, 508, 533, 1655]
   records: [validation/junction/data/bassett2001/, validation/junction/models/bassett2001.py, validation/junction/README.md]
   code: ['include/side_stream_momentum.h: STATION_KAPPA_BLEED_BASSETT', 'include/solver_interface.h: Tee
       Junction Elements (Bassett 2001)']
@@ -3173,8 +3174,9 @@ documents:
     'junction joining alpha (#197, #283-#285)', ideal tee split loss (#517), 'hole-inclination Cd term (diagram
       3-2 in Eq. 4-20)', 'reference density of an entrance coefficient (Eq. 1-64/1-66, #1137)',
     'kinetic-energy coefficient of an uneven approach (Eq. 1-25 and 1-30, PDF pp. 25-26, #1530)',
-    'orifice with pipes of any two sizes, or none, before and behind (Eq. 4-18, 4-20, 3-7, 3-8; #1556)']
-  issues: [197, 271, 272, 282, 283, 284, 285, 409, 410, 517, 645, 654, 731, 733, 736, 1137, 1530, 1556, 1568]
+    'orifice with pipes of any two sizes, or none, before and behind (Eq. 4-18, 4-20, 3-7, 3-8; #1556)',
+    'division of a stream in a symmetrical tee, 1 + k (w_b/w_c)^2 with k 0.3 welded and 1.5 threaded (diagram 7-29, p. 289), not used (#1655)']
+  issues: [197, 271, 272, 282, 283, 284, 285, 409, 410, 517, 645, 654, 731, 733, 736, 1137, 1530, 1556, 1568, 1655]
   records: [validation/junction/data/idelchik1966/, validation/cooling/extractions/idelchik_1966_wall_orifice.md,
     validation/cooling/hole_cd_inclination_runner.py,
     validation/area_change/extractions/idelchik_1966_area_change.md, validation/area_change/extractions/idelchik_1966_contraction.md,

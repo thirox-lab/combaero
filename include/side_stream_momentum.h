@@ -98,18 +98,22 @@ namespace combaero {
 // bleeds carry (kappa's part) and close each end by chamber_merge_face_state,
 // every density at its own static pressure.
 //
-// The node's own momentum flux is the mean over the station (streams that enter
-// or leave along its length, P + rho u^2 constant between them, the node at the
-// mean static): (m_a^2 + m_b^2) / 2 by the trapezoid rule. Where the gas parts,
-// m_a < 0 < m_b, u passes zero on the way, and the rule holds on either side of
-// that point, their lengths as their flows: (m_a^2 + m_b^2 + m_a m_b) / 2
-// (#1655). The two streams' mean total pressure, by flow, is then the node's
-// static: each has its head from it, nothing lost and nothing free. Taken
-// across the point, a gas that enters a closed ring and leaves both ways stood
-// at the node's static with a dynamic head on top that nobody had paid, and the
-// second law refused the ring. Continuous where one flow stops, with a corner
-// in that flow. Where the streams meet, m_a > 0 > m_b, the rule across stays:
-// what they lose there has no such bound.
+// The node's own momentum flux is the mean of its two ends', (m_a^2 + m_b^2) / 2.
+// Where the gas parts, m_a < 0 < m_b, that left each stream a dynamic head that
+// nobody had paid, and it is (m_a^2 + m_b^2 + m_a m_b) / 2 instead (#1655): the
+// one value for which the two streams' total pressure, by flow in the mean, is
+// the node's static (equal sections, low Mach number). So a side stream that
+// parts leaves without a loss of its own, as gas from a reservoir does. The same
+// value comes from the trapezoid rule on either side of the point where the gas
+// stands still. Compressible it loses 0.35 M^2 of a head, incompressible it
+// gains 0.7 M^2. Continuous where one flow stops, with a corner in that flow.
+// Bassett, Winterbone & Pearson's (2001) measured branch-to-leg loss K4 (Fig. 8,
+// 90 degrees, equal areas; eight points between a quarter and three quarters of
+// the flow), the feed's own head lost at the node: 0.148 RMS and +0.04 in the
+// mean, 0.209 and -0.17 before. Cross-source accuracy. A sharp tee loses more:
+// Idelchik's diagram 7-29 adds 0.3 (welded) or 1.5 (threaded) heads of a leg.
+// Where the streams meet, m_a > 0 > m_b, the mean of the ends stays: each loses
+// at least its share of what they bring.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 

@@ -1,8 +1,8 @@
 """A crossflow station whose gas leaves both ways (#1655).
 
 Both ends of its duct stood at the node's static pressure with a dynamic head on
-top that nothing had paid; the second law refused every closed ring manifold fed
-at one of its stations.
+top that nothing had paid: closed ring manifolds fed at one of their stations were
+refused, and two impingement arrays fed where they meet drew four times too much.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ import pytest
 
 import combaero as cb
 from combaero.network import (
+    ChannelElement,
     CrossflowSegmentElement,
     FlowNetwork,
+    ImpingementArray,
     MassFlowBoundary,
     NetworkSolver,
     OrificeElement,
@@ -158,3 +160,78 @@ def test_a_branch_that_stops_makes_no_step() -> None:
     for b in (1.0, -1.0):
         at = [cb.station_impulse_flow(a, b).m for a in (-1e-9, 0.0, 1e-9)]
         assert max(at) - min(at) < 1e-9
+
+
+@pytest.mark.parametrize("regime", ["compressible", "incompressible"])
+@pytest.mark.parametrize("declared", ["from", "to"])
+def test_a_station_is_one_balance_whoever_declares_it(declared: str, regime: str) -> None:
+    """With the declaring segment's half alone the symmetric ring sent 43 % more
+    one way than the other."""
+    flows = []
+    for one_sided in (False, True):
+        g = _ring(0.008, regime=regime)
+        for e in g.elements.values() if one_sided else ():
+            if isinstance(e, CrossflowSegmentElement):
+                if declared == "from":
+                    e.to_kappa = e.next_seg = None
+                else:
+                    e.from_kappa = e.prev_seg = None
+        r = _solve(g)[1]
+        flows.append([r[f"r{i}.m_dot"] for i in range(16)])
+    assert flows[1][0] == pytest.approx(-flows[1][15], rel=1e-6)
+    assert flows[1] == pytest.approx(flows[0], rel=1e-6)
+
+
+@pytest.mark.parametrize("side", [1.0e5, 1.02e5])
+def test_two_arrays_fed_where_they_meet_draw_what_one_does(side: float) -> None:
+    """Each takes what it takes alone from a reservoir at the joint's pressure:
+    11.9 and 23.6 g/s, where 52 and 84 came out of the joint for nothing."""
+
+    def array(g: FlowNetwork, name: str, ends: tuple[str, str]) -> None:
+        a = ImpingementArray(
+            name, n_rows=5, d_jet=2.54e-3, xn_d=5.0, yn_d=4.0, z_d=2.0, span=0.12,
+            plate_thickness=2.54e-3,
+        )  # fmt: skip
+        a.add_to(g, "supply", ends[1], bypass=ends[0])
+
+    def bounds(joint: float | None) -> FlowNetwork:
+        g = FlowNetwork()
+        ends = {"supply": (0.995e5, 300.0), "far": (0.99e5, 300.0)}
+        ends |= {"near": (0.99e5, 300.0), "side": (side, 900.0)} if joint is None else {}
+        ends |= {"joint": (joint, 900.0)} if joint is not None else {}
+        for n, (P, T) in ends.items():
+            g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+        return g
+
+    g = bounds(None)
+    g.add_node(PlenumNode("joint"))
+    g.add_element(ChannelElement("feed", "side", "joint", length=0.05, diameter=0.04))
+    array(g, "a", ("near", "joint"))
+    array(g, "b", ("joint", "far"))
+    r = _solve(g)[1]
+    alone = bounds(r["joint.P"])
+    array(alone, "b", ("joint", "far"))
+    one = _solve(alone)[1]["b__x0.m_dot"]
+    assert r["b__x0.m_dot"] == pytest.approx(one, rel=0.01)
+    assert r["a__x5.m_dot"] == pytest.approx(-one, rel=0.03)  # unlike end pieces
+
+
+def test_against_bassetts_measured_tee() -> None:
+    """Cross-source accuracy, not fidelity: the loss K4 from a 90 degree branch
+    into one leg taking ``q`` of its flow, equal areas (Fig. 8), in the branch's
+    dynamic heads, which the node takes away."""
+
+    def K(q: float, m_node: float) -> float:
+        # P_node = Pt_branch - 1; the leg's total P_node + 2 m_node^2 - q^2.
+        return 1.0 - (2.0 * m_node**2 - q * q)
+
+    path = Path(__file__).parents[2] / "validation/junction/data/bassett2001"
+    rows = (path / "bassett_fig08_K4_theta=90_psi=1_measured.csv").read_text().splitlines()[1:]
+    data = [tuple(map(float, line.split(","))) for line in rows if line.strip()]
+    data = [(q, k) for q, k in data if 0.1 < q < 0.9]
+    assert len(data) == 8
+    ours = [K(q, cb.station_impulse_flow(-(1.0 - q), q).m) - k for q, k in data]
+    before = [K(q, math.sqrt(0.5 * (q * q + (1.0 - q) ** 2))) - k for q, k in data]
+    rms, rms_before = (math.sqrt(sum(e * e for e in v) / len(v)) for v in (ours, before))
+    assert rms == pytest.approx(0.148, abs=0.002)
+    assert rms_before == pytest.approx(0.209, abs=0.002)

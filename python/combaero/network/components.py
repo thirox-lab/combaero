@@ -3432,7 +3432,8 @@ class _StationFace:
     pressure is left over is lost behind it, as over the shock behind a
     nozzle's throat. The balance then only bounds the end.
 
-    ``side``: S's term, a drop [Pa] with its partials, or None. ``own_keys``,
+    ``side``: S's term as two drops [Pa] with their partials, with and without
+    the side streams' axial momentum. ``own_keys``,
     ``own_Y``: what the end's own gas has its T0 and its composition from."""
 
     __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
@@ -3443,7 +3444,7 @@ class _StationFace:
         P: float,
         area: float,
         flows: tuple[float, float, float, float],
-        side: tuple["_StaticChainedDrop", "_StaticChainedDrop"] | None,
+        side: tuple["_StaticChainedDrop", "_StaticChainedDrop"],
         own_keys: list[tuple[str, float]],
         own_Y: str,
         to_end: bool,
@@ -3465,8 +3466,6 @@ class _StationFace:
         for k, d in enumerate(face.dPf_dY_main):
             if d != 0.0:
                 self.extra[f"{own_Y}.Y[{k}]"] = w * float(d)
-        if side is None:
-            return
         # S = -w A (half - bare): the kernel's axial impulse.
         f = -area * float(face.dPf_dJ)
         for t, sign in zip(side, (f, -f), strict=True):
@@ -15395,14 +15394,16 @@ class CrossflowSegmentElement(ChannelElement):
         """The neighbour segments' flows, each read at the station it shares,
         and the side streams' where a station has several (#1609)."""
         out = []
-        if self._prev is not None:
-            out.append((self._prev.id, self.from_node))
-        if self._next is not None:
-            out.append((self._next.id, self.to_node))
-        if self.from_kappa is not None and len(self._from_sides) > 1:
-            out.extend((eid, self.from_node) for eid, _ in self._from_sides)
-        if self.to_kappa is not None and self._next is not None and len(self._to_sides) > 1:
-            out.extend((eid, self.to_node) for eid, _ in self._to_sides)
+        for end, nid, named in (
+            ("from", self.from_node, self._prev),
+            ("to", self.to_node, self._next),
+        ):
+            nb, kappa, sides = self._station_here(end)
+            nb = nb if nb is not None else named
+            if nb is not None:
+                out.append((nb.id, nid))
+            if kappa is not None and len(sides) > 1:
+                out.extend((eid, nid) for eid, _ in sides)
         return out
 
     def _momentum_terms(
@@ -15714,34 +15715,24 @@ class CrossflowSegmentElement(ChannelElement):
         eval_ctx: EvalContext | None,
     ) -> tuple | None:
         """The ``_StationFace`` term of ``end`` ("from" or "to"), or None where
-        it is no station, or one only a neighbour declares and this segment's
-        gas does not arrive at: the node's static is the duct's there."""
+        it is no station."""
         if not self._station_end(end):
             return None
         m = float(state_in.m_dot)
         to_end = end == "to"
         arrives = m > 0.0 if to_end else m < 0.0
-        nid, node, obj, area, nb, kappa, sides = (
-            (self.to_node, state_out, getattr(self, "_downstream_node", None), self.area_to,
-             self._next, self.to_kappa, self._to_sides)
+        nid, node, obj, area = (
+            (self.to_node, state_out, getattr(self, "_downstream_node", None), self.area_to)
             if to_end
-            else (self.from_node, state_in, getattr(self, "_upstream_node", None), self.area_from,
-                  self._prev, self.from_kappa, self._from_sides)
-        )  # fmt: skip
-        side = None
-        S = 0.0
-        if kappa is None:
-            if not arrives:
-                return None
-            nb, m_a, m_b = None, m, m
-        else:
-            m_nb = flows.get(nb.id, m if to_end else 0.0) if nb is not None else 0.0
-            m_a, m_b = (m, m_nb) if to_end else (m_nb, m)
-            half = self._half_station((nid, node), m_a, m_b, area, kappa, sides, flows)
-            self._with_jets(half, obj, node, area)
-            bare = self._half_station((nid, node), m_a, m_b, area, 0.0, (), flows)
-            side = (half, bare)
-            S = (-area if to_end else area) * (half.dP - bare.dP)
+            else (self.from_node, state_in, getattr(self, "_upstream_node", None), self.area_from)
+        )
+        nb, kappa, sides = self._station_here(end)
+        m_nb = flows.get(nb.id, m if to_end else 0.0) if nb is not None else 0.0
+        m_a, m_b = (m, m_nb) if to_end else (m_nb, m)
+        half = self._half_station((nid, node), m_a, m_b, area, float(kappa), sides, flows)
+        self._with_jets(half, obj, node, area)
+        bare = self._half_station((nid, node), m_a, m_b, area, 0.0, (), flows)
+        S = (-area if to_end else area) * (half.dP - bare.dP)
         if arrives:
             T_own, keys = self._own_exit_gas(state_in, state_out, eval_ctx)
             src_id, src = (self.from_node, state_in) if to_end else (self.to_node, state_out)
@@ -15753,9 +15744,8 @@ class CrossflowSegmentElement(ChannelElement):
             abs(m), T_own, src.X, m_node, P, float(node.Tt), node.X, S, area,
             self._station_at_T0(), True,
         )  # fmt: skip
-        term = _StationFace(face, P, area, (m, m_a, m_b, m_node), side, keys, src_id, to_end)
-        if kappa is None:  # one flow, on both sides of the node
-            term.d_dm_a = term.d_dm_b = term.d_dm_a + term.d_dm_b
+        flows_here = (m, m_a, m_b, m_node)
+        term = _StationFace(face, P, area, flows_here, (half, bare), keys, src_id, to_end)
         return (term, nid, "a" if to_end else "b", nid, nb, end)
 
     def stations_entered_past_sonic(
@@ -15892,6 +15882,30 @@ class CrossflowSegmentElement(ChannelElement):
         return not (
             self.entry_K is not None or self._station_end("from") or self._station_end("to")
         )
+
+    def _station_here(
+        self, end: str
+    ) -> tuple[NetworkElement | None, float | None, tuple[tuple[str, float], ...]]:
+        """(neighbour, kappa, side streams) of the station at ``end``: this
+        segment's own declaration, or the neighbour's, as a station is one
+        balance for both its segments, whichever of them declares it. With only
+        the declaring one's half of it a station whose gas parts sent 43 % more
+        one way than the other round a symmetric ring (review of #1666). (None,
+        None, ()) where neither does."""
+        nb, kappa, sides = (
+            (self._prev, self.from_kappa, self._from_sides)
+            if end == "from"
+            else (self._next, self.to_kappa, self._to_sides)
+        )
+        if kappa is not None or not self._station_end(end):
+            return nb, kappa, sides
+        node = getattr(self, "_upstream_node" if end == "from" else "_downstream_node", None)
+        station = node._crossflow_station
+        if end == "from":
+            other = station.arriving
+            return other, getattr(other, "to_kappa", None), getattr(other, "_to_sides", ())
+        other = station.leaving
+        return other, getattr(other, "from_kappa", None), getattr(other, "_from_sides", ())
 
     def _station_end(self, end: str) -> bool:
         """Whether this segment's ``end`` ("from" or "to") is a station: its

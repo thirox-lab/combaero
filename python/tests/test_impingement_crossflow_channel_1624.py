@@ -665,7 +665,9 @@ def test_two_arrays_fed_where_they_meet() -> None:
     g = FlowNetwork()
     for n, P, T in (("supply", 0.995e5, 300.0), ("near", 0.99e5, 300.0), ("far", 0.99e5, 300.0)):
         g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=air))
-    g.add_node(PressureBoundary("side", Pt=1.0e5, Tt=900.0, Y=air))
+    # High enough for the first rows to draw: at 1.00 bar they blew once the two
+    # gaps' gas paid for its speed (#1655).
+    g.add_node(PressureBoundary("side", Pt=1.02e5, Tt=900.0, Y=air))
     g.add_node(PlenumNode("joint"))
     g.add_element(ChannelElement("feed", "side", "joint", length=0.05, diameter=0.04))
     _add_rows(g, "a", 5, "near", "joint")
