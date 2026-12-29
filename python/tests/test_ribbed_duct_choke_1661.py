@@ -72,6 +72,7 @@ def _chain(
         g.add_node(PlenumNode(name))
     for i in range(n):
         kw: dict = {"from_kappa": 0.0, "prev_seg": f"d{i - 1}"} if i else {}
+        kw |= {} if n > 1 or reverse else {"entry_K": 0.0}  # else a plain channel
         kw |= {"to_kappa": 0.0, "next_seg": f"d{i + 1}"} if i < n - 1 else {}
         at = [_A * (1.0 - taper * ((n - k) if reverse else k) / n) for k in (i, i + 1)]
         kw |= {"area": at[0], "area_to": at[1]}
@@ -171,12 +172,13 @@ def test_a_chain_is_the_duct_it_divides(fL_D: float, n: int, reverse: bool) -> N
 def test_a_channel_chokes(pins: bool) -> None:
     """Its flow goes with the inlet's pressure from there on (and f(Re), which
     falls for pins), not with the outlet's, and stays below a smooth duct's."""
-    runs = {PR: _solve(_duct(PR * 1.0e5, 1.0e5, pins=pins))[1] for PR in (1.5, 4.0, 6.0)}
-    assert runs[1.5]["d.choked"] == 0.0 and runs[1.5]["d.mach_out"] < 0.9
+    runs = {PR: _solve(_duct(PR * 1.0e5, 1.0e5, pins=pins))[1] for PR in (1.2, 4.0, 6.0)}
+    assert runs[1.2]["d.choked"] == 0.0 and runs[1.2]["d.mach_out"] < 0.9
     for PR in (4.0, 6.0):
         r = runs[PR]
         assert r["d.choked"] == 1.0
-        assert r["d.mach_out"] == pytest.approx(1.0, abs=1e-6)
+        if not pins:  # pins choke between them, not at the exit
+            assert r["d.mach_out"] == pytest.approx(1.0, abs=1e-6)
         smooth = _solve(_duct(PR * 1.0e5, 1.0e5, surface=None))[1]
         assert r["d.m_dot"] < smooth["d.m_dot"]
         lower = _solve(_duct(PR * 1.0e5, 0.7e5, pins=pins))[1]
@@ -184,6 +186,69 @@ def test_a_channel_chokes(pins: bool) -> None:
     assert runs[6.0]["d.m_dot"] == pytest.approx(
         1.5 * runs[4.0]["d.m_dot"], rel=0.04 if pins else 5e-3
     )
+
+
+@pytest.mark.parametrize("S_D", [1.5, 2.5])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("segment", [False, True])
+def test_a_pin_fin_duct_chokes_between_its_pins(S_D: float, reverse: bool, segment: bool) -> None:
+    """Nearly without friction it passes the isentropic choked flow of the gap,
+    0.33 and 0.60 of the duct: up to 77 % less than the duct's own choke would
+    let through with friction (review of #1664)."""
+    model = PinFinModel(N_rows=4, S_D=S_D)
+    surface = ConvectiveSurface(area=0.004, model=model, f_multiplier=1e-6)
+    ends = ("b", "a") if reverse else ("a", "b")
+    g = _between(2.2e5, 1.0e5)
+    if segment:
+        kw: dict = {} if reverse else {"entry_K": 0.0}  # bare, and stationed
+        e = CrossflowSegmentElement("d", *ends, length=0.05, area=_A, **kw)
+        e.surface = surface
+    else:
+        e = ChannelElement("d", *ends, length=0.05, diameter=_D, surface=surface)
+    g.add_element(e)
+    r = _solve(g)[1]
+    G = max(isentropic_flux(2.2e5, 300.0, p * 2.2e5, _X) for p in np.linspace(0.5, 0.56, 61))
+    gap = _A * cb.pin_fin_amin_over_afrontal(model.geometry())
+    assert abs(r["d.m_dot"]) == pytest.approx(G * gap, rel=1e-4)
+    assert r["d.choked"] == 1.0
+    surface.f_multiplier = 1.0
+    assert _solve(g)[1]["d.choked"] == 1.0
+    assert _slope_error(g) < 1e-6
+
+
+def test_a_choked_exit_recovers_no_head() -> None:
+    """Into a plenum below the sonic pressure: nothing of the head arrives."""
+    for PR, choked in ((1.05, False), (3.0, True)):
+        g = _between(PR * 1.0e5, 1.0e5)
+        g.add_node(PlenumNode("p"))
+        g.add_element(ChannelElement("d", "a", "p", length=0.05, diameter=_D, surface=_surface()))
+        g.add_element(LosslessConnectionElement("l", "p", "b"))
+        r = _solve(g)[1]
+        assert r["d.choked"] == float(choked)
+        assert (r["d.exit_head_recovered"] == 0.0) == choked
+
+
+@pytest.mark.parametrize("taper", [-1.0, 0.4])
+def test_a_tapers_inlet_is_read_in_its_own_section(taper: float) -> None:
+    """From rest the row accelerates the gas in the leaving section; the report
+    has the inlet's own. A widening duct is at Mach 1 there when choked."""
+    r = _solve(_chain(1, 0.1, 1.5e5, taper=taper))[1]
+    m, A_in = r["d0.m_dot"], _A
+    if taper < 0.0:
+        assert r["d0.choked"] == 1.0 and r["d0.M_in_duct"] == 1.0
+        return
+    at = _solver_tools.approach_static_pressure(1.5e5, 300.0, m / A_in, _AIR, False)
+    st = cb.complete_state(300.0, float(at.P), _X)
+    # Mach number from the flow at that static, T from energy at constant cp.
+    u = m / (A_in * st.thermo.rho)
+    assert r["d0.M_in_duct"] == pytest.approx(u / st.thermo.a, rel=0.03)
+
+
+def test_a_tapers_friction_is_in_its_leaving_section() -> None:
+    """One contracting segment against the chain that divides it: -0.4 %, and
+    +3.4 % with the friction in the mean section."""
+    m = [_solve(_chain(n, 0.3, 1.5e5, taper=0.4))[1]["d0.m_dot"] for n in (1, 16)]
+    assert m[0] == pytest.approx(m[1], rel=0.01)
 
 
 def test_without_friction_it_is_the_isentropic_nozzle() -> None:

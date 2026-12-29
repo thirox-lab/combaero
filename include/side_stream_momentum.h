@@ -165,7 +165,8 @@ StationHalfDrop channel_entry_head(double m, double P, double Tt,
 // density leaves alone (a rib or pin correlation's). Unique and smooth for P at or
 // above the flow's sonic pressure, where a duct's exit is; dP rises as sqrt(phi)
 // from there. The integral by 8-point Gauss, a panel per factor 2 in p.
-// Partials analytic; d_dm at a fixed phi.
+// Partials analytic; d_dm at a fixed phi. m >= 0, along the duct; a P below the
+// sonic pressure is not refused, but no duct has such an exit.
 struct FrictionRise {
   double dP = 0.0;      // P_in - P_out, both static [Pa]
   double d_dm = 0.0;    // [Pa/(kg/s)]

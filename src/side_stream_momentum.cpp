@@ -266,11 +266,11 @@ void gauss_over_pressure(double a, double b, F&& add) {
 
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi) {
-  if (!(area > 0.0) || !(P > 0.0) || !(Tt > 0.0) || !(phi >= 0.0)) {
+  if (!(area > 0.0) || !(P > 0.0) || !(Tt > 0.0) || !(phi >= 0.0) || !(m >= 0.0)) {
     throw std::invalid_argument(
-        "duct_friction_rise: area, P and Tt must be positive, phi not negative");
+        "duct_friction_rise: area, P and Tt must be positive, m and phi not negative");
   }
-  const double G = std::abs(m) / area;
+  const double G = m / area;
   const double R = specific_gas_constant(X);
   const MovingDensity out_end = moving_density(Tt, P, G, X, R);
   // g = d(phi)/d(P_in) = rho - G^2 dln(rho)/dP: 0 at Mach 1.

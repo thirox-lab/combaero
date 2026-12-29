@@ -1011,7 +1011,7 @@ PYBIND11_MODULE(_core, m) {
         "P at its outlet (#1659), for phi = int (f / 2D) (m / area)^2 dx of\n"
         "friction and the acceleration that comes with it, adiabatic at\n"
         "stagnation temperature Tt: the Fanno line, solved from the outlet, so a\n"
-        "state for any flow whose sonic pressure is not above P.");
+        "state for any flow m >= 0 whose sonic pressure is not above P.");
 
   m.attr("CROSSFLOW_VI_FLOOR") = combaero::CROSSFLOW_VI_FLOOR;
   py::class_<combaero::CrossflowRatio>(m, "CrossflowRatio")

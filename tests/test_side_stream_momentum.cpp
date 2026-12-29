@@ -996,6 +996,8 @@ TEST(DuctFrictionRise, SlowFlowIsFrictionAlone) {
   EXPECT_EQ(none.dP, 0.0);
   EXPECT_EQ(none.d_dm, 0.0);
   EXPECT_NEAR(none.d_dP, 0.0, 1e-15);
+  EXPECT_THROW(combaero::duct_friction_rise(-1e-4, 1e5, 300.0, X, 5e-4, phi), std::invalid_argument);
+  EXPECT_THROW(combaero::duct_friction_rise(1e-4, 1e5, 300.0, X, 5e-4, -phi), std::invalid_argument);
 }
 
 TEST(DuctFrictionRise, SlopesMatchCentralDifferences) {
