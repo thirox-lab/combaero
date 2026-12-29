@@ -4636,7 +4636,8 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   inside. A cold start finds the second where it exists. Where it fails,
   `NetworkSolver` solves with the lower end at the supply's pressure and raises it
   to its own, which gives the first. Next to where the two change over both can
-  exist; a start (`x0`) near one keeps it.
+  exist; a start (`x0`) near one keeps it. Only the default cold start does so, not
+  one with an `init_strategy` of its own or `auto_retry=False`.
 - **Starved rows are reported unresolved (#729).** A strong bypass leaves
   the upstream rows with almost no jet flow. Their plate drop is then a few
   pascals against a gap dynamic head of kilopascals, below what the

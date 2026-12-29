@@ -1447,8 +1447,10 @@ class NetworkSolver:
         self._stall_handover: bool = True
         #: The attempt under way takes ``EvalContext.plain_loss_turn``.
         self._plain_loss_turn: bool = False
-        # Inside _solve_gap_climb, whose first step is a cold solve of its own.
+        # Inside _solve_gap_climb, whose first step is a cold solve of its own;
+        # and whether one has failed in this (outermost) solve.
         self._in_gap_climb: bool = False
+        self._gap_climb_failed: bool = False
 
     _SOLVE_STATE_ATTRS: tuple[str, ...] = ("_last_x", "_diagnostic_data", "_last_solve_ctx")
 
@@ -7837,6 +7839,8 @@ class NetworkSolver:
         depth = getattr(self, "_solve_depth", 0)
         self._solve_depth = depth + 1
         if depth == 0:
+            self._gap_climb_failed = False
+        if depth == 0:
             self._tee_forward_retried = False
         t_start = time.time()
         try:
@@ -8649,7 +8653,8 @@ class NetworkSolver:
         exists in a narrow band of end pressures only. Outside it one flow, from
         the higher end, runs the whole gap: the layout of an array with one end
         above its supply, which solves cold. Each attempt ends by its
-        evaluations, not by the clock: a step that fails is halved."""
+        evaluations (``GAP_ATTEMPT_MAX_EVALS``) before the clock ends it: a step
+        that fails is halved."""
         t0 = time.time()
         ends = {self.network.nodes[nid]: Pt for nid, Pt in low_ends.items()}
         own = {b: float(b.Pt) for b in ends}
@@ -9285,7 +9290,7 @@ class NetworkSolver:
         # solve it where its two flows meet inside, or crawl on for as long as
         # they may. They stop early, and the climb goes next.
         climbing = self._in_gap_climb
-        low_ends = {} if climbing else self._low_gap_ends()
+        low_ends = self._low_gap_ends()  # none in a climb's first step
         max_evals = GAP_ATTEMPT_MAX_EVALS if climbing or low_ends else None
         warm_seeded = warm_ran = False
         # Warm-start proxy roots the second-law check refused, for the
@@ -9367,13 +9372,19 @@ class NetworkSolver:
         left = None if timeout is None else timeout - (time.time() - _t0)
         if not split_budget and left is not None and left <= 0.0:
             return replay(retrying=False)
-        if low_ends:
+        if low_ends and not self._gap_climb_failed:
             climbed = self._solve_gap_climb(
                 low_ends, method, None if left is None else 0.5 * left, options, use_jac
             )
             if climbed is not None:
                 replay(retrying=True)
                 return climbed
+            # Not again in a later stage of this solve: it took as long, and
+            # brought none of the arrays that solve.
+            self._gap_climb_failed = True
+            left = None if timeout is None else timeout - (time.time() - _t0)
+            if left is not None and left <= 0.0:
+                return replay(retrying=False)
         if climbing:
             return replay(retrying=False)  # its first step: solved cold, or not at all
 
