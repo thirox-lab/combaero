@@ -2237,7 +2237,12 @@ WallCouplingResult wall_exchange_and_jacobian(
     double h_a, double T_aw_a, double C_a,
     double h_b, double T_aw_b, double C_b,
     const std::vector<double>& t_over_k_layers, double A,
-    double R_fouling, bool counterflow);
+    double R_fouling, bool counterflow,
+    double UA_beside_a = 0.0, double UA_beside_b = 0.0);
+// UA_beside: the conductances of the other walls the same stream washes, per
+// side [W/K] (#1627). The wall then exchanges with its share UA / (UA +
+// UA_beside) of the stream: several walls between one stream and reservoirs
+// pass the exact heat together, and cannot bring it past the hottest of them.
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
 // A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face
@@ -2460,6 +2465,10 @@ struct WallCouplingResult {
     double UA;             // Overall conductance [W/K] (wall_exchange_and_jacobian only)
     double effectiveness;  // Q / (C_min dT) [-] (wall_exchange_and_jacobian only)
     double dQ_dR_wall;     // ∂Q/∂(t/k) = ∂Q/∂R_fouling [W²/(m²·K)]
+    // wall_exchange_and_jacobian only: the walls beside this one (#1627)
+    double dQ_dUA_beside_a, dQ_dUA_beside_b;  // [K]
+    double dUA_dh_a, dUA_dh_b;                // [m²]
+    double dUA_dR_wall;                       // [W²/(m²·K²)]
 };
 ```
 

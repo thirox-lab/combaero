@@ -94,7 +94,8 @@ def test_few_nodes_of_a_loop_are_read_ahead(monkeypatch: pytest.MonkeyPatch) -> 
     118 nodes read ahead over these points, 144 in network order. Each costs the
     later passes a column. Counting only what a node still waits for matters in
     a gap run backwards: 66 against 95 with every read counted, and a solve
-    there takes 9 to 18 % longer."""
+    there takes 9 to 18 % longer. Its rows share the hot duct and read each
+    other's feeds since #1627, all of them one loop: 139 there."""
     ahead = backwards = 0
     for seed in range(20):
         s = NetworkSolver(FAMILIES["impingement"](seed)[0])
@@ -102,7 +103,7 @@ def test_few_nodes_of_a_loop_are_read_ahead(monkeypatch: pytest.MonkeyPatch) -> 
     s = NetworkSolver(_gap_run_backwards())
     for seed in range(10):
         backwards += sum(len(_passes(s, x, monkeypatch)[0]) for x in _points(s, seed)[1:])
-    assert backwards < 80
+    assert backwards < 150
     assert ahead < 131
 
 
@@ -161,22 +162,24 @@ def _gap_run_backwards() -> FlowNetwork:
     [
         (lambda: _starved_array(None), set(), 1),  # every row blows
         (lambda: _starved_array(0.002), set(), 1),  # with a weak bypass
-        # Reversed rows feed the supply that every row reads: one loop.
-        (_gap_run_backwards, {"supply"}, 4),
+        # Reversed rows feed the supply that every row reads, and read each
+        # other's gap through the hot duct their walls share: one loop.
+        (_gap_run_backwards, None, 4),
     ],
     ids=["blowing", "bypass", "backwards"],
 )
 def test_an_array_with_walls(
     build: Callable[[], FlowNetwork],
-    ahead: set[str],
+    ahead: set[str] | None,
     passes: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = NetworkSolver(build())
     r = s.solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
-    seen = _passes(s, np.array(r["__x_solution__"]), monkeypatch)
-    assert seen[0] == ahead
+    x = np.array(r["__x_solution__"])
+    seen = _passes(s, x, monkeypatch)
+    assert seen[0] <= _on_a_loop(s, x) if ahead is None else seen[0] == ahead
     assert len(seen) <= passes
 
 

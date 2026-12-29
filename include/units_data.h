@@ -1134,6 +1134,11 @@ inline constexpr Entry function_units[] = {
      "T_hot: K, T_cold: K, h_hot, h_cold: W/(m^2*K), t_over_k: m^2*K/W, R_fouling: m^2*K/W, dr_dT_a: m^2/W, dr_dT_b: m^2/W",
      "dR_wall/d(T_hot, T_cold) [m^2/W], /d(h_hot, h_cold) [m^4*K^2/W^2]"},
     {"WallCouplingResult::dQ_dR_wall", "-", "W^2/(m^2*K)"},
+    {"WallCouplingResult::dQ_dUA_beside_a", "-", "K"},
+    {"WallCouplingResult::dQ_dUA_beside_b", "-", "K"},
+    {"WallCouplingResult::dUA_dh_a", "-", "m^2"},
+    {"WallCouplingResult::dUA_dh_b", "-", "m^2"},
+    {"WallCouplingResult::dUA_dR_wall", "-", "W^2/(m^2*K^2)"},
     // Liner radiation (#793), Lefebvre & Ballal Ch. 8
     {"STEFAN_BOLTZMANN", "-", "W/(m^2*K^4)"},
     {"REEVES_EMISSIVITY_COEFF", "-", "kPa^-1*m^-0.5*K^1.5"},

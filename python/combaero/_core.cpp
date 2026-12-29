@@ -8670,6 +8670,17 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("dQ_dR_wall", &WallCouplingResult::dQ_dR_wall,
                     "Jacobian: dQ/d(t/k) of any one layer, = dQ/dR_fouling "
                     "[W^2/(m^2*K)] (#932)")
+      .def_readonly("dQ_dUA_beside_a", &WallCouplingResult::dQ_dUA_beside_a,
+                    "Jacobian: dQ/dUA_beside_a [K] (wall_exchange_and_jacobian)")
+      .def_readonly("dQ_dUA_beside_b", &WallCouplingResult::dQ_dUA_beside_b,
+                    "Jacobian: dQ/dUA_beside_b [K] (wall_exchange_and_jacobian)")
+      .def_readonly("dUA_dh_a", &WallCouplingResult::dUA_dh_a,
+                    "dUA/dh_a [m^2] (wall_exchange_and_jacobian)")
+      .def_readonly("dUA_dh_b", &WallCouplingResult::dUA_dh_b,
+                    "dUA/dh_b [m^2] (wall_exchange_and_jacobian)")
+      .def_readonly("dUA_dR_wall", &WallCouplingResult::dUA_dR_wall,
+                    "dUA/d(t/k) of any one layer [W^2/(m^2*K^2)] "
+                    "(wall_exchange_and_jacobian)")
       .def("__repr__",
            [](const WallCouplingResult &r) {
              auto fmt = [](double v) {
@@ -8721,11 +8732,15 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         py::arg("T_aw_a"), py::arg("C_a"), py::arg("h_b"), py::arg("T_aw_b"),
         py::arg("C_b"), py::arg("t_over_k_layers"), py::arg("A"),
         py::arg("R_fouling") = 0.0, py::arg("counterflow") = false,
+        py::arg("UA_beside_a") = 0.0, py::arg("UA_beside_b") = 0.0,
         "Heat two streams exchange through a wall, epsilon-NTU (#627).\n\n"
         "Q = eps(NTU, C_r) C_min (T_aw_a - T_aw_b), T_aw at each stream's inlet.\n"
         "  C_a, C_b    : capacity rates |m| cp [W/K]; inf for a node side "
         "(a reservoir)\n"
-        "  counterflow : the streams run opposite ways along the wall\n\n"
+        "  counterflow : the streams run opposite ways along the wall\n"
+        "  UA_beside_a, UA_beside_b : conductances of the other walls the same\n"
+        "      stream washes, per side [W/K]; this wall exchanges with its share\n"
+        "      UA / (UA + UA_beside) of the stream (#1627)\n\n"
         "Returns: WallCouplingResult with Q and analytic Jacobians, including\n"
         "dQ_dC_a and dQ_dC_b.");
 

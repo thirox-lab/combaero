@@ -1570,6 +1570,16 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   the wall, `"opposed"` at opposite ends. With the flow signs it decides
   parallel or counter flow, so a flow that reverses flips the arrangement --
   continuously, since it passes zero flow, where both forms meet.
+- **Several walls on one stream share it (#1627).** Walls on one element (or
+  washed by the gas of one node, as an impingement gap) lie side by side along
+  it: each exchanges with the part `UA / sum(UA)` of the stream, i.e. at the
+  NTU of all of them. Against reservoirs their heat adds up to the exact
+  solution, and the stream cannot pass the hottest of them. Split a wall into
+  strips and nothing changes. Each wall is still driven by the stream's inlet
+  temperature, so heat that a hot wall gives a colder one through the gas
+  shows in the stream's balance but not in the two walls' own Q: draw the
+  passage in segments where that matters. `{wall}.NTU` and
+  `{wall}.effectiveness` are the wall's own.
 - **Model limit:** one lumped exchanger at constant (secant) cp. Over a wide
   span at high NTU the parallel outlets can cross by a little (20 K in a
   1300 K span at NTU 5.4); segment the wall for more.

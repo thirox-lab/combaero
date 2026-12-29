@@ -226,7 +226,9 @@ def test_a_starved_rows_wall_gives_its_heat_to_the_gap(bypass: float) -> None:
         face = r[f"{w}.T_interface"][-1]
         assert face < 0.7 * 1200.0
         film = r[f"{w}.h_b"] * plate.surface.area * (face - r[f"{w}.T_aw_b"])
-        assert r[f"{w}.Q"] == pytest.approx(film, rel=0.01), i
+        # 1.2 % under the inlets' difference: the hot duct cools along the
+        # wall, by the heat of all the rows' walls (#1627).
+        assert r[f"{w}.Q"] == pytest.approx(film, rel=0.02), i
         assert r[f"{w}.h_b"] == pytest.approx(r[f"{plate.id}.htc"], rel=0.02), i
     # What comes back through the reversed holes is gap gas, no wall heat.
     back = [(-m, r[f"ia__c{i}.Tt"]) for i, m in enumerate(jets, 1) if m < 0.0]

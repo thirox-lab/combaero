@@ -1332,6 +1332,24 @@ ExchangeK exchange_conductance(double UA, double C_a, double C_b, bool counterfl
   const double dK_dC_lo = dK_dG * scaled_gp(UA, w_lo, D, gv, x) + Gw * Gw * dK_dG;
   return {K, dK_dUA, a_hi ? dK_dC_hi : dK_dC_lo, a_hi ? dK_dC_lo : dK_dC_hi};
 }
+
+// The part of a stream one wall exchanges with, C UA / (UA + UA_beside), and
+// its partials (#1627). Nothing beside it: the stream itself.
+struct StreamShare {
+  double C;
+  double dC;       // d/dC
+  double dUA;      // d/dUA
+  double dbeside;  // d/dUA_beside
+};
+
+StreamShare stream_share(double C, double UA, double beside) {
+  if (!(beside > 0.0) || std::isinf(C)) {
+    return {C, 1.0, 0.0, 0.0};
+  }
+  const double sum = UA + beside;
+  const double w = UA / sum;
+  return {C * w, w, C * (beside / sum) / sum, -C * w / sum};
+}
 }  // namespace
 
 WallCouplingResult wall_exchange_and_jacobian(
@@ -1340,7 +1358,9 @@ WallCouplingResult wall_exchange_and_jacobian(
     const std::vector<double> &t_over_k_layers,
     double A,
     double R_fouling,
-    bool counterflow) {
+    bool counterflow,
+    double UA_beside_a,
+    double UA_beside_b) {
   // UA and its h derivatives: the linear coupling at a unit difference.
   const WallCouplingResult unit =
       wall_coupling_and_jacobian(h_a, 1.0, h_b, 0.0, t_over_k_layers, A, R_fouling);
@@ -1349,15 +1369,23 @@ WallCouplingResult wall_exchange_and_jacobian(
   WallCouplingResult result =
       wall_coupling_and_jacobian(h_a, T_aw_a, h_b, T_aw_b, t_over_k_layers, A, R_fouling);
 
-  const ExchangeK k = exchange_conductance(UA, C_a, C_b, counterflow);
+  const StreamShare a = stream_share(C_a, UA, UA_beside_a);
+  const StreamShare b = stream_share(C_b, UA, UA_beside_b);
+  ExchangeK k = exchange_conductance(UA, a.C, b.C, counterflow);
+  k.dK_dUA += k.dK_dCa * a.dUA + k.dK_dCb * b.dUA;
   const double dT = T_aw_a - T_aw_b;
   result.Q = k.K * dT;
   result.dQ_dT_aw_a = k.K;
   result.dQ_dT_aw_b = -k.K;
   result.dQ_dh_a = dT * k.dK_dUA * unit.dQ_dh_a;
   result.dQ_dh_b = dT * k.dK_dUA * unit.dQ_dh_b;
-  result.dQ_dC_a = dT * k.dK_dCa;
-  result.dQ_dC_b = dT * k.dK_dCb;
+  result.dQ_dC_a = dT * k.dK_dCa * a.dC;
+  result.dQ_dC_b = dT * k.dK_dCb * b.dC;
+  result.dQ_dUA_beside_a = dT * k.dK_dCa * a.dbeside;
+  result.dQ_dUA_beside_b = dT * k.dK_dCb * b.dbeside;
+  result.dUA_dh_a = unit.dQ_dh_a;
+  result.dUA_dh_b = unit.dQ_dh_b;
+  result.dUA_dR_wall = unit.dQ_dR_wall;
   result.dQ_dR_wall = dT * k.dK_dUA * unit.dQ_dR_wall;
   result.UA = UA;
   const double C_min = std::min(C_a, C_b);

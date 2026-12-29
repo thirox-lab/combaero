@@ -159,3 +159,90 @@ TEST(WallExchange, DerivativesMatchCentralDifferences) {
     }
   }
 }
+
+// #1627: n walls between one stream and reservoirs, each told the others'
+// conductance. Their heat adds up to the exact solution of
+// C dT/dx = sum_i UA_i (T_i - T), and the stream stays below the hottest.
+// With its full capacity for each wall it passed it.
+TEST(WallExchange, WallsBesideEachOtherPassTheExactHeatTogether) {
+  const double T_in = 400.0;
+  const double T_wall[] = {1500.0, 1100.0, 350.0};
+  const double h[] = {900.0, 300.0, 2000.0};
+  for (double C : {0.2, 1.0, 5.0, 100.0}) {
+    double UA[3];
+    double sum = 0.0;
+    double mean = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      UA[i] = exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).UA;
+      sum += UA[i];
+      mean += UA[i] * T_wall[i];
+    }
+    mean /= sum;
+    double Q = 0.0;
+    double alone = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      Q -= wall_exchange_and_jacobian(h[i], T_in, C, kHb, T_wall[i], kInf, kLayers, kA, 0.0,
+                                      false, sum - UA[i], 0.0)
+               .Q;
+      alone -= exchange(C, kInf, false, h[i], kHb, T_in, T_wall[i]).Q;
+    }
+    const double exact = C * (mean - T_in) * -std::expm1(-sum / C);
+    EXPECT_NEAR(Q, exact, 1e-12 * std::abs(exact)) << C;
+    EXPECT_LT(T_in + Q / C, 1500.0) << C;
+    if (C < 0.5) {
+      EXPECT_GT(T_in + alone / C, 1500.0) << C;  // what it was
+    }
+  }
+}
+
+TEST(WallExchange, NothingBesideIsTheWallAloneAndBothEndsAreReached) {
+  for (bool cf : {false, true}) {
+    for (const Case& c : kCases) {
+      const WallCouplingResult alone = exchange(c.C_a, c.C_b, cf);
+      const WallCouplingResult zero = wall_exchange_and_jacobian(
+          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 0.0, 0.0);
+      EXPECT_EQ(alone.Q, zero.Q);
+      EXPECT_EQ(alone.dQ_dh_a, zero.dQ_dh_a);
+      EXPECT_EQ(alone.dQ_dC_a, zero.dQ_dC_a);
+      // C^1 at zero: a wall that fades in moves the others from their own Q.
+      const WallCouplingResult trace = wall_exchange_and_jacobian(
+          kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers, kA, 0.0, cf, 1e-9, 1e-9);
+      EXPECT_NEAR(trace.Q, alone.Q, 1e-6 * std::abs(alone.Q));
+    }
+  }
+}
+
+TEST(WallExchange, DerivativesBesideOtherWallsMatchCentralDifferences) {
+  struct P {
+    double v[9];
+  };
+  for (bool cf : {false, true}) {
+    for (const Case& c : kCases) {
+      const P p0{{kHa, kTa, c.C_a, kHb, kTb, c.C_b, kLayers[0], 1.3, 0.4}};
+      auto at = [&](const P& p) {
+        return wall_exchange_and_jacobian(p.v[0], p.v[1], p.v[2], p.v[3], p.v[4], p.v[5],
+                                          {p.v[6]}, kA, 0.0, cf, p.v[7], p.v[8]);
+      };
+      const WallCouplingResult r = at(p0);
+      const double dQ[] = {r.dQ_dh_a,    r.dQ_dT_aw_a, r.dQ_dC_a,         r.dQ_dh_b,
+                           r.dQ_dT_aw_b, r.dQ_dC_b,    r.dQ_dR_wall,      r.dQ_dUA_beside_a,
+                           r.dQ_dUA_beside_b};
+      const double dUA[] = {r.dUA_dh_a, 0.0, 0.0, r.dUA_dh_b, 0.0, 0.0, r.dUA_dR_wall, 0.0, 0.0};
+      for (int i = 0; i < 9; ++i) {
+        if (std::isinf(p0.v[i])) {
+          continue;
+        }
+        P up = p0;
+        P down = p0;
+        const double step = 1e-6 * p0.v[i];
+        up.v[i] += step;
+        down.v[i] -= step;
+        const double fd = (at(up).Q - at(down).Q) / (2.0 * step);
+        EXPECT_NEAR(dQ[i], fd, 1e-6 * std::abs(fd) + 1e-9 * std::abs(r.Q) / p0.v[i])
+            << cf << " " << c.C_a << " " << c.C_b << " input " << i;
+        const double fdUA = (at(up).UA - at(down).UA) / (2.0 * step);
+        EXPECT_NEAR(dUA[i], fdUA, 1e-6 * std::abs(fdUA) + 1e-9 * r.UA / p0.v[i]) << i;
+      }
+    }
+  }
+}

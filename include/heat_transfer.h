@@ -668,6 +668,13 @@ struct WallCouplingResult {
   double dQ_dC_b = 0.0;      // dQ/dC_b [K]
   double UA = 0.0;           // overall conductance [W/K]
   double effectiveness = 0.0;  // Q / (C_min dT) [-] (0 when C_min dT = 0)
+  // The walls beside this one on side A's (B's) stream, and UA's own partials,
+  // which they read of this wall (#1627).
+  double dQ_dUA_beside_a = 0.0;  // dQ/dUA_beside_a [K]
+  double dQ_dUA_beside_b = 0.0;  // dQ/dUA_beside_b [K]
+  double dUA_dh_a = 0.0;         // dUA/dh_a [m^2]
+  double dUA_dh_b = 0.0;         // dUA/dh_b [m^2]
+  double dUA_dR_wall = 0.0;      // dUA/d(t/k) [W^2/(m^2*K^2)]
   // dQ/d(t/k) of any one layer, = dQ/dR_fouling [W^2/(m^2*K)] (#932): Q moves
   // with the layers' resistances only through their sum. A caller whose t/k
   // depends on temperature (k(T)) chains it through this.
@@ -728,13 +735,22 @@ WallCouplingResult wall_coupling_and_jacobian(
 //   counterflow  Q = dT G / (1 + G / C_max),  G = UA g(UA (1/C_min - 1/C_max))
 // with g(x) = (1 - e^-x) / x. Derivatives analytic; Q and its T_aw, h
 // derivatives are the linear coupling's at NTU -> 0.
+//   UA_beside_a, UA_beside_b: the conductances of the other walls washed by the
+//     same stream, on each side [W/K] (#1627). This wall then exchanges with
+//     its share UA / (UA + UA_beside) of the stream, i.e. at the NTU of all of
+//     them. Between a stream and reservoirs the walls' heat adds up to the
+//     exact one, C (T* - T_in) (1 - exp(-sum UA / C)) with T* the reservoirs'
+//     UA-weighted mean, so the stream cannot pass the hottest of them. With
+//     its full capacity for each wall it could.
 WallCouplingResult wall_exchange_and_jacobian(
     double h_a, double T_aw_a, double C_a,
     double h_b, double T_aw_b, double C_b,
     const std::vector<double> &t_over_k_layers,
     double A,
     double R_fouling,
-    bool counterflow);
+    bool counterflow,
+    double UA_beside_a = 0.0,
+    double UA_beside_b = 0.0);
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
 // sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),
