@@ -4841,9 +4841,9 @@ a chamber or a station:
 - a straight or contracting duct chokes at the end the gas leaves by, which then
   stands at the sonic pressure P* of its flow, not at the pressure behind it;
 - a widening one at its inlet;
-- a pin-fin one between its pins, at the narrowest of those two (#1661), its duct
-  slower than sound;
-- `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end;
+- a pin-fin one between its pins, those next to the end just named (#1661);
+- `choked` is 1 then, and `mach_in` or `mach_out` is 1 at that end (with pins it is
+  the duct's, below 1);
 - what pressure is left over is lost behind the throat, as over a shock.
 A duct that bleeds much at its first row can so choke before that row, with the
 ducts behind it subsonic. An incompressible segment has no limit. A solve whose

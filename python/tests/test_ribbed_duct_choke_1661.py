@@ -249,11 +249,31 @@ def test_widening_pin_segments_choke_behind_a_station(reverse: bool, PR: float) 
     r = _solve(g)[1]
     flow = _solve(_pin_chain(4, 4, 2.0, PR, reverse))[1]["d0.m_dot"]
     assert r["d0.m_dot"] == pytest.approx(flow, rel=0.02)
-    # Hot gas joining there: the station's temperature moves with the flows.
-    g.add_node(PressureBoundary("hot", Pt=2.0 * PR * 1.0e5, Tt=1200.0, Y=_AIR))
+    # Hot methane joining there: the station's temperature and composition move
+    # with the flows.
+    CH4 = [0.0] * len(_AIR)
+    CH4[cb.species_index_from_name("CH4")] = 1.0
+    g.add_node(PressureBoundary("hot", Pt=2.0 * PR * 1.0e5, Tt=1200.0, Y=CH4))
     g.add_element(OrificeElement("j", "hot", "s1", Cd=0.8, correlation="fixed", diameter=5e-3))
     assert _solve(g)[1]["s1.Tt"] > 310.0
     assert _slope_error(g) < 1e-6
+
+
+@pytest.mark.parametrize("S_D", [1.5, 2.5])
+def test_the_duct_ahead_of_choked_pins_reads_its_own_mach_number(S_D: float) -> None:
+    """The subsonic Mach number of the pins' area ratio, from rest (a total
+    pressure there) and behind a station (a static one)."""
+    model = PinFinModel(N_rows=2, S_D=S_D)
+    ratio = cb.pin_fin_amin_over_afrontal(model.geometry())
+    g = _chain(2, 0.05, 4.0e5, taper=-1.0)
+    for e in g.elements.values():
+        e.surface = ConvectiveSurface(area=0.004, model=model)
+    r = _solve(g)[1]
+    for i in range(2):
+        M = r[f"d{i}.M_in_duct"]
+        assert r[f"d{i}.choked"] == 1.0
+        flow_function = M * (1.2 / (1.0 + 0.2 * M * M)) ** 3  # A* / A at gamma 1.4
+        assert flow_function == pytest.approx(ratio, rel=0.01)
 
 
 def test_choked_pins_leave_a_plenum_its_head() -> None:
