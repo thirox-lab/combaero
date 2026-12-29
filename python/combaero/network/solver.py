@@ -561,12 +561,18 @@ _SEED_NODE_TYPES = (
 #: counted (``__caught_exception_count__``).
 _MAX_CAUGHT_RECORDS = 50
 
-# The climb of an impingement gap's lower end from the supply's pressure to its
-# own (#1610), in fractions of the way: its step, halved where one fails, and
-# where it gives up. Of 150 random arrays with both ends above the supply, and
-# 100 behind ducts, all solve with a step of 0.1 (443 s), 0.5 (198 s) and 1
-# (171 s), one not with 0.25; with an end at 0.01 to 0.5 all the same. Half a
-# step costs little and gives the last one a direction.
+# Evaluations after which an attempt at an impingement gap fed at both ends above
+# its supply stops, for the climb of the lower end to go next (#1610). Of 319
+# cold attempts that solved, half took 30, the slowest 268; those that did not
+# ran to over 1,000. 260 random arrays, supply 1 to 32 bar, ends up to six times
+# it: solved at 60 / 100 / 150 / 200 / 300 / 500: 234 / 239 / 243 / 243 / 242 /
+# 240 (221 without the climb), in the same time.
+GAP_ATTEMPT_MAX_EVALS = 200
+# The climb's step, in fractions of the way from the supply's pressure to the
+# end's own, halved where one fails, and where it gives up. Of the 62 of those
+# arrays that need it or fail, 43 to 45 solve for any step from 0.1 to 1 and an
+# end from 0.01 to 0.6. The halving is for ends next to where the layouts change:
+# without it 7 of 28 pressures of the issue's array fail, with it none.
 GAP_CLIMB_STEP = 0.5
 GAP_CLIMB_MIN_STEP = 0.05
 
@@ -1441,6 +1447,8 @@ class NetworkSolver:
         self._stall_handover: bool = True
         #: The attempt under way takes ``EvalContext.plain_loss_turn``.
         self._plain_loss_turn: bool = False
+        # Inside _solve_gap_climb, whose first step is a cold solve of its own.
+        self._in_gap_climb: bool = False
 
     _SOLVE_STATE_ATTRS: tuple[str, ...] = ("_last_x", "_diagnostic_data", "_last_solve_ctx")
 
@@ -8201,18 +8209,6 @@ class NetworkSolver:
                 if timeout is not None:
                     kw["timeout"] = max(timeout - (time.time() - _t0), 1.0)
                     timeout = kw["timeout"]
-        if x0 is None and auto_retry and not getattr(self, "_in_gap_climb", False):
-            low_ends = self._low_gap_ends()
-            if low_ends:
-                _t0 = time.time()
-                staged = self._solve_gap_climb(
-                    low_ends, method, None if timeout is None else 0.6 * timeout, options, use_jac
-                )
-                if staged is not None:
-                    return self._with_caught(staged)
-                if timeout is not None:
-                    kw["timeout"] = max(timeout - (time.time() - _t0), 1.0)
-                    timeout = kw["timeout"]
         self._caught_exceptions = []
         self._caught_count = 0
         _t0 = time.time()
@@ -8587,8 +8583,7 @@ class NetworkSolver:
     def _low_gap_ends(self) -> dict[str, float]:
         """{boundary: its array's supply Pt} at the lower end of each
         impingement gap whose two ends both stand above the supply (#1610).
-        None for ends at one pressure: their gas meets half way, and a cold
-        start finds that."""
+        Of ends at one pressure, the first."""
         net = self.network
         net.resolve_all_topology()
         out: dict[str, float] = {}
@@ -8617,11 +8612,12 @@ class NetworkSolver:
             near = self._driving_boundary(lead.from_node, lead.id)
             far = self._driving_boundary(last.to_node, last.id)
             fed_by = {node for node, _ in supplies}
-            if near is None or far is None or near.Pt == far.Pt or len(fed_by) != 1:
+            if near is None or far is None or len(fed_by) != 1:
                 continue
             Pt = self._supply_pressure(fed_by.pop(), {plate for _, plate in supplies})
             if Pt is not None and min(near.Pt, far.Pt) > Pt:
-                out[min((near, far), key=lambda b: b.Pt).id] = Pt
+                low = min((near, far), key=lambda b: b.Pt).id
+                out[low] = min(Pt, out.get(low, Pt))
         return out
 
     def _supply_pressure(self, nid: str, plates: set[str]) -> float | None:
@@ -8644,37 +8640,54 @@ class NetworkSolver:
         options: dict[str, Any] | None,
         use_jac: bool,
     ) -> dict[str, Any] | None:
-        """Cold solve of impingement gaps fed at both ends above their supply
-        (#1610): first with the lower end at the supply's pressure, then from
-        that root with the end raised to its own. None if it does not get there.
+        """Impingement gaps fed at both ends above their supply that did not
+        solve cold (#1610): with the lower end at the supply's pressure, then
+        from that root with the end raised to its own. None if it does not get
+        there.
 
         The two gap flows of a cold start meet inside the array, and that root
         exists in a narrow band of end pressures only. Outside it one flow, from
         the higher end, runs the whole gap: the layout of an array with one end
-        above its supply, which solves cold."""
+        above its supply, which solves cold. Each attempt ends by its
+        evaluations, not by the clock: a step that fails is halved."""
         t0 = time.time()
-
-        def left() -> float | None:
-            return None if timeout is None else timeout - (time.time() - t0)
-
         ends = {self.network.nodes[nid]: Pt for nid, Pt in low_ends.items()}
         own = {b: float(b.Pt) for b in ends}
         saved = self._snapshot_solve_state()
+        caught, n_caught = list(self._caught_exceptions), self._caught_count
         kw: dict[str, Any] = {"method": method, "options": options, "use_jac": use_jac}
-        self._in_gap_climb = True
+        sol: dict[str, Any] = {}
         reached, step, x, dx = 0.0, GAP_CLIMB_STEP, None, 0.0
+        self._in_gap_climb = True
         try:
             while x is None or reached < 1.0:
                 at = 0.0 if x is None else min(1.0, reached + step)
-                budget = left()
-                if budget is not None and budget < 1.0:
+                left = None if timeout is None else timeout - (time.time() - t0)
+                if left is not None and left <= 0.0:
                     break
                 for b, Pt in ends.items():
                     b.Pt = own[b] if at >= 1.0 else Pt + at * (own[b] - Pt)
-                # On along the line through the last two: a plenum left at its old
-                # pressure would read a gap that flows the other way.
-                x0 = None if x is None else x + dx * (at - reached)
-                sol = self.solve(timeout=budget, x0=x0, auto_retry=x is None, **kw)
+                # A step's failure is not the solve's.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    if x is None:
+                        sol = self._solve_flow_retries(
+                            timeout=left,
+                            x0=None,
+                            init_strategy="default",
+                            lambda_steps=None,
+                            auto_retry=True,
+                            **kw,
+                        )
+                    else:
+                        # On along the line through the last two: a plenum left at
+                        # its old pressure would read a gap that flows the other way.
+                        sol = self._solve_impl(
+                            timeout=left,
+                            x0=x + dx * (at - reached),
+                            max_evals=GAP_ATTEMPT_MAX_EVALS,
+                            **kw,
+                        )
                 if sol.get("__success__", False):
                     x_at = np.asarray(sol["__x_solution__"], dtype=float)
                     dx = 0.0 if x is None else (x_at - x) / (at - reached)
@@ -8689,6 +8702,7 @@ class NetworkSolver:
             self._in_gap_climb = False
         if x is None or reached < 1.0:
             self._restore_solve_state(saved)
+            self._caught_exceptions, self._caught_count = caught, n_caught
             return None
         sol["__message__"] = (
             f"{str(sol.get('__message__', '')).strip()} [from the solution with the lower end of "
@@ -9267,6 +9281,12 @@ class NetworkSolver:
             )
 
         _t0 = time.time()
+        # A gap fed at both ends above its supply (#1610): the attempts below
+        # solve it where its two flows meet inside, or crawl on for as long as
+        # they may. They stop early, and the climb goes next.
+        climbing = self._in_gap_climb
+        low_ends = {} if climbing else self._low_gap_ends()
+        max_evals = GAP_ATTEMPT_MAX_EVALS if climbing or low_ends else None
         warm_seeded = warm_ran = False
         # Warm-start proxy roots the second-law check refused, for the
         # failure message (_proxy_refusal_note).
@@ -9292,6 +9312,7 @@ class NetworkSolver:
                     init_strategy="outletref_warmstart",
                     lambda_steps=lambda_steps,
                     cold_without_seed=False,
+                    max_evals=max_evals,
                 )
             if warm.get("__success__", False):
                 for w in warm_warnings:
@@ -9331,6 +9352,7 @@ class NetworkSolver:
                 # left: a bleeding liner needs 105 evaluations, 3 s here and
                 # over 5 s without progress on a CI runner (#1640).
                 stall_clock=not warm_ran,
+                max_evals=max_evals,
             )
 
         def replay(retrying: bool) -> dict[str, float]:
@@ -9345,6 +9367,15 @@ class NetworkSolver:
         left = None if timeout is None else timeout - (time.time() - _t0)
         if not split_budget and left is not None and left <= 0.0:
             return replay(retrying=False)
+        if low_ends:
+            climbed = self._solve_gap_climb(
+                low_ends, method, None if left is None else 0.5 * left, options, use_jac
+            )
+            if climbed is not None:
+                replay(retrying=True)
+                return climbed
+        if climbing:
+            return replay(retrying=False)  # its first step: solved cold, or not at all
 
         primary_norm = sol.get("__final_norm__")
         primary_msg = str(sol.get("__message__", "")).strip()
@@ -9745,6 +9776,7 @@ class NetworkSolver:
         *,
         cold_without_seed: bool = True,
         stall_clock: bool = True,
+        max_evals: int | None = None,
     ) -> dict[str, float]:
         """
         Single solve attempt (no auto-retry). See ``solve`` for the
@@ -9788,6 +9820,8 @@ class NetworkSolver:
                 cold where its proxy fails (default), or returns.
             stall_clock: Whether the stall rules by the clock may end a
                 cold attempt, beside the one by evaluations.
+            max_evals: Evaluations after which the attempt ends, as at its
+                time limit.
         """
         if method not in self.SUPPORTED_METHODS:
             raise ValueError(
@@ -10190,6 +10224,8 @@ class NetworkSolver:
                 raise _Superseded
             if _timeout_eff[0] is not None and (time.perf_counter() - start_time) > _timeout_eff[0]:
                 raise SolverTimeoutError(f"Solver timed out after {_timeout_eff[0]:.1f} seconds.")
+            if max_evals is not None and _eval_count[0] + n_rejected[0] >= max_evals:
+                raise SolverTimeoutError(f"Solver stopped after {max_evals} evaluations.")
 
         def residuals_wrapper(x_scaled: np.ndarray) -> Any:
             if last_call[0] is not None and np.array_equal(last_call[0], x_scaled):
