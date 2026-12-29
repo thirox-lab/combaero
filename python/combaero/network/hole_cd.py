@@ -814,7 +814,8 @@ class _JetContext:
     drho_dT: float
     drho_dP: float
     G_i: float
-    m_c: float
+    m_c: float  # the crossflow that arrives, from either side
+    dm_c: dict[str, float]  # and its slopes by element
     forward: bool = True
     # A duct-fed row's (C2): d(dP)/d(name) and d(p_rho)/d(name), the
     # pressure rho is taken at. None: plenum-fed, the nodes' own columns.
@@ -1618,7 +1619,7 @@ class _HoleCdChain:
         """The impingement crossflow law's inputs (#800). G_ideal = sqrt(2 rho
         dP) along the flow: supply -> channel injecting, channel -> supply
         for a reversed jet (CR-2681's suction branch), rho the upstream
-        static density. G_c = |m_c| / channel_area, m_c every crossflow
+        static density. G_c = m_c / channel_area, m_c every crossflow
         source's flow into ``to_node``."""
         el = self._el
         jc = self._jet_drive_on(state_in, state_out, flows, reverse, pair)
@@ -1628,7 +1629,7 @@ class _HoleCdChain:
             model.jet = cb.HoleCdJetCrossflow.FlorschuetzMetzgerSu1982
             model.xn_d, model.yn_d, model.z_d = el.xn_d, el.yn_d, el.z_d
         inp.G_ideal = jc.G_i
-        inp.G_c = abs(jc.m_c) / el.channel_area
+        inp.G_c = jc.m_c / el.channel_area
         inp.suction = not jc.forward
         ctx.jet = jc
 
@@ -1672,7 +1673,7 @@ class _HoleCdChain:
         and total gave the reversed flow the injecting jet's Cd. The conversion onto the duct total
         then multiplies the law's Cd (term 4 of the module docstring)."""
         el = self._el
-        m_c = float(sum((flows or {}).get(eid, 0.0) for eid in el._crossflow_sources))
+        arriving = el._arriving_crossflow(flows or {})
         pair = pair if self.duct_fed else None
         forward = not reverse
         if pair is None:
@@ -1711,7 +1712,8 @@ class _HoleCdChain:
             drho_dT=float(drho_dT),
             drho_dP=float(drho_dP),
             G_i=G_i,
-            m_c=m_c,
+            m_c=arriving.m,
+            dm_c=arriving.dm,
             forward=forward,
             d_dP=d_dP,
             d_prho=d_prho,
@@ -2176,16 +2178,15 @@ class _HoleCdChain:
         c_rho = dcd_dGi * dGi_drho * rho
         for k in range(len(up.Y)):
             add(f"{up_id}.Y[{k}]", c_rho * (1.0 - W / float(cb.species_molar_mass(k))))
-        m_c = jc.m_c
-        if m_c != 0.0:
-            dcd_dmc = float(r.dCd_dG_c) * (1.0 if m_c > 0.0 else -1.0) / el.channel_area
-            for eid in el._crossflow_sources:
+        if jc.m_c > 0.0:
+            dcd_dmc = float(r.dCd_dG_c) / el.channel_area
+            for eid, w in jc.dm_c.items():
                 src = el._source_elements[eid]
                 names = src.unknowns()
                 for local, coeff in src.flow_jac_at_node(
                     el.to_node, list(range(len(names)))
                 ).items():
-                    add(names[local], dcd_dmc * coeff)
+                    add(names[local], w * dcd_dmc * coeff)
         return out
 
     # --- range flags and diagnostics ------------------------------------------
@@ -2459,7 +2460,7 @@ class _HoleCdChain:
         if self.jet_crossflow != "rogers_hersh_1976" or jc is None or not r.jet_acts:
             return out
         el = self._el
-        G_c = abs(jc.m_c) / el.channel_area
+        G_c = jc.m_c / el.channel_area
         if not (jc.G_i > 0.0 and G_c > 0.0):
             return out
         rho_c = float(cb.density(float(state_out.T), float(state_out.P), list(state_out.X)))

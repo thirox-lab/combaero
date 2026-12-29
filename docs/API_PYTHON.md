@@ -4649,7 +4649,7 @@ uniform-supply closed form:
     Gc/Gj = (m_c / m_j) (pi/4) / ((yn/d)(z/d))
 
 where `m_j` is the plate's own flow and `m_c` every other inflow to its
-`to_node`, i.e. the crossflow approaching the row. A non-uniform supply, a row
+`to_node`, i.e. the crossflow approaching the row, whichever way the gap runs. A non-uniform supply, a row
 of different geometry or a bleed therefore shows up in the heat transfer.
 `h` depends on a neighbour's flow, so the element returns `dh_dsources` and
 the solver relays it into the Jacobian (the `network_flow_inputs()` opt-in).
@@ -4676,9 +4676,14 @@ flow is reversed draws gas from the gap and has the channel part alone.
 The target faces the gap, so a `ThermalWall` on the plate exchanges with all the
 gas arriving at `to_node`, jets and crossflow, and heats that node whichever way the
 holes flow (`wall_gas_node`). The heat is at most what brings that gas, as warm as it
-arrives, to the other side's temperature. A row whose holes run backwards takes its
-reference temperature from the gas arriving in the gap: the crossflow from above and
-what runs back from further down or from the exit, mixed by flow.
+arrives, to the other side's temperature.
+**A gap that runs backwards is the same array seen from its other end (#1630).**
+`m_c` is the crossflow that arrives at the row, from further down too, for `h`,
+`T_aw` and the hole's Cd alike; the flow that leaves the row counts for none of
+them. What enters at the exit is that array's bypass, with the temperature of the
+node behind the exit. Where gas from both ends meets at a row, both count, each by its
+flow. A row that starves and one that draws read the same gas, so nothing steps where a
+jet turns round.
 - Hole Cd (`hole_cd=HoleCd(correlation=..., Cd=...)`): default `'fixed'` at Florschuetz's 0.79 (measured 0.73-0.85), what an unset `Cd` takes; a `Cd` given with a correlation raises (#872);
   alternatives `'IdelchikThick'`, `'Lichtarowicz'` (long hole, l/d 2-10)
   and `'McGreehanSchotsch'` (supply-side `U1/Vi = 0`, never Gc/Gj).

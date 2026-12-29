@@ -10746,6 +10746,17 @@ class _ImpingementPlateResult:
         return list(_solver_tools.htc_dY_from_properties(*self.property_slopes))
 
 
+@dataclass
+class _ArrivingCrossflow:
+    """The crossflow that reaches a jet row (``_arriving_crossflow``)."""
+
+    m: float  #: [kg/s], from either side
+    dm: dict[str, float]  #: its slopes in the elements' flows
+    #: per end of the gap that foreign gas entered by: its node, how much of
+    #: that arrives here [kg/s], and that flow's slopes.
+    foreign: list[tuple[str, float, dict[str, float]]]
+
+
 class ImpingementPlateElement(OrificeElement):
     """One spanwise row of an impingement jet plate, with its target wall (#465).
 
@@ -10770,7 +10781,8 @@ class ImpingementPlateElement(OrificeElement):
         Gc/Gj = (m_c / m_j) (pi/4) / ((yn/d)(z/d))
 
     with ``m_j`` this row's jet flow and ``m_c`` the crossflow APPROACHING the
-    row: every inflow to ``to_node`` except this element's own. In the chain
+    row: every inflow to ``to_node`` except this element's own, from further
+    down too where the gap runs backwards (#1630). In the chain
     above that is the channel from the previous crossflow node, which carries
     rows 1..i-1 -- Florschuetz's Eq. 8 evaluated at x - xn/2. The ratio is
     read from the solved flows, not from the uniform-supply closed form, so a
@@ -10803,7 +10815,9 @@ class ImpingementPlateElement(OrificeElement):
     (the source publishes none). Only the bypass's share: the wall's own
     heating of the spent air is already inside Florschuetz's h, whose tests
     had no initial crossflow, so counting it again would double it. With no
-    bypass, or one at T_j, T_aw is T_j exactly. ``eta_r_extrapolated`` in
+    bypass, or one at T_j, T_aw is T_j exactly. A gap run backwards is the
+    same array seen from its other end, and what enters at its exit is the
+    bypass (#1630). ``eta_r_extrapolated`` in
     the diagnostics flags geometry or Gc/Gj outside the inline data; a
     staggered array is outside it too (the summary says so). The heat
     leaves the wall into ``to_node``, whichever way the holes flow, and all
@@ -11017,7 +11031,12 @@ class ImpingementPlateElement(OrificeElement):
             d=d_jet, xn_d=xn_d, yn_d=yn_d, z_d=z_d, n_holes=float(n_holes)
         )
         self._crossflow_sources: list[str] = []
-        self._gap_outlets: list[tuple[str, str]] = []
+        self._gap_outlets: list[str] = []
+        # The gap's far end: its last segment, where that ends, and the node
+        # beyond. Gas enters there in a gap run backwards, as a bypass does at
+        # the near end.
+        self._exit_segment: str | None = None
+        self._exit_node: str | None = None
         # The bypass lead-in upstream of this row, and the node it starts at.
         self._bypass_segment: str | None = None
         self._bypass_node: str | None = None
@@ -11063,17 +11082,19 @@ class ImpingementPlateElement(OrificeElement):
             e.id for e in graph.get_upstream_elements(self.to_node) if e.id != self.id
         ]
         self._source_elements = {eid: graph.elements[eid] for eid in self._crossflow_sources}
-        # The way on along the gap: segment and far node, for a reversed gap.
+        # The way on along the gap, whose gas arrives in a reversed one.
         self._gap_outlets = [
-            (e.id, e.to_node)
-            for e in graph.get_downstream_elements(self.to_node)
-            if e.id != self.id
+            e.id for e in graph.get_downstream_elements(self.to_node) if e.id != self.id
         ]
+        self._source_elements |= {eid: graph.elements[eid] for eid in self._gap_outlets}
         self._topology_error = self._configuration_error(graph)
         seg = self._find_bypass(graph)
         self._bypass_segment = seg.id if seg is not None else None
         self._bypass_node = seg.from_node if seg is not None else None
         self._bypass_outlet = seg.to_node if seg is not None else None
+        end = self._find_gap_end(graph)
+        self._exit_segment = end.id if end is not None else None
+        self._exit_node = end.to_node if end is not None else None
         self._resolve_supply_station(graph)
         self._resolve_plate_against_chambers(graph)
 
@@ -11111,6 +11132,22 @@ class ImpingementPlateElement(OrificeElement):
                 return segments[0]
             node = segments[0].from_node
         return None
+
+    def _find_gap_end(self, graph: "FlowNetwork") -> "ImpingementCrossflowElement | None":
+        """The last segment down the crossflow chain."""
+        node, seen, last = self.to_node, set(), None
+        while node not in seen:
+            seen.add(node)
+            segments = [
+                e
+                for e in graph.get_downstream_elements(node)
+                if isinstance(e, ImpingementCrossflowElement)
+            ]
+            if not segments:
+                break
+            last = segments[0]
+            node = last.to_node
+        return last
 
     def _configuration_error(self, graph: "FlowNetwork") -> str | None:
         """Why this wiring is not the configuration the model covers, or None.
@@ -11232,47 +11269,63 @@ class ImpingementPlateElement(OrificeElement):
 
     def network_flow_inputs(self) -> list[tuple[str, str]]:
         """(element id, node id) of every flow the row reads besides its
-        own: the crossflow sources, each read at ``to_node``, and the bypass
-        lead-in at its outlet (the bypass share of the crossflow, #467), both
-        for ``htc_and_T`` and the jet law; the segments that lead on from the
-        gap, for the gas a reversed row draws through them (#1624); and a
+        own: the crossflow sources and the segments that lead on along the
+        gap, each read at ``to_node``, for the crossflow that arrives
+        (``_arriving_crossflow``); the bypass lead-in at its outlet and the
+        gap's last segment at its end, for the foreign gas in it (#467); and a
         duct-fed row's supply-station segments at ``from_node`` (C2), for its
         drive pair."""
-        out = [(eid, self.to_node) for eid in self._crossflow_sources]
-        out.extend((eid, self.to_node) for eid, _ in self._gap_outlets)
-        if self._bypass_segment is not None and self._bypass_segment not in self._crossflow_sources:
-            out.append((self._bypass_segment, self._bypass_outlet))
+        out = [(eid, self.to_node) for eid in (*self._crossflow_sources, *self._gap_outlets)]
+        read = {eid for eid, _ in out}
+        for eid, node in (
+            (self._bypass_segment, self._bypass_outlet),
+            (self._exit_segment, self._exit_node),
+        ):
+            if eid is not None and node is not None and eid not in read:
+                out.append((eid, node))
         if self._crossflow_station is not None:
             # A duct-fed row's supply station (C2): its segments' flows there,
             # which the drive pair's duct total and conversion read.
             out.extend((eid, self.from_node) for _, eid in self._crossflow_station.segments)
         return out
 
-    def _crossflow_and_bypass(self, flows: dict[str, float]) -> tuple[float, float]:
-        """(crossflow from above, the bypass's part of it) [kg/s], signed."""
-        m_c = float(sum(flows.get(eid, 0.0) for eid in self._crossflow_sources))
-        m_b = float(flows.get(self._bypass_segment, 0.0)) if self._bypass_segment else 0.0
-        return m_c, m_b
+    def _arriving_crossflow(self, flows: dict[str, float]) -> _ArrivingCrossflow:
+        """The crossflow that reaches this row, and the foreign gas in it.
 
-    def _gas_running_back(
-        self, m_dot: float, flows: dict[str, float]
-    ) -> list[tuple[str, str, float]]:
-        """(segment, node it comes from, flow [kg/s]) of the gas that reaches a
-        row drawing out of the gap from further down or from the exit; none
-        for a row that blows (#1624)."""
-        if m_dot >= 0.0:
-            return []
-        back = [(e, far, -float(flows.get(e, 0.0))) for e, far in self._gap_outlets]
-        return [q for q in back if q[2] > 0.0]
+        A gap run backwards is the same array seen from its other end: the gas
+        from below approaches the row as the gas from above does, and what
+        entered at the exit is its bypass (#1630). The flow that leaves the row
+        counts for nothing. Where both ends feed a row, both arrive."""
+        above = [(e, 1.0) for e in self._crossflow_sources]
+        below = [(e, -1.0) for e in self._gap_outlets]
+        ends = (
+            (above, self._bypass_segment, 1.0, self._bypass_node),
+            (below, self._exit_segment, -1.0, self._exit_node),
+        )
+        out = _ArrivingCrossflow(0.0, {}, [])
+        for sides, lead, sign, node in ends:
+            m = sum(w * float(flows.get(e, 0.0)) for e, w in sides)
+            if m < 0.0:
+                continue
+            out.m += m
+            out.dm.update(sides)
+            if m == 0.0:
+                continue  # the slopes of the flow that starts
+            entered = sign * float(flows.get(lead, 0.0)) if lead is not None else 0.0
+            if entered > 0.0 and node is not None:
+                # All of it where rows that draw have taken gas out before this
+                # one: what is left is all foreign, its share stays 1 (#1624).
+                drained = entered >= m
+                out.foreign.append(
+                    (node, min(entered, m), dict(sides) if drained else {lead: sign})
+                )
+        return out
 
     def network_temperature_inputs(self, m_dot: float, flows: dict[str, float]) -> list[str]:
         """Nodes whose total temperature ``htc_and_T`` reads at these flows:
-        the bypass's, where some of it arrives, and those gas runs back from
-        (#1624). One without weight is left out: read ahead of the propagation
-        order, it cost passes and changed nothing."""
-        m_c, m_b = self._crossflow_and_bypass(flows)
-        nodes = [self._bypass_node] if self._bypass_node and m_b > 0.0 and m_c > 0.0 else []
-        return nodes + [far for _, far, _ in self._gas_running_back(m_dot, flows)]
+        those foreign gas arrives from. One without weight is left out: read
+        ahead of the propagation order, it cost passes and changed nothing."""
+        return [node for node, _, _ in self._arriving_crossflow(flows).foreign]
 
     def residuals(
         self,
@@ -11303,55 +11356,31 @@ class ImpingementPlateElement(OrificeElement):
         flows = flows or {}
         cs = cb.complete_state(state.Tt, state.P, state.X)
         tr = cs.transport
-        m_c, m_b = self._crossflow_and_bypass(flows)
+        arriving = self._arriving_crossflow(flows)
+        m_c = arriving.m
         row = cb.jet_row_heat_transfer(
             self.correlation_set, self._row_geometry, float(state.m_dot), m_c, tr.mu, tr.k, tr.Pr
         )
         mult = self.Nu_multiplier
         T_j = float(state.Tt)
-        # CR-3936's reference temperature, on the bypass's share only (see
-        # the class docstring): T_aw = T_j + eta_r phi_0 (T_0 - T_j).
-        T_0 = T_j
-        if self._bypass_node is not None and temperatures:
-            T_0 = float(temperatures.get(self._bypass_node, T_j))
-        dT0 = T_0 - T_j
-        # Past 1 where reversed rows have drained gap gas before this one: the
-        # gas left is all bypass, and its share stays 1 (#1624).
-        has_share = m_b > 0.0 and m_c > 0.0
-        drained = m_b >= m_c > 0.0
-        phi = min(m_b / m_c, 1.0) if has_share else 0.0
+        # CR-3936's reference temperature, on the foreign gas's share only (see
+        # the class docstring): T_aw = T_j + eta_r sum_k m_k (T_k - T_j) / m_c.
         eta = float(row.eta_r)
         dT_aw_dsources: dict[str, float] = {}
-        if has_share and dT0 != 0.0:
-            # d/dm_s of eta(G) m_b / m_c over every crossflow source s, and
-            # d/dm_b on the bypass lead-in (one and the same at row 1).
-            d_phi = 0.0 if drained else eta / m_c * dT0
-            d_src = row.deta_r_dm_crossflow * phi * dT0 - phi * d_phi
-            dT_aw_dsources = dict.fromkeys(self._crossflow_sources, d_src)
-            dT_aw_dsources[self._bypass_segment] = (
-                dT_aw_dsources.get(self._bypass_segment, 0.0) + d_phi
-            )
-        T_aw = T_j + eta * phi * dT0
-        dT_aw_dT_nodes = {self._bypass_node: eta * phi} if has_share else {}
-        # A row that draws gas out of the gap sees what arrives there: the
-        # crossflow above, and with its flow as weight the gas that runs back
-        # to it from further down or from the exit (#1624). Read as supply gas,
-        # 900 K from the exit was 300 K to the wall.
-        back = self._gas_running_back(float(state.m_dot), flows) if temperatures else []
-        w_up = 1.0
-        if back:
-            m_up = max(m_c, 0.0)
-            M = m_up + sum(m for _, _, m in back)
-            w_up = m_up / M
-            T_up, T_aw = T_aw, w_up * T_aw + sum(m * temperatures[n] for _, n, m in back) / M
-            dT_aw_dsources = {e: w_up * d for e, d in dT_aw_dsources.items()}
-            dT_aw_dT_nodes = {n: w_up * d for n, d in dT_aw_dT_nodes.items()}
-            if m_up > 0.0:
-                for e in self._crossflow_sources:
-                    dT_aw_dsources[e] = dT_aw_dsources.get(e, 0.0) + (T_up - T_aw) / M
-            for e, n, m in back:
-                dT_aw_dsources[e] = -(temperatures[n] - T_aw) / M
-                dT_aw_dT_nodes[n] = dT_aw_dT_nodes.get(n, 0.0) + m / M
+        dT_aw_dT_nodes: dict[str, float] = {}
+        phi = shift = 0.0
+        for node, m, dm in arriving.foreign:
+            dT0 = float((temperatures or {}).get(node, T_j)) - T_j
+            phi += m / m_c
+            shift += m / m_c * dT0
+            dT_aw_dT_nodes[node] = dT_aw_dT_nodes.get(node, 0.0) + eta * m / m_c
+            for e, w in dm.items():
+                dT_aw_dsources[e] = dT_aw_dsources.get(e, 0.0) + eta * w * dT0 / m_c
+        T_aw = T_j + eta * shift
+        if shift != 0.0:
+            d_m_c = float(row.deta_r_dm_crossflow) * shift - eta * shift / m_c
+            for e, w in arriving.dm.items():
+                dT_aw_dsources[e] = dT_aw_dsources.get(e, 0.0) + w * d_m_c
         slopes = (
             float(state.Tt),
             float(state.P),
@@ -11371,9 +11400,9 @@ class ImpingementPlateElement(OrificeElement):
             Gc_Gj=row.Gc_Gj,
             extrapolated=bool(row.extrapolated),
             dh_dmdot=row.dh_dm_jet * mult,
-            dh_dsources=dict.fromkeys(self._crossflow_sources, row.dh_dm_crossflow * mult),
-            dT_aw_dmdot=w_up * row.deta_r_dm_jet * phi * dT0,
-            dT_aw_dT=w_up * (1.0 - eta * phi),
+            dh_dsources={e: w * row.dh_dm_crossflow * mult for e, w in arriving.dm.items()},
+            dT_aw_dmdot=row.deta_r_dm_jet * shift,
+            dT_aw_dT=1.0 - eta * phi,
             dT_aw_dsources=dT_aw_dsources,
             dT_aw_dT_nodes=dT_aw_dT_nodes,
             eta_r=eta,

@@ -440,7 +440,9 @@ def test_two_arrays_back_to_back_do_not_jump_with_a_supply() -> None:
 
 def test_a_row_drawing_exit_gas_reads_that_gas() -> None:
     """Supply below an exit at 900 K, no bypass: hot gas runs up the gap and
-    out through the holes. T_aw read the supply's 300 K, and no heat passed."""
+    out through the holes. T_aw read the supply's 300 K, and no heat passed.
+    What the wall itself adds to that gas on its way is in the gap's
+    temperature, not in the reference, as for a bypass (#1630)."""
     g = _starved_array(None)
     for n, P, T in (("feed", 0.989e5, 300.0), ("bypass_in", 0.99e5, 300.0), ("exit", 1.0e5, 900.0)):
         g.nodes[n].Pt, g.nodes[n].Tt = P, T
@@ -448,8 +450,7 @@ def test_a_row_drawing_exit_gas_reads_that_gas() -> None:
     assert r["__converged__"], r["__message__"]
     for i in range(2, _ROWS + 1):
         assert r[f"ia__p{i}.m_dot"] < 0.0 and r[f"ia__x{i}.m_dot"] < 0.0
-        before = r[f"ia__c{i + 1}.Tt"] if i < _ROWS else 900.0
-        assert r[f"w__r{i}.T_aw_b"] == pytest.approx(before, abs=1e-6)
+        assert r[f"w__r{i}.T_aw_b"] == pytest.approx(900.0, abs=1e-6)
         assert r[f"w__r{i}.Q"] > 1.0
 
 
@@ -478,8 +479,9 @@ def test_the_reference_temperature_and_its_slopes(m_up: float, m_jet: float) -> 
     plate = g.elements["ia__p4"]
     plate.resolve_topology(g)
     m_down = m_up + m_jet  # what leads on; it runs back where negative
-    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down}
-    temperatures = {"bypass": 700.0, "ia__c5": 900.0}
+    end = f"ia__x{_ROWS}"
+    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down, end: -1.2e-3}
+    temperatures = {"bypass": 700.0, "exit": 900.0}
     air = list(cb.species.dry_air_mass())
 
     def T_aw(m: float, q: dict[str, float], T: dict[str, float], Tt: float) -> Any:
@@ -489,7 +491,8 @@ def test_the_reference_temperature_and_its_slopes(m_up: float, m_jet: float) -> 
     r = T_aw(m_jet, flows, temperatures, 300.0)
     assert 300.0 <= r.T_aw <= 900.0
     if m_jet < 0.0 and m_up < 0.0:
-        assert r.T_aw == pytest.approx(900.0, abs=1e-9)
+        share = min(1.2e-3 / -m_down, 1.0)
+        assert r.T_aw == pytest.approx(300.0 + 600.0 * share, abs=1e-9)
     for name, value in flows.items():
         e = 1e-5 * abs(value)
         up, dn = ({**flows, name: value + s * e} for s in (1.0, -1.0))
@@ -516,9 +519,10 @@ def test_the_reference_goes_over_from_one_gas_to_the_other() -> None:
     plate.resolve_topology(g)
     air = list(cb.species.dry_air_mass())
     state = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=-2e-3, Y=air)
-    T = {"bypass": 700.0, "ia__c5": 900.0}
+    T = {"bypass": 700.0, "exit": 900.0}
+    end = {f"ia__x{_ROWS}": -3e-3}
     ref = [
-        plate.htc_and_T(state, {"ia__x3": m, "ia__x0": 1.5e-3, "ia__x4": m - 2e-3}, T).T_aw
+        plate.htc_and_T(state, {"ia__x3": m, "ia__x0": 1.5e-3, "ia__x4": m - 2e-3, **end}, T).T_aw
         for m in (1e-12, -1e-12)
     ]
     assert ref[0] == pytest.approx(ref[1], abs=1e-6)
@@ -530,9 +534,10 @@ def test_the_reference_goes_over_from_one_gas_to_the_other() -> None:
         # 4 g/s from above, 1.5 of it the bypass at 700 K: 300 + 0.375 * 400 =
         # 450 K, and 2 g/s of 900 K from the exit: (4 * 450 + 2 * 900) / 6.
         (-6e-3, 4e-3, -2e-3, 600.0),
-        (-2e-3, -4e-3, -6e-3, 900.0),
-        # A row that blows is referenced to its supply (#1630).
-        (2e-3, -4e-3, -2e-3, 300.0),
+        (-2e-3, -4e-3, -6e-3, 500.0),  # a third of it from the exit
+        (-1e-3, -1e-3, -2e-3, 900.0),
+        # Parted here: nothing arrives.
+        (4e-3, -2e-3, 2e-3, 300.0),
     ],
 )
 def test_the_reference_temperature_by_hand(
@@ -544,9 +549,77 @@ def test_the_reference_temperature_by_hand(
     plate.resolve_topology(g)
     air = list(cb.species.dry_air_mass())
     state = NetworkMixtureState(P=1e5, Pt=1e5, Tt=300.0, m_dot=m_jet, Y=air)
-    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down}
-    r = plate.htc_and_T(state, flows, {"bypass": 700.0, "ia__c5": 900.0})
+    flows = {"ia__x3": m_up, "ia__x0": 1.5e-3, "ia__x4": m_down, f"ia__x{_ROWS}": -2e-3}
+    r = plate.htc_and_T(state, flows, {"bypass": 700.0, "exit": 900.0})
     assert r.T_aw == pytest.approx(expected, abs=1e-9)
+
+
+def _between(supply: float, near: tuple[float, float], far: tuple[float, float]) -> FlowNetwork:
+    """Eight rows with walls to 1200 K, gas at (P, T) beyond either end."""
+    air = cb.species.dry_air_mass()
+    g = FlowNetwork()
+    for n, (P, T) in (("supply", (supply, 300.0)), ("near", near), ("far", far)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=air))
+    a = ImpingementArray(
+        "ia",
+        n_rows=8,
+        d_jet=2.54e-3,
+        xn_d=5.0,
+        yn_d=4.0,
+        z_d=2.0,
+        span=0.12,
+        plate_thickness=2.54e-3,
+    )
+    a.add_to(g, "supply", "far", bypass="near")
+    for i in range(1, 9):
+        outside = HeatLoss(T_ext=1200.0, h=1000.0)
+        g.add_wall(
+            ThermalWall(
+                f"w{i}", a.plate_id(i), None, side_b=outside, layers=[WallLayer(1e-3, 20.0)]
+            )
+        )
+    return g
+
+
+@pytest.mark.parametrize("supply", [1.03e5, 1.005e5, 0.995e5])
+def test_an_array_run_backwards_is_its_mirror_image(supply: float) -> None:
+    """900 K gas let in at the near end or at the exit: the same rows, counted
+    from the other end, to the 1 % that the two end pieces of the gap differ.
+    A row under gas from below read the supply's 300 K and took twice the heat,
+    its h and its Cd by the flow that leaves it (#1630)."""
+    hot, cold = (1.01e5 if supply < 1.02e5 else 1.02e5, 900.0), (1.0e5, 300.0)
+    seen = []
+    for ends in ((hot, cold), (cold, hot)):
+        r = NetworkSolver(_between(supply, *ends)).solve(timeout=60.0)
+        assert r["__success__"], r["__message__"]
+        d = r["__element_diag__"]
+        rows = [
+            [d[f"ia__p{i}"][k] for k in ("htc", "T_aw", "Gc_Gj")] + [r[f"w{i}.Q"]]
+            for i in range(1, 9)
+        ]
+        seen.append(np.array(rows if ends[0] is hot else rows[::-1]))
+    for k, tol in ((0, 0.01), (1, 0.003), (3, 0.015)):
+        assert seen[1][:, k] == pytest.approx(seen[0][:, k], rel=tol), k
+    if supply > 1.02e5:
+        assert seen[1][:, 2] == pytest.approx(seen[0][:, 2], rel=0.02)
+
+
+def test_no_step_at_zero_jet_flow_under_gas_from_below() -> None:
+    """The residual on either side of a row at rest: 3 to 8e-3 kg/s apart where
+    the reference went from the supply's to the exit gas's temperature."""
+    s = NetworkSolver(_between(0.995e5, (0.99e5, 300.0), (1.0e5, 900.0)))
+    r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    x = np.array(r["__x_solution__"])
+    for i in range(1, 9):
+        F = []
+        for m in (1e-12, -1e-12):
+            y = x.copy()
+            y[s._name_to_index[f"ia__p{i}.m_dot"]] = m
+            F.append(np.asarray(s._residuals(y)))
+        assert np.abs(F[0] - F[1]).max() < 1e-8, i
+    J = s._residuals_and_jacobian(x)[1].toarray()
+    assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-5
 
 
 def test_surroundings_heat_the_gap_to_their_own_temperature_at_most() -> None:

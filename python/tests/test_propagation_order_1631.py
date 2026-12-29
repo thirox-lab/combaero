@@ -107,19 +107,21 @@ def test_few_nodes_of_a_loop_are_read_ahead(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_a_row_reads_only_gas_that_reaches_it() -> None:
-    """The bypass where some of it arrives, the next gap node where gas runs
-    back from it to a row that draws."""
+    """The bypass where some of it arrives, the node beyond the exit where gas
+    comes in there and reaches the row."""
     plate = _starved_array(0.02).elements["ia__p4"]
-    plate._crossflow_sources, plate._gap_outlets = ["up"], [("down", "next")]
+    plate._crossflow_sources, plate._gap_outlets = ["up"], ["down"]
     plate._bypass_segment, plate._bypass_node = "lead", "bypass"
-    assert plate.network_temperature_inputs(1.0, {"up": 3.0, "lead": 2.0, "down": 4.0}) == [
-        "bypass"
-    ]
-    assert plate.network_temperature_inputs(1.0, {"up": -3.0, "lead": -2.0, "down": -4.0}) == []
-    assert plate.network_temperature_inputs(-1.0, {"up": 3.0, "lead": 2.0, "down": -4.0}) == [
-        "bypass",
-        "next",
-    ]
+    plate._exit_segment, plate._exit_node = "last", "exit"
+
+    def read(up: float, lead: float, down: float, last: float) -> list[str]:
+        flows = {"up": up, "lead": lead, "down": down, "last": last}
+        return plate.network_temperature_inputs(1.0, flows)
+
+    assert read(3.0, 2.0, 4.0, 5.0) == ["bypass"]
+    assert read(-3.0, -2.0, 4.0, 5.0) == []
+    assert read(3.0, 2.0, -4.0, -5.0) == ["bypass", "exit"]
+    assert read(-3.0, -2.0, -4.0, 1.0) == []
 
 
 def test_a_wall_reads_its_rows_bypass() -> None:

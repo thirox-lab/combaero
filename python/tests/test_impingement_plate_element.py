@@ -116,6 +116,9 @@ def test_h_derivatives_match_central_differences(m_c: float) -> None:
     ) / (2 * e)
     assert r.dh_dmdot == pytest.approx(fd_j, rel=1e-6)
     for src in ("x0", "x1"):
+        if m_c == 0.0:  # level there; a flow away from the row counts as none
+            assert r.dh_dsources[src] == 0.0
+            continue
         up = dict(flows, **{src: flows[src] + e})
         dn = dict(flows, **{src: flows[src] - e})
         fd = (p.htc_and_T(_state(m_j), flows=up).h - p.htc_and_T(_state(m_j), flows=dn).h) / (2 * e)
