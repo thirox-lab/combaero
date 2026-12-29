@@ -2248,6 +2248,7 @@ struct WallOnStreams {
     double dT;               // T_aw_a - T_aw_b at the inlets [K]
     bool counterflow;
     double share;            // of Q that goes into the streams [-]
+    int gap_a, gap_b;        // impingement gaps it shares with other walls of the plate; -1: none
 };
 struct WallSetResult {
     std::vector<double> Q;   // per wall [W], positive A->B
@@ -2255,7 +2256,6 @@ struct WallSetResult {
     std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
 };
 WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams>& walls);
-constexpr double WALL_SET_LEAST_RESISTANCE = 0.2;  // of 1 / UA, between two shared streams
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
 // A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face

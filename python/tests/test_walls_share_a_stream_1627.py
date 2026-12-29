@@ -170,6 +170,72 @@ def test_a_gap_stays_below_the_gas_that_heats_it(walls: int) -> None:
     assert gap[-1] > 700.0
 
 
+def _plates(dp: float, T_2: float | None) -> list[float]:
+    """The gaps of four rows fed with 600 K gas, each plate walled to 1500 K
+    and to gas at ``T_2``."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("supply", Pt=1.0e5 + dp, Tt=600.0, Y=_AIR))
+    g.add_node(PressureBoundary("exit", Pt=1.0e5, Tt=600.0, Y=_AIR))
+    arr = ImpingementArray(
+        "ia", n_rows=4, d_jet=8e-4, xn_d=5, yn_d=5, z_d=3, span=0.05, plate_thickness=8e-4
+    )
+    arr.add_to(g, "supply", "exit")
+    for i in range(1, 5):
+        for name, T, h in (("hot", 1500.0, 2000.0), ("second", T_2, 300.0)):
+            if T is not None:
+                wall = {"side_b": HeatLoss(T_ext=T, h=h), "layers": [WallLayer(1e-3, 20.0)]}
+                g.add_wall(ThermalWall(f"{name}{i}", arr.plate_id(i), None, **wall))
+    _, r = _solve(g)
+    return [r[f"ia__c{i}.Tt"] for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("dp", [5.0, 20.0, 2000.0])
+def test_a_plates_idle_wall_leaves_the_other_alone(dp: float) -> None:
+    """A second wall to gas as warm as the jets passes nothing. Taken into one
+    capacity rate with the hot wall it moved the gaps by 200 K, with a step at
+    the jets' temperature, and by exactly that gave no number (review of
+    #1658); to cooler gas it heated them."""
+    alone = _plates(dp, None)
+    for T in (599.999, 600.0, 600.001):
+        assert _plates(dp, T) == pytest.approx(alone, abs=0.01), T
+    cooler = _plates(dp, 500.0)
+    assert all(a < b for a, b in zip(cooler, alone, strict=True))
+
+
+def test_a_wall_between_ducts_into_one_node_is_in_each_ones_exit() -> None:
+    """No net heat for the node, but each duct's own exit gas has its part, by
+    which its momentum goes. Left out, the hot one's gas left at 1549 K beside
+    a cooler neighbour for 1437 K without it, and at 75,000 K with a large wall."""
+
+    def ducts(between: float) -> tuple[float, float]:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("in", Pt=1.003e5, Tt=400.0, Y=_AIR))
+        g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=400.0, Y=_AIR))
+        for n in ("a", "b"):
+            g.add_node(PlenumNode(n))
+        for n, ends in (("f", ("in", "a")), ("t", ("b", "out"))):
+            g.add_element(OrificeElement(n, *ends, Cd=0.6, diameter=0.03, correlation="fixed"))
+        for n, d in (("c1", 8e-3), ("c2", 2e-2)):
+            e = ChannelElement(n, "a", "b", length=0.5, diameter=d)
+            e.surface = ConvectiveSurface(area=0.05)
+            g.add_element(e)
+        layers = [WallLayer(1e-3, 20.0)]
+        outside = HeatLoss(T_ext=1500.0, h=2000.0)
+        g.add_wall(ThermalWall("h", "c1", None, side_b=outside, layers=layers))
+        if between:
+            g.add_wall(ThermalWall("n", "c1", "c2", layers=layers, contact_area=between))
+        s, r = _solve(g)
+        ctx = EvalContext()
+        x = np.array(r["__x_solution__"])
+        s._propagate_states(x, with_relay=False, ctx=ctx)
+        assert _worst_T_slope(s, x) < 1e-6
+        return r["c1.m_dot"], ctx.rayleigh_exit["c1"][1]
+
+    flows, exits = zip(*(ducts(A) for A in (0.0, 5e-3, 5e-2)), strict=True)
+    assert exits[0] > exits[1] > exits[2] > 900.0
+    assert flows[0] < flows[1] < flows[2]
+
+
 def _variants() -> dict[str, FlowNetwork]:
     """Two and three walls on one stream, each with something of its own that
     a neighbour must feel: its own h (turbulent), k(T), radiation, a flowing
@@ -422,8 +488,8 @@ def _outlets(
 @pytest.mark.parametrize("arrangement", ["star", "mesh"])
 def test_every_outlet_is_close_to_the_coupled_streams(arrangement: str) -> None:
     """Three to five streams, walls from one to all others or between any two,
-    0.1 to 3 NTU each, either way round: every stream's outlet. With the whole
-    stream for each wall 5 and 7 % off on average, up to 45 %."""
+    0.1 to 3 NTU each, either way round: the worst outlet. With the whole
+    stream for each wall 10 % off on average, up to 100 %."""
     rng = np.random.default_rng(7)
     shared, alone = [], []
     for _ in range(300):
@@ -443,7 +509,7 @@ def test_every_outlet_is_close_to_the_coupled_streams(arrangement: str) -> None:
             off.append(np.abs(got - want).max() / np.ptp(T))
             if together:
                 assert T.min() - 1e-9 < got.min() and got.max() < T.max() + 1e-9
-    assert np.mean(shared) < 0.03 and np.max(shared) < 0.2
+    assert np.mean(shared) < 0.025 and np.max(shared) < 0.2
     assert np.mean(alone) > 0.1
 
 

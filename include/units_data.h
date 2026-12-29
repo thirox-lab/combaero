@@ -1138,7 +1138,6 @@ inline constexpr Entry function_units[] = {
     {"WallCouplingResult::dUA_dh_b", "-", "m^2"},
     {"WallCouplingResult::dUA_dR_wall", "-", "W^2/(m^2*K^2)"},
     {"wall_set_exchange_and_jacobian", "walls: WallOnStreams (list)", "WallSetResult"},
-    {"WALL_SET_LEAST_RESISTANCE", "-", "-"},
     {"WallOnStreams::UA", "-", "W/K"},
     {"WallOnStreams::C_a", "-", "W/K"},
     {"WallOnStreams::C_b", "-", "W/K"},

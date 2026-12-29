@@ -1571,20 +1571,24 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   parallel or counter flow, so a flow that reverses flips the arrangement --
   continuously, since it passes zero flow, where both forms meet.
 - **Several walls on one stream are solved together (#1627).** Walls on one
-  element (or washed by the gas of one node, as an impingement gap) lie side by
-  side along it. Each stream has one mean temperature that all its walls drive
-  against, so what one wall gives the gas another takes from it (C++
-  `wall_set_exchange_and_jacobian`). Between a stream and reservoirs every
-  wall's heat is exact; between finite streams the outlets are 1.1 % of the
-  inlets' temperature span off the coupled solution on average at up to 3 NTU a
-  wall, 2.4 % at up to 10 (random sets, both arrangements), and segmenting a
-  passage in two cuts that by about four. No stream passes the temperatures
-  around it (beyond some 20 NTU a wall in counterflow it can, rarely).
+  element lie side by side along it. Each stream has one mean temperature that
+  all its walls drive against, so what one wall gives the gas another takes from
+  it (C++ `wall_set_exchange_and_jacobian`). Between a stream and reservoirs every
+  wall's heat is exact; between finite streams the outlets are on average 0.6 %
+  (one stream walled to others) and 1.0 % (walls between any two) of the
+  inlets' temperature span off the coupled solution at up to 3 NTU a wall, 1.5
+  and 2.2 % at up to 10. Drawing a passage in two segments cuts that by six or
+  more. No stream passes the temperatures around it.
   - Every wall of such a set reads the gas behind all the others: the rows of a
-    liner on one hot duct depend on each other. Twenty rows take half as long
-    again to solve as with each wall on its own.
+    liner on one hot duct depend on each other, and the solve takes 1.5 to 2
+    times as long.
   - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
     wall to wall only in part, none at rest.
+  - Several walls on one impingement plate split the gap's gas: those that heat it
+    by what each can pass, those that cool it likewise.
+  - A recuperator above some 5 NTU whose ducts have other walls too is as far off as
+    with each wall on its own (30 K of 600 with 0.1 NTU of loss on each side at 7
+    NTU): draw it in segments.
   - `{wall}.NTU` and `{wall}.effectiveness` are the wall's own, with the whole
     stream and no other wall.
 - **Model limit:** one lumped exchanger at constant (secant) cp. Over a wide

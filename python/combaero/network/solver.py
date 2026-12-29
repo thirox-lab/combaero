@@ -322,7 +322,7 @@ class _WallReader:
         ex = _WallExchange(wall, a, b, cap_a, cap_b, counterflow, result)
         for side in (a, b):
             if side is not None and side.eid in s._shared_streams:
-                f, df = s._stream_fade(side.eid, self._x, self._ctx)
+                f, df = s._stream_fade(side.eid, self._x)
                 ex.dfade = {
                     j: ex.fade * df.get(j, 0.0) + f * ex.dfade.get(j, 0.0)
                     for j in df.keys() | ex.dfade.keys()
@@ -361,12 +361,15 @@ class _WallReader:
         shared = {
             eid: i for i, eid in enumerate(e for e in streams if e in self._solver._shared_streams)
         }
+        gaps = {
+            eid: i for i, eid in enumerate(e for e in streams if e in self._solver._shared_gaps)
+        }
         return _solver_tools.wall_set_exchange_and_jacobian(
             [
                 _solver_tools.WallOnStreams(
                     *(shared.get(eid, -1) for eid in pair), ex.fade * float(ex.result.UA),
                     ex.cap_a.C, ex.cap_b.C, float(ex.result.drive), ex.counterflow,
-                    ex.cap_a.share * ex.cap_b.share,
+                    ex.cap_a.share * ex.cap_b.share, *(gaps.get(eid, -1) for eid in pair),
                 )
                 for ex, pair in zip(walls, ends, strict=True)
             ]
@@ -1353,6 +1356,7 @@ class NetworkSolver:
         self._wall_coupled_nodes: set[str] = set()
         self._wall_sets: dict[str, tuple[Any, ...]] = {}
         self._shared_streams: set[str] = set()
+        self._shared_gaps: set[str] = set()
         # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
         self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
         # Elements whose residuals() / diagnostics() accept keyword eval_ctx.
@@ -4545,18 +4549,13 @@ class NetworkSolver:
             out.append((eid, obj, *self._flow_ends(obj, x)))
         return out
 
-    def _stream_fade(
-        self, eid: str, x: np.ndarray, ctx: EvalContext
-    ) -> tuple[float, dict[int, float]]:
+    def _stream_fade(self, eid: str, x: np.ndarray) -> tuple[float, dict[int, float]]:
         """The part of its walls' conductance that a stream several of them
         share still carries from one to the other (#1627), with its slopes: 1
         from MIXER_HEAT_MDOT_FLOOR up, below it as a node takes up its heat
         (``_node_heat_share``). A stream at rest would conduct between its
         walls by the h of whichever end its gas last came from: a step as the
         flow turns round, and an outlet T0 from the difference of two heats."""
-        node = self.network.elements[eid].wall_gas_node
-        if node is not None:
-            return self._node_heat_share(node, x, ctx)
         i = next(iter(self._unknown_indices.get(eid, ())), None)
         m = math.inf if i is None else abs(float(x[i]))
         if m >= cb.MIXER_HEAT_MDOT_FLOOR:
@@ -4572,7 +4571,11 @@ class NetworkSolver:
         takes no heat from a stream."""
         walls = [w for w in self.network.walls.values() if not w.adiabatic]
         washes = Counter(eid for w in walls for eid in w.endpoints if eid in self.network.elements)
-        self._shared_streams = {eid for eid, k in washes.items() if k > 1}
+        several = {eid for eid, k in washes.items() if k > 1}
+        self._shared_gaps = {
+            e for e in several if self.network.elements[e].wall_gas_node is not None
+        }
+        self._shared_streams = several - self._shared_gaps
         sets: list[tuple[set[str], list[Any]]] = []
         for wall in walls:
             streams = {eid for eid in wall.endpoints if eid in self.network.elements}
@@ -4599,8 +4602,7 @@ class NetworkSolver:
                 continue  # it passes no heat (#970)
             ends = self._wall_ends(wall, x)
             targets = [] if ends is None else [end[3] for end in ends]
-            # Both sides into the same node: no net heat there.
-            if nid not in targets or (len(targets) == 2 and targets[0] == targets[1]):
+            if nid not in targets:
                 continue
             ex = walls.exchange(wall)
             if ex is None:
@@ -4609,10 +4611,13 @@ class NetworkSolver:
             # Q > 0 flows A -> B (a HeatLoss side takes it out of the network).
             # This side is given the part the other side takes up; its own, its
             # mixer fades.
-            to_a = targets[0] == nid
-            Q = -ex.result.Q if to_a else ex.result.Q
-            Q *= (ex.cap_b if to_a else ex.cap_a).share
-            out.append(_WallHeat(ex, Q, to_a))
+            # Both sides into this node: no net heat there, but each duct's own
+            # exit gas and momentum have their part (#672).
+            for to_a, target in zip((True, False), targets, strict=False):
+                if target == nid:
+                    Q = -ex.result.Q if to_a else ex.result.Q
+                    Q *= (ex.cap_b if to_a else ex.cap_a).share
+                    out.append(_WallHeat(ex, Q, to_a))
 
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:

@@ -743,31 +743,34 @@ WallCouplingResult wall_exchange_and_jacobian(
 // capacity rate keeps to its epsilon-NTU limit, and two together could heat a
 // gas past the gas that heats it (2294 K by 1500 K). Here every stream has one
 // mean temperature that all its walls drive against:
-//   theta  = its rise over the inlet = sum(heat into it) psi(Z / C) / C,
-//            psi(y) = 1 / (1 - e^-y) - 1 / y, Z = sum(D) of its walls,
-//   Q      = D (dT + theta_a) for a wall that shares only stream a,
-//   Q (1/D_a + 1/D_b - 1/K) = dT + theta_a - theta_b where it shares both,
-// with K the wall's epsilon-NTU conductance and D = -C ln(1 - K / C) the one
-// it has against the stream's mean. There, C is the stream's capacity rate plus
-// what its other walls can draw from it, W (1 - exp(-UA / W)) each with W on
-// their far side: they hold its temperature as more flow would.
-// The bracket of a wall that shares both is WALL_SET_LEAST_RESISTANCE / UA at
-// least.
-// A linear system, exact for walls between a stream and reservoirs, epsilon-NTU
-// for one wall alone. No stream passes the temperatures around it: none in
-// 26,000 random sets of up to 10 NTU a wall, in counterflow of up to 50 a few in
-// 10,000. Mean error of the outlets against the coupled equations
-// 1.1, 2.4 and 4.4 % of that span at up to 3, 10 and 50 NTU a wall.
+//   Q     = UA (dT + theta_a - theta_b)               for each wall,
+//   theta = psi(Z) sum(heat into the stream) / C      for each stream, its mean
+//           rise, psi(z) = 1 / (1 - e^-z) - 1 / z its share in the whole one
+//           where the rise goes as 1 - e^(-z x) along the walls.
+// One wall alone has z = UA (1 / C +- 1 / C_far), + parallel and - counter flow,
+// and this is epsilon-NTU, exactly. So it is for walls between a stream and
+// reservoirs, z = UA / C, which add up: Z = sum(z). A far stream's C counts
+// with what its other walls can draw from it, W (1 - exp(-UA / W)) each with W
+// on their far side: C + o^2 / (C + o), o their sum; they hold its temperature
+// as more flow would. And beside other walls a wall's z goes over to D / C, D =
+// -C ln(1 - K / C) its epsilon-NTU conductance against the stream's mean, with
+// 1 - (g / sum(g))^2, g = 1 / (1 / UA + 1 / C_far) of the held C: a wall that
+// can pass nothing has no part in Z. (Its power 2: with 1 a dead neighbour moves
+// the outlet by 50 K of 1100, from 2 on by nothing; 4 is less accurate, 0.51
+// for 0.40 % below.)
+// A linear system with positive conductances only. Error of the outlets against
+// the coupled equations, mean over random sets of 3 to 5 streams, % of the
+// inlets' span, at up to 3 / 10 / 50 NTU a wall: 0.4 / 0.7 / 0.8 one stream
+// walled to the others in parallel, 0.4 / 0.9 / 1.9 either way round, 0.7 / 1.6
+// / 2.8 walls between any two. No stream passes the temperatures around it in
+// these sets.
 //
-// Least resistance between the means of two streams that both wash other walls,
-// in units of 1 / UA, its value where the difference of the two runs even along
-// the wall. In balanced counterflow the resistance that gives epsilon-NTU for
-// the wall alone falls below 0 from some 5 NTU (the means cross), and a ring of
-// such walls would drive heat round. Scan, 2,500 random sets each, mean error
-// at up to 3 / 10 / 50 NTU a wall in mixed flow: 1.11 / 2.43 / 4.36 % at 0.02,
-// 1.11 / 2.44 / 4.38 at 0.2, 1.11 / 2.47 / 4.42 at 0.5, 1.24 / 2.68 / 4.59 at 1.
-constexpr double WALL_SET_LEAST_RESISTANCE = 0.2;
-
+// Several walls of one impingement plate (gap_a, gap_b) do not share a mean
+// temperature: their C is each wall's own view of the gap's gas, from the jets'
+// temperature it is driven by to the gas's it can heat (or cool) no further
+// than its far side. Walls that heat split the gap by what each can pass,
+//   |dT| d C / (C + d),
+// and those that cool likewise: a wall that passes nothing takes nothing.
 struct WallOnStreams {
   int stream_a = -1;  // the streams this wall shares with others in the set, by
   int stream_b = -1;  // number from 0; -1: its own stream, or a reservoir
@@ -778,6 +781,8 @@ struct WallOnStreams {
   bool counterflow = false;
   double share = 1.0;  // of Q that goes into the streams: below 1 where a node
                        // on the far side takes up no more [-]
+  int gap_a = -1;  // the plate's gap that washes this side and other walls, by
+  int gap_b = -1;  // number from 0; its C is the wall's own view of that gas
 };
 
 struct WallSetResult {

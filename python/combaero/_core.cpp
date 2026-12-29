@@ -8741,14 +8741,18 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       "One wall of a set that shares streams (#1627): the streams by number\n"
       "(-1: its own, or a reservoir), its UA [W/K], both capacity rates [W/K]\n"
       "(inf: a reservoir), the drive T_aw_a - T_aw_b at the inlets [K], the\n"
-      "arrangement, and the share of its heat the far side takes up.")
+      "arrangement, the share of its heat the far side takes up, and the\n"
+      "impingement gaps it shares with other walls of their plate, by number.")
       .def(py::init([](int stream_a, int stream_b, double UA, double C_a, double C_b,
-                       double dT, bool counterflow, double share) {
-             return WallOnStreams{stream_a, stream_b, UA, C_a, C_b, dT, counterflow, share};
+                       double dT, bool counterflow, double share, int gap_a, int gap_b) {
+             return WallOnStreams{stream_a, stream_b, UA,    C_a,   C_b,
+                                  dT,       counterflow, share, gap_a, gap_b};
            }),
            py::arg("stream_a"), py::arg("stream_b"), py::arg("UA"), py::arg("C_a"),
            py::arg("C_b"), py::arg("dT"), py::arg("counterflow") = false,
-           py::arg("share") = 1.0)
+           py::arg("share") = 1.0, py::arg("gap_a") = -1, py::arg("gap_b") = -1)
+      .def_readonly("gap_a", &WallOnStreams::gap_a)
+      .def_readonly("gap_b", &WallOnStreams::gap_b)
       .def_readonly("stream_a", &WallOnStreams::stream_a)
       .def_readonly("stream_b", &WallOnStreams::stream_b)
       .def_readonly("UA", &WallOnStreams::UA, "[W/K]")
