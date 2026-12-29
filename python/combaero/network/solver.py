@@ -33,6 +33,7 @@ from .components import (
     EnergyBoundary,
     FuelBoundary,
     ImpingementCrossflowElement,
+    ImpingementPlateElement,
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
@@ -559,6 +560,15 @@ _SEED_NODE_TYPES = (
 #: At most this many exceptions keep their full record per solve; the rest are
 #: counted (``__caught_exception_count__``).
 _MAX_CAUGHT_RECORDS = 50
+
+# The climb of an impingement gap's lower end from the supply's pressure to its
+# own (#1610), in fractions of the way: its step, halved where one fails, and
+# where it gives up. Of 150 random arrays with both ends above the supply, and
+# 100 behind ducts, all solve with a step of 0.1 (443 s), 0.5 (198 s) and 1
+# (171 s), one not with 0.25; with an end at 0.01 to 0.5 all the same. Half a
+# step costs little and gives the last one a direction.
+GAP_CLIMB_STEP = 0.5
+GAP_CLIMB_MIN_STEP = 0.05
 
 #: RESIDUAL-ROW-SCALING check (``NetworkSolver.check_row_kinds``): a row's
 #: units are those of the unknown family carrying an EXACT unit coefficient,
@@ -8191,6 +8201,18 @@ class NetworkSolver:
                 if timeout is not None:
                     kw["timeout"] = max(timeout - (time.time() - _t0), 1.0)
                     timeout = kw["timeout"]
+        if x0 is None and auto_retry and not getattr(self, "_in_gap_climb", False):
+            low_ends = self._low_gap_ends()
+            if low_ends:
+                _t0 = time.time()
+                staged = self._solve_gap_climb(
+                    low_ends, method, None if timeout is None else 0.6 * timeout, options, use_jac
+                )
+                if staged is not None:
+                    return self._with_caught(staged)
+                if timeout is not None:
+                    kw["timeout"] = max(timeout - (time.time() - _t0), 1.0)
+                    timeout = kw["timeout"]
         self._caught_exceptions = []
         self._caught_count = 0
         _t0 = time.time()
@@ -8536,6 +8558,141 @@ class NetworkSolver:
         sol["__message__"] = (
             f"{str(sol.get('__message__', '')).strip()} [from the constant-Cd solution: "
             f"jet plates solved with their own Cd, then with the crossflow Cd; {why}]"
+        )
+        return sol
+
+    def _driving_boundary(self, nid: str, came: str) -> PressureBoundary | None:
+        """The pressure boundary behind a node of an array: itself, or the one
+        at the end of the only way on from it, seen from element ``came``."""
+        net, seen = self.network, {nid}
+        while True:
+            node = net.nodes[nid]
+            if isinstance(node, PressureBoundary):
+                return node
+            ways = [
+                e
+                for e in (*net.get_upstream_elements(nid), *net.get_downstream_elements(nid))
+                if e.id != came
+            ]
+            if len(ways) != 1 or len({*ways[0].all_source_nodes(), *ways[0].all_sink_nodes()}) != 2:
+                return None
+            came = ways[0].id
+            nid = next(
+                n for n in (*ways[0].all_source_nodes(), *ways[0].all_sink_nodes()) if n != nid
+            )
+            if nid in seen:
+                return None
+            seen.add(nid)
+
+    def _low_gap_ends(self) -> dict[str, float]:
+        """{boundary: its array's supply Pt} at the lower end of each
+        impingement gap whose two ends both stand above the supply (#1610).
+        None for ends at one pressure: their gas meets half way, and a cold
+        start finds that."""
+        net = self.network
+        net.resolve_all_topology()
+        out: dict[str, float] = {}
+        for lead in net.elements.values():
+            if not (isinstance(lead, ImpingementCrossflowElement) and lead.bypass_inlet):
+                continue
+            last, supplies, passed = lead, set(), {lead.id}
+            while True:
+                plates = [
+                    e
+                    for e in net.get_upstream_elements(last.to_node)
+                    if isinstance(e, ImpingementPlateElement)
+                ]
+                supplies |= {(e.from_node, e.id) for e in plates}
+                on = [
+                    e
+                    for e in net.get_downstream_elements(last.to_node)
+                    if isinstance(e, ImpingementCrossflowElement)
+                    and not e.bypass_inlet
+                    and e.id not in passed
+                ]
+                if not on:
+                    break
+                last = on[0]
+                passed.add(last.id)
+            near = self._driving_boundary(lead.from_node, lead.id)
+            far = self._driving_boundary(last.to_node, last.id)
+            fed_by = {node for node, _ in supplies}
+            if near is None or far is None or near.Pt == far.Pt or len(fed_by) != 1:
+                continue
+            Pt = self._supply_pressure(fed_by.pop(), {plate for _, plate in supplies})
+            if Pt is not None and min(near.Pt, far.Pt) > Pt:
+                out[min((near, far), key=lambda b: b.Pt).id] = Pt
+        return out
+
+    def _supply_pressure(self, nid: str, plates: set[str]) -> float | None:
+        """The boundary pressure that feeds a plenum of jet rows, None if more
+        than one way leads there."""
+        node = self.network.nodes[nid]
+        if isinstance(node, PressureBoundary):
+            return float(node.Pt)
+        ways = [e for e in self.network.get_upstream_elements(nid) if e.id not in plates]
+        if len(ways) != 1 or ways[0].all_sink_nodes() != [nid]:
+            return None
+        b = self._driving_boundary(ways[0].all_source_nodes()[0], ways[0].id)
+        return None if b is None else float(b.Pt)
+
+    def _solve_gap_climb(
+        self,
+        low_ends: dict[str, float],
+        method: str,
+        timeout: float | None,
+        options: dict[str, Any] | None,
+        use_jac: bool,
+    ) -> dict[str, Any] | None:
+        """Cold solve of impingement gaps fed at both ends above their supply
+        (#1610): first with the lower end at the supply's pressure, then from
+        that root with the end raised to its own. None if it does not get there.
+
+        The two gap flows of a cold start meet inside the array, and that root
+        exists in a narrow band of end pressures only. Outside it one flow, from
+        the higher end, runs the whole gap: the layout of an array with one end
+        above its supply, which solves cold."""
+        t0 = time.time()
+
+        def left() -> float | None:
+            return None if timeout is None else timeout - (time.time() - t0)
+
+        ends = {self.network.nodes[nid]: Pt for nid, Pt in low_ends.items()}
+        own = {b: float(b.Pt) for b in ends}
+        saved = self._snapshot_solve_state()
+        kw: dict[str, Any] = {"method": method, "options": options, "use_jac": use_jac}
+        self._in_gap_climb = True
+        reached, step, x, dx = 0.0, GAP_CLIMB_STEP, None, 0.0
+        try:
+            while x is None or reached < 1.0:
+                at = 0.0 if x is None else min(1.0, reached + step)
+                budget = left()
+                if budget is not None and budget < 1.0:
+                    break
+                for b, Pt in ends.items():
+                    b.Pt = own[b] if at >= 1.0 else Pt + at * (own[b] - Pt)
+                # On along the line through the last two: a plenum left at its old
+                # pressure would read a gap that flows the other way.
+                x0 = None if x is None else x + dx * (at - reached)
+                sol = self.solve(timeout=budget, x0=x0, auto_retry=x is None, **kw)
+                if sol.get("__success__", False):
+                    x_at = np.asarray(sol["__x_solution__"], dtype=float)
+                    dx = 0.0 if x is None else (x_at - x) / (at - reached)
+                    x, reached = x_at, at
+                elif x is None or step < GAP_CLIMB_MIN_STEP:
+                    break
+                else:
+                    step *= 0.5
+        finally:
+            for b, Pt in own.items():
+                b.Pt = Pt
+            self._in_gap_climb = False
+        if x is None or reached < 1.0:
+            self._restore_solve_state(saved)
+            return None
+        sol["__message__"] = (
+            f"{str(sol.get('__message__', '')).strip()} [from the solution with the lower end of "
+            f"{', '.join(low_ends)} at the supply's pressure: gaps fed at both ends]"
         )
         return sol
 
