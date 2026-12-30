@@ -1,0 +1,275 @@
+"""An impingement gap whose two ends both stand above the supply (#1610).
+
+A cold start sends both ends' gas inwards, to a meeting place that exists in a
+narrow band of end pressures only. Outside it one flow, from the higher end,
+runs the whole gap, and the solve crawled on the way to a root that was not
+there. After a cold start that fails the lower end climbs from the supply's
+pressure to its own.
+"""
+
+from __future__ import annotations
+
+import warnings
+
+import pytest
+
+import combaero as cb
+from combaero.network import (
+    ChannelElement,
+    FlowNetwork,
+    HoleCd,
+    ImpingementArray,
+    NetworkSolver,
+    PlenumNode,
+    PressureBoundary,
+)
+from combaero.network.solver import GAP_ATTEMPT_MAX_EVALS
+
+_AIR = cb.species.dry_air_mass()
+
+
+def _array(near: float, far: float, ducts: bool = False) -> FlowNetwork:
+    """The issue's array: eight rows of 1 mm holes, supply 1 bar and 300 K,
+    1700 K gas beyond the exit; ``ducts``: each end behind one."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("supply", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    ends = {"near": (near, 300.0), "far": (far, 1700.0)}
+    for n, (P, T) in ends.items():
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+        if ducts:
+            g.add_node(PlenumNode(f"{n}_p"))
+            ways = (n, f"{n}_p") if n == "near" else (f"{n}_p", n)
+            g.add_element(ChannelElement(f"{n}_d", *ways, length=0.1, diameter=0.05))
+    if ducts:
+        g.add_node(PlenumNode("s_p"))
+        g.add_element(ChannelElement("s_d", "supply", "s_p", length=0.1, diameter=0.05))
+    a = ImpingementArray(
+        "ia", n_rows=8, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048, plate_thickness=2e-3,
+        hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+    )  # fmt: skip
+    tail = "_p" if ducts else ""
+    a.add_to(g, "s_p" if ducts else "supply", f"far{tail}", bypass=f"near{tail}")
+    return g
+
+
+def _gap(r: dict) -> list[float]:
+    return [r[f"ia__x{i}.m_dot"] for i in range(9)]
+
+
+def _solve(g: FlowNetwork, timeout: float | None = 60.0) -> dict:
+    r = NetworkSolver(g).solve(timeout=timeout)
+    assert r["__success__"], r["__message__"]
+    assert not r["__second_law_failures__"]
+    return r
+
+
+@pytest.mark.parametrize(
+    ("near", "ducts"),
+    [(1.21e5, False), (1.23e5, False), (1.27e5, False), (1.30e5, False), (1.21e5, True)],
+)
+def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
+    """From the higher end to the lower one, where no cold start gets there."""
+    g = _array(near, 1.22e5, ducts)
+    r = _solve(g)
+    forward = near > 1.22e5
+    assert all((m > 0.0) == forward for m in _gap(r))
+    # The rows draw, and the ends have their own pressures again.
+    assert all(r[f"ia__p{i}.m_dot"] < 0.0 for i in range(1, 9))
+    assert (g.nodes["near"].Pt, g.nodes["far"].Pt) == (near, 1.22e5)
+    assert "gaps fed at both ends" in r["__message__"]
+
+
+@pytest.mark.parametrize("near", [1.20e5, 1.218e5, 1.22e5])
+def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one-way root at 1.20 bar, the meeting one at the others: the start
+    that found it before finds it now, whatever the time limit."""
+
+    def climb(*_a: object, **_k: object) -> None:
+        raise AssertionError("no climb where a cold start solves")
+
+    monkeypatch.setattr(NetworkSolver, "_solve_gap_climb", climb)
+    for timeout in (20.0, None):
+        gap = _gap(_solve(_array(near, 1.22e5), timeout))
+        assert (gap[0] > 0.0 > gap[-1]) == (near > 1.21e5)
+
+
+def test_which_ends_are_climbed() -> None:
+    """The lower of two ends above the supply; none where an end is below it,
+    or where more than one way leads to a pressure."""
+
+    def low(g: FlowNetwork) -> dict[str, float]:
+        return NetworkSolver(g)._low_gap_ends()  # noqa: SLF001
+
+    assert low(_array(1.20e5, 1.22e5)) == {"near": 1.0e5}
+    assert low(_array(1.25e5, 1.22e5, ducts=True)) == {"far": 1.0e5}
+    assert low(_array(0.99e5, 1.22e5)) == {}
+    assert low(_array(1.22e5, 1.22e5)) == {"near": 1.0e5}
+    g = _array(1.25e5, 1.22e5, ducts=True)
+    g.add_node(PressureBoundary("other", Pt=1.3e5, Tt=300.0, Y=_AIR))
+    g.add_element(ChannelElement("o_d", "other", "far_p", length=0.1, diameter=0.02))
+    assert low(g) == {}
+    g = _array(1.25e5, 1.22e5, ducts=True)  # a supply fed two ways
+    g.add_node(PressureBoundary("other", Pt=0.9e5, Tt=300.0, Y=_AIR))
+    g.add_element(ChannelElement("o_d", "other", "s_p", length=0.1, diameter=0.02))
+    assert low(g) == {}
+
+
+def _traced(
+    g: FlowNetwork, monkeypatch: pytest.MonkeyPatch, fail: tuple[float, ...] = ()
+) -> tuple[NetworkSolver, list[tuple[float, bool, bool, int | None]]]:
+    """The solver, and its climb's attempts as they come: (the near end's
+    pressure, from a start, solved, limit); those at ``fail`` fail."""
+    s = NetworkSolver(g)
+    inner, tried = s._solve_impl, []  # noqa: SLF001
+
+    def attempt(**kw: object) -> dict:
+        r = inner(**kw)
+        if s._in_gap_climb:  # noqa: SLF001
+            s._caught_count += 1  # noqa: SLF001  # as an attempt with a bad probe
+            if g.nodes["near"].Pt in fail:
+                r["__success__"] = False
+            seeded = kw.get("x0") is not None
+            tried.append((g.nodes["near"].Pt, seeded, r["__success__"], kw.get("max_evals")))
+        return r
+
+    monkeypatch.setattr(s, "_solve_impl", attempt)
+    return s, tried
+
+
+def test_a_step_that_fails_is_halved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 1.214 bar, next to where the layouts change, the last step is too long.
+    Every attempt ends by its evaluations, none by the clock."""
+    near = 1.214e5
+    s, tried = _traced(_array(near, 1.22e5), monkeypatch)
+    r = s.solve(timeout=None)
+    assert r["__success__"], r["__message__"]
+    assert all(m < 0.0 for m in _gap(r))
+    steps = [(P, ok) for P, seeded, ok, _ in tried if seeded and P > 1.0e5]
+    assert steps[0] == (pytest.approx(0.5 * (1.0e5 + near)), True)
+    assert steps[1] == (near, False)
+    assert steps[2][0] == pytest.approx(1.0e5 + 0.75 * (near - 1.0e5))
+    assert steps[-1] == (near, True)
+    assert {n for P, seeded, _, n in tried if seeded and P > 1.0e5} == {GAP_ATTEMPT_MAX_EVALS}
+
+
+def test_each_step_starts_along_the_last_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Behind a duct. From the last solution as it stands the plenum was below
+    the raised boundary, the first step inwards, and most steps failed."""
+    near = 1.21e5
+    s, tried = _traced(_array(near, 1.22e5, ducts=True), monkeypatch)
+    assert s.solve(timeout=None)["__success__"]
+    assert [(P, ok) for P, seeded, ok, _ in tried if seeded and P > 1.0e5] == [
+        (pytest.approx(0.5 * (1.0e5 + near)), True),
+        (near, True),
+    ]
+
+
+def test_a_climb_that_does_not_arrive_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The boundary has its pressure back, the solve goes on as before, and the
+    climb gives up after a few halvings."""
+    near = 1.23e5
+    g = _array(1.22e5, near)  # the near end is the lower one
+    s, tried = _traced(g, monkeypatch, fail=(1.22e5,))
+    s.solve(timeout=None)
+    assert g.nodes["near"].Pt == 1.22e5
+    assert not s._in_gap_climb  # noqa: SLF001
+    assert 3 <= sum(seeded for _, seeded, _, _ in tried) <= 12
+
+
+def test_a_failed_climb_leaves_the_solvers_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the solve reports is then the cold start's, not a step's of another
+    boundary pressure."""
+    s, tried = _traced(_array(1.21e5, 1.22e5), monkeypatch, fail=(1.21e5,))
+    assert not s._solve_impl(max_evals=30)["__success__"]  # noqa: SLF001
+    before = s._last_x.copy()  # noqa: SLF001
+    s._caught_exceptions, s._caught_count = ["kept"], 7  # noqa: SLF001
+    assert s._solve_gap_climb({"near": 1.0e5}, "hybr", None, None, True) is None  # noqa: SLF001
+    assert any(ok for *_, ok, _ in tried)
+    assert (s._caught_exceptions, s._caught_count) == (["kept"], 7)  # noqa: SLF001
+    assert (s._last_x == before).all()  # noqa: SLF001
+
+
+def test_an_exception_in_the_climb_puts_the_boundary_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _array(1.21e5, 1.22e5)
+    s = NetworkSolver(g)
+    inner = s._solve_impl  # noqa: SLF001
+
+    def attempt(**kw: object) -> dict:
+        if s._in_gap_climb:  # noqa: SLF001
+            raise KeyboardInterrupt
+        return inner(**kw)
+
+    monkeypatch.setattr(s, "_solve_impl", attempt)
+    with pytest.raises(KeyboardInterrupt):
+        s.solve(timeout=None)
+    assert g.nodes["near"].Pt == 1.21e5 and not s._in_gap_climb  # noqa: SLF001
+
+
+def test_a_solve_that_succeeds_does_not_warn_of_its_attempts() -> None:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _solve(_array(1.214e5, 1.22e5))  # one of its steps fails
+    assert not [w for w in caught if "did not converge" in str(w.message)]
+
+
+def test_an_attempt_ends_by_its_evaluations() -> None:
+    g = _array(1.23e5, 1.22e5)
+    r = NetworkSolver(g)._solve_impl(max_evals=12)  # noqa: SLF001
+    assert not r["__success__"]
+    assert "stopped after 12 evaluations" in r["__message__"]
+
+
+def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The constant-Cd stage solves cold again; a climb that has failed is not
+    repeated there. The next solve has its own."""
+    s = NetworkSolver(_array(1.21e5, 1.22e5))
+    calls = []
+
+    def climb(*_a: object, **_k: object) -> None:
+        calls.append(1)
+
+    monkeypatch.setattr(s, "_solve_gap_climb", climb)
+    cold = {"method": "hybr", "timeout": None, "options": None, "use_jac": True, "x0": None}
+    cold |= {"init_strategy": "default", "lambda_steps": None, "auto_retry": True}
+
+    def stages(**_kw: object) -> dict:
+        for _ in range(2):
+            r = s._solve_flow_retries(**cold)  # noqa: SLF001
+        return r
+
+    monkeypatch.setattr(s, "_solve_entry", stages)
+    s.solve()
+    assert len(calls) == 1
+    s.solve()
+    assert len(calls) == 2
+
+
+def test_a_doomed_start_is_cut_short() -> None:
+    """Evaluations of the whole solve at 1.23 bar, where the cold start crawls
+    for as long as it may: 416 with the limit of 200, 716 with one of 500, where
+    fewer arrays solve."""
+    s = NetworkSolver(_array(1.23e5, 1.22e5))
+    inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
+
+    def counted(*a: object, **kw: object) -> tuple:
+        count[0] += 1
+        return inner(*a, **kw)
+
+    s._residuals_and_jacobian = counted  # type: ignore[method-assign]  # noqa: SLF001
+    assert s.solve(timeout=None)["__success__"]
+    assert count[0] < 600
+
+
+def test_arrays_that_share_their_low_end() -> None:
+    """It starts from the lower of their supplies, in whichever order they were
+    added: from the other's, one array would still be fed at both ends."""
+    for order in ((1.0e5, 1.05e5), (1.05e5, 1.0e5)):
+        g = _array(1.20e5, 1.22e5)
+        g.nodes["supply"].Pt = order[0]
+        g.add_node(PressureBoundary("supply2", Pt=order[1], Tt=300.0, Y=_AIR))
+        a = ImpingementArray(
+            "ib", n_rows=4, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
+            plate_thickness=2e-3,
+        )  # fmt: skip
+        a.add_to(g, "supply2", "far", bypass="near")
+        assert NetworkSolver(g)._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
