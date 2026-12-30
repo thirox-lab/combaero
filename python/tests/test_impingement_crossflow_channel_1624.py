@@ -301,6 +301,18 @@ def _creeping_array() -> FlowNetwork:
     return g
 
 
+@pytest.mark.xfail(strict=True, reason="the heat of rows at rest is refused (#1675)")
+def test_a_narrow_heated_array_solves_with_the_gaps_own_friction() -> None:
+    """The array below with all of its friction, 1000 Pa over it: refused
+    although only its first row is below MIXER_HEAT_MDOT_FLOOR."""
+    g = _creeping_array()
+    g.nodes["supply"].Pt = 1.01e5
+    for i in range(1, 11):
+        g.elements[f"ia__x{i}"].surface.f_multiplier = 1.0
+    r = NetworkSolver(g).solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+
+
 def test_the_gap_gas_never_passes_the_hot_gas() -> None:
     """Each row takes heat with all the gas in the gap. With the supply's
     temperature as that gas's inlet, every row heated it again from 300 K, to
@@ -731,7 +743,10 @@ def test_slopes_where_the_gas_limits_the_heat_on_both_sides() -> None:
     solver = NetworkSolver(g)
     r = solver.solve(timeout=60.0)
     assert r["__converged__"], r["__message__"]
-    assert sorted(r[f"w{i}.effectiveness"] for i in range(1, 6))[1] > 0.17
+    # Wall 1 moves none: the gas in its gap comes from the bypass, already past
+    # the other side's T_aw (_wall_capacity). The other four are limited.
+    eff = [r[f"w{i}.effectiveness"] for i in range(1, 6)]
+    assert eff[0] == 0.0 and min(eff[1:]) > 0.17
     x = np.array(r["__x_solution__"])
     J = solver._residuals_and_jacobian(x)[1].toarray()
     assert scaled_error(J, fd_jacobian(solver, x), x).max() < 1e-6

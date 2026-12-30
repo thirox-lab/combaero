@@ -119,13 +119,14 @@ def _jets(res: dict, arr: ImpingementArray) -> list[float]:
 def test_the_stagnant_rows_are_monotone(law: str) -> None:
     """#799: the constant Cd makes the stagnant rows alternate; the data
     (Gj/Gj_mean 0.00, 0.02, 0.07, 0.16, 0.35, ...) rise monotonically. With the
-    gap's own friction (#1671) the first ones run back, the gap's pressure 0.4 %
-    above the plenum's, where a seventh of it had row 1 at -0.0005."""
+    gap's own friction (#1671) the first ones run back in that order, row 1 at
+    -0.15 of the mean (-0.0005 with a seventh of it): the gap's pressure is up to
+    0.4 % above the plenum's, within what the table's print resolves."""
     _, res, arr = _solved(0.99, law)
     m = _jets(res, arr)
-    mean = sum(m) / N_ROWS
-    assert all(b > a for a, b in zip(m[1:], m[2:], strict=False))
-    assert min(m) / mean > -0.16  # row 1 at -0.147 and -0.095 of the mean
+    assert all(b > a for a, b in zip(m, m[1:], strict=False))
+    P0 = float(res["supply.Pt"])
+    assert max(float(res[f"{arr.node_id(i)}.P"]) for i in range(1, N_ROWS + 1)) < 1.005 * P0
 
 
 def test_the_constant_cd_still_alternates() -> None:

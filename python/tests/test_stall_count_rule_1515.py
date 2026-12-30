@@ -134,13 +134,21 @@ def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     machine; the warm-start retry then converges to the same root. (effusion
     19, 3,629 evaluations, was the draw here until #1535, bleed_station 26,
     1,253, until #1634: they no longer stall.) Started cold: since #1640 a chain
-    takes the proxy first, and never comes here. With the friction it had
-    before #1671, that of the round duct of its area: no draw of 240 stalls so
-    with its own."""
+    takes the proxy first, and never comes here. With round ducts of the same
+    area: since #1671 no flat one of 240 draws stalls like this."""
 
     def old_start() -> None:
         monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
-        monkeypatch.setattr(ChannelElement, "_friction_diameter", lambda e: float(e.diameter))
+        build = _stress
+
+        def round_ducts(family: str, seed: int) -> FlowNetwork:
+            g = build(family, seed)
+            for e in g.elements.values():
+                if isinstance(e, ChannelElement):
+                    e.Dh = e.diameter
+            return g
+
+        monkeypatch.setattr(sys.modules[__name__], "_stress", round_ducts)
 
     old_start()
     r, fired, counts = _solve_stress("effusion", 33, monkeypatch, frozen=True)

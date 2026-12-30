@@ -24,6 +24,7 @@ from combaero.network import (
     NetworkMixtureState,
     NetworkSolver,
     PressureBoundary,
+    RibbedModel,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -83,7 +84,10 @@ def test_the_regimes_meet(kind: str) -> None:
 
 
 def test_laminar_flow_between_the_walls() -> None:
-    """dP = 32 mu L u / Dh^2, the factor 64 / Re of the correlations."""
+    """dP = 32 mu L u / Dh^2, the factor 64 / Re of the correlations: a round
+    duct's. Between parallel walls it is 96 / Re, 85 at 10 : 1: such a laminar
+    flow is 32 % too high still (it was 5 times as much by the round diameter).
+    A stated limit, not a check of the physics."""
     m, T, P = 1e-6, 300.0, 1.0e5
     r = _solver_tools.channel_residuals_and_jacobian(
         m, P, P, T, _AIR, P, _L, _ROUND, 0.0, "haaland", Dh=_DH
@@ -121,6 +125,14 @@ def test_the_wetted_wall_is_the_perimeters() -> None:
         assert e.surface.area == pytest.approx(want, rel=1e-12)
 
 
+def test_a_ribbed_wall_without_an_area_is_the_perimeters_too() -> None:
+    """Its friction is its own law's and unchanged, its default area is not."""
+    e = _duct("channel")
+    e.surface = ConvectiveSurface(area=0.0, model=RibbedModel(e_D=0.05, p_e=10.0, W_H=1.0))
+    _solve(e, 1.3)
+    assert e.surface.area == pytest.approx(2.0 * (_H + _W) * _L, rel=1e-12)
+
+
 def test_an_impingement_gap_takes_its_own() -> None:
     e = ImpingementCrossflowElement("d", "a", "b", length=0.1, height=_H, span=_W)
     assert e._friction_diameter() == pytest.approx(_DH)  # noqa: SLF001
@@ -128,10 +140,10 @@ def test_an_impingement_gap_takes_its_own() -> None:
 
 def test_the_profile_ends_at_the_ducts_own_exit() -> None:
     """The static at the end of the marched profile is the outlet's."""
-    for regime, rel in (("compressible", 2e-3), ("incompressible", 1e-2)):
+    for regime in ("compressible", "incompressible"):
         s, r = _solve(_duct("channel", regime), 1.1)
         at = NetworkMixtureState(P=1.1e5, Pt=1.1e5, Tt=300.0, m_dot=r["d.m_dot"], Y=_AIR)
         profile = s.network.elements["d"].get_spatial_profile(at)
         assert profile[-1].P < profile[0].P
         if regime == "compressible":
-            assert pytest.approx(1.0e5, rel=rel) == profile[-1].P
+            assert pytest.approx(1.0e5, rel=2e-3) == profile[-1].P

@@ -137,7 +137,8 @@ def test_under_the_crossflow_cd_the_starved_rows_are_resolved() -> None:
     """The crossflow Cd (#800, default) makes a starved row's flow go as
     dP^1.07: the small flow now takes a drop above the chain's resolution, so
     no row is flagged, and the rows' flows rise monotonically from the
-    upstream end (none reversed)."""
+    upstream end, none reversed at this bypass (at 0.035 kg/s the first row runs
+    back since #1671, at 0.05 the first three)."""
     net, arr = _with_bypass(0.03)
     d = _solve(net)["__element_diag__"]
     s = arr.summarize(d)

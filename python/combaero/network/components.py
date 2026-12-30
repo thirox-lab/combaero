@@ -14132,7 +14132,10 @@ class ChannelElement(NetworkElement):
     def _friction_diameter(self) -> float:
         """The hydraulic diameter, 4 A / perimeter: the friction's length scale,
         its Re's and its relative roughness's. By the round duct of the same
-        area a flat one passed 3 to 39 % too much (#1671)."""
+        area a flat one passed 3 to 39 % too much in turbulent flow, several
+        times as much in laminar (#1671). The correlations are round ducts': in
+        LAMINAR flow f Re is 64 where parallel walls have 96, a square 57, so a
+        flat duct still passes up to 41 % too much there (1 : 20)."""
         return float(self.Dh or self.diameter)
 
     def _incompressible_drop(
@@ -15010,7 +15013,8 @@ class CrossflowSegmentElement(ChannelElement):
     sections are a sudden area change at the station, each half at its own.
 
     FRICTION follows ``ChannelElement``: Darcy-Weisbach on the
-    equivalent-area diameter (the C++ channel's circular convention, #463).
+    hydraulic diameter: ``Dh``, else the round duct's of the mean section
+    (#1671), with the correlations of round ducts (``ChannelElement``).
 
     COMPRESSIBLE, the friction is the Fanno flow of the duct between its own
     end states (#802): the station half-drops move the end STATIC pressures
