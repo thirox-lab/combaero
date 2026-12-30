@@ -4888,7 +4888,8 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 ```
 
 - **Taper (#812).** `area` is the from-end's section; `area_to` (default: the
-  same) the to-end's. Each end's station half-drop, joining jets and
+  same) the to-end's. Set later as `area_from` and `area_to`, either moves the
+  mean section with it (#1674). Each end's station half-drop, joining jets and
   static-to-total closure use its own section, friction the mean; Pt carries
   across bar friction (an isentropic area change). The pressure-form row
   (incompressible, or a ribbed / pin-fin surface) adds Bernoulli's

@@ -15047,6 +15047,9 @@ class CrossflowSegmentElement(ChannelElement):
     # The channel's area is re-derived from a diameter, which need not give
     # the given area back bit for bit, and a constant segment sets area_to
     # to it (#1099).
+    area_from = Size("_area_source")
+    area_to = Size("_area_source")
+
     _init_kwarg_attrs = {"area": "_given_area", "area_to": "_given_area_to"}
 
     def __init__(
@@ -15120,18 +15123,35 @@ class CrossflowSegmentElement(ChannelElement):
         self._to_sides: tuple[tuple[str, float], ...] = ()
 
     def _size_check(self, name: str) -> None:
-        if name != "Dh" and vars(self).get("_given_area_to") is not None:
+        if name in ("diameter", "area") and vars(self).get("_given_area_to") is not None:
             raise ValueError(
                 f"{type(self).__name__} {self.id!r} is tapered: its {name} is no size of its "
-                "own. Build a new one with area= and area_to="
+                "own. Set area_from or area_to"
             )
 
     def _size_set(self, name: str) -> None:
-        """A constant segment's ends are its area."""
-        super()._size_set(name)
-        if name == "Dh" or "_given_area" not in vars(self):
-            return  # under construction
-        self.area_from = self.area_to = self._given_area = self.area
+        """A constant segment's ends are its area; one end set moves the mean
+        section, which its friction runs on (#1674)."""
+        now = vars(self)
+        built = "_given_area" in now
+        if name not in ("area_from", "area_to"):
+            super()._size_set(name)
+            if name != "Dh" and built:
+                now["area_from"] = now["area_to"] = now["_given_area"] = self.area
+        elif built:
+            value = now[name]
+            if not _positive_finite(value):
+                to = now["_given_area_to"]
+                ends = (self.area, self.area) if to is None else (now["_given_area"], to)
+                now["area_from"], now["area_to"] = (float(v) for v in ends)
+                raise ValueError(
+                    f"{type(self).__name__} {self.id!r}: {name} = {value!r} must be positive"
+                )
+            now[name] = float(value)
+            now["_given_area"], now["_given_area_to"] = self.area_from, self.area_to
+            mean = 0.5 * (self.area_from + self.area_to)
+            now["diameter"] = math.sqrt(4.0 * mean / math.pi)
+            super()._size_set("diameter")
 
     def resolve_topology(self, graph: "FlowNetwork") -> None:
         super().resolve_topology(graph)
