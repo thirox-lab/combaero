@@ -23,6 +23,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
+from combaero.network._solution_curve import MAX_STEPS
 from combaero.network.solver import GAP_ATTEMPT_MAX_EVALS
 
 _AIR = cb.species.dry_air_mass()
@@ -150,43 +151,30 @@ def _traced(
     return s, tried
 
 
-def test_a_step_that_fails_is_halved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """From 1.47 to 1.94 bar against 2, with little friction, the last step is too
-    long. Every attempt ends by its evaluations, none by the clock."""
-    near = 1.94e5
-    s, tried = _traced(_array(near, 2.0e5, friction=0.1), monkeypatch)
+def test_the_climb_ends_with_one_solve_of_the_array_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At its own pressures, from the end of the curve, limited by its
+    evaluations and not by the clock."""
+    near = 1.208e5
+    s, tried = _traced(_array(near, 1.22e5), monkeypatch)
     r = s.solve(timeout=None)
     assert r["__success__"], r["__message__"]
     assert all(m < 0.0 for m in _gap(r))
-    steps = [(P, ok) for P, seeded, ok, _ in tried if seeded and P > 1.0e5]
-    assert steps[0] == (pytest.approx(0.5 * (1.0e5 + near)), True)
-    assert steps[1] == (near, False)
-    assert steps[2][0] == pytest.approx(1.0e5 + 0.75 * (near - 1.0e5))
-    assert steps[-1] == (near, True)
-    assert {n for P, seeded, _, n in tried if seeded and P > 1.0e5} == {GAP_ATTEMPT_MAX_EVALS}
-
-
-def test_each_step_starts_along_the_last_two(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Behind a duct. From the last solution as it stands the plenum was below
-    the raised boundary, the first step inwards, and most steps failed."""
-    near = 1.21e5
-    s, tried = _traced(_array(near, 1.22e5, ducts=True), monkeypatch)
-    assert s.solve(timeout=None)["__success__"]
-    assert [(P, ok) for P, seeded, ok, _ in tried if seeded and P > 1.0e5] == [
-        (pytest.approx(0.5 * (1.0e5 + near)), True),
-        (near, True),
-    ]
+    raised = [(P, ok, n) for P, seeded, ok, n in tried if seeded and P > 1.0e5]
+    assert raised == [(near, True, GAP_ATTEMPT_MAX_EVALS)]
 
 
 def test_a_climb_that_does_not_arrive_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The boundary has its pressure back, the solve goes on as before, and the
-    climb gives up after a few halvings."""
+    curve is followed to its end once."""
     g = _array(1.22e5, 1.24e5)  # the near end is the lower one
     s, tried = _traced(g, monkeypatch, fail=(1.22e5,))
     s.solve(timeout=None)
     assert g.nodes["near"].Pt == 1.22e5
     assert not s._in_gap_climb  # noqa: SLF001
-    assert 3 <= sum(seeded for _, seeded, _, _ in tried) <= 12
+    assert g.nodes["near"].__class__ is PressureBoundary
+    assert 1 <= sum(P == 1.22e5 for P, seeded, _, _ in tried if seeded) <= MAX_STEPS
 
 
 def test_a_failed_climb_leaves_the_solvers_state(monkeypatch: pytest.MonkeyPatch) -> None:
