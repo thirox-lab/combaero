@@ -11,6 +11,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 
+import _jacobian_sweep as js
 import numpy as np
 import pytest
 from test_gap_fed_at_both_ends_1610 import _array, _gap, _solve
@@ -147,19 +148,21 @@ def test_the_slopes_by_the_ends_pressure(network: Callable[[], FlowNetwork]) -> 
     sol, points = _followed(network())
     assert sol is not None
     for curve, z in points[::3]:
-        slopes = curve._rows(z)[1]  # noqa: SLF001
-        unit = curve._unit  # noqa: SLF001
-        raw = _raw(curve, z, True) * unit
-        size = np.abs(raw).max(axis=1) / np.abs(slopes[:, :-1]).max(axis=1)
-        off = [
-            np.abs(
-                (_raw(curve, z + d, False) - _raw(curve, z - d, False)) / (2.0 * h) / size
-                - slopes[:, -1]
-            )
-            for h in (1e-4, 1e-5, 1e-6)
-            for d in [h * unit * np.eye(len(z))[-1]]
-        ]
-        assert np.min(off, axis=0).max() < 1e-7
+        _assert_last_column(curve, z, curve._rows(z)[1], 1e-7)  # noqa: SLF001
+
+
+def _assert_last_column(
+    curve: SolutionCurve, z: np.ndarray, slopes: np.ndarray, tol: float
+) -> None:
+    unit = curve._unit  # noqa: SLF001
+    raw = _raw(curve, z, True) * unit
+    size = np.abs(raw).max(axis=1) / np.abs(slopes[:, :-1]).max(axis=1)
+    off = []
+    for h in (1e-4, 1e-5, 1e-6, 1e-7):
+        d = h * unit * np.eye(len(z))[-1]
+        slope = (_raw(curve, z + d, False) - _raw(curve, z - d, False)) / (2.0 * h)
+        off.append(np.abs(slope / size - slopes[:, -1]))
+    assert np.min(off, axis=0).max() < tol
 
 
 def _raw(curve: SolutionCurve, z: np.ndarray, slopes: bool) -> np.ndarray:
@@ -213,21 +216,32 @@ def test_one_boundary_that_feeds_both_ends() -> None:
     assert _followed(_one_boundary())[0] is not None
 
 
-def test_a_corner_of_more_than_a_right_angle() -> None:
-    """Two arrays on one supply and between the same ends. Led by the direction
-    before the corner, the curve went back and forth at it for all its steps."""
-    g = _array(1.4e5, 1.4e5, friction=0.5)
+def _with_second_array(g: FlowNetwork, n_rows: int) -> FlowNetwork:
+    """Another array on the same supply and between the same ends."""
     second = ImpingementArray(
-        "ib", n_rows=5, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048, plate_thickness=2e-3,
-        hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+        "ib", n_rows=n_rows, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
+        plate_thickness=2e-3, hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
     )  # fmt: skip
     second.add_to(g, "supply", "far", bypass="near")
-    for i in range(6):
+    for i in range(n_rows + 1):
         g.elements[f"ib__x{i}"].surface.f_multiplier = 0.5
-    sol, points = _followed(g)
+    return g
+
+
+def test_a_corner_of_more_than_a_right_angle() -> None:
+    """Led by the direction before the corner, the curve went back and forth at it
+    for all its steps."""
+    sol, points = _followed(_with_second_array(_array(1.4e5, 1.4e5, friction=0.5), 5))
     assert sol is not None
     along = [curve._tangent(curve._rows(z)[1]) for curve, z in points]  # noqa: SLF001
     assert min(a @ b for a, b in zip(along, along[1:], strict=False)) < 0.0
+
+
+@pytest.mark.parametrize("P", [1.22e5, 1.4e5])
+def test_where_two_curves_cross(P: float) -> None:
+    """Two arrays alike turn at once: the determinant's sign changes there, and led
+    by it alone the curve went back and forth."""
+    assert _followed(_with_second_array(_array(P, P, friction=0.5), 8))[0] is not None
 
 
 def test_an_unknown_heat_has_its_own_scale() -> None:
@@ -238,15 +252,37 @@ def test_an_unknown_heat_has_its_own_scale() -> None:
     assert _followed(g)[0] is not None
 
 
-def test_a_large_line_beside_the_array_sets_no_scale() -> None:
-    """40 bar and 1 m bore, in no connection with it."""
+@pytest.mark.parametrize("on", [None, "supply", "far"])
+def test_a_large_line_sets_no_scale(on: str | None) -> None:
+    """40 bar and 1 m bore, apart from the array or on one of its boundaries."""
     g = _array(1.1e5, 1.1e5, friction=0.5)
     g.add_node(PressureBoundary("in40", Pt=40.0e5))
     g.add_node(PlenumNode("mid"))
-    g.add_node(PressureBoundary("out40", Pt=39.0e5))
-    g.add_element(ChannelElement("l1", "in40", "mid", length=1.0, diameter=1.0))
-    g.add_element(ChannelElement("l2", "mid", "out40", length=1.0, diameter=1.0))
+    if on is None:
+        g.add_node(PressureBoundary("out40", Pt=39.0e5))
+    g.add_element(ChannelElement("l1", "in40", "mid", length=0.1, diameter=1.0))
+    g.add_element(ChannelElement("l2", "mid", on or "out40", length=0.1, diameter=1.0))
     assert _followed(g)[0] is not None
+
+
+@pytest.mark.parametrize("family", ["combustor", "walled_combustor", "merge_chamber", "film"])
+def test_the_slopes_by_any_boundarys_pressure(family: str) -> None:
+    """Where the boundary's stream is mixed, burnt or meets a chamber, on networks
+    of the Jacobian sweep. A burner's temperature follows the pressure its streams
+    arrive with; that part was missing."""
+    compared = 0
+    for case in js.full_cases(range(1), js.EXTRA_SEEDS, ((3, 2),), [family]):
+        x0, points = js.case_points(case, 3)
+        for p in points:
+            s = js.resolved_solver(case)
+            for b in [n for n in s.network.nodes.values() if isinstance(n, PressureBoundary)]:
+                curve = SolutionCurve(s, b)
+                curve._unit = np.append(js.column_scale(s, p.x, x0), b.Pt)  # noqa: SLF001
+                rows = curve._rows(np.append(p.x, b.Pt))  # noqa: SLF001
+                if rows is not None:
+                    _assert_last_column(curve, np.append(p.x, b.Pt), rows[1], 2e-5)
+                    compared += 1
+    assert compared > 5
 
 
 def test_the_boundary_has_its_pressure_back() -> None:

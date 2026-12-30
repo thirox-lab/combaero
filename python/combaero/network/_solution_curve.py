@@ -23,9 +23,10 @@ if TYPE_CHECKING:
     from .solver import NetworkSolver
 
 # Lengths are in units of the largest flow (flows), of the span of the boundary
-# pressures (pressures), and of an unknown's own size (any other). Each constant was scanned on 468 arrays of
-# jets, each followed from its low end at the supply's pressure: 455 arrive, the
-# other 13 have no start to follow from. "Flat" is all 455.
+# pressures (pressures), both near the followed boundary, and of an unknown's own
+# size (any other). Each constant was scanned on 468 arrays of jets, each followed
+# from its low end at the supply's pressure: 455 arrive, the other 13 have no
+# start to follow from. "Flat" is all 455.
 #: The first step (flat from 0.001 to 1) and the longest (0.05 to 30, at 0.25
 #: with a third more evaluations).
 FIRST_STEP = 0.1
@@ -77,7 +78,7 @@ class SolutionCurve:
         z, slopes = point
         self._sense = 1.0
         self._sense = float(np.copysign(1.0, self._tangent(slopes)[-1]))  # the pressure rises
-        along, step = self._tangent(slopes), FIRST_STEP
+        along, step, back = self._tangent(slopes), FIRST_STEP, 0
         for _ in range(MAX_STEPS):
             if out_of_time() or step < SHORTEST_STEP:
                 return None
@@ -97,21 +98,37 @@ class SolutionCurve:
                 if step > CROSSING_STEP:
                     step *= SHORTEN
                     continue
-            z, along = z_next, self._tangent(slopes)
+            onward = self._tangent(slopes)
+            back = back + 1 if onward @ along < 0.0 else 0
+            if back == 3:
+                # To and fro over a point where another curve crosses this one
+                # (two arrays alike): there the determinant's sign changes.
+                self._sense, onward, back = -self._sense, -onward, 0
+            z, along = z_next, onward
             step = min(LENGTHEN * step, LONGEST_STEP)
         return None
 
     def _units(self, x: np.ndarray, rise: float) -> np.ndarray:
-        """The scale of each unknown, from the part of the network the boundary
-        is in: another part may be a hundred times as large."""
-        solver = self._solver
-        nodes, elements = next(c for c in solver._flow_components() if self._end.id in c[0])  # noqa: SLF001
+        """The scale of each unknown, from what the boundary feeds or drains:
+        beyond another pressure boundary may be a line a hundred times as large."""
+        solver, nodes = self._solver, self._solver.network.nodes
+        links = {
+            eid: {*e.all_source_nodes(), *e.all_sink_nodes()}
+            for eid, e in solver.network.elements.items()
+        }
+        reached, new = set(), {self._end.id}
+        while new:
+            reached |= new
+            open_ = {
+                n for n in new if n == self._end.id or not isinstance(nodes[n], PressureBoundary)
+            }
+            new = {n for ends in links.values() if ends & open_ for n in ends} - reached
         names = solver.unknown_names
         pressures = np.array([solver._is_pressure_unknown(n) or n.endswith("_jct") for n in names])  # noqa: SLF001
         flows = np.array([solver._is_mdot_unknown(n) for n in names])  # noqa: SLF001
+        elements = [e for e, ends in links.items() if ends <= reached]
         here = [i for e in elements for i in solver._unknown_indices.get(e, ()) if flows[i]]  # noqa: SLF001
-        given = [solver.network.nodes[n] for n in nodes]
-        given = [n.Pt for n in given if isinstance(n, PressureBoundary)]
+        given = [nodes[n].Pt for n in reached if isinstance(nodes[n], PressureBoundary)]
         span = max(max(given) - min(given), rise)
         # The start's values too: with every pressure alike the solution is at
         # rest. Any other unknown (a loop's temperature, a heat) has its own.
@@ -123,20 +140,23 @@ class SolutionCurve:
     def _rows(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         """(F, dF/dz) in the units above, each row by its largest slope; None
         where the network has no state."""
-        index, own = self._solver._name_to_index, self._end.Pt  # noqa: SLF001
-        names = [f"{self._end.id}.P", f"{self._end.id}.Pt"]
+        solver, end = self._solver, self._end
+        own, names, last = end.Pt, solver.unknown_names, len(z) - 1
+        # For this evaluation the pressure is an unknown by name, so its slopes
+        # come with the others'. (Not in _unknown_indices: what a node or element
+        # has there is read as a flow.)
+        added = {f"{end.id}.P": last, f"{end.id}.Pt": last}
         try:
-            # The elements give their slopes by a boundary's pressure too; they
-            # go to the last column.
-            index.update(dict.fromkeys(names, len(z) - 1))
-            self._end.Pt = float(z[-1])
-            F, J = self._solver._residuals_and_jacobian(z)  # noqa: SLF001
+            solver.unknown_names = [*names, f"{end.id}.Pt"]
+            solver._name_to_index |= added  # noqa: SLF001
+            end.Pt = float(z[-1])
+            F, J = solver._residuals_and_jacobian(z)  # noqa: SLF001
         except (ValueError, RuntimeError, ArithmeticError):
             return None
         finally:
-            self._end.Pt = own
-            for name in names:
-                index.pop(name, None)
+            end.Pt, solver.unknown_names = own, names
+            for name in added:
+                solver._name_to_index.pop(name, None)  # noqa: SLF001
         slopes = J.toarray() * self._unit
         size = np.maximum(np.abs(slopes).max(axis=1), np.finfo(float).tiny)
         F, slopes = np.asarray(F) / size, slopes / size[:, None]
@@ -164,7 +184,7 @@ class SolutionCurve:
             size = np.abs(change).max()
             if size < ON_CURVE:
                 return z + change * self._unit, slopes[: len(z) - 1]
-            part = min(1.0, 1.0 / size)
+            part = 1.0
             for _ in range(_NEWTON_HALVINGS):
                 there = z + part * change * self._unit
                 rows = rows_at(there)
@@ -180,8 +200,9 @@ class SolutionCurve:
 
     def _tangent(self, slopes: np.ndarray) -> np.ndarray:
         """The curve's direction, onward. Its sign follows the determinant of the
-        rows and the direction, which is one along the whole curve: also past a
-        corner of more than 90 degrees, where the direction before it misleads.
-        (On both sides of a kink the slopes along it are the same.)"""
+        rows and the direction, which stays the same along a curve, also past a
+        corner of more than 90 degrees, where the direction before it misleads:
+        the rows on both sides of a kink have the same slopes within the surface
+        that divides them. Only where another curve crosses does it change."""
         along = np.linalg.svd(slopes)[2][-1]
         return along * self._sense * np.linalg.slogdet(np.vstack([slopes, along]))[0]

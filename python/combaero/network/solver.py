@@ -5927,11 +5927,8 @@ class NetworkSolver:
     def _boundary_seed_relay(self, nid: str) -> dict:
         """A flow boundary's relay from its own state alone: d(Pt)/d(own Pt
         unknown) = 1, no T or Y sensitivity (its T and Y are fixed)."""
-        out: dict = {}
-        for global_idx in self._unknown_indices.get(nid, []):
-            if self.unknown_names[global_idx].endswith(".Pt"):
-                out[global_idx] = {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 1.0}
-        return out
+        i = self._name_to_index.get(f"{nid}.Pt")
+        return {} if i is None else {i: {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 1.0}}
 
     def _propagate_pass(
         self,
@@ -6343,15 +6340,11 @@ class NetworkSolver:
                     )
                     pkg["T"] += float(mix_res.dTt_mix_dQ)
 
-            # 3. Add own unknowns (Pt) to the relay
-            node_unks = self._unknown_indices.get(nid, [])
-            for unk_idx in node_unks:
-                unk_name = self.unknown_names[unk_idx]
-                if unk_name.endswith(".Pt"):
-                    node_relay = relay[nid].setdefault(
-                        unk_idx, {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 0.0}
-                    )
-                    node_relay["Pt"] = 1.0
+            # 3. Add the node's own Pt to the relay
+            i_Pt = self._name_to_index.get(f"{nid}.Pt")
+            if i_Pt is not None:
+                own = {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 0.0}
+                relay[nid].setdefault(i_Pt, own)["Pt"] = 1.0
 
         return relay
 
@@ -8644,8 +8637,8 @@ class NetworkSolver:
         The two gap flows of a cold start meet inside the array, and that root
         exists in a narrow band of end pressures only. Outside it one flow, from
         the higher end, runs the whole gap: the layout of an array with one end
-        above its supply, which solves cold. A single curve joins the two
-        layouts and turns back many times between them, so it is followed by its
+        above its supply, which solves cold. For one array a single curve joins the
+        two layouts and turns back many times between them, so it is followed by its
         length (``SolutionCurve``, #1681), one end after the other."""
         t0 = time.time()
         ends = {nid: self.network.nodes[nid] for nid in low_ends}
