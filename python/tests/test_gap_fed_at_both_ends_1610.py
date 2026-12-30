@@ -173,7 +173,6 @@ def test_a_climb_that_does_not_arrive_changes_nothing(monkeypatch: pytest.Monkey
     s.solve(timeout=None)
     assert g.nodes["near"].Pt == 1.22e5
     assert not s._in_gap_climb  # noqa: SLF001
-    assert g.nodes["near"].__class__ is PressureBoundary
     assert 1 <= sum(P == 1.22e5 for P, seeded, _, _ in tried if seeded) <= MAX_STEPS
 
 
@@ -246,7 +245,7 @@ def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_doomed_start_is_cut_short() -> None:
-    """Evaluations of the whole solve at 1.23 bar, cold start and climb: 233. The
+    """Evaluations of the whole solve at 1.23 bar, cold start and climb: 228. The
     cold start crawled for as long as it might until #1652: 416 with the limit
     of 200, 716 with one of 500."""
     s = NetworkSolver(_array(1.23e5, 1.22e5))

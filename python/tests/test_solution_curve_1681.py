@@ -9,33 +9,93 @@ in steps of pressure ended beside them.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 
 import numpy as np
 import pytest
 from test_gap_fed_at_both_ends_1610 import _array, _gap, _solve
 
-from combaero.network import NetworkSolver
+import combaero as cb
+from combaero.network import (
+    ChannelElement,
+    CombustorNode,
+    EnergyBoundary,
+    FlowNetwork,
+    FuelBoundary,
+    HoleCd,
+    ImpingementArray,
+    LosslessConnectionElement,
+    NetworkSolver,
+    OrificeElement,
+    PlenumNode,
+    PressureBoundary,
+)
 from combaero.network._solution_curve import SolutionCurve
 
 
-def _followed(near: float, far: float, ducts: bool = False, friction: float = 0.5) -> dict:
-    """The climb alone, without the cold start before it: the solution, and the
-    curve's points (step, z, tangent) as they were reached."""
-    s = NetworkSolver(_array(near, far, ducts, friction))
-    points: list = []
-    inner = SolutionCurve._step  # noqa: SLF001
+def _quietly(run: Callable[[], dict | None]) -> dict | None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return run()
 
-    def step(self: SolutionCurve, z: np.ndarray, along: np.ndarray, length: float):  # noqa: ANN202
-        out = inner(self, z, along, length)
-        rows = None if out is None else self._rows(out[0])  # noqa: SLF001
-        points.append((length, self, out, rows))
+
+def _followed(g: FlowNetwork) -> tuple[dict | None, list[tuple[SolutionCurve, np.ndarray]]]:
+    """The climb alone, without the cold start before it: the solution, and the
+    curve's points as they were reached."""
+    s = NetworkSolver(g)
+    points: list[tuple[SolutionCurve, np.ndarray]] = []
+    inner = SolutionCurve._correct  # noqa: SLF001
+
+    def correct(self: SolutionCurve, z: np.ndarray, goal: float | None = None):  # noqa: ANN202
+        out = inner(self, z, goal)
+        if out is not None and goal is None:
+            points.append((self, out[0]))
         return out
 
-    with pytest.MonkeyPatch.context() as m, warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        m.setattr(SolutionCurve, "_step", step)
-        sol = s._solve_gap_climb(s._low_gap_ends(), "hybr", None, None, True)  # noqa: SLF001
-    return {"sol": sol, "points": points, "solver": s}
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(SolutionCurve, "_correct", correct)
+        sol = _quietly(lambda: s._solve_gap_climb(s._low_gap_ends(), "hybr", None, None, True))  # noqa: SLF001
+    return sol, points
+
+
+def _with_outlet(g: FlowNetwork, end: str) -> FlowNetwork:
+    """A duct from the array's end to 0.9 bar: the end serves it as well."""
+    g.add_node(PressureBoundary("out", Pt=0.9e5, Tt=900.0))
+    g.add_element(ChannelElement("leak", end, "out", length=0.1, diameter=0.01))
+    return g
+
+
+def _with_hole(g: FlowNetwork, end: str) -> FlowNetwork:
+    """An orifice from 1.6 bar into the array's end."""
+    g.add_node(PressureBoundary("in", Pt=1.6e5, Tt=900.0))
+    g.add_element(OrificeElement("hole", "in", end, Cd=0.7, diameter=0.01, correlation="fixed"))
+    return g
+
+
+def _with_combustor(g: FlowNetwork, end: str) -> FlowNetwork:
+    """The array's end is the only air of a combustor with a fuel controller."""
+    Y = list(cb.species.pure_species("CH4"))
+    g.add_node(CombustorNode("B"))
+    g.add_node(PressureBoundary("out", Pt=0.9e5))
+    g.add_node(FuelBoundary("F", combustor="B", Tt_target=1900.0, Tt=300.0, Y=Y))
+    g.add_element(ChannelElement("air", end, "B", length=0.1, diameter=0.02))
+    g.add_element(ChannelElement("exit", "B", "out", length=0.1, diameter=0.03))
+    g.add_element(LosslessConnectionElement("fuel", "F", "B"))
+    return g
+
+
+def _one_boundary() -> FlowNetwork:
+    """The array with one boundary behind both ends, each through its duct."""
+    array = _array(1.1e5, 1.1e5, ducts=True, friction=0.3)
+    g = FlowNetwork()
+    for node in array.nodes.values():
+        if node.id != "far":
+            g.add_node(node)
+    for e in array.elements.values():
+        back = ChannelElement("far_d", "far_p", "near", length=0.1, diameter=0.05)
+        g.add_element(back if e.id == "far_d" else e)
+    g.nodes["near"].Tt = 1700.0
+    return g
 
 
 @pytest.mark.parametrize(
@@ -59,64 +119,171 @@ def test_ends_at_nearly_one_pressure_solve(
 
 
 def test_the_curve_turns_back_and_every_point_is_a_solution() -> None:
-    out = _followed(1.22e5, 1.22e5)
-    assert out["sol"] is not None
-    pressures = []
-    for _, curve, point, rows in out["points"]:
-        if point is None:
-            continue
-        pressures.append(point[0][curve._pressure])  # noqa: SLF001
-        assert np.abs(rows[0]).max() < 1e-6
-    rising = np.diff(pressures) > 0.0
+    sol, points = _followed(_array(1.22e5, 1.22e5, friction=0.5))
+    assert sol is not None
+    for curve, z in points:
+        assert np.abs(curve._rows(z)[0]).max() < 1e-6  # noqa: SLF001
+    rising = np.diff([z[-1] for _, z in points]) > 0.0
     assert np.count_nonzero(rising[1:] != rising[:-1]) >= 2
 
 
+@pytest.mark.parametrize(
+    "network",
+    [
+        lambda: _array(1.22e5, 1.22e5, friction=0.5),
+        lambda: _array(1.4007e5, 1.4e5, ducts=True, friction=0.3),
+        lambda: _array(6.0e5, 6.1e5, friction=1.0),  # starts choked
+        lambda: _with_outlet(_array(1.222e5, 1.22e5, friction=0.5), "far"),
+        lambda: _with_combustor(_array(1.22e5, 1.2212e5, friction=0.5), "near"),
+        # A hole reads the static pressure where it leaves, ducts the total one.
+        lambda: _with_hole(_array(1.222e5, 1.22e5, friction=0.5), "far"),
+        _one_boundary,
+    ],
+    ids=["plain", "ducts", "choked", "outlet", "combustor", "hole", "one boundary"],
+)
+def test_the_slopes_by_the_ends_pressure(network: Callable[[], FlowNetwork]) -> None:
+    """The last column of the rows, against central differences in the best of
+    three steps, at every third point of the curve."""
+    sol, points = _followed(network())
+    assert sol is not None
+    for curve, z in points[::3]:
+        slopes = curve._rows(z)[1]  # noqa: SLF001
+        unit = curve._unit  # noqa: SLF001
+        raw = _raw(curve, z, True) * unit
+        size = np.abs(raw).max(axis=1) / np.abs(slopes[:, :-1]).max(axis=1)
+        off = [
+            np.abs(
+                (_raw(curve, z + d, False) - _raw(curve, z - d, False)) / (2.0 * h) / size
+                - slopes[:, -1]
+            )
+            for h in (1e-4, 1e-5, 1e-6)
+            for d in [h * unit * np.eye(len(z))[-1]]
+        ]
+        assert np.min(off, axis=0).max() < 1e-7
+
+
+def _raw(curve: SolutionCurve, z: np.ndarray, slopes: bool) -> np.ndarray:
+    """The network's own residuals at ``z``, or their slopes by its unknowns."""
+    end, own = curve._end, curve._end.Pt  # noqa: SLF001
+    try:
+        end.Pt = float(z[-1])
+        F, J = curve._solver._residuals_and_jacobian(z[:-1])  # noqa: SLF001
+    finally:
+        end.Pt = own
+    return np.pad(J.toarray(), ((0, 0), (0, 1))) if slopes else np.asarray(F)
+
+
 def test_a_choked_end_comes_off_its_choke() -> None:
-    """The lower end draws all it can: its pressure rises while its flow stays,
-    and at the corner behind that only a short step gets on."""
-    out = _followed(6.0e5, 6.1e5, friction=1.0)
-    assert out["sol"] is not None
-    taken = [(p[0][-1], p[0][c._pressure]) for _, c, p, _ in out["points"] if p is not None]  # noqa: SLF001
-    (m0, P0), (m1, P1) = taken[:2]
-    assert P1 > P0 + 1e3
-    assert m1 == pytest.approx(m0, rel=1e-5)
+    """The lower end draws all it can: its pressure rises while its flow stays."""
+    sol, points = _followed(_array(6.0e5, 6.1e5, friction=1.0))
+    assert sol is not None
+    curve = points[0][0]
+    m = curve._solver.unknown_names.index("ia__x0.m_dot")  # noqa: SLF001
+    (z0, z1) = (z for _, z in points[:2])
+    assert z1[-1] > z0[-1] + 1e3
+    assert z1[m] == pytest.approx(z0[m], rel=1e-5)
 
 
 @pytest.mark.parametrize(
     ("near", "far", "friction"),
     [
-        # Neither with 50 steps, nor with a shortest one of 1e-3, nor with points
-        # 1e-4 off the curve.
-        (6.3e5, 6.0e5, 1.0),
-        # The first point at the end's own pressure is no solution of the array:
-        # not with steps of 0.3 past it.
-        (4.725e5, 4.5e5, 0.3),
+        (1.28e5, 1.22e5, 0.05),  # not with MAX_STEPS 50
+        (1.25e5, 1.22e5, 0.05),  # not with SHORTEST_STEP 0.01
+        (2.0e5, 2.0e5, 1.0),  # not where a long step goes on past the goal
     ],
 )
 def test_arrays_that_need_the_steps_constants(near: float, far: float, friction: float) -> None:
-    assert _followed(near, far, friction=friction)["sol"] is not None
+    assert _followed(_array(near, far, friction=friction))[0] is not None
 
 
-def test_the_freed_end_still_takes_its_gas_at_its_static_pressure() -> None:
-    """The far end, behind a duct, draws at the start of the climb. As a plain
-    flow boundary it would keep the duct's velocity head, and the start would be
-    no solution."""
-    out = _followed(1.4007e5, 1.4e5, ducts=True, friction=0.1)
-    assert out["sol"] is not None
-    _, curve, point, _ = out["points"][0]
-    assert point is not None
-    assert curve._free.exit_head_lost(True)  # noqa: SLF001
+@pytest.mark.parametrize("build", [_with_outlet, _with_combustor])
+@pytest.mark.parametrize(("near", "far"), [(1.22e5, 1.2212e5), (1.22122e5, 1.22e5)])
+def test_an_end_that_serves_something_else(
+    build: Callable[[FlowNetwork, str], FlowNetwork], near: float, far: float
+) -> None:
+    """The lower end. It stays the same boundary while the curve is followed: as a
+    flow boundary it delivered a mix, and a combustor on it was refused."""
+    g = build(_array(near, far, friction=0.5), "near" if near < far else "far")
+    sol, _ = _followed(g)
+    assert sol is not None
 
 
-def test_the_boundary_is_itself_again() -> None:
+def test_one_boundary_that_feeds_both_ends() -> None:
+    """At the supply's pressure it all stands still: the curve starts from rest."""
+    assert _followed(_one_boundary())[0] is not None
+
+
+def test_a_corner_of_more_than_a_right_angle() -> None:
+    """Two arrays on one supply and between the same ends. Led by the direction
+    before the corner, the curve went back and forth at it for all its steps."""
+    g = _array(1.4e5, 1.4e5, friction=0.5)
+    second = ImpingementArray(
+        "ib", n_rows=5, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048, plate_thickness=2e-3,
+        hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+    )  # fmt: skip
+    second.add_to(g, "supply", "far", bypass="near")
+    for i in range(6):
+        g.elements[f"ib__x{i}"].surface.f_multiplier = 0.5
+    sol, points = _followed(g)
+    assert sol is not None
+    along = [curve._tangent(curve._rows(z)[1]) for curve, z in points]  # noqa: SLF001
+    assert min(a @ b for a, b in zip(along, along[1:], strict=False)) < 0.0
+
+
+def test_an_unknown_heat_has_its_own_scale() -> None:
+    """One row's node is held at 900 K: its heat, in W, is an unknown as well. In
+    steps of one watt the curve did not get there."""
+    g = _array(1.22e5, 1.22e5, friction=0.5)
+    g.nodes["ia__c4"].add_energy_boundary(EnergyBoundary("q", Tt_target=900.0))
+    assert _followed(g)[0] is not None
+
+
+def test_a_large_line_beside_the_array_sets_no_scale() -> None:
+    """40 bar and 1 m bore, in no connection with it."""
+    g = _array(1.1e5, 1.1e5, friction=0.5)
+    g.add_node(PressureBoundary("in40", Pt=40.0e5))
+    g.add_node(PlenumNode("mid"))
+    g.add_node(PressureBoundary("out40", Pt=39.0e5))
+    g.add_element(ChannelElement("l1", "in40", "mid", length=1.0, diameter=1.0))
+    g.add_element(ChannelElement("l2", "mid", "out40", length=1.0, diameter=1.0))
+    assert _followed(g)[0] is not None
+
+
+def test_the_boundary_has_its_pressure_back() -> None:
+    """After an interruption on the way as well, and no unknown is left over."""
     s = NetworkSolver(_array(1.22e5, 1.22e5, friction=0.5))
     end = s.network.nodes["near"]
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        assert s._solve_gap_climb({"near": 1.0e5}, "hybr", 0.0, None, True) is None  # noqa: SLF001
-        assert s.network.nodes["near"] is end
-        assert end.Pt == 1.22e5
-        assert s._solve_gap_climb({"near": 1.0e5}, "hybr", None, None, True) is not None  # noqa: SLF001
-    assert s.network.nodes["near"] is end
+    inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
+
+    def interrupted(*a: object, **k: object) -> tuple:
+        if end.Pt not in (1.0e5, 1.22e5):
+            count[0] += 1
+            if count[0] == 5:
+                raise KeyboardInterrupt
+        return inner(*a, **k)  # type: ignore[arg-type]
+
+    s._residuals_and_jacobian = interrupted  # type: ignore[method-assign]  # noqa: SLF001
+    with pytest.raises(KeyboardInterrupt):
+        _quietly(lambda: s._solve_gap_climb({"near": 1.0e5}, "hybr", None, None, True))  # noqa: SLF001
     assert end.Pt == 1.22e5
-    assert "near.P" not in s.unknown_names
+    assert not {"near.P", "near.Pt"} & s._name_to_index.keys()  # noqa: SLF001
+
+
+def test_the_curve_ends_with_the_time() -> None:
+    s = NetworkSolver(_array(1.22e5, 1.22e5, friction=0.5))
+    s.network.nodes["near"].Pt = 1.0e5
+    x = np.asarray(_quietly(lambda: s.solve(timeout=None))["__x_solution__"])
+    s.network.nodes["near"].Pt = 1.22e5
+    asked = []
+
+    def out_of_time() -> bool:
+        asked.append(1)
+        return len(asked) > 3
+
+    def finish(x: np.ndarray) -> dict:
+        raise AssertionError("not on the way yet")
+
+    end = s.network.nodes["near"]
+    assert SolutionCurve(s, end).follow(x, 1.0e5, finish, out_of_time) is None
+    assert len(asked) == 4
+    assert end.Pt == 1.22e5  # exactly: the array is solved at it

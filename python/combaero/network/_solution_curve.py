@@ -2,13 +2,12 @@
 
 They form a curve, and neither the pressure nor the flow of the boundary can
 lead along it. An impingement gap fed at both ends has a solution at every end
-pressure, but the curve turns back each time the place where the two flows meet
-passes a row, about ten times within 0.1 % of equal pressures, and a step in
-pressure lands beside it. Over the flow it turns back too, and a choked end
-keeps its flow while its pressure moves. So the curve is followed by its own
-length (pseudo-arclength continuation): the boundary's pressure and its flow are
-both unknown, one unknown more than there are rows. A step goes along the
-tangent, and Newton brings it back the shortest way.
+pressure, but the curve turns back nearly every time the place where the two
+flows meet passes a row, and a step in pressure lands beside it. Over the flow
+it turns back too, and a choked end keeps its flow while its pressure moves. So
+the curve is followed by its own length (pseudo-arclength continuation): the
+boundary's pressure is one unknown more than there are rows. A step goes along
+the tangent, and Newton brings it back the shortest way.
 """
 
 from __future__ import annotations
@@ -18,32 +17,34 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .components import MassFlowBoundary, PressureBoundary
+from .components import PressureBoundary
 
 if TYPE_CHECKING:
     from .solver import NetworkSolver
 
-# Lengths are in units of the largest flow (flows) and of the span of the
-# boundary pressures (pressures). Each constant was scanned on 468 arrays of
+# Lengths are in units of the largest flow (flows), of the span of the boundary
+# pressures (pressures), and of an unknown's own size (any other). Each constant was scanned on 468 arrays of
 # jets, each followed from its low end at the supply's pressure: 455 arrive, the
 # other 13 have no start to follow from. "Flat" is all 455.
-#: The first step (flat from 0.001 to 1) and the longest (0.25 to 8).
+#: The first step (flat from 0.001 to 1) and the longest (0.05 to 30, at 0.25
+#: with a third more evaluations).
 FIRST_STEP = 0.1
 LONGEST_STEP = 1.0
-#: A step that fails is shortened (flat from 0.1 to 0.5), one that succeeds
-#: lengthened (1.5 to 4), by these.
+#: A step that fails is shortened (flat from 0.1 to 0.8), one that succeeds
+#: lengthened (1.2 to 4), by these.
 SHORTEN = 0.25
 LENGTHEN = 2.0
 #: Where the pressure passes the goal and no solution is found there, a longer
 #: step is shortened before going on. Flat from 0.001 to 0.1; at 0.3 three arrays
-#: do not arrive, without it 42.
+#: do not arrive, without it 38.
 CROSSING_STEP = 0.01
-#: The curve is given up where even this step fails: flat from 1e-4 down, at 1e-3
-#: two do not arrive. A choked end needs it, where the curve has corners.
-SHORTEST_STEP = 1e-6
-#: Newton's last change: flat from 1e-5 to 1e-8, at 1e-4 two do not arrive.
+#: The curve is given up where even this step fails: flat from 1e-3 down, at 0.01
+#: seven do not arrive. With 1e-6 it creeps at a jump instead, where a flow that
+#: turns round brings another gas.
+SHORTEST_STEP = 1e-4
+#: Newton's last change: flat from 1e-3 to 1e-8.
 ON_CURVE = 1e-6
-#: Steps along the curve, failed ones included: flat from 100, at 50 three do not
+#: Steps along the curve, failed ones included: flat from 100, at 50 one does not
 #: arrive.
 MAX_STEPS = 200
 #: Newton's steps (flat from 3 to 12) and the halvings of each (1 to 6).
@@ -51,116 +52,92 @@ _NEWTON_STEPS = 8
 _NEWTON_HALVINGS = 3
 
 
-class _FreeEnd(MassFlowBoundary):
-    """A pressure boundary with its flow given and its pressure unknown. What
-    leaves by it still leaves by a pressure boundary."""
-
-    def __init__(self, end: PressureBoundary) -> None:
-        super().__init__(end.id, m_dot=0.0, Tt=end.Tt, Y=end.Y)
-        self.exit_head_lost = end.exit_head_lost
-
-
 class SolutionCurve:
     """The curve of ``solver``'s network over the pressure of ``end``. A point z
-    on it is the unknowns with ``end`` freed, then what it supplies [kg/s]."""
+    on it is the unknowns, then that pressure [Pa]."""
 
     def __init__(self, solver: NetworkSolver, end: PressureBoundary) -> None:
-        self._solver, self._end, self._free = solver, end, _FreeEnd(end)
-        self._sink = solver._is_sink(end.id)  # noqa: SLF001
+        self._solver, self._end = solver, end
 
     def follow(
         self,
-        x: dict[str, float],
+        x: np.ndarray,
         Pt: float,
-        goal: float,
-        finish: Callable[[dict[str, float]], dict[str, Any]],
+        finish: Callable[[np.ndarray], dict[str, Any]],
         out_of_time: Callable[[], bool],
     ) -> dict[str, Any] | None:
-        """From the solution ``x`` (by unknown name) at ``Pt`` to where the
-        boundary has the higher pressure ``goal``. ``finish`` solves the network
-        itself from there, its boundary back in place; the first success is the
+        """From the solution ``x`` at the pressure ``Pt`` up to the boundary's own.
+        ``finish`` solves the network itself from there; the first success is the
         result, None if there is none."""
-        self._put(self._free)
-        try:
-            z = self._start(x, Pt)
-            point = self._correct(z)
-            if point is None:
+        goal = float(self._end.Pt)
+        self._unit = self._units(x, goal - Pt)
+        point = self._correct(np.append(x, Pt))
+        if point is None:
+            return None
+        z, slopes = point
+        self._sense = 1.0
+        self._sense = float(np.copysign(1.0, self._tangent(slopes)[-1]))  # the pressure rises
+        along, step = self._tangent(slopes), FIRST_STEP
+        for _ in range(MAX_STEPS):
+            if out_of_time() or step < SHORTEST_STEP:
                 return None
-            z, slopes = point
-            up = np.zeros(len(z))
-            up[[self._pressure, -1]] = 1.0
-            along, step = self._tangent(slopes, up), FIRST_STEP
-            for _ in range(MAX_STEPS):
-                if out_of_time() or step < SHORTEST_STEP:
-                    return None
-                taken = self._step(z, along, step)
-                if taken is None:
+            point = self._correct(z + step * along * self._unit)
+            if point is None:
+                step *= SHORTEN
+                continue
+            z_next, slopes = point
+            before, after = z[-1] - goal, z_next[-1] - goal
+            if before * after <= 0.0 and before != after:
+                there = z + before / (before - after) * (z_next - z)
+                crossing = self._correct(there, goal)
+                if crossing is not None:
+                    sol = finish(crossing[0][:-1])
+                    if sol.get("__success__", False):
+                        return sol
+                if step > CROSSING_STEP:
                     step *= SHORTEN
                     continue
-                z_next, along_next = taken
-                before, after = z[self._pressure] - goal, z_next[self._pressure] - goal
-                if before * after <= 0.0 and before != after:
-                    there = z + before / (before - after) * (z_next - z)
-                    crossing = self._correct(there, goal)
-                    if crossing is not None:
-                        sol = self._finished(finish, crossing[0])
-                        if sol is not None:
-                            return sol
-                    if step > CROSSING_STEP:
-                        step *= SHORTEN
-                        continue
-                z, along, step = z_next, along_next, min(LENGTHEN * step, LONGEST_STEP)
-            return None
-        finally:
-            if self._solver.network.nodes[self._end.id] is self._free:
-                self._put(self._end)
-
-    def _put(self, node: PressureBoundary | _FreeEnd) -> None:
-        self._solver.network.nodes[self._end.id] = node
-        self._solver._build_x0()  # noqa: SLF001  # the unknowns' names and places
-
-    def _finished(
-        self, finish: Callable[[dict[str, float]], dict[str, Any]], z: np.ndarray
-    ) -> dict[str, Any] | None:
-        self._put(self._end)
-        sol = finish(dict(zip(self._names, z[:-1], strict=True)))
-        if sol.get("__success__", False):
-            return sol
-        self._put(self._free)
+            z, along = z_next, self._tangent(slopes)
+            step = min(LENGTHEN * step, LONGEST_STEP)
         return None
 
-    def _start(self, x: dict[str, float], Pt: float) -> np.ndarray:
-        solver, end = self._solver, self._end.id
-        self._names = list(solver.unknown_names)
-        self._pressure = self._names.index(f"{end}.Pt")
-        x = x | {f"{end}.P": Pt, f"{end}.Pt": Pt}
-        z = np.array([x[name] for name in self._names] + [0.0])
-        kinds = [name.rsplit(".", 1)[-1] for name in self._names] + ["m_dot"]
-        flows = np.array([kind.startswith("m_dot") for kind in kinds])
-        pressures = np.array([kind in ("P", "Pt") or kind.startswith("P_") for kind in kinds])
-        given = [n.Pt for n in solver.network.nodes.values() if isinstance(n, PressureBoundary)]
-        given += [self._end.Pt, Pt]
-        self._unit = np.where(pressures, max(given) - min(given), 1.0)
-        self._unit[flows] = np.abs(z[flows]).max()
-        rows = [owner for owner, _ in solver._row_kinds(z[:-1])]  # noqa: SLF001
-        self._mass_row = rows.index(f"node '{end}' mass")
-        # What it supplies closes its own balance.
-        self._free.m_dot = 0.0
-        z[-1] = -solver._residuals_and_jacobian(z[:-1])[0][self._mass_row]  # noqa: SLF001
-        return z
+    def _units(self, x: np.ndarray, rise: float) -> np.ndarray:
+        """The scale of each unknown, from the part of the network the boundary
+        is in: another part may be a hundred times as large."""
+        solver = self._solver
+        nodes, elements = next(c for c in solver._flow_components() if self._end.id in c[0])  # noqa: SLF001
+        names = solver.unknown_names
+        pressures = np.array([solver._is_pressure_unknown(n) or n.endswith("_jct") for n in names])  # noqa: SLF001
+        flows = np.array([solver._is_mdot_unknown(n) for n in names])  # noqa: SLF001
+        here = [i for e in elements for i in solver._unknown_indices.get(e, ()) if flows[i]]  # noqa: SLF001
+        given = [solver.network.nodes[n] for n in nodes]
+        given = [n.Pt for n in given if isinstance(n, PressureBoundary)]
+        span = max(max(given) - min(given), rise)
+        # The start's values too: with every pressure alike the solution is at
+        # rest. Any other unknown (a loop's temperature, a heat) has its own.
+        size = np.maximum(np.abs(x), np.abs(solver._build_x0()))  # noqa: SLF001
+        unit = np.where(pressures, span, np.maximum(size, 1.0))
+        unit[flows] = size[here].max()
+        return np.append(unit, span)
 
     def _rows(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
         """(F, dF/dz) in the units above, each row by its largest slope; None
         where the network has no state."""
-        self._free.m_dot = -z[-1] if self._sink else z[-1]
+        index, own = self._solver._name_to_index, self._end.Pt  # noqa: SLF001
+        names = [f"{self._end.id}.P", f"{self._end.id}.Pt"]
         try:
-            F, J = self._solver._residuals_and_jacobian(z[:-1])  # noqa: SLF001
+            # The elements give their slopes by a boundary's pressure too; they
+            # go to the last column.
+            index.update(dict.fromkeys(names, len(z) - 1))
+            self._end.Pt = float(z[-1])
+            F, J = self._solver._residuals_and_jacobian(z)  # noqa: SLF001
         except (ValueError, RuntimeError, ArithmeticError):
             return None
-        slopes = np.zeros((len(F), len(z)))
-        slopes[:, :-1] = J.toarray()
-        slopes[self._mass_row, -1] = 1.0
-        slopes *= self._unit
+        finally:
+            self._end.Pt = own
+            for name in names:
+                index.pop(name, None)
+        slopes = J.toarray() * self._unit
         size = np.maximum(np.abs(slopes).max(axis=1), np.finfo(float).tiny)
         F, slopes = np.asarray(F) / size, slopes / size[:, None]
         return (F, slopes) if np.isfinite(F).all() and np.isfinite(slopes).all() else None
@@ -175,10 +152,8 @@ class SolutionCurve:
             rows = self._rows(z)
             if rows is None or goal is None:
                 return rows
-            held = np.zeros(len(z))
-            held[self._pressure] = 1.0
-            off = (z[self._pressure] - goal) / self._unit[self._pressure]
-            return np.append(rows[0], off), np.vstack([rows[1], held])
+            off = (z[-1] - goal) / self._unit[-1]
+            return np.append(rows[0], off), np.vstack([rows[1], np.eye(len(z))[-1]])
 
         rows = rows_at(z)
         for _ in range(_NEWTON_STEPS):
@@ -203,15 +178,10 @@ class SolutionCurve:
             z = there
         return None
 
-    @staticmethod
-    def _tangent(slopes: np.ndarray, onward: np.ndarray) -> np.ndarray:
+    def _tangent(self, slopes: np.ndarray) -> np.ndarray:
+        """The curve's direction, onward. Its sign follows the determinant of the
+        rows and the direction, which is one along the whole curve: also past a
+        corner of more than 90 degrees, where the direction before it misleads.
+        (On both sides of a kink the slopes along it are the same.)"""
         along = np.linalg.svd(slopes)[2][-1]
-        return along if along @ onward > 0.0 else -along
-
-    def _step(
-        self, z: np.ndarray, along: np.ndarray, step: float
-    ) -> tuple[np.ndarray, np.ndarray] | None:
-        """(the point ``step`` further along the curve, the tangent there), None
-        if Newton does not get back to it."""
-        point = self._correct(z + step * along * self._unit)
-        return None if point is None else (point[0], self._tangent(point[1], along))
+        return along * self._sense * np.linalg.slogdet(np.vstack([slopes, along]))[0]

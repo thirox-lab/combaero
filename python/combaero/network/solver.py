@@ -8657,13 +8657,8 @@ class NetworkSolver:
         def left() -> float | None:
             return None if timeout is None else max(timeout - (time.time() - t0), 0.0)
 
-        def finish(x: dict[str, float]) -> dict[str, Any]:
-            return self._solve_impl(
-                timeout=left(),
-                x0=np.array([x[name] for name in self.unknown_names]),
-                max_evals=GAP_ATTEMPT_MAX_EVALS,
-                **kw,
-            )
+        def finish(x: np.ndarray) -> dict[str, Any]:
+            return self._solve_impl(timeout=left(), x0=x, max_evals=GAP_ATTEMPT_MAX_EVALS, **kw)
 
         sol: dict[str, Any] | None = None
         self._in_gap_climb = True
@@ -8684,12 +8679,12 @@ class NetworkSolver:
                 for nid, b in ends.items():
                     if sol is None or not sol.get("__success__", False):
                         break
-                    x = dict(
-                        zip(self.unknown_names, map(float, sol["__x_solution__"]), strict=True)
-                    )
                     b.Pt = own[nid]
                     sol = SolutionCurve(self, b).follow(
-                        x, low_ends[nid], own[nid], finish, lambda: left() == 0.0
+                        np.asarray(sol["__x_solution__"], dtype=float),
+                        low_ends[nid],
+                        finish,
+                        lambda: left() == 0.0,
                     )
         finally:
             for nid, b in ends.items():
