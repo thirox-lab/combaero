@@ -25,6 +25,7 @@ from combaero.network import (
     LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
+    NetworkMixtureState,
     NetworkSolver,
     PinFinModel,
     PlenumNode,
@@ -142,8 +143,8 @@ def test_a_ribbed_duct_is_the_smooth_one_of_its_friction(
     T_ext: float, T_in: float, PR: float, f_mult: float
 ) -> None:
     """Independent: the smooth duct's kernel marches T and P along x. Up to 71 %
-    too much flow before (PR 1.5, a tenth of the friction). The ribs' factor is
-    at the inlet's Re, which is most of what is left."""
+    too much flow before (PR 1.5, a tenth of the friction). Both have
+    their factor follow the temperature."""
     r = _solve(_net(PR, T_ext, T_in, f_mult=f_mult))[1]
     T_out = _T_out(r, T_in)
     assert abs(T_out / T_in - 1.0) > 0.1
@@ -249,7 +250,7 @@ def test_a_cooled_duct_short_of_its_choke_is_not_called_choked() -> None:
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("PR", [1.2, 4.0])
 def test_a_heated_chain_is_the_duct_it_divides(PR: float, reverse: bool) -> None:
-    """Even heat; in 4 segments between stations. Each reads its own inlet's Re."""
+    """Even heat; in 4 segments between stations."""
     kw = {"T_ext": 1.0e6, "h": 0.4, "reverse": reverse}
     one = _solve(_net(PR, **kw))[1]
     r = _solve(_net(PR, n=4, **kw))[1]
@@ -314,6 +315,50 @@ def test_network_slopes_of_a_mixed_gas() -> None:
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-7
 
 
+@pytest.mark.parametrize(("h", "f_mult"), [(2000.0, 1.0), (1.0e5, 1.0), (1.0e5, 0.2)])
+@pytest.mark.parametrize("PR", [2.2, 4.0])
+def test_a_cooled_pin_duct_is_held_by_its_first_gap(PR: float, h: float, f_mult: float) -> None:
+    """The gas is hottest there: no number of rows passes more than the sonic
+    flow of one gap at the inlet's state. Held at the last row only, two passed
+    11 % more than one, 60 % with a fifth of the friction (review of #1672)."""
+    X, T0 = _X, 1500.0
+    m = []
+    for rows in (1, 2, 3, 4, 8):
+        g = _net(PR, 300.0, T0, h=h, pins=True, f_mult=f_mult)
+        s = g.elements["d0"].surface
+        g.elements["d0"].surface = ConvectiveSurface(
+            area=s.area, model=PinFinModel(N_rows=rows), f_multiplier=f_mult
+        )
+        r = _solve(g)[1]
+        m.append(r["d0.m_dot"])
+    blockage = 1.0 - 1.0 / PinFinModel().S_D
+    G = cb.fanno_sonic_mass_flux(PR * 1.0e5, T0, X)
+    assert max(m) <= G * blockage * _A * (1.0 + 1e-6)
+    assert all(b <= a * (1.0 + 1e-6) for a, b in zip(m, m[1:], strict=False))
+    assert m[1] > 0.99 * m[0]  # the bound is at work
+
+
+def test_the_slopes_with_a_heat_of_nothing() -> None:
+    """At one T0 by chance, each end's slope is still its own: the friction's was
+    split in halves."""
+    from combaero.network.components import _DuctGas, _FrictionRise  # noqa: PLC0415
+
+    e = _net(1.5, 1500.0).elements["d0"]
+    law = e._surface_friction()  # noqa: SLF001
+    gas = NetworkMixtureState(P=1.4e5, Pt=1.5e5, Tt=400.0, m_dot=0.05, Y=_AIR)
+
+    def term(T_in: float, T_out: float) -> _FrictionRise:
+        gas.Tt = T_in
+        return _FrictionRise(law, 1.0, 0.05, 1.2e5, {}, _DuctGas(gas, "a", T_out, [("x", 1.0)]), _A)
+
+    t, h = term(400.0, 400.0), 0.04
+    fd_in = (term(400.0 + h, 400.0).dP - term(400.0 - h, 400.0).dP) / (2 * h)
+    fd_out = (term(400.0, 400.0 + h).dP - term(400.0, 400.0 - h).dP) / (2 * h)
+    assert t.extra["a.Tt"] == pytest.approx(fd_in, rel=1e-5)
+    assert t.extra["x"] == pytest.approx(fd_out, rel=1e-5)
+    assert abs(t.extra["x"] - t.extra["a.Tt"]) > 0.1 * abs(t.extra["x"])
+
+
 def test_without_a_wall_nothing_changes() -> None:
     r = _solve(_net(1.5, None))[1]
     assert "d0.rayleigh_in_momentum" not in r
@@ -347,3 +392,43 @@ def test_a_heated_taper(PR: float, ratio: float) -> None:
     if abs(ratio - 1.0) < 1e-3:
         for key in ("m_dot", "M_in_duct", "M_exit_duct", "mach_in", "choked"):
             assert runs[ratio][f"d0.{key}"] == pytest.approx(runs[1.0][f"d0.{key}"], rel=1e-5)
+
+
+@pytest.mark.parametrize("rows", [1, 4, 10])
+@pytest.mark.parametrize(("T_ext", "T_in"), [_HOT, _COLD])
+def test_a_pin_duct_is_the_smooth_one_of_its_friction(T_ext: float, T_in: float, rows: int) -> None:
+    """Below its choke, its rows' friction and heat spread along the duct. Their
+    factor is here at the mean temperature: 2 % where that nearly trebles."""
+    g = _net(1.05, T_ext, T_in, pins=True)
+    s = g.elements["d0"].surface
+    g.elements["d0"].surface = ConvectiveSurface(area=s.area, model=PinFinModel(N_rows=rows))
+    r = _solve(g)[1]
+    T_out, m = _T_out(r, T_in), r["d0.m_dot"]
+    assert abs(T_out / T_in - 1.0) > 0.1 and r["d0.choked"] == 0.0
+    law = g.elements["d0"]._surface_friction()  # noqa: SLF001
+    mu = cb.viscosity(0.5 * (T_in + T_out), 1e5, _X)
+    f = law.factor(m * law.D_c / (law.A_c * mu))[0]
+    darcy = law.K * f * (_A / law.A_c) ** 2 * 2.0 * _D / _L
+    assert m == pytest.approx(_smooth(1.05, T_in, T_out, darcy)[0], rel=2.5e-2)
+
+
+def test_a_cooled_pin_duct_can_be_held_by_a_row_between(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither the first nor the last: 1.7 % more with those two alone."""
+    from combaero.network import components  # noqa: PLC0415
+
+    def flow() -> float:
+        g = _net(2.059, 300.0, 1262.0, h=7640.0)
+        g.elements["d0"].surface = ConvectiveSurface(
+            area=0.0616, model=PinFinModel(N_rows=7), f_multiplier=0.909
+        )
+        return _solve(g)[1]["d0.m_dot"]
+
+    held, real = flow(), components._PinThroat.__init__  # noqa: SLF001
+
+    def ends_only(self: object, m: float, P: float, *args: object) -> None:
+        real(self, m, P, *args)
+        if 0.0 < args[-1] < 6.0 / 7.0:
+            self.dP, self.d_dm_a, self.extra = 0.0, 0.0, {}
+
+    monkeypatch.setattr(components._PinThroat, "__init__", ends_only)  # noqa: SLF001
+    assert flow() > 1.01 * held

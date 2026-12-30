@@ -3712,6 +3712,7 @@ class _FrictionRise:
         gas: _DuctGas,
         area: float,
         span: tuple[float, float] = (0.0, 1.0),
+        cells: int = cb.DUCT_HEAT_CELLS,
     ) -> None:
         state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
@@ -3729,22 +3730,18 @@ class _FrictionRise:
             by_m = (2.0 * q * f + q * df * Re) / abs(m) if m != 0.0 else 0.0
             return q * f, by_m, [by_mu * float(d) for d in dmu_dY], by_mu * dmu_dT, by_mu * dmu_dP
 
-        T_in, T_out = gas.T(span[0]), gas.T(span[1])
-        heated = T_in != T_out
+        # A heat of nothing, by chance, still has its slope by either end's T0.
+        heated = gas.T_out != float(state.Tt) or gas.keys != [(f"{src}.Tt", 1.0)]
         ends = [phi_at(x) for x in (span if heated else span[:1])]
         if heated:
-            r = cb.duct_heated_rise(abs(m), P, T_in, T_out, state.X, area, ends[0][0], ends[1][0])
-            by_phi = (float(r.d_dphi_in), float(r.d_dphi_out))
-            by_T = (
-                (span[0], float(r.d_dT_in) + by_phi[0] * ends[0][3]),
-                (span[1], float(r.d_dT_out) + by_phi[1] * ends[1][3]),
+            r = cb.duct_heated_rise(
+                abs(m), P, *(gas.T(x) for x in span), state.X, area, *(e[0] for e in ends), cells
             )
+            by_phi = (float(r.d_dphi_in), float(r.d_dphi_out))
+            by_T = (float(r.d_dT_in), float(r.d_dT_out))
         else:
-            r = cb.duct_friction_rise(abs(m), P, T_in, state.X, area, ends[0][0])
-            by_phi = (float(r.d_dphi),)
-            # At one T0 only by chance where the wall has a heat: half of the
-            # slope to either end's.
-            by_T = tuple((x, 0.5 * (float(r.d_dT) + float(r.d_dphi) * ends[0][3])) for x in span)
+            r = cb.duct_friction_rise(abs(m), P, float(state.Tt), state.X, area, ends[0][0])
+            by_phi, by_T = (float(r.d_dphi),), (float(r.d_dT),)
         self.choked = heated and bool(r.choked)
         self.dP = w * float(r.dP)
         self.d_dm_a = (  # d|m| = w dm, twice w
@@ -3758,8 +3755,8 @@ class _FrictionRise:
         self.d_dY: dict[int, float] = {}
         k = float(r.d_dP) + sum(b * e[4] for b, e in zip(by_phi, ends, strict=True))
         self.extra: dict[str, float] = {name: w * k * v for name, v in dP_end.items()}
-        for x, d in by_T:
-            gas.add_T(self.extra, x, w * d)
+        for x, d, b, e in zip(span, by_T, by_phi, ends, strict=False):
+            gas.add_T(self.extra, x, w * (d + b * e[3]))
         by_Y = [float(a) for a in r.d_dY]
         for b, e in zip(by_phi, ends, strict=True):
             by_Y = [a + b * d for a, d in zip(by_Y, e[2], strict=True)]
@@ -3770,14 +3767,16 @@ class _FrictionRise:
 
 
 class _PinThroat:
-    """What the duct's static ahead of its last pin row holds over ``P``, where
+    """What the duct's static ahead of a pin row holds over ``P``, where
     the gap between the pins (``gap``, of the duct's ``area``) would have to pass
     more than its sonic flow (#1661): the subsonic static in the duct of the
     total pressure at which the gap is at Mach 1, its gas at T0 ``at_row`` of the
-    way through the duct. Else ``dP`` 0, no term. The
-    last row is the one that chokes in a straight or a contracting duct, every
-    row before it has more pressure; in a widening one the first
-    (``_inlet_throat``)."""
+    way through the duct. Else ``dP`` 0, no term. The last row is the one that
+    chokes in a straight or a contracting duct, every row before it has more
+    pressure; in a widening one the first (``_inlet_throat``). In a cooled one
+    it can be any: a gap passes as 1 / sqrt(T0), and the hotter rows ahead can
+    need more than the friction between gives them, 11 % of the flow at two rows
+    from 1500 K with only the last one held (review of #1672)."""
 
     __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
 
@@ -3833,7 +3832,7 @@ def _surface_friction_terms(
 ) -> list[tuple[Any, str]]:
     """The friction of a compressible ribbed or pin-fin duct from the static
     ``P`` at its delivering end back, as (term, kind): "friction", and "pins"
-    between the last pin row and the others where that row is choked."""
+    ahead of a pin row that is choked."""
     if law.rows < 1:
         return [(_FrictionRise(law, f_mult, m, P, dP, gas, area), "friction")]
     w = 1.0 if m >= 0.0 else -1.0
@@ -3846,13 +3845,22 @@ def _surface_friction_terms(
         for name, d in ((own, term.d_dm_a), *term.extra.items()):
             dP[name] = dP.get(name, 0.0) + w * d
 
-    ahead = (law.rows - 1) / law.rows  # of the last row, of the duct and its heat
-    add(_FrictionRise(law, f_mult / law.rows, m, P, dP, gas, area, (ahead, 1.0)), "friction")
-    throat = _PinThroat(m, P, dP, gas, area, law.blockage * area, ahead)
-    if throat.dP != 0.0:
-        add(throat, "pins")
-    if law.rows > 1:
-        add(_FrictionRise(law, f_mult * ahead, m, P, dP, gas, area, (0.0, ahead)), "friction")
+    # The last row, whose gap chokes first where the gas gets no colder, and the
+    # others in one. Cooled, any of them can be the one: each on its own.
+    rows = law.rows
+    cooled = gas.T_out < float(gas.state.Tt)
+    cells = max(1, math.ceil(cb.DUCT_HEAT_CELLS / rows)) if cooled else cb.DUCT_HEAT_CELLS
+    end = rows
+    while end > 0:
+        start = end - 1 if cooled or end == rows else 0
+        span = (start / rows, end / rows)
+        part = f_mult * (end - start) / rows
+        add(_FrictionRise(law, part, m, P, dP, gas, area, span, cells), "friction")
+        if cooled or end == rows:
+            throat = _PinThroat(m, P, dP, gas, area, law.blockage * area, span[0])
+            if throat.dP != 0.0:
+                add(throat, "pins")
+        end = start
     return out
 
 

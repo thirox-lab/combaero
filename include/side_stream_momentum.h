@@ -238,7 +238,8 @@ struct HeatedRise {
 //   heated,  max of 120  0.15    0.044   0.012   0.003
 //   cooled,  max of 120  0.55    0.11    0.024   0.005
 // Second order, no plateau: 8 is where the largest is a tenth of a percent, at
-// 1 ms a call. Cooled past the analogy, sonic inside, it is first order: 2.6 at 8.
+// 1 ms a call. Sonic inside, cooled at or past the analogy, it is first order and
+// low: 2 to 3 % at 8, and the inlet's static then 17 to 19 % off.
 constexpr int DUCT_HEAT_CELLS = 8;
 
 HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
