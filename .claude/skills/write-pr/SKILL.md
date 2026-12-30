@@ -5,8 +5,7 @@ description: Use when writing or editing a pull request title, body or comment, 
 
 ### Title Rules
 - Conventional Commits, under 72 chars, scope in parens. The type list is open:
-  `feat`, `fix`, `refactor`, `perf`, `chore`, `docs`, `test`, `ci`, plus the
-  API-lifecycle pair this repo uses -- `remove(junction):`, `rename(junction):`.
+  `feat`, `fix`, `refactor`, `perf`, `chore`, `docs`, `test`, `ci`; a project may add its own (CLAUDE.md).
 
 ### Tone & General Rules
 - Be direct and high-signal. No conversational fluff, boilerplate templates, or
@@ -23,16 +22,16 @@ description: Use when writing or editing a pull request title, body or comment, 
   (the numbers, the reproducer's inputs); if not, omit it. The same holds for
   review-verdict comments.
 - End with the required attribution footer: the authoring agent's own footer
-  (Gemini's is in GEMINI.md).
+  (Claude Code: the attribution lines from the session; Gemini: GEMINI.md).
 - Label the PR: one type, at least one area, and the author's `agent:` label
-  (CLAUDE.md, "Labels"). The same applies to issues.
+  (CLAUDE.md of the project). The same applies to issues.
 - **A PR that resolves an issue says so in its BODY, as `Fixes #N`** (or
-  `Closes #N`), one line per issue, so GitHub closes it on merge. The merge
-  queue's squash commit takes the PR title and body: a `Fixes #N` only in a
+  `Closes #N`), one line per issue, so GitHub closes it on merge. The
+  squash commit takes the PR title and body: a `Fixes #N` only in a
   commit message, or `(#N)` in the title, closes nothing (four issues stayed
-  open after their fixes merged, 2026-11-25). A PR that only touches an issue
-  (a partial fix, a follow-up, a test) names it without the keyword ("Part of
-  #N", "See #N"), so it is not closed early. After the merge, check that each
+  open after their fixes merged, combaero 2026-11-25). A PR that only touches an
+  issue (a partial fix, a follow-up, a test) names it without the keyword ("Part
+  of #N", "See #N"), so it is not closed early. After the merge, check that each
   `Fixes` issue closed.
 
 ### Standard PR Body Structure
@@ -57,17 +56,22 @@ description: Use when writing or editing a pull request title, body or comment, 
 - State what you measured. State separately what you did NOT verify, and why.
   An untested path named in the PR is cheap; one discovered during a release is
   not.
+- After the last change of code, rerun what the numbers come from and read the
+  body against it. "None", "every" and "only" cover what the loop covered, and
+  the body names that (`attack-first`, section 3).
 - A negative result, reported, is a good outcome. Never widen a tolerance, drop
   a case, or tune against the score to make a PR look clean.
 
 ### Review-verdict comments
-One comment per independent review round, posted on the PR (the residual,
-Jacobian or default rule in CLAUDE.md), so a later audit of agent mistakes
-finds them on GitHub.
+One comment per independent review round, posted on the PR, so a later audit of
+agent mistakes finds them on GitHub. Which changes need a review: CLAUDE.md of
+the project.
 - **First line:** round, the head SHA reviewed, the verdict (ready / not ready /
   ship), and how many bugs were confirmed.
 - **Confirmed bugs:** each with its size and a reproducer a reader can rerun
-  (inputs and the call, not a script path), and the fix with its measured result.
+  (inputs and the call, not a script path), and the fix with its measured result. A
+  column or line says "What should have caught it": a check, not a wish. From
+  round 2 on, say for each whether an earlier fix caused it or missed it.
 - **Retracted:** claims the reviewer, or the PR body, made and then disproved,
   and why. They show where a reading went wrong.
 - **Notes, not regressions:** known limits found on the way, with the issue
