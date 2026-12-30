@@ -10,8 +10,8 @@ unsettled trial point; its combustor read 1449, 1726 or 1989 K depending on
 the point evaluated before), or raised instead of returning. Each evaluation
 now starts from the nodes' fallback states.
 
-What remains is at round-off: the Fanno kernels' warm starts (about 1e-12 of
-a row here, up to 4e-7 on a crossflow chain), a separate step.
+The last carrier, the start values the Fanno kernels kept on the ducts, went with
+the mass-flow row (#1652).
 """
 
 from __future__ import annotations
@@ -140,16 +140,9 @@ def _node_walled(material: str) -> FlowNetwork:
     return g
 
 
-def _cold_kernels(s: NetworkSolver) -> None:
-    """Drop the Fanno kernels' warm starts (a separate carrier, #1460)."""
-    for e in s.network.elements.values():
-        for k in ("_last_G", "_last_M_exit"):
-            e.__dict__.pop(k, None)
-
-
 def test_a_node_side_material_wall_does_not_carry_history() -> None:
     """F at a perturbed point, fresh and after F at the start: bitwise the
-    same once the Fanno warm starts are set aside. The wall read the
+    same. The wall read the
     chamber's flow left by the previous evaluation, and its k(T) fixed point
     started from the previous call's k."""
     fresh = NetworkSolver(_node_walled("inconel718"))
@@ -157,11 +150,8 @@ def test_a_node_side_material_wall_does_not_carry_history() -> None:
     x1 = x0.copy()
     for i, name in enumerate(fresh.unknown_names):
         x1[i] *= 1.07 if "m_dot" in name else 1.002
-    _cold_kernels(fresh)
     F_fresh = _F(fresh, x1)
     s = NetworkSolver(_node_walled("inconel718"))
     s._build_x0()  # noqa: SLF001
-    _cold_kernels(s)
     _F(s, x0)
-    _cold_kernels(s)
     assert np.array_equal(F_fresh, _F(s, x1))

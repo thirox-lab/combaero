@@ -163,7 +163,7 @@ def _flow(PR: float, T_in: float, T_out: float, K: float, cells: int) -> float:
     def over(m: float) -> float:
         G = m / _A
         P = max(float(_solver_tools.sonic_static_pressure(T_out, G, _AIR).P), 1.0e5)
-        P += cb.duct_heated_rise(m, P, T_in, T_out, _X, _A, K * G * G, K * G * G, cells).dP
+        P += cb.duct_heated_rise(m, P, T_in, T_out, _X, _A, [K * G * G] * (cells + 1)).dP
         return P + cb.channel_entry_head(m, P, T_in, _X, _A, 0.0).dP - PR * 1.0e5
 
     return brentq(over, 1e-6, 3.0, xtol=1e-13)
@@ -185,15 +185,19 @@ def test_without_heat_it_is_the_friction_rise() -> None:
     """The same value, and the two ends' slopes add up to its one."""
     m, P, T, phi = 0.08, 1.2e5, 450.0, 3.0e4
     a = cb.duct_friction_rise(m, P, T, _X, _A, phi)
-    b = cb.duct_heated_rise(m, P, T, T, _X, _A, 0.8 * phi, 1.2 * phi)
-    near = cb.duct_heated_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, phi, phi)
-    assert b.dP == a.dP and b.d_dm == a.d_dm and not b.choked
+    n = cb.DUCT_HEAT_CELLS
+    at = [cb.duct_heat_station(k, n) for k in range(n + 1)]
+    b = cb.duct_heated_rise(m, P, T, T, _X, _A, [phi * (0.8 + 0.4 * x) for x in at])
+    near = cb.duct_heated_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, [phi] * (n + 1))
+    assert b.dP == pytest.approx(a.dP, rel=1e-12) and not b.choked
+    assert b.d_dm == pytest.approx(a.d_dm, rel=1e-12)
     assert near.dP == pytest.approx(a.dP, rel=1e-3)
     assert b.d_dT_in + b.d_dT_out == pytest.approx(a.d_dT, rel=1e-3)
-    same = cb.duct_heated_rise(m, P, T, T, _X, _A, phi, phi)
+    same = cb.duct_heated_rise(m, P, T, T, _X, _A, [phi] * (n + 1))
     assert same.d_dT_in == pytest.approx(near.d_dT_in, rel=1e-4)
-    assert same.d_dphi_in == pytest.approx(near.d_dphi_in, rel=1e-4)
-    at_rest = cb.duct_heated_rise(0.0, P, T, 2.0 * T, _X, _A, 0.0, 0.0)
+    assert same.d_dphi == pytest.approx(near.d_dphi, rel=1e-4)
+    assert sum(same.d_dphi) == pytest.approx(a.d_dphi, rel=1e-12)
+    at_rest = cb.duct_heated_rise(0.0, P, T, 2.0 * T, _X, _A, [0.0] * (n + 1))
     assert at_rest.dP == 0.0
 
 
@@ -211,14 +215,15 @@ def test_the_kernels_slopes(
 ) -> None:
     """By every input, held at Mach 1 or not. Slopes were 6e-8 off at most in
     300 random ducts."""
-    x = [m, P, T_in, T_out, K * (m / _A) ** 2, 0.6 * K * (m / _A) ** 2]
+    x = [m, P, T_in, T_out, *(c * K * (m / _A) ** 2 for c in (0.6, 0.9, 0.7, 1.0, 1.1))]
 
     def dP(v: list[float], X: list[float] = _X) -> float:
-        return cb.duct_heated_rise(*v[:4], X, _A, *v[4:]).dP
+        return cb.duct_heated_rise(*v[:4], X, _A, v[4:]).dP
 
-    r = cb.duct_heated_rise(*x[:4], _X, _A, *x[4:])
+    r = cb.duct_heated_rise(*x[:4], _X, _A, x[4:])
     assert r.choked is choked
-    for i, name in enumerate(("d_dm", "d_dP", "d_dT_in", "d_dT_out", "d_dphi_in", "d_dphi_out")):
+    slopes = [r.d_dm, r.d_dP, r.d_dT_in, r.d_dT_out, *r.d_dphi]
+    for i, slope in enumerate(slopes):
         if x[i] == 0.0:
             continue
         h = 1e-5 * x[i]
@@ -226,7 +231,7 @@ def test_the_kernels_slopes(
         up[i] += h
         down[i] -= h
         fd = (dP(up) - dP(down)) / (2.0 * h)
-        assert getattr(r, name) * x[i] == pytest.approx(fd * x[i], rel=1e-6, abs=1e-6 * P)
+        assert slope * x[i] == pytest.approx(fd * x[i], rel=1e-6, abs=1e-6 * P)
     # Along a change of composition, some of the air replaced by CO2.
     to = np.array(cb.species.pure_species("CO2")) - np.array(_AIR)
     e = 1e-4
@@ -244,7 +249,8 @@ def test_a_cooled_duct_short_of_its_choke_is_not_called_choked() -> None:
         m = _flow(PR, T_in, T_out, K, cb.DUCT_HEAT_CELLS)
         G = m / _A
         assert 0.9e5 < _solver_tools.sonic_static_pressure(T_out, G, _AIR).P < 1.0e5
-        assert not cb.duct_heated_rise(m, 1.0e5, T_in, T_out, _X, _A, K * G * G, K * G * G).choked
+        phi = [K * G * G] * (cb.DUCT_HEAT_CELLS + 1)
+        assert not cb.duct_heated_rise(m, 1.0e5, T_in, T_out, _X, _A, phi).choked
 
 
 @pytest.mark.parametrize("reverse", [False, True])

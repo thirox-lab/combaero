@@ -175,17 +175,6 @@ export const QUANTITY_CATALOGUE: Record<
 		unit: "—",
 		format: (v) => (v > 0 ? "yes" : "no"),
 	},
-	// Rayleigh omission of a wall-heated compressible channel (#551)
-	rayleigh_omitted_frac: {
-		label: "Heating dPt omitted",
-		unit: "% Pt",
-		format: (v) => (v * 100).toFixed(2),
-	},
-	rayleigh_omitted: {
-		label: "Heating not in momentum",
-		unit: "—",
-		format: (v) => (v > 0 ? "yes" : "no"),
-	},
 	heat_area_ratio: {
 		label: "Heat area / wetted area",
 		unit: "—",

@@ -25,7 +25,6 @@ import numpy as np
 import pytest
 
 from combaero.network import NetworkSolver, PressureBoundary
-from combaero.network.solver import _KERNEL_WARM_STARTS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
@@ -81,14 +80,6 @@ def _perturbed_point(x_root: np.ndarray) -> np.ndarray:
     """Deterministic point distinct from x_root."""
     offsets = 0.015 * np.sin(np.arange(len(x_root), dtype=float) + 1.0)
     return x_root * (1.0 + offsets)
-
-
-def _clear_fanno_warm_starts(solver: NetworkSolver) -> None:
-    """Clear step-4 element-held Fanno warm starts so solver-state isolation is tested."""
-    for el in solver.network.elements.values():
-        for attr in _KERNEL_WARM_STARTS:
-            if attr in vars(el):
-                delattr(el, attr)
 
 
 @pytest.mark.parametrize(("family", "seed"), SNAPSHOT_CASES)
@@ -156,7 +147,6 @@ def test_fj_after_solve_matches_fresh_solver(family: str, seed: int) -> None:
     assert sol["__success__"], sol.get("__message__")
 
     xp = _perturbed_point(np.asarray(sol["__x_solution__"], dtype=float))
-    _clear_fanno_warm_starts(s_solved)
 
     s_fresh = NetworkSolver(net_fresh)
     s_fresh.network.resolve_all_topology()

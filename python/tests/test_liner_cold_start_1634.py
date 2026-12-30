@@ -77,10 +77,14 @@ def test_the_start_guess_charges_a_bleeding_duct_one_head() -> None:
     g = _liner(n, 7900.0, True)
     g.resolve_all_topology()
     segments = [g.elements[f"ln__s{i}"] for i in range(n + 1)]
-    assert [s._seed_exit_head() for s in segments] == [True] + [False] * n
+    # At the end it leaves by, whichever way it runs (#1652).
+    assert [s._seed_exit_head() for s in segments] == [False] * n + [True]
+    assert [s._seed_exit_head(False) for s in segments] == [True] + [False] * n
     head = 1.0 / (2.0 * 1.1 * _DUCT**2)
-    total = sum(s._seed_resistance(1.1, 1e5, 0.01) for s in segments)
-    assert head < total < 2.0 * head
+    along = [s._seed_resistance(1.1, 1e5, 0.01) for s in segments]
+    back = [s._seed_reverse_resistance(1.1, 1e5, 0.01) for s in segments]
+    assert head < sum(along) < 2.0 * head
+    assert sum(back) == pytest.approx(sum(along), rel=1e-12)
 
 
 def test_an_impingement_gap_keeps_a_head_a_row() -> None:

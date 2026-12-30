@@ -7,9 +7,9 @@ moving chamber paid no head (+255 % forward, -28 % reversed, #1152), and a
 reversed taper no area change (-37 %, #1153). An ``entry_K`` at a neighbour's
 station charged the head twice (-27 %, #1154).
 
-The two regimes are written independently of each other here, the mass-flow row
-through its end states and the pressure-form row through terms, and must agree
-to O(Ma^2).
+The two regimes take their heads from different kernels, the compressible one at
+the gas's own states and the incompressible one at one density, and must agree to
+O(Ma^2).
 """
 
 from __future__ import annotations
@@ -382,7 +382,7 @@ def test_a_fast_chain_ends_on_the_subsonic_side(PR: float, d: float, bleed: bool
     assert min(_over_sonic(r, 3)) > 1.1
     P = [r[f"n{i}.P"] for i in range(3)]
     if bleed and d == 5e-4 and PR == 2.15:
-        assert pytest.approx([141381.0, 135091.0, 126935.0], abs=2.0) == P
+        assert pytest.approx([141583.0, 135252.0, 127036.0], abs=2.0) == P
     # From below the sonic pressures, the same root or none.
     s = NetworkSolver(_fast_chain(PR, d=d, bleed=bleed))
     s._build_x0()

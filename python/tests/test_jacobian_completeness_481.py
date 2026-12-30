@@ -182,7 +182,7 @@ def test_the_unburned_temperature_is_the_enthalpy_mix(corr: object) -> None:
 
 
 def test_a_duct_fed_liner_at_duct_mach_half_differentiates_the_held_cd() -> None:
-    """#801: a duct-fed EffusionLiner at duct Mach 0.5, its panels straddling
+    """#801: a duct-fed EffusionLiner at duct Mach 0.57, its panels straddling
     McGreehan-Schotsch's Re floor (1e4). Below it the Cd value is held, so
     the panel row's implicit-function denominator 1 - K dCd/dm is 1, not the
     C++ continuation's; with the continuation every panel row was 2.98e-2 off
@@ -193,7 +193,7 @@ def test_a_duct_fed_liner_at_duct_mach_half_differentiates_the_held_cd() -> None
     import test_effusion_liner as tel
 
     s, r = tel._solve(tel._net(tel._liner(3, duct_height=0.005), p_in=1.4e5, p_out=1.2e5))
-    assert r["__element_diag__"]["ln__s0"]["M_in_duct"] == pytest.approx(0.5, abs=0.02)
+    assert r["__element_diag__"]["ln__s0"]["M_in_duct"] == pytest.approx(0.57, abs=0.02)
     x = np.array(r["__x_solution__"])
     re = [r["__element_diag__"][f"ln__p{i}"]["Re_hole"] for i in (1, 2, 3)]
     assert min(re) < 1e4 < max(re), re

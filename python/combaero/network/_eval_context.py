@@ -104,11 +104,6 @@ class EvalContext:
     #: element id -> (node the flow enters, exit Tt, node it comes from).
     #: Absent where no pass took the duct's flow into such a node (adiabatic).
     rayleigh_exit: dict[str, tuple[str, float, str]] = field(default_factory=dict)
-    #: Per node whose composition moves with x, an orthonormal basis of the
-    #: directions it moves in (``NetworkSolver._composition_directions``). Set
-    #: when the Jacobian is assembled, before any element Jacobian is read;
-    #: None until then (a residual reads no d/dY).
-    composition_directions: dict[str, list[Any]] | None = None
     eval_where: str = ""
     #: False when the last propagation into this context stopped unsettled
     #: (the pass cap or the early stop): its states are the last pass's.

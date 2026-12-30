@@ -130,7 +130,9 @@ def _zero_drive_net(kind: str) -> FlowNetwork:
 
 
 @pytest.mark.parametrize("kind", ["channel", "crossflow_segment"])
-def test_1209_duct_flow_row_has_its_sub_floor_slope_at_zero_drive(kind: str) -> None:
+def test_1209_a_duct_at_rest_has_its_laminar_slope(kind: str) -> None:
+    """The pressure its first flow takes, 128 mu L / (pi rho D^4): with f from
+    a drop in f m^2 that slope was 0, and Newton blind there (#1652)."""
     s = _fresh(_zero_drive_net(kind))
     names = list(s.unknown_names)
     x = np.array(s._build_x0(), dtype=float)
@@ -141,11 +143,12 @@ def test_1209_duct_flow_row_has_its_sub_floor_slope_at_zero_drive(kind: str) -> 
     _, J = s._residuals_and_jacobian(x)
     J = J.toarray()
     i = next(k for k, (o, _) in enumerate(s._row_kinds(x)) if o.endswith("'d1'"))
-    j = names.index("p.Pt")
-    h = 1e-3
+    j = names.index("d1.m_dot")
+    h = 1e-9
     xp, xm = x.copy(), x.copy()
     xp[j] += h
     xm[j] -= h
     fd = (s._residuals(xp)[i] - s._residuals(xm)[i]) / (2.0 * h)
-    assert fd == pytest.approx(1.5412e-5, rel=1e-3)  # Hagen-Poiseuille slope (#1216)
+    assert -1.0 / fd == pytest.approx(1.5412e-5, rel=1e-3)  # Hagen-Poiseuille (#1216)
     assert J[i, j] == pytest.approx(fd, rel=1e-4)
+    assert J[i, names.index("p.Pt")] == pytest.approx(-1.0, rel=1e-12)

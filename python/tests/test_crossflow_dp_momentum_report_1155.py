@@ -3,13 +3,11 @@
 #1150 made a stationed segment fed from a node at rest with no ``entry_K``
 the one with ``entry_K = 0``, and #1188 made their compressible rows the
 same dict. The compressible report still summed the entry term's full
-(1 + K) q, which the mass-flow row never adds (its dynamic head is the
-outlet closure's, only the loss K/(1 + K) of it goes on the outlet Pt):
-1759.4 Pa for ``entry_K = 0`` against 3.6e-14 for no ``entry_K`` (boundary
+(1 + K) q, which the mass-flow row of the time did not add: 1759.4 Pa for ``entry_K = 0`` against 3.6e-14 for no ``entry_K`` (boundary
 feed), 1663.9 Pa against -3.3e-13 (plenum feed). The report now applies the
 row's own share of each term (``_applied_momentum_drop``), so the two report
-the same in every feed at rest, both regimes, both directions; a set
-``entry_K`` reports its loss K q.
+the same in every feed at rest, both regimes, both directions. Since #1652
+the compressible row adds that head too, and reports it.
 """
 
 from __future__ import annotations
@@ -121,14 +119,9 @@ class _Zeroed:
 
 def _row_applied(el: object, a: object, b: object, flows: dict, terms: list) -> float:
     """The momentum drop the row itself applies: every term zeroed, minus in
-    full. Pressure-form row: the residual difference (exact). Mass-flow row:
-    the Pt the duct ends gain back, which the Fanno closure then sees."""
+    full: the residual difference."""
     # Friction is a term of a compressible ribbed row (#1659), not momentum.
     zeroed = [(_Zeroed(tt[0]) if tt[5] != "friction" else tt[0], *tt[1:]) for tt in terms]
-    if el.residual_scale_kind == "mdot":
-        s1, d1, _, _ = el._duct_ends(a, b, terms)
-        s0, d0, _, _ = el._duct_ends(a, b, zeroed)
-        return (s0.Pt - s1.Pt) + (d1.Pt - d0.Pt)
     try:
         el._momentum_terms = lambda *_a, **_k: terms
         full = el.residuals(a, b, flows)[0][0]
@@ -151,7 +144,7 @@ def _ribbed(g: object) -> object:
     ("regime", "ribbed", "kind"),
     [
         ("incompressible", False, "p"),
-        ("compressible", False, "mdot"),
+        ("compressible", False, "p"),
         # A compressible ribbed segment runs the pressure-form row: the
         # report branches on the row form, not on the regime.
         ("compressible", True, "p"),
@@ -161,9 +154,8 @@ def _ribbed(g: object) -> object:
 def test_a_set_entry_K_reports_what_its_row_applies(
     regime: str, ribbed: bool, kind: str, reversed_: bool
 ) -> None:
-    """entry_K = 0.5: the pressure-form row subtracts the full (1 + K) q, the
-    mass-flow row adds K/(1 + K) of it (the loss K q) to the outlet Pt. The
-    report equals what the row applies, measured from the row."""
+    """entry_K = 0.5: the row subtracts the full (1 + K) q. The report equals
+    what the row applies, measured from the row."""
     K = 0.5
 
     def build() -> object:
@@ -179,10 +171,7 @@ def test_a_set_entry_K_reports_what_its_row_applies(
         assert by_kind["entry"] > 1000.0  # the case is a real test
     applied = _row_applied(el, a, b, flows, terms)
     reported = r["__element_diag__"]["x"]["dP_momentum"]
-    # Mass-flow row: the station halves pass through the end closures as
-    # static shifts, dPt/dP = 1 + O(M^2) (M ~ 0.05 here, a few 1e-3 of them).
-    rel = 1e-12 if kind == "p" else 5e-3
-    assert reported == pytest.approx(applied, rel=rel, abs=1e-9)
+    assert reported == pytest.approx(applied, rel=1e-12, abs=1e-9)
 
 
 @pytest.mark.parametrize("regime", t.REGIMES)

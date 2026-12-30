@@ -372,9 +372,7 @@ class SecondLawReport:
         st_in, st_out = copy.copy(st_in), copy.copy(st_out)
         st_in.m_dot = st_out.m_dot = m
         flows = self.solver._network_flows(element, self.x)
-        terms = element._momentum_terms(st_in, st_out, flows, self.ctx)
-        src, dst, _, _ = element._duct_ends(st_in, st_out, terms, self.ctx)
-        return float((src if m >= 0.0 else dst).Pt)
+        return element._inlet_total(st_in, st_out, flows, self.ctx)
 
     # -- control volumes ---------------------------------------------------
 

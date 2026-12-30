@@ -71,7 +71,8 @@ def test_a_flat_duct_has_its_own_friction(kind: str, PR: float) -> None:
         D: cb.fanno_channel_flow(PR * 1.0e5, 300.0, _X, 1.0e5, False, _L, D, rough, "haaland").G
         for D in (_DH, _ROUND)
     }
-    assert m == pytest.approx(_A * G[_DH], rel=1e-6)
+    # To the friction factor's viscosity, at T0 for the kernel's at T (#1652).
+    assert m == pytest.approx(_A * G[_DH], rel=2.5e-3)
     assert G[_ROUND] > 1.07 * G[_DH]
 
 

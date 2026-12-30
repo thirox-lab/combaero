@@ -23,11 +23,7 @@ const emitted = new Set(
 
 // Catalogue entries the generator's networks do not reach, each with why it
 // is kept. Anything else never emitted is a stale entry: delete it.
-const NOT_REACHED: Record<string, string> = {
-	rayleigh_omitted:
-		"heated compressible duct with no derivable exit state (#551); since #672 every GUI topology derives one",
-	rayleigh_omitted_frac: "as rayleigh_omitted",
-};
+const NOT_REACHED: Record<string, string> = {};
 
 // A display unit may differ from the backend's SI unit only by a display
 // scaling (the format converts) or by notation.

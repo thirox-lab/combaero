@@ -208,8 +208,9 @@ def test_entry_term_is_the_reservoirs_gas(regime: str, m: float) -> None:
     cases = {"cold": (300.0, Y), "hot": (900.0, Y), "hot_mixed": (1800.0, MIXED)}
     for key, (T_out, Y_out) in cases.items():
         st_in, st_out = _states(T_out, Y_out, m)
-        t = next(t for t in seg._momentum_terms(st_in, st_out, {}) if t[5] == "entry")
-        terms[key] = (t[0].dP, seg._term_partials(t))
+        t = [t for t in seg._momentum_terms(st_in, st_out, {}) if t[5] == "entry"]
+        # Reversed the compressible row has none to form.
+        terms[key] = (t[0][0].dP, seg._term_partials(t[0])) if t else (0.0, {})
     assert terms["hot"] == terms["cold"] == terms["hot_mixed"]
     dP, partials = terms["hot"]
     if m < 0.0:
@@ -217,7 +218,9 @@ def test_entry_term_is_the_reservoirs_gas(regime: str, m: float) -> None:
         return
     assert dP > 0.0
     assert partials["res.Tt"] != 0.0
-    assert not any(k.startswith("mc.") and not k.endswith(".P") for k in partials), partials
+    assert not any(k.startswith("mc.") and not k.endswith((".P", ".Pt")) for k in partials), (
+        partials
+    )
 
 
 def test_entry_loss_is_idelchiks_definition() -> None:

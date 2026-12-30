@@ -45,7 +45,6 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
-from combaero.network.solver import _KERNEL_WARM_STARTS
 
 # Over 20 s on one worker: runs in CI's parallel slow job (see
 # validation-tests.yml), still before every merge.
@@ -149,16 +148,7 @@ def _x(s: NetworkSolver) -> np.ndarray:
     return np.array([X_ROOT[n] for n in s.unknown_names], dtype=float)
 
 
-def _cold(s: NetworkSolver) -> None:
-    """Drop the kernels' warm starts: F is then a function of x alone."""
-    for el in s.network.elements.values():
-        for k in _KERNEL_WARM_STARTS:
-            if k in vars(el):
-                delattr(el, k)
-
-
 def _F(s: NetworkSolver, x: np.ndarray) -> np.ndarray:
-    _cold(s)
     return np.asarray(s._residuals(x), dtype=float)
 
 
@@ -218,12 +208,10 @@ def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
 
 
 def _jac_err(s: NetworkSolver, x: np.ndarray) -> float:
-    _cold(s)
     J = s._residuals_and_jacobian(x)[1]
     orig = s._residuals
 
     def F(z: np.ndarray) -> np.ndarray:
-        _cold(s)
         return orig(z)
 
     s._residuals = F

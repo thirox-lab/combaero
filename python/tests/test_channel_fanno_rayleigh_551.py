@@ -137,7 +137,8 @@ def test_the_duct_flow_is_the_fanno_rayleigh_flow_of_its_end_states() -> None:
             0.0,
             el.friction_model,
         ).G
-        assert r[f"{name}.m_dot"] == pytest.approx(G * el.area, rel=1e-9)
+        # 8 steps of heat, and the friction factor at T0 (#1652).
+        assert r[f"{name}.m_dot"] == pytest.approx(G * el.area, rel=3e-3)
     # The heat really went across: hot cooled, cold heated.
     assert r["hot_p.Tt"] < 1200.0 and r["cold_p.Tt"] > 400.0
     assert r["__second_law_failures__"] == []
@@ -279,50 +280,6 @@ def test_the_impingement_crossflow_segments_solve_at_their_wetted_area() -> None
     assert r["__second_law_failures__"] == []
 
 
-def test_a_cold_solve_goes_through_the_adiabatic_momentum_solution() -> None:
-    """Cold, the heated channels are first solved adiabatic and the exact
-    problem then from that root; it is the root an unstaged exact solve
-    finds."""
-    s, staged = _solve(_pair())
-    assert "adiabatic-momentum" in staged["__message__"]
-    plain = NetworkSolver(_pair())
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        r = plain.solve(timeout=60, auto_retry=False)
-    assert r["__success__"], r["__message__"]
-    assert "adiabatic-momentum" not in r["__message__"]
-    for name in ("hot", "cold"):
-        assert staged[f"{name}.m_dot"] == pytest.approx(r[f"{name}.m_dot"], rel=1e-9)
-    # Nothing is left suspended.
-    assert not any(getattr(el, "_rayleigh_suspended", False) for el in s.network.elements.values())
-
-
-def test_the_adiabatic_seed_stage_is_not_refused_by_the_second_law() -> None:
-    """Its root leaves the heat out of the momentum on purpose -- the sigma < 0
-    of #551 -- and only seeds the exact stage. Refused (#598), that stage ran
-    the whole retry chain: a grid example went 3.5 -> 14 s. The exact stage
-    is judged in full. Hotcold seed 18: its adiabatic heated duct failed the
-    second law in the #598 audit."""
-    s = NetworkSolver(FAMILIES["hotcold"](18)[0])
-    seeds: list[dict] = []
-    inner = s.solve
-
-    def spy(*args, **kw):
-        r = inner(*args, **kw)
-        if s._in_rayleigh_stage and "x0" not in kw:
-            seeds.append(r)
-        return r
-
-    s.solve = spy
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        r = s.solve(timeout=60)
-    assert r["__success__"] and "adiabatic-momentum" in r["__message__"]
-    assert seeds and seeds[0]["__success__"]
-    assert seeds[0]["__second_law_failures__"]  # reported, not applied
-    assert r["__second_law_failures__"] == []
-
-
 def _pair_into_boundaries() -> FlowNetwork:
     """A hot and a cold compressible duct on one wall, each straight into a
     pressure boundary: the heat lands on the boundary (Q_wall_out)."""
@@ -401,26 +358,3 @@ def test_across_a_flow_sign_and_pt_mismatch_the_rise_is_carried_and_differentiat
     Js, fds = J.toarray() * cols, fd * cols
     scale = np.maximum(np.max(np.abs(fds), axis=1, keepdims=True), 1e-300)
     assert float(np.max(np.abs(Js - fds) / scale)) < 1e-4
-
-
-def test_a_staged_solve_restores_each_ducts_own_suspension() -> None:
-    """A solve nested inside stage 1 (the wall-free seed solves the same
-    elements) used to clear every duct's suspension on its way out, so the
-    outer adiabatic stage carried the heat again (#672). The flag a duct had
-    before a staged solve is the flag it has after."""
-    g = _pair()
-    s = NetworkSolver(g)
-    heated = s._rayleigh_heated_elements()
-    assert heated
-    for el in heated:
-        el._rayleigh_suspended = True
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        s._solve_rayleigh_staged(heated, {"timeout": 30.0})
-    assert all(el._rayleigh_suspended for el in heated)
-
-
-def test_with_thermal_coupling_off_nothing_is_staged() -> None:
-    g = _pair()
-    g.thermal_coupling_enabled = False
-    assert NetworkSolver(g)._rayleigh_heated_elements() == []

@@ -15,8 +15,6 @@ from __future__ import annotations
 import math
 import warnings
 
-import pytest
-
 import combaero as cb
 from combaero.network import (
     ChannelElement,
@@ -100,28 +98,6 @@ def test_a_heated_and_a_cooled_duct_into_mixing_nodes_carry_their_heat() -> None
         assert d[side]["rayleigh_in_momentum"] == 1.0
         assert "rayleigh_omitted" not in d[side]
     assert r["__second_law_failures__"] == []
-
-
-def test_the_fallback_estimate_is_the_first_order_rayleigh_formula() -> None:
-    """Where no exit state exists the duct reports the omitted change: the
-    heated side a loss, the cooled side a gain, on its own Mach numbers."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        s = NetworkSolver(_mixing_pair())
-        r = s.solve(timeout=30)
-    assert r["__success__"], r["__message__"]
-    for side, sign in (("cold", 1.0), ("hot", -1.0)):
-        el = s.network.elements[side]
-        st_in = s._get_node_state(s.network.nodes[f"{side}_in"], s._last_x, s._last_solve_ctx)
-        st_out = s._get_node_state(s.network.nodes[f"{side}_p"], s._last_x, s._last_solve_ctx)
-        st_in.m_dot = r[f"{side}.m_dot"]
-        _, _, flow = el._compressible_flow(st_in, st_out, 1.0, derivatives=False)
-        ref = {"gamma_ref": 1.4}
-        est = el._rayleigh_omission(st_in, st_out, flow, ref)
-        m2 = 0.5 * (float(flow.M_in) ** 2 + float(flow.M_exit) ** 2)
-        expected = 0.5 * ref["gamma_ref"] * m2 * math.log(float(st_out.Tt) / float(st_in.Tt))
-        assert est["rayleigh_omitted_frac"] == pytest.approx(expected, rel=1e-12)
-        assert sign * est["rayleigh_omitted_frac"] > 1e-3
 
 
 def test_a_duct_without_a_wall_reports_nothing() -> None:

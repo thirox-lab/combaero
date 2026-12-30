@@ -1943,13 +1943,16 @@ struct FrictionRise { double dP, d_dm, d_dP, d_dT, d_dphi; std::vector<double> d
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi);
 // The same with wall heat in the momentum (#1665): stagnation temperature linear
-// from Tt_in to Tt_out, phi from phi_in to phi_out (the whole duct's with either
-// end's friction factor). choked: sonic ahead of the outlet (cooled ducts only).
-struct HeatedRise { double dP, d_dm, d_dP, d_dT_in, d_dT_out, d_dphi_in, d_dphi_out;
-                    std::vector<double> d_dY; bool choked; };
+// from Tt_in to Tt_out, phi[k] the whole duct's phi with the friction factor at
+// duct_heat_station(k, phi.size() - 1) of the way, the outlet (1) first (#1652).
+// DUCT_HEAT_CELLS (8) + 1 stations are what the ducts use. choked: sonic ahead of
+// the outlet (cooled ducts only).
+struct HeatedRise { double dP, d_dm, d_dP, d_dT_in, d_dT_out;
+                    std::vector<double> d_dphi, d_dY; bool choked; };
+double duct_heat_station(int k, int cells);
 HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area, double phi_in,
-                            double phi_out, int cells = DUCT_HEAT_CELLS);  // 8
+                            const std::vector<double>& X, double area,
+                            const std::vector<double>& phi);
 
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):
 // U1 = (m_a + m_b)/(2 rho A) at the station, Vi = isentropic velocity from

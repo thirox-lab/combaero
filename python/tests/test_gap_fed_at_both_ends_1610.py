@@ -68,7 +68,7 @@ def _solve(g: FlowNetwork, timeout: float | None = 60.0) -> dict:
 
 @pytest.mark.parametrize(
     ("near", "ducts"),
-    [(1.21e5, False), (1.23e5, False), (1.27e5, False), (1.30e5, False), (1.21e5, True)],
+    [(1.208e5, False), (1.24e5, False), (1.27e5, False), (1.30e5, False), (1.21e5, True)],
 )
 def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     """From the higher end to the lower one, where no cold start gets there."""
@@ -151,10 +151,10 @@ def _traced(
 
 
 def test_a_step_that_fails_is_halved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """At 1.214 bar, next to where the layouts change, the last step is too long.
-    Every attempt ends by its evaluations, none by the clock."""
-    near = 1.214e5
-    s, tried = _traced(_array(near, 1.22e5), monkeypatch)
+    """From 1.47 to 1.94 bar against 2, with little friction, the last step is too
+    long. Every attempt ends by its evaluations, none by the clock."""
+    near = 1.94e5
+    s, tried = _traced(_array(near, 2.0e5, friction=0.1), monkeypatch)
     r = s.solve(timeout=None)
     assert r["__success__"], r["__message__"]
     assert all(m < 0.0 for m in _gap(r))
@@ -181,8 +181,7 @@ def test_each_step_starts_along_the_last_two(monkeypatch: pytest.MonkeyPatch) ->
 def test_a_climb_that_does_not_arrive_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The boundary has its pressure back, the solve goes on as before, and the
     climb gives up after a few halvings."""
-    near = 1.23e5
-    g = _array(1.22e5, near)  # the near end is the lower one
+    g = _array(1.22e5, 1.24e5)  # the near end is the lower one
     s, tried = _traced(g, monkeypatch, fail=(1.22e5,))
     s.solve(timeout=None)
     assert g.nodes["near"].Pt == 1.22e5
@@ -193,7 +192,7 @@ def test_a_climb_that_does_not_arrive_changes_nothing(monkeypatch: pytest.Monkey
 def test_a_failed_climb_leaves_the_solvers_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the solve reports is then the cold start's, not a step's of another
     boundary pressure."""
-    s, tried = _traced(_array(1.21e5, 1.22e5), monkeypatch, fail=(1.21e5,))
+    s, tried = _traced(_array(1.208e5, 1.22e5), monkeypatch, fail=(1.208e5,))
     assert not s._solve_impl(max_evals=30)["__success__"]  # noqa: SLF001
     before = s._last_x.copy()  # noqa: SLF001
     s._caught_exceptions, s._caught_count = ["kept"], 7  # noqa: SLF001
@@ -204,7 +203,7 @@ def test_a_failed_climb_leaves_the_solvers_state(monkeypatch: pytest.MonkeyPatch
 
 
 def test_an_exception_in_the_climb_puts_the_boundary_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    g = _array(1.21e5, 1.22e5)
+    g = _array(1.208e5, 1.22e5)
     s = NetworkSolver(g)
     inner = s._solve_impl  # noqa: SLF001
 
@@ -216,13 +215,13 @@ def test_an_exception_in_the_climb_puts_the_boundary_back(monkeypatch: pytest.Mo
     monkeypatch.setattr(s, "_solve_impl", attempt)
     with pytest.raises(KeyboardInterrupt):
         s.solve(timeout=None)
-    assert g.nodes["near"].Pt == 1.21e5 and not s._in_gap_climb  # noqa: SLF001
+    assert g.nodes["near"].Pt == 1.208e5 and not s._in_gap_climb  # noqa: SLF001
 
 
 def test_a_solve_that_succeeds_does_not_warn_of_its_attempts() -> None:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        _solve(_array(1.214e5, 1.22e5))  # one of its steps fails
+        _solve(_array(1.94e5, 2.0e5, friction=0.1))  # one of its steps fails
     assert not [w for w in caught if "did not converge" in str(w.message)]
 
 
@@ -236,7 +235,7 @@ def test_an_attempt_ends_by_its_evaluations() -> None:
 def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The constant-Cd stage solves cold again; a climb that has failed is not
     repeated there. The next solve has its own."""
-    s = NetworkSolver(_array(1.21e5, 1.22e5))
+    s = NetworkSolver(_array(1.208e5, 1.22e5))
     calls = []
 
     def climb(*_a: object, **_k: object) -> None:
@@ -259,9 +258,9 @@ def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_doomed_start_is_cut_short() -> None:
-    """Evaluations of the whole solve at 1.23 bar, where the cold start crawls
-    for as long as it may: 416 with the limit of 200, 716 with one of 500, where
-    fewer arrays solve."""
+    """Evaluations of the whole solve at 1.23 bar, cold start and climb: 233. The
+    cold start crawled for as long as it might until #1652: 416 with the limit
+    of 200, 716 with one of 500."""
     s = NetworkSolver(_array(1.23e5, 1.22e5))
     inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
 
@@ -271,7 +270,7 @@ def test_a_doomed_start_is_cut_short() -> None:
 
     s._residuals_and_jacobian = counted  # type: ignore[method-assign]  # noqa: SLF001
     assert s.solve(timeout=None)["__success__"]
-    assert count[0] < 600
+    assert count[0] < 400
 
 
 def test_arrays_that_share_their_low_end() -> None:

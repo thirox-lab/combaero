@@ -6,27 +6,11 @@ stations, its gap an ImpingementCrossflowElement chain x1..x5 to the exit.
 Fresh solvers on it read up to 3.8e-3 (``s2x`` / ``s3.P``, the supply
 reversing at s3) against ``_fd_jacobian.fd_jacobian``.
 
-The analytic Jacobian was right; the FD was not. Each flagged row's DUCT
-drive (the Fanno kernel's Pt_in - Pt_out between the segment's own end
-states, after the station half-drops) sits just above
-``FANNO_FLOW_DRIVE_FLOOR`` (1 Pa): s2x 1.06 Pa, x3 1.19 Pa, forward x4
-1.28 Pa. Below the floor the C++ kernel blends the flux into a cubic that
-is C1 at the floor, so G'' jumps there. ``fd_jacobian`` stepped a pressure
-column by 1 % of its smallest pressure GAP (0.24 Pa on s3.P, 0.48 Pa at the
-Richardson 2h), which straddles that joint: the extrapolation assumes a
-smooth h^2 error and amplifies the jump instead. Refining the step, the
-s2x / s3.P entry converges to J as h^2 (7e-3 at 0.1 Pa, 8e-5 at 0.03 Pa,
-9e-6 at 0.01 Pa central; 1e-8 Richardson at 0.01 Pa). Every other flagged
-entry does the same. The step the pressure unknowns show is not the scale the
-row curves on.
-
-The helper (``_fd_jacobian.fd_jacobian``) now differences each row on its
-own step ladder; a duct's row takes the largest step at most 1/50 of its
-drive and 1/5 of the drive's distance to the floor, the cap this module
-carried by hand before (``_fd_jacobian.FLOOR_MARGIN``,
-``DRIVE_DIVISOR``). The helper also clears the kernels' warm starts before
-each evaluation (with them, one x read twice differs by ~1e-11, the noise in
-a structurally zero column).
+The analytic Jacobian was right; the FD was not: each flagged row's duct drive
+sat just above the 1 Pa floor of the mass-flow kernel the rows then were, whose
+second derivative jumped there, and the FD's step straddled it. The rows are
+pressures since #1652 and have no floor. What is left of it here is the network,
+a chain that reverses and meets at stations, with drives of pascals on 1 bar.
 
 Measured on the fixed points, the solved roots and perturbations, both supply
 directions (macOS arm64, #1461), net of the FD's own error (``_net_error``):
@@ -66,8 +50,6 @@ Z_D = 2.0
 XN_D = 5.0
 N_ROWS = 5
 TOL = 1e-7
-#: The kernels' warm starts (``solver._KERNEL_WARM_STARTS``).
-WARM_STARTS = ("_last_G", "_last_M_exit")
 #: Supply-duct area [m^2]: the supply reverses at a station / runs forward.
 A_SUP = {"reversed": 1.2e-4, "forward": 1e-3}
 
@@ -253,32 +235,7 @@ def _fixed_x(s: NetworkSolver, supply: str, points: dict | None = None) -> np.nd
 
 
 def _residuals(s: NetworkSolver, x: np.ndarray) -> np.ndarray:
-    """F at x with the kernels started cold: a function of x alone."""
-    for el in s.network.elements.values():
-        for key in WARM_STARTS:
-            if key in vars(el):
-                delattr(el, key)
     return np.asarray(s._residuals(x))
-
-
-def _duct_drives(s: NetworkSolver, x: np.ndarray) -> dict[str, float]:
-    """Each compressible segment's duct drive |Pt_in - Pt_out| [Pa]: the
-    Fanno kernel's, between the segment's own end states (``_duct_ends``)."""
-    from combaero.network._eval_context import EvalContext
-
-    ctx = EvalContext()
-    s._propagate_states(x, ctx=ctx)
-    out = {}
-    for eid, el in s.network.elements.items():
-        if not isinstance(el, CrossflowSegmentElement) or el.regime != "compressible":
-            continue
-        st_in = s._get_node_state(s.network.nodes[el.from_node], x, ctx)
-        st_out = s._get_node_state(s.network.nodes[el.to_node], x, ctx)
-        st_in.m_dot = st_out.m_dot = float(x[s._unknown_indices[eid][0]])
-        terms = el._momentum_terms(st_in, st_out, s._network_flows(el, x))
-        src, dst, _, _ = el._duct_ends(st_in, st_out, terms)
-        out[eid] = abs(float(src.Pt) - float(dst.Pt))
-    return out
 
 
 #: Near-zero holes (``_worst(near_zero_holes=True)``). A hole within a pascal
@@ -379,14 +336,6 @@ def test_every_row_meets_fd_at_the_1157_point(supply: str, regime: str) -> None:
     assert e <= TOL, f"{supply} {regime}: {row} scaled {e:.2e}"
 
 
-def test_the_reversed_point_puts_s2x_just_above_the_floor() -> None:
-    """The point exercises #1157's case: s2x's duct drive within 0.1 Pa
-    above the 1 Pa floor, where the default FD step straddles the joint."""
-    s = _fresh("reversed", "compressible")
-    d = _duct_drives(s, _fixed_x(s, "reversed"))["s2x"]
-    assert cb.FANNO_FLOW_DRIVE_FLOOR < d < cb.FANNO_FLOW_DRIVE_FLOOR + 0.1
-
-
 @pytest.mark.parametrize("regime", ["compressible", "incompressible"])
 @pytest.mark.parametrize("m_dot", [0.0, 1e-7, -1e-7])
 @pytest.mark.parametrize("segment", ["s2x", "s3x"])
@@ -435,9 +384,9 @@ def test_every_row_meets_fd_at_the_solved_root_and_off_it(supply: str) -> None:
 #: (row's element, column, factor on that entry; 0 drops it). s2x's s3.P is
 #: #1157's floor-adjacent entry, p2's c2.P #1187's platform-sensitive one.
 WRONG_PARTIALS = [
-    ("s2x", "s3.P", 1.01),
+    ("s2x", "s3.Pt", 1.01),
     ("p2", "c2.P", 1.01),
-    ("x3", "c4.P", 0.0),
+    ("x3", "c4.Pt", 0.0),
 ]
 
 
@@ -480,7 +429,7 @@ def test_the_net_check_catches_a_small_wrong_partial() -> None:
     assert float(np.max(_net_error(J, np.asarray(fd), est, x))) <= TOL
     owners = [owner for owner, _ in s._row_kinds(x)]
     i = next(k for k, o in enumerate(owners) if o.endswith("'x4'"))
-    j = s.unknown_names.index("c4.P")
+    j = s.unknown_names.index("c4.Pt")
     for factor in (1.0 + 1e-6, 1.0 - 1e-6):
         wrong = J.copy()
         wrong[i, j] *= factor

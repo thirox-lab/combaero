@@ -16,7 +16,7 @@ import warnings
 
 import numpy as np
 import pytest
-from test_recirculation_tear_1451 import _clear_warm_starts, _loop
+from test_recirculation_tear_1451 import _loop
 
 import combaero as cb
 from combaero.network import (
@@ -94,23 +94,22 @@ def test_the_weight_leaves_the_root_unchanged() -> None:
         i_et = s.unknown_names.index("et.m_dot")
         for m_et in (0.0, -abs(x[i_et])):
             x[i_et] = m_et
-            _clear_warm_starts(s.network)
             F = np.asarray(s._residuals(x))  # noqa: SLF001
             s._ZERO_FLOW_FEED_WEIGHT = 0.0  # noqa: SLF001
-            _clear_warm_starts(s.network)
             F_plain = np.asarray(s._residuals(x))  # noqa: SLF001
             s._ZERO_FLOW_FEED_WEIGHT = NetworkSolver._ZERO_FLOW_FEED_WEIGHT  # noqa: SLF001
             assert F.tobytes() == F_plain.tobytes()
         # Entering at the solver's last-bit flow the weight applies, and F
         # moves by that flow's share only.
         x[i_et] = 1e-19
-        _clear_warm_starts(s.network)
         F = np.asarray(s._residuals(x))  # noqa: SLF001
         s._ZERO_FLOW_FEED_WEIGHT = 0.0  # noqa: SLF001
-        _clear_warm_starts(s.network)
         F_plain = np.asarray(s._residuals(x))  # noqa: SLF001
         s._ZERO_FLOW_FEED_WEIGHT = NetworkSolver._ZERO_FLOW_FEED_WEIGHT  # noqa: SLF001
-        assert np.allclose(F, F_plain, rtol=1e-12, atol=1e-15 * np.max(np.abs(F_plain)))
+        # In each row's own size: a duct's is a pressure, whose terms round at
+        # 3e-11 Pa (#1652).
+        scales = np.asarray(s._build_residual_scales(x))  # noqa: SLF001
+        assert np.all(np.abs(F - F_plain) <= 1e-12 * scales)
 
 
 @pytest.mark.parametrize("seed", range(8))

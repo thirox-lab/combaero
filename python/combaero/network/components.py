@@ -3482,7 +3482,7 @@ class _StationFace:
 class _ChokedExit:
     """What a duct's delivering end holds over the static ``P`` it would have,
     where that is below the sonic one of its flow (#1650): P* = G sqrt(R T* /
-    gamma*), as the mass-flow row's kernel has it. A drop P* - P of this
+    gamma*). A drop P* - P of this
     segment's signed flow. ``dP_end``: what P is a function of, by unknown;
     the gas's ``keys`` (T0) and ``src`` (Y)."""
 
@@ -3621,15 +3621,6 @@ class _Throat:
         row[self.own] = row.get(self.own, 0.0) - self.least / abs(self.m)
         return w * self.margin, row
 
-    def flow_row(self) -> tuple[float, dict[str, float]]:
-        """The same as a flow: m less what the throat passes, m P / least."""
-        q = self.m / self.least
-        row = {k: -q * d for k, d in self.dP.items()}
-        for k, d in self.by_gas.items():
-            row[k] = row.get(k, 0.0) + q * self.P / self.least * d
-        row[self.own] = row.get(self.own, 0.0) + 1.0
-        return self.m - q * self.P, row
-
 
 class _FeedHead:
     """What accelerates a segment's gas from a feeding node known by its total
@@ -3660,10 +3651,9 @@ class _FeedHead:
 
 
 class _DuctGas(NamedTuple):
-    """The gas of a compressible ribbed or pin-fin duct: the feeding node's
+    """The gas of a compressible duct: the feeding node's
     state and id, and the T0 it leaves at with its keys, where the wall's heat
-    is in the momentum (#1665; else the feeding node's). Linear between, as the
-    smooth duct's kernel has it."""
+    is in the momentum (#1665; else the feeding node's). Linear between."""
 
     state: NetworkMixtureState
     src: str
@@ -3684,7 +3674,7 @@ class _DuctGas(NamedTuple):
 
 
 class _FrictionRise:
-    """A ribbed or pin-fin duct's friction at its own compressible states, as a
+    """A duct's friction at its own compressible states, as a
     drop of its signed flow (#1659): C++ ``duct_friction_rise`` from the static
     ``P`` at the delivering end, in its section there, back to the feeding one.
     A drop f G^2 / rho at one density leaves out what the gas gains in speed:
@@ -3716,49 +3706,54 @@ class _FrictionRise:
     ) -> None:
         state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
-        q = law.K / (law.A_c * law.A_c) * m * m
+        c = part * law.K / (law.A_c * law.D_c)
 
         def phi_at(x: float) -> tuple[float, float, list[float], float, float]:
-            # phi = q f(Re) with the Re of T0 at ``x``: by the flow, and by mu
-            # in Re its partials in T0, Y and P.
+            # phi = K f (m / A_c)^2 = c |m| mu (f Re) with the Re of T0 at
+            # ``x``: by the flow, and by mu its partials in T0, Y and P.
             T0 = gas.T(x)
             mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T0, P, state.X)
             Re = abs(m) * law.D_c / (law.A_c * mu)
-            f, df = (part * v for v in law.factor(Re))
-            by_mu = q * df * (-Re / mu)
+            F, dF = law.f_re(Re)
+            by_mu = c * abs(m) * (F - Re * dF)
             dmu_dY = _solver_tools.viscosity_mass_gradient(T0, P, state.X)
-            by_m = (2.0 * q * f + q * df * Re) / abs(m) if m != 0.0 else 0.0
-            return q * f, by_m, [by_mu * float(d) for d in dmu_dY], by_mu * dmu_dT, by_mu * dmu_dP
+            by_m = c * mu * (F + Re * dF)
+            phi = c * abs(m) * mu * F
+            return phi, by_m, [by_mu * float(d) for d in dmu_dY], by_mu * dmu_dT, by_mu * dmu_dP
 
         # A heat of nothing, by chance, still has its slope by either end's T0.
         heated = gas.T_out != float(state.Tt) or gas.keys != [(f"{src}.Tt", 1.0)]
-        ends = [phi_at(x) for x in (span if heated else span[:1])]
         if heated:
+            # The factor at every station of the march: by the two ends' alone the
+            # friction was up to 11 % off where Re passes the transition (#1652).
+            at = [span[0] + cb.duct_heat_station(k, cells) * (span[1] - span[0])
+                  for k in range(cells + 1)]  # fmt: skip
+            law_at = [phi_at(x) for x in at]
             r = cb.duct_heated_rise(
-                abs(m), P, *(gas.T(x) for x in span), state.X, area, *(e[0] for e in ends), cells
+                abs(m), P, *(gas.T(x) for x in span), state.X, area, [e[0] for e in law_at]
             )
-            by_phi = (float(r.d_dphi_in), float(r.d_dphi_out))
+            by_phi = [float(d) for d in r.d_dphi]
             by_T = (float(r.d_dT_in), float(r.d_dT_out))
         else:
-            r = cb.duct_friction_rise(abs(m), P, float(state.Tt), state.X, area, ends[0][0])
-            by_phi, by_T = (float(r.d_dphi),), (float(r.d_dT),)
+            at, law_at = [span[0]], [phi_at(span[0])]
+            r = cb.duct_friction_rise(abs(m), P, float(state.Tt), state.X, area, law_at[0][0])
+            by_phi, by_T = [float(r.d_dphi)], (float(r.d_dT),)
         self.choked = heated and bool(r.choked)
         self.dP = w * float(r.dP)
-        self.d_dm_a = (  # d|m| = w dm, twice w
-            float(r.d_dm) + sum(b * e[1] for b, e in zip(by_phi, ends, strict=True))
-            if m != 0.0
-            else 0.0
-        )
+        # d|m| = w dm, twice w
+        self.d_dm_a = float(r.d_dm) + sum(b * e[1] for b, e in zip(by_phi, law_at, strict=True))
         self.d_dm_b = 0.0
         self.d_dP = 0.0
         self.d_dT = 0.0
         self.d_dY: dict[int, float] = {}
-        k = float(r.d_dP) + sum(b * e[4] for b, e in zip(by_phi, ends, strict=True))
+        k = float(r.d_dP) + sum(b * e[4] for b, e in zip(by_phi, law_at, strict=True))
         self.extra: dict[str, float] = {name: w * k * v for name, v in dP_end.items()}
-        for x, d, b, e in zip(span, by_T, by_phi, ends, strict=False):
-            gas.add_T(self.extra, x, w * (d + b * e[3]))
+        for x, d in zip(span, by_T, strict=False):
+            gas.add_T(self.extra, x, w * d)
+        for x, b, e in zip(at, by_phi, law_at, strict=True):
+            gas.add_T(self.extra, x, w * b * e[3])
         by_Y = [float(a) for a in r.d_dY]
-        for b, e in zip(by_phi, ends, strict=True):
+        for b, e in zip(by_phi, law_at, strict=True):
             by_Y = [a + b * d for a, d in zip(by_Y, e[2], strict=True)]
         for i, d in enumerate(by_Y):
             if d != 0.0:
@@ -3790,19 +3785,20 @@ class _PinThroat:
         gap: float,
         at_row: float,
     ) -> None:
+        self.dP = self.d_dm_a = self.d_dm_b = 0.0
+        self.d_dP = self.d_dT = 0.0
+        self.d_dY: dict[int, float] = {}
+        self.extra: dict[str, float] = {}
+        if m == 0.0:  # no sonic static to evaluate a head at
+            return
         state, src = gas.state, gas.src
-        w = 1.0 if m >= 0.0 else -1.0
+        w = 1.0 if m > 0.0 else -1.0
         T0 = gas.T(at_row)
         son = _solver_tools.sonic_static_pressure(T0, abs(m) / gap, state.Y)
         head = cb.channel_entry_head(abs(m), float(son.P), T0, state.X, gap, 0.0)
         at = _solver_tools.approach_static_pressure(
             float(son.P) + head.dP, T0, abs(m) / area, state.Y, False
         )
-        self.d_dm_a = self.d_dm_b = 0.0
-        self.d_dP = 0.0
-        self.d_dT = 0.0
-        self.d_dY: dict[int, float] = {}
-        self.extra: dict[str, float] = {}
         self.dP = w * max(float(at.P) - P, 0.0)
         if self.dP == 0.0:
             return
@@ -3831,7 +3827,7 @@ def _surface_friction_terms(
     own: str,
     area_in: float | None = None,
 ) -> list[tuple[Any, str]]:
-    """The friction of a compressible ribbed or pin-fin duct from the static
+    """The friction of a compressible duct from the static
     ``P`` at its delivering end back, as (term, kind): "friction", and "pins"
     ahead of a pin row that is choked. ``area``: the section at that end, of
     the states; ``area_in``: at the feeding one, where a taper's first row
@@ -3872,7 +3868,7 @@ def _surface_friction_terms(
 
 
 class _SurfaceDuct(NamedTuple):
-    """What a compressible ribbed or pin-fin channel's row solves: its terms,
+    """What a compressible channel's row solves: its terms,
     each a drop of its signed flow, the static pressures at the ends the gas
     enters and leaves by, and whether it is at Mach 1 there or between its last
     pins."""
@@ -4162,11 +4158,6 @@ ORIFICE_REVERSAL_P_SCALE = 0.1
 #: its chamber at (#637): sqrt(dP^2 + (w P_b)^2). The value moves by at most
 #: w P_b / 2 (5 Pa at 1 bar), and only where the exit is exactly at choke.
 PORT_DISCHARGE_CHOKE_BLEND = 1e-4
-
-#: Omitted Rayleigh total-pressure change, relative to the inlet Pt, above
-#: which a wall-heated compressible channel is flagged (#551): the momentum
-#: kernel is adiabatic Fanno flow, so heating's cost is not in the solve.
-RAYLEIGH_OMISSION_FLAG = 1e-3
 
 #: Relay key prefix of a wall-heated duct's own exit state (#672): its stream
 #: and its own wall heat, mixed alone where the node it feeds also takes other
@@ -4971,6 +4962,10 @@ class NetworkElement(ABC):
         """d(mass_flow_at_node)/d(solver_unknown): {global_index: coefficient}."""
         return {indices[0]: 1.0}
 
+    def _seed_reverse_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
+        """START GUESS ONLY: ``_seed_resistance`` against the element's direction."""
+        return self._seed_resistance(rho, P_ref, m_ref)
+
     def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
         """START GUESS ONLY: K in dPt ~ K m|m| [Pa s^2/kg^2], an incompressible
         estimate at the reference density, for the solver's resistance-network
@@ -4985,7 +4980,13 @@ class NetworkElement(ABC):
         return False
 
     def _seed_flow(
-        self, Pt_up: float, Pt_dn: float, Tt: float, X: list[float], Y: list[float]
+        self,
+        Pt_up: float,
+        Pt_dn: float,
+        Tt: float,
+        X: list[float],
+        Y: list[float],
+        along: bool = True,
     ) -> float | None:
         """START GUESS ONLY: |m_dot| [kg/s] the element passes from Pt_up to
         Pt_dn at Tt (mole fractions X, mass fractions Y); None for no
@@ -7209,7 +7210,13 @@ class OrificeElement(NetworkElement):
         return self.regime == "compressible" and not self._pass_through and bool(self.area)
 
     def _seed_flow(
-        self, Pt_up: float, Pt_dn: float, Tt: float, X: list[float], Y: list[float]
+        self,
+        Pt_up: float,
+        Pt_dn: float,
+        Tt: float,
+        X: list[float],
+        Y: list[float],
+        along: bool = True,
     ) -> float | None:
         """The flow the residual's own compressible kernel (``_kernel_from``)
         passes at the seed's Cd and with the pipes' help (``_seed_loss``), the
@@ -13495,7 +13502,7 @@ class _SurfaceFeed(NamedTuple):
 
 
 class _SurfaceFriction(NamedTuple):
-    """A ribbed or pin-fin channel's friction law, dP = K f(Re) mdot |mdot| /
+    """A channel's friction law, dP = K f(Re) mdot |mdot| /
     (rho A_c^2) with Re = mdot D_c / (mu A_c)."""
 
     K: float
@@ -13504,6 +13511,16 @@ class _SurfaceFriction(NamedTuple):
     factor: Callable[[float], tuple[float, float]]  # Re -> (f, df/dRe)
     rows: int = 0  # pin rows, each with a gap ``blockage`` times the duct's area
     blockage: float = 1.0
+    #: Re -> (f Re, its slope), for a wall whose f goes as 1 / Re: finite down to
+    #: no flow, where the drop keeps its laminar slope (#1550, #1652).
+    product: Callable[[float], tuple[float, float]] | None = None
+
+    def f_re(self, Re: float) -> tuple[float, float]:
+        """(f Re, d(f Re)/dRe)."""
+        if self.product is not None:
+            return self.product(Re)
+        f, df = self.factor(Re)
+        return f * Re, f + Re * df
 
 
 class ChannelElement(NetworkElement):
@@ -13841,13 +13858,15 @@ class ChannelElement(NetworkElement):
         state_out: NetworkMixtureState,
         eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
-        """Pt_from - Pt_to = dP(m) of a ribbed or pin-fin channel, the drop
-        following the flow as a smooth duct's does (#1539): it read the
-        declared inlet's gas in both directions, the outlet's in a reversed
-        channel (+68 % flow with 700 K at one end and 300 K at the other).
+        """Pt_from - Pt_to = dP(m) of a compressible channel, and of an
+        incompressible ribbed or pin-fin one; the drop follows the flow (#1539):
+        it read the declared inlet's gas in both directions, the outlet's in a
+        reversed channel (+68 % flow with 700 K at one end and 300 K at the
+        other).
 
-        Every shipped set's f grows slower than 1 / Re, so the drop and its
-        slope both vanish at zero flow and the switch there is C1."""
+        At rest the gas changes from one end's to the other's. The drop is 0
+        there, and with ribs or pins its slope too (their f grows slower than
+        1 / Re); a smooth wall's slope is the laminar one of either side."""
         if not (self.area or 0.0) > 0.0:
             return [state_in.Pt - state_out.Pt], {
                 0: {
@@ -13855,8 +13874,6 @@ class ChannelElement(NetworkElement):
                     f"{self.to_node}.Pt": -1.0,
                 }
             }
-        ribbed = isinstance(self.surface.model, RibbedModel)
-        friction = self._ribbed_friction() if ribbed else self._pin_fin_friction()
         m_dot = state_in.m_dot
         if self.regime == "compressible":
             own = f"{self.id}.m_dot"
@@ -13867,6 +13884,7 @@ class ChannelElement(NetworkElement):
                 for name, d in ((own, t.d_dm_a), *t.extra.items()):
                     row[name] = row.get(name, 0.0) - d
             return [res], {0: row}
+        friction = self._surface_friction()
         return self._row_following_the_flow(
             state_in,
             state_out,
@@ -13874,11 +13892,34 @@ class ChannelElement(NetworkElement):
         )
 
     def _surface_friction(self) -> "_SurfaceFriction | None":
-        """The friction law of a ribbed or pin-fin surface, None for others."""
+        """The friction law of the duct's own momentum: a ribbed or pin-fin
+        surface's, or a compressible smooth wall's (#1652). None for a smooth
+        incompressible duct, whose C++ row has its own."""
         model = self.surface.model if self.surface else None
         if isinstance(model, RibbedModel):
             return self._ribbed_friction()
-        return self._pin_fin_friction() if isinstance(model, PinFinModel) else None
+        if isinstance(model, PinFinModel):
+            return self._pin_fin_friction()
+        return self._smooth_friction() if self.regime == "compressible" else None
+
+    def _smooth_friction(self) -> "_SurfaceFriction":
+        """A smooth or rough wall's Darcy factor, dP = f (L / Dh) rho V^2 / 2."""
+        Dh, model = self._friction_diameter(), self.friction_model
+        e_D = self.roughness / Dh
+
+        def factor(Re: float) -> tuple[float, float]:
+            f = cb._core.friction_and_jacobian(model, Re, e_D).result
+            return float(f[0]), float(f[1])
+
+        def product(Re: float) -> tuple[float, float]:
+            f = cb._core.friction_f_re_and_jacobian(model, Re, e_D)
+            return float(f[0]), float(f[1])
+
+        K, A = self.length / (2.0 * Dh), float(self.area)
+        return _SurfaceFriction(K, Dh, A, factor, product=product)
+
+    def _f_multiplier(self) -> float:
+        return float(self.surface.f_multiplier) if self.surface else 1.0
 
     def _own_exit_gas(
         self,
@@ -13892,7 +13933,7 @@ class ChannelElement(NetworkElement):
         fwd = float(state_in.m_dot) >= 0.0
         src_id, src = (self.from_node, state_in) if fwd else (self.to_node, state_out)
         dst_id, dst = (self.to_node, state_out) if fwd else (self.from_node, state_in)
-        if self.regime == "compressible" and not getattr(self, "_rayleigh_suspended", False):
+        if self.regime == "compressible":
             rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
             if rx is not None:
                 return rx
@@ -13904,7 +13945,7 @@ class ChannelElement(NetworkElement):
         state_out: NetworkMixtureState,
         eval_ctx: EvalContext | None = None,
     ) -> _SurfaceDuct:
-        """A compressible ribbed or pin-fin channel's own states, from the end
+        """A compressible channel's own states, from the end
         its gas leaves by to the one it enters by (#1659, #1661): the exit
         static, no lower than the flow's sonic one; friction with the
         acceleration it causes; the head that brings the gas there from the
@@ -13918,9 +13959,7 @@ class ChannelElement(NetworkElement):
             else ((self.to_node, state_out), (self.from_node, state_in))
         )
         Pt, area = float(node.Pt), float(self.area)
-        if m == 0.0:
-            return _SurfaceDuct([], Pt, Pt, False, False)
-        w = 1.0 if m > 0.0 else -1.0
+        w = 1.0 if m >= 0.0 else -1.0
         own = f"{self.id}.m_dot"
         P, dP = Pt, {f"{nid}.Pt": 1.0}
         terms: list[Any] = []
@@ -13941,7 +13980,7 @@ class ChannelElement(NetworkElement):
             add(_ChokedExit(son, P, dict(dP), m, area, gas.keys, src_id))
         P_exit = P
         for term, kind in _surface_friction_terms(
-            self._surface_friction(), self.surface.f_multiplier, m, P, dict(dP),
+            self._surface_friction(), self._f_multiplier(), m, P, dict(dP),
             gas, area, own,
         ):  # fmt: skip
             add(term)
@@ -13953,13 +13992,7 @@ class ChannelElement(NetworkElement):
     @property
     def residual_scale_kind(self) -> str:
         """Units of this element's residual row (RESIDUAL-ROW-SCALING, see
-        NetworkSolver._build_residual_scales): "mdot" for the compressible
-        mass-flow form m - m_calc (#481), "p" for the pressure-drop forms
-        (incompressible, ribbed, pin-fin). Must change with the residual."""
-        if self.regime == "compressible" and not (
-            self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel))
-        ):
-            return "mdot"
+        NetworkSolver._build_residual_scales): a pressure drop in every form."""
         return "p"
 
     def _exit_head(self, m_dot: float, rho: float, area: float) -> tuple[float, float]:
@@ -13990,159 +14023,6 @@ class ChannelElement(NetworkElement):
             return False
         return bool(node.exit_head_lost(True))
 
-    def _compressible_flow(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        f_mult: float,
-        derivatives: bool = True,
-        forward: bool | None = None,
-        eval_ctx: EvalContext | None = None,
-    ) -> tuple[float, dict[str, float], Any]:
-        """Fanno mass flow m_calc and d(m_calc)/d(node unknowns) (#481).
-
-        The duct is fed isentropically from the stagnation state of the node
-        the flow comes FROM and discharges against the other node's
-        stagnation pressure, matched to its exit static pressure (head lost)
-        or exit stagnation pressure (recovered). The flux rises monotonically
-        as that pressure falls and saturates at the choked flux: it exists for
-        every state, so there is no infeasible region and no barrier.
-
-        derivatives=False returns m_calc only (empty derivs): the kernel then
-        skips its implicit derivatives. With derivatives, d/dY of the feeding
-        node is included where its composition moves with the solve: the
-        solver sets ``eval_ctx.composition_directions`` -- per such node, an
-        orthonormal basis of the directions it moves in -- before it reads a
-        Jacobian.
-        The kernel differentiates along that basis and the gradient is
-        projected back onto per-species keys, exact for every relay column.
-        Standalone (unset): per species present, other fractions fixed.
-
-        At exactly equal end stagnation pressures (zero drive) the flow is 0
-        either way, with finite slope (#1209). For registered viscous friction
-        models the sub-floor low-Mach closure (#1216) gives the exact
-        Hagen-Poiseuille zero-drive slope in both directions (1.5412e-5 kg/(s Pa)
-        on a 1 m, 1 cm duct at 1 bar, independent of exit head recovery); for
-        fixed/frictionless ducts each direction takes its own sub-floor cubic's
-        h'(0) G0 / floor. The partials at zero drive are the mean of the two
-        directions, matching an orifice's forward/reverse blend (w = 1/2,
-        _pressure_blend). ``forward`` forces one direction.
-        """
-        if forward is None:
-            if derivatives and state_in.Pt == state_out.Pt:
-                return self._zero_drive_flow(state_in, state_out, f_mult, eval_ctx=eval_ctx)
-            forward = state_in.Pt >= state_out.Pt
-        A = self.area
-        src, dst = (state_in, state_out) if forward else (state_out, state_in)
-        src_id, dst_id = (
-            (self.from_node, self.to_node) if forward else (self.to_node, self.from_node)
-        )
-        # ``_at_static``: a segment's end whose ``Pt`` is its static
-        # (``_duct_ends``, a choked throat).
-        lost = self._exit_head_lost(1.0 if forward else -1.0) or getattr(dst, "_at_static", False)
-        known = eval_ctx.composition_directions if eval_ctx is not None else None
-        if not derivatives:
-            dirs: list[Any] = []
-        elif known is None:
-            n_sp = len(src.Y)
-            dirs = [[float(j == k) for j in range(n_sp)] for k, y in enumerate(src.Y) if y > 0.0]
-        else:
-            dirs = known.get(src_id, [])
-        # Wall heat in the momentum (#551, #672): Tt rises linearly from the
-        # feeding node's to this duct's exit Tt.
-        exit_state = (
-            None
-            if getattr(self, "_rayleigh_suspended", False)
-            else self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
-        )
-        heated = exit_state is not None
-        if heated:
-            exit_Tt, exit_keys = exit_state
-            flow = cb.fanno_rayleigh_channel_flow(
-                src.Pt,
-                src.Tt,
-                exit_Tt,
-                src.X,
-                dst.Pt,
-                not lost,
-                self.length,
-                self._friction_diameter(),
-                self.roughness,
-                self.friction_model,
-                f_mult,
-                getattr(self, "_last_G", -1.0),
-                [list(v) for v in dirs],
-                derivatives,
-            )
-            # Warm start only: the flow does not depend on it.
-            if not flow.choked:
-                self._last_G = float(flow.G)
-        else:
-            flow = cb.fanno_channel_flow(
-                src.Pt,
-                src.Tt,
-                src.X,
-                dst.Pt,
-                not lost,
-                self.length,
-                self._friction_diameter(),
-                self.roughness,
-                self.friction_model,
-                f_mult,
-                getattr(self, "_last_M_exit", -1.0),
-                [list(v) for v in dirs],
-                derivatives,
-            )
-            # Warm start only: the flow does not depend on it. The root's exit
-            # Mach, which below the drive floor is the floor's, not the
-            # reported M_exit at the blended flux (#1017).
-            if not flow.choked:
-                self._last_M_exit = float(flow.M_exit_root)
-        sign = 1.0 if forward else -1.0
-        if not derivatives:
-            return sign * A * flow.G, {}, flow
-        derivs = {
-            f"{src_id}.Pt": sign * A * flow.dG_dPt0,
-            f"{src_id}.Tt": sign * A * flow.dG_dTt0,
-            f"{dst_id}.Pt": sign * A * flow.dG_dP_target,
-        }
-        if heated:
-            for key, coeff in exit_keys:
-                derivs[key] = derivs.get(key, 0.0) + sign * A * flow.dG_dTt_exit * coeff
-        # Composition of the feeding node: the directional derivatives
-        # projected back onto species, g = sum_i (dG/dv_i) v_i, chained by the
-        # solver with dY/dx from its mixing relay.
-        if dirs:
-            g = [0.0] * len(src.Y)
-            for d, v in zip(flow.dG_ddir, dirs, strict=True):
-                for k, vk in enumerate(v):
-                    g[k] += d * float(vk)
-            for k, gk in enumerate(g):
-                if gk != 0.0:
-                    derivs[f"{src_id}.Y[{k}]"] = sign * A * gk
-        return sign * A * flow.G, derivs, flow
-
-    def _zero_drive_flow(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        f_mult: float,
-        eval_ctx: EvalContext | None = None,
-    ) -> tuple[float, dict[str, float], Any]:
-        """_compressible_flow at exactly zero drive: no flow, and the mean of
-        the forward and reverse kernels' one-sided partials (#1209). The
-        reverse call runs second, so the warm starts it leaves are those of a
-        reversed duct at zero flow: the same as the forward one's."""
-        m_f, d_f, flow = self._compressible_flow(
-            state_in, state_out, f_mult, forward=True, eval_ctx=eval_ctx
-        )
-        m_r, d_r, _ = self._compressible_flow(
-            state_in, state_out, f_mult, forward=False, eval_ctx=eval_ctx
-        )
-        # dict.fromkeys keeps the key order deterministic (see _flow_and_partials).
-        derivs = {k: 0.5 * (d_f.get(k, 0.0) + d_r.get(k, 0.0)) for k in dict.fromkeys([*d_f, *d_r])}
-        return 0.5 * (m_f + m_r), derivs, flow
-
     def _is_plain_channel(self) -> bool:
         """Whether this duct runs node to node, whatever its class."""
         return type(self) is ChannelElement
@@ -14158,22 +14038,15 @@ class ChannelElement(NetworkElement):
         Fanno flow at the choked flux, independent of the pressure it
         discharges against -- else why not (#788, a choked-bounded junction).
         Only the plain compressible channel: a crossflow segment solves
-        between stations, and a ribbed or pin-fin channel, which has its choke
-        since #1661, is not taken here yet."""
+        between stations."""
         if not self._is_plain_channel():
             return f"'{self.id}' ({type(self).__name__}) feeds it, not a plain channel"
         if self.regime != "compressible":
             return f"'{self.id}' is incompressible"
-        if self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
-            return f"'{self.id}' is ribbed or pin-finned, not smooth"
-        f_mult = self.surface.f_multiplier if self.surface else 1.0
-        _, _, flow = self._compressible_flow(
-            state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
-        )
-        into = self.to_node if state_in.Pt >= state_out.Pt else self.from_node
+        into = self.to_node if float(state_in.m_dot) >= 0.0 else self.from_node
         if into != nid:
             return f"'{self.id}' does not discharge into it"
-        if not bool(flow.choked):
+        if not self._surface_duct(state_in, state_out, eval_ctx).sonic_exit:
             return f"'{self.id}' is not choked"
         return ""
 
@@ -14185,49 +14058,22 @@ class ChannelElement(NetworkElement):
         eval_ctx: EvalContext | None = None,
     ) -> list[float]:
 
-        m_dot = state_in.m_dot
-
         # User-set empirical correction on f. Not a correlation: it encodes
         # nothing and defaults to 1.0, so it is inert unless a caller reaches
         # for it. Correlation-derived multipliers were removed in 0.7.0; this
         # one is a tuning knob and stays. See issue #339.
         f_mult = self.surface.f_multiplier if self.surface else 1.0
 
-        if self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
+        if self._surface_friction() is not None:
             return self._surface_residuals(state_in, state_out, eval_ctx)
-
-        if self.regime == "compressible":
-            # Mass-flow form, like the compressible orifice: m - m_calc, with
-            # m_calc the Fanno flow the end states drive (#481). The former
-            # drop-given-m form had no physical drop past choke and patched
-            # one in with a barrier, which converged choked ducts 5-20% above
-            # their choked flow.
-            # The residual needs the flow only; its implicit derivatives are
-            # computed if and when the Jacobian is read (LazyJacobian, #489).
-            m_calc, _, _ = self._compressible_flow(
-                state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
-            )
-
-            def jacobian() -> dict[int, dict[str, float]]:
-                _, derivs, _ = self._compressible_flow(
-                    state_in, state_out, f_mult, eval_ctx=eval_ctx
-                )
-                jac_c: dict[str, float] = {f"{self.id}.m_dot": 1.0}
-                for name, d in derivs.items():
-                    jac_c[name] = jac_c.get(name, 0.0) - d
-                return {0: jac_c}
-
-            return [m_dot - m_calc], LazyJacobian(jacobian)
-        else:
-            # Use incompressible Darcy-Weisbach formulation. Density
-            # reference: upstream static by default, downstream static when
-            # the solver's compressible-seed proxy sets
-            # _incompressible_p_ref = "outlet" (see OrificeElement).
-            # The exit dynamic head follows the same sink coupling as the
-            # compressible form (#360): lost where the flow discharges into a
-            # pressure boundary taking it at its static pressure. Without it
-            # the two regimes disagreed by O(1), not O(Ma^2), at Ma -> 0 (#588).
-            return self._incompressible_residuals(state_in, state_out, f_mult)
+        # Incompressible Darcy-Weisbach. Density reference: upstream static by
+        # default, downstream static when the solver's compressible-seed proxy
+        # sets _incompressible_p_ref = "outlet" (see OrificeElement). The exit
+        # dynamic head follows the same sink coupling as the compressible form
+        # (#360): lost where the flow discharges into a pressure boundary taking
+        # it at its static pressure. Without it the two regimes disagreed by
+        # O(1), not O(Ma^2), at Ma -> 0 (#588).
+        return self._incompressible_residuals(state_in, state_out, f_mult)
 
     def _friction_diameter(self) -> float:
         """The hydraulic diameter, 4 A / perimeter: the friction's length scale,
@@ -14389,7 +14235,6 @@ class ChannelElement(NetworkElement):
         self,
         state_in: NetworkMixtureState,
         state_out: NetworkMixtureState,
-        flow: Any,
         eval_ctx: EvalContext | None = None,
     ) -> list[tuple[float, float, list[float]] | None]:
         """The duct's own static (T, P, X) at each end on a node at rest
@@ -14413,7 +14258,7 @@ class ChannelElement(NetworkElement):
           pressure; where a boundary takes the flow at its static pressure
           (an outflow losing its head) its state is the duct face's.
 
-        * ribbed or pin-fin surface, compressible: its own states at both ends
+        * compressible: its own states at both ends
           (``_surface_duct``, #1661); incompressible: the state its drop reads
           at the end the gas comes from (``_surface_rest_feed``, #926), the
           other keeps the node state.
@@ -14438,7 +14283,7 @@ class ChannelElement(NetworkElement):
             return ends
         if area <= 0.0 or m == 0.0:
             return ends
-        if self.surface is not None and isinstance(self.surface.model, (RibbedModel, PinFinModel)):
+        if self._surface_friction() is not None:
             # The state its drop reads at the end the gas comes from (#926);
             # the other, which its residual does not read, keeps the node's.
             src = state_in if m > 0.0 else state_out
@@ -14453,33 +14298,6 @@ class ChannelElement(NetworkElement):
             feed = self._surface_rest_feed(src, m, area, forward=m > 0.0)
             if feed is not None:
                 ends[0 if m > 0.0 else 1] = (feed.T, feed.P, list(src.X))
-            return ends
-        if self.regime == "compressible":
-            if flow is None or not float(flow.G) > 0.0:
-                return ends
-            # The kernel's source is the higher-Pt end (_compressible_flow).
-            forward = state_in.Pt >= state_out.Pt
-            src, dst = (state_in, state_out) if forward else (state_out, state_in)
-            src_id, dst_id = (
-                (self.from_node, self.to_node) if forward else (self.to_node, self.from_node)
-            )
-            exit_Tt = float(src.Tt)
-            if not getattr(self, "_rayleigh_suspended", False):
-                rx = self._rayleigh_exit_state(dst_id, dst, src_id, src, eval_ctx=eval_ctx)
-                if rx is not None:
-                    exit_Tt = float(rx[0])
-            X = list(src.X)
-            for i in (0, 1):
-                if not at_rest[i]:
-                    continue
-                at_src = (i == 0) == forward
-                M, Tt = (
-                    (float(flow.M_in), float(src.Tt)) if at_src else (float(flow.M_exit), exit_Tt)
-                )
-                if not 0.0 < M <= 1.0:
-                    continue
-                st = cb.fanno_state_at_mach(float(flow.G), Tt, M, X)
-                ends[i] = (float(st.T), float(st.P), X)
             return ends
         G = abs(m) / area
         for i, st in enumerate((state_in, state_out)):
@@ -14502,21 +14320,12 @@ class ChannelElement(NetworkElement):
     ) -> dict[str, float | str]:
         # The duct's own Fanno solution (compressible): its end states at a
         # node at rest (#888) and the M_in/M_exit_duct keys below.
-        # The Fanno duct is the mass-flow row's; a ribbed or pin-fin channel
-        # runs the pressure form and has none to report (#1212).
-        flow = None
-        if self.residual_scale_kind == "mdot":
-            f_mult = self.surface.f_multiplier if self.surface else 1.0
-            _, _, flow = self._compressible_flow(
-                state_in, state_out, f_mult, derivatives=False, eval_ctx=eval_ctx
-            )
         law = self._surface_friction()
         surface_duct = None
         if law is not None and self.regime == "compressible" and self.area:
             surface_duct = self._surface_duct(state_in, state_out, eval_ctx)
-        choked = bool(flow.choked) if flow is not None else False
-        choked = choked or (surface_duct is not None and surface_duct.sonic_exit)
-        end_in, end_out = self._rest_end_states(state_in, state_out, flow, eval_ctx=eval_ctx)
+        choked = surface_duct is not None and surface_duct.sonic_exit
+        end_in, end_out = self._rest_end_states(state_in, state_out, eval_ctx=eval_ctx)
         cs_in = (
             cb.complete_state(*end_in)
             if end_in is not None
@@ -14618,7 +14427,6 @@ class ChannelElement(NetworkElement):
 
         duct: dict[str, float] = {}
         if surface_duct is not None:
-            # The same keys for a ribbed or pin-fin duct's own states (#1661).
             src = state_in if m_diag >= 0.0 else state_out
             duct = {
                 "choked": float(surface_duct.choked),
@@ -14634,33 +14442,6 @@ class ChannelElement(NetworkElement):
             into = into if m_diag >= 0.0 else into[::-1]
             if self._rayleigh_exit_state(*into[0], *into[1], eval_ctx=eval_ctx) is not None:
                 duct["rayleigh_in_momentum"] = 1.0
-        if flow is not None:
-            # The duct's own Fanno solution: inlet and exit Mach inside the
-            # duct (mach_in / mach_out at an end on a node at rest), and
-            # whether it is choked -- its flow then independent of the back
-            # pressure.
-            duct = {
-                "choked": float(flow.choked),
-                "M_in_duct": float(flow.M_in),
-                "M_exit_duct": float(flow.M_exit),
-            }
-            if getattr(self, "_wall_heated", False):
-                into = self.to_node if float(state_in.m_dot) >= 0.0 else self.from_node
-                into_state, from_id, from_state = (
-                    (state_out, self.from_node, state_in)
-                    if into == self.to_node
-                    else (state_in, self.to_node, state_out)
-                )
-                if (
-                    self._rayleigh_exit_state(
-                        into, into_state, from_id, from_state, eval_ctx=eval_ctx
-                    )
-                    is not None
-                ):
-                    # The heat is in the momentum: nothing omitted (#551, #672).
-                    duct["rayleigh_in_momentum"] = 1.0
-                else:
-                    duct.update(self._rayleigh_omission(state_in, state_out, flow, ref))
         # Heat-transfer area beyond the friction-wetted area (#551). Ribbed and
         # pin-fin surfaces carry their own friction, so only a smooth wall.
         if self.surface is not None and isinstance(self.surface.model, SmoothModel):
@@ -14730,35 +14511,6 @@ class ChannelElement(NetworkElement):
         if not exit_Tt > 0.0:
             return None
         return exit_Tt, [(key, 1.0), (f"{dst_id}.Tt", -1.0), (f"{src_id}.Tt", 1.0)]
-
-    def _rayleigh_omission(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        flow: Any,
-        ref: dict[str, float],
-    ) -> dict[str, float]:
-        """The total-pressure cost of the wall heat this duct's momentum leaves
-        out (#551), as a flag: the compressible kernel is Fanno flow at the
-        INLET Tt, and the heat only raises the downstream node's Tt. To first
-        order in the heating, Rayleigh flow loses
-        dPt / Pt = (gamma M^2 / 2) ln(Tt_exit / Tt_in), here with M^2 the mean
-        of the duct's inlet and exit values; cooling gains it. O(M^2): it
-        matters at high Mach with strong heating (0.06 of Pt at M 0.25-0.73 and
-        Tt ratio 2.3-4), not in a low-Mach heat exchanger."""
-        m = float(state_in.m_dot)
-        up, dn = (state_in, state_out) if m >= 0.0 else (state_out, state_in)
-        if not (float(up.Tt) > 0.0 and float(dn.Tt) > 0.0):
-            return {}
-        gamma = float(ref.get("gamma_ref", 1.4))
-        m2 = 0.5 * (float(flow.M_in) ** 2 + float(flow.M_exit) ** 2)
-        frac = 0.5 * gamma * m2 * math.log(float(dn.Tt) / float(up.Tt))
-        return {
-            "rayleigh_omitted_frac": frac,
-            "rayleigh_dPt_omitted": frac * float(up.Pt),
-            # Flagged above RAYLEIGH_OMISSION_FLAG of the inlet Pt.
-            "rayleigh_omitted": float(abs(frac) > RAYLEIGH_OMISSION_FLAG),
-        }
 
     def get_spatial_profile(
         self,
@@ -14851,7 +14603,9 @@ class ChannelElement(NetworkElement):
             self.surface, state, self.area, self.Dh or self.diameter, self.length, T_hot
         )
 
-    def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
+    def _seed_resistance(
+        self, rho: float, P_ref: float, m_ref: float, along: bool = True
+    ) -> float | None:
         """Start guess: a turbulent friction factor, plus the exit head where
         the residual loses it -- the declared exit a static-coupled pressure
         boundary (``_exit_head_lost``, #360). Charged on every segment, a
@@ -14862,34 +14616,49 @@ class ChannelElement(NetworkElement):
         if not dh or not self.area or not self.length:
             return None
         f = SEED_FRICTION_FACTOR * getattr(self.surface, "f_multiplier", 1.0)
-        head = 1.0 if self._seed_exit_head() else 0.0
+        head = 1.0 if self._seed_exit_head(along) else 0.0
         return (f * self.length / dh + head) / (2.0 * rho * self.area**2)
 
-    def _seed_exit_head(self) -> bool:
+    def _seed_reverse_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
+        """With the head at the end that flow leaves by (``_seed_exit_head``)."""
+        return self._seed_resistance(rho, P_ref, m_ref, along=False)
+
+    def _seed_exit_head(self, along: bool = True) -> bool:
         """Whether the start guess charges one exit head: where the residual
-        loses it at the declared exit. Before topology is resolved the exit
+        loses it, at the end the gas leaves by (``along``: the declared exit).
+        Drawn against its flow a duct into a boundary started at four times its
+        flow (#1652). Before topology is resolved the exit
         is unknown, and the head is charged, as it always was: an estimate
         made while a network is built (the stress splitter sizes its supply
         from it) keeps its value."""
         if not hasattr(self, "_downstream_node"):
             return True
-        return self._exit_head_lost(1.0)
+        return self._exit_head_lost(1.0 if along else -1.0)
 
     def _seed_area(self) -> float:
         """The section the start guess's flow is taken in."""
         return float(self.area)
 
     def _seed_flow_applies(self) -> bool:
-        """The compressible mass-flow form (#481): its Fanno kernel saturates
-        at the choked flux, which the incompressible K does not."""
-        return self.residual_scale_kind == "mdot"
+        """A smooth compressible duct (#481): the Fanno kernel saturates at the
+        choked flux, which the incompressible K does not."""
+        return self.regime == "compressible" and not (
+            self.surface and isinstance(self.surface.model, (RibbedModel, PinFinModel))
+        )
 
     def _seed_flow(
-        self, Pt_up: float, Pt_dn: float, Tt: float, X: list[float], Y: list[float]
+        self,
+        Pt_up: float,
+        Pt_dn: float,
+        Tt: float,
+        X: list[float],
+        Y: list[float],
+        along: bool = True,
     ) -> float | None:
-        """The flow the residual's own adiabatic Fanno kernel passes in the
-        declared direction (``_compressible_flow``), no derivatives (#971); a
-        taper's in its narrowest section, which it chokes in."""
+        """The flow the adiabatic Fanno kernel passes, ``along`` the declared
+        direction or against it, as a start value only (the row is a pressure,
+        #1652), no derivatives (#971); a taper's in its narrowest section, which
+        it chokes in."""
         f_mult = self.surface.f_multiplier if self.surface else 1.0
         narrow = self._seed_area()
         try:
@@ -14898,7 +14667,7 @@ class ChannelElement(NetworkElement):
                 Tt,
                 X,
                 Pt_dn,
-                not (hasattr(self, "_downstream_node") and self._seed_exit_head()),
+                not (hasattr(self, "_downstream_node") and self._seed_exit_head(along)),
                 self.length,
                 self._friction_diameter() * math.sqrt(narrow / self.area),
                 self.roughness,
@@ -14929,8 +14698,8 @@ class ChannelElement(NetworkElement):
         # and no wall of its own -- it mixes nothing else and receives only
         # this duct's heat (#551). At any other end (a boundary, a node mixing
         # several streams or heat) the solver forms the duct's own exit state
-        # (_rayleigh_exit_state, #672). Either way the Fanno-Rayleigh kernel
-        # carries the heat in the momentum.
+        # (_rayleigh_exit_state, #672). Either way the row carries the heat in
+        # its momentum (``_FrictionRise``).
         self._rayleigh_ends: set[str] = set()
         if self._wall_heated:
             on_walls = {e for w in walls for e in w.heated_endpoints}
@@ -15004,7 +14773,7 @@ class ChannelElement(NetworkElement):
         """Why this duct's section cannot be built (#1024), or "".
 
         The diameter (the area's, given or inherited) must be positive and
-        finite: a duct of no area is no duct, and the Fanno kernel refused it
+        finite: a duct of no area is no duct, and its kernels refuse it
         mid-solve. A zero-area restriction is a closed orifice instead. A
         given Dh must be positive and finite.
 
@@ -15104,7 +14873,7 @@ class CrossflowSegmentElement(ChannelElement):
       the duct's exit TOTAL meets the chamber's Pt, in both regimes, as a
       ChannelElement into a chamber. Incompressible, the row adds the exit
       head m^2/(2 rho A_to^2) to the end statics (``_chamber_head``),
-      the Ma -> 0 limit of the compressible terminal (``_duct_ends``).
+      the Ma -> 0 limit of the compressible one.
       Reversed, the chamber is a moving reservoir at its Pt.
     * at rest or moving is the exit node's own definition,
       ``state_at_rest`` (``_terminal_at_rest``): a plenum, a combustor, a
@@ -15134,12 +14903,11 @@ class CrossflowSegmentElement(ChannelElement):
 
     TAPER (#812): ``area`` is the from-end's section, ``area_to`` (None: the
     same) the to-end's -- a tapering annulus or a growing liner. Each end's
-    station half-drop, joining jets and static-to-total closure read its own
-    section; friction runs on the mean. Compressible, the ends' closures carry
-    the area change (Pt continuous bar friction); the pressure-form row
-    (incompressible, ribbed, pin-fin) adds Bernoulli's m^2/(2 rho)(1/A_to^2 -
-    1/A_from^2) (C++ ``segment_area_change_drop``) wherever it holds the
-    from-end's static: a station, a moving chamber, or a terminal end the
+    station half-drop and joining jets read its own section; friction runs on
+    the mean. The area change itself loses nothing: the compressible row takes
+    each end's head at its own states, the incompressible adds Bernoulli's
+    m^2/(2 rho)(1/A_to^2 - 1/A_from^2) (C++ ``segment_area_change_drop``)
+    wherever it holds the from-end's static: a station, a moving chamber, or a terminal end the
     reversed gas leaves by (#1153; a forward entry from rest already
     accelerates to the to-end's section). Two segments meeting at a station with different
     sections are a sudden area change at the station, each half at its own.
@@ -15148,20 +14916,16 @@ class CrossflowSegmentElement(ChannelElement):
     hydraulic diameter: ``Dh``, else the round duct's of the mean section
     (#1671), with the correlations of round ducts (``ChannelElement``).
 
-    COMPRESSIBLE, the friction is the Fanno flow of the duct between its own
-    end states (#802): the station half-drops move the end STATIC pressures
-    (inlet P_from - half, outlet P_to + half, or the exit node's P), and the
-    kernel runs between those statics' stagnation pressures at the segment's
-    flux (``_duct_ends``). The incompressible balance as Ma -> 0 (#585).
-    Feeding a station's static P to the kernel as P0, as before #802, put the
-    duct's choke a dynamic head too early.
+    COMPRESSIBLE, the row is the same pressure balance with the duct's friction
+    marched at constant impulse in the gas's own states (#1652): the station
+    half-drops move the end STATIC pressures (inlet P_from - half, outlet
+    P_to + half, or the exit node's P), and the duct's drop is taken between
+    those statics. The incompressible balance as Ma -> 0 (#585).
     """
 
     @property
     def residual_scale_kind(self) -> str:
-        """RESIDUAL-ROW-SCALING: the segment branches its residual on the
-        channel's regime rule (m - m_calc compressible, a pressure drop
-        otherwise), so its units are the channel's."""
+        """RESIDUAL-ROW-SCALING: a pressure drop, as the channel's (#1652)."""
         return ChannelElement.residual_scale_kind.fget(self)
 
     # A chain of stations starts far better from the proxy than cold (#706,
@@ -15496,7 +15260,7 @@ class CrossflowSegmentElement(ChannelElement):
         holds its own moving state (P, Pt) and lumps the stream's momentum
         into one control volume: the same stream modelled twice, lumped and
         distributed. An exit with no to-station into a chamber is a terminal
-        node, not a station (``_duct_ends``), and stays allowed.
+        node, not a station, and stays allowed.
         """
         stations = []
         if self.from_kappa is not None:
@@ -15615,11 +15379,8 @@ class CrossflowSegmentElement(ChannelElement):
         neighbour element, kind: 'entry', 'from' or 'to')."""
         flows = flows or {}
         m = float(state_in.m_dot)
-        # The heads at the ends belong to the PRESSURE-form row (incompressible,
-        # and ribbed or pin-fin in either regime). The mass-flow row carries
-        # them in its end states (``_duct_ends``). Asked of the regime, a
-        # compressible ribbed segment had them in neither: +59 % (#1212).
-        pressure_form = self.residual_scale_kind != "mdot"
+        # The heads at the ends belong to every row, whatever its friction law
+        # or regime (#1212, #1652).
         # Each kernel forms rho from a static P and a STATIC T (#782): the
         # nodes carry T0, and their gas moves.
         terms = []
@@ -15628,13 +15389,13 @@ class CrossflowSegmentElement(ChannelElement):
             for end in ("from", "to")
         }
         step = faces["to" if m >= 0.0 else "from"]
-        if pressure_form and not self._station_at_T0():
+        if not self._station_at_T0():
             ends = [t for t in faces.values() if t is not None]
             return ends + self._compressible_end_terms(state_in, state_out, ends, eval_ctx)
         from_moving = self._terminal_end("from") and not self._terminal_at_rest(
             getattr(self, "_upstream_node", None)
         )
-        entry_K = self._feed_K(pressure_form)
+        entry_K = self._feed_K()
         if entry_K is not None:
             # The entry accelerates the RESERVOIR's gas (#1137): the
             # from-node's T0 and composition, at the duct's own static state
@@ -15669,17 +15430,15 @@ class CrossflowSegmentElement(ChannelElement):
             )
         terms += [t for t in faces.values() if t is not None]
         if (
-            pressure_form
-            and m < 0.0
+            m < 0.0
             and self._terminal_end("to")
             and self._terminal_at_rest(getattr(self, "_downstream_node", None))
         ):
             # Reversed out of an exit node at rest (a plenum, a combustor, a
             # boundary: ``_terminal_at_rest``): the node is a reservoir and
             # the gas accelerates out of it, one dynamic head, no entry loss.
-            # The compressible duct ends take that node's own Pt
-            # (``_duct_ends``); without this term the incompressible reversed
-            # flow ran ~5x the compressible one.
+            # Without this term the incompressible reversed flow ran ~5x the
+            # compressible one.
             #
             # The head's density is the DUCT's static one, not the
             # reservoir's: the gas's T0 at the static P of the duct's far end
@@ -15706,13 +15465,11 @@ class CrossflowSegmentElement(ChannelElement):
                     "exit_in",
                 )
             )
-        if (
-            pressure_form
-            and self._terminal_end("to")
-            and not self._terminal_at_rest(getattr(self, "_downstream_node", None))
+        if self._terminal_end("to") and not self._terminal_at_rest(
+            getattr(self, "_downstream_node", None)
         ):
             # An exit into a moving chamber: the duct's exit TOTAL meets the
-            # chamber's Pt, the Ma -> 0 limit of ``_duct_ends``' terminal
+            # chamber's Pt
             # (#802). The row's statics then carry the duct's exit head,
             # q = m^2 / (2 rho A_to^2), in both directions: forward the duct
             # discharges its head into the chamber, reversed the chamber's
@@ -15720,32 +15477,27 @@ class CrossflowSegmentElement(ChannelElement):
             # static met the chamber's Pt, as into a plenum, and the regimes
             # differed O(q), not O(Ma^2).
             terms.append(self._chamber_head("to", state_in, state_out, m))
-        if pressure_form and from_moving and (self.entry_K is None or m < 0.0):
+        if from_moving and (self.entry_K is None or m < 0.0):
             # The mirror at the from-end (#1152): a moving chamber's Pt meets
             # the duct's TOTAL there, whichever way the gas runs, so the duct's
             # static is a head lower. Without it the chamber's Pt was the
             # duct's static: +160 % forward, -26 % reversed. A forward entry_K
             # charges (1 + K) heads itself.
             terms.append(self._chamber_head("from", state_in, state_out, m))
-        choked = self._choked_exit(state_in, state_out, terms, eval_ctx) if pressure_form else None
+        choked = self._choked_exit(state_in, state_out, terms, eval_ctx)
         if choked is not None:
             terms.append(choked)
-        if (
-            pressure_form
-            and self.area_from != self.area_to
-            and (
-                self._station_end("from")
-                or (self._terminal_end("from") and m < 0.0)
-                or (from_moving and self.entry_K is None)
-            )
+        if self.area_from != self.area_to and (
+            self._station_end("from")
+            or (self._terminal_end("from") and m < 0.0)
+            or (from_moving and self.entry_K is None)
         ):
             # Between the two end statics (#812), wherever the row holds the
             # static at the from-end's own section: a station, a moving
             # chamber, and a terminal end the reversed gas leaves by (#1153,
             # -35 % at a 0.6 taper without it). A forward entry from rest
             # already accelerates to the to-end's section. A bare segment runs
-            # Pt to Pt: no static to change. In the mass-flow row the ends'
-            # closures carry it (``_duct_ends``).
+            # Pt to Pt: no static to change.
             up_id, up = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
             st = _moving_static_T(up, m, self.area_from, True)
             r = cb.segment_area_change_drop(m, up.P, st.T, up.X, self.area_from, self.area_to)
@@ -15760,7 +15512,7 @@ class CrossflowSegmentElement(ChannelElement):
         faces: list[tuple],
         eval_ctx: EvalContext | None,
     ) -> list[tuple]:
-        """What a compressible pressure-form row (ribbed, pin-fin, or the
+        """What a compressible segment's row (or the incompressible
         stand-in on its way to the compressible root) holds at its ends besides
         the stations' ``faces`` (#1650): a moving chamber and the choke at the
         delivering end, whose static that settles, and then what brings the
@@ -15775,8 +15527,8 @@ class CrossflowSegmentElement(ChannelElement):
         area = {"from": self.area_from, "to": self.area_to}
         gas = _DuctGas(up, up_id, *self._own_exit_gas(state_in, state_out, eval_ctx))
         if self._terminal_end(delivers) and not self._terminal_at_rest(ends[delivers]):
-            # Into a moving chamber: the duct's exit TOTAL meets its Pt (#802),
-            # as ``_duct_ends``' terminal has it. Without it the exit static
+            # Into a moving chamber: the duct's exit TOTAL meets its Pt (#802).
+            # Without it the exit static
             # met it, as into a plenum, and the regimes differed O(q). The gas
             # is what the segment carries (#1137).
             nid, node = (self.to_node, state_out) if fwd else (self.from_node, state_in)
@@ -15788,9 +15540,9 @@ class CrossflowSegmentElement(ChannelElement):
             terms.append(choked)
         P, dP = self._delivering_static(state_in, state_out, faces + terms)
         law = self._surface_friction() if self.regime == "compressible" else None
-        if law is not None and m != 0.0 and not self._is_bare():
+        if law is not None and not self._is_bare():
             # What follows stands at the other end of the friction (#1659).
-            f_mult = self.surface.f_multiplier
+            f_mult = self._f_multiplier()
             w = 1.0 if fwd else -1.0
             for rise, kind in _surface_friction_terms(
                 law, f_mult, m, P, dict(dP), gas, area[delivers], f"{self.id}.m_dot", area[feeds]
@@ -15832,13 +15584,35 @@ class CrossflowSegmentElement(ChannelElement):
             return super()._surface_duct(state_in, state_out, eval_ctx)
         return _SurfaceDuct([], float(state_in.P), float(state_out.P), False, False)
 
+    def _inlet_total(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        flows: dict[str, float] | None,
+        eval_ctx: EvalContext | None = None,
+    ) -> float:
+        """The total pressure this segment's gas enters it with: the node's,
+        or at a station, whose node holds the duct's static, that of the static
+        at the feeding end's face, moving in its section."""
+        m = float(state_in.m_dot)
+        end = "from" if m >= 0.0 else "to"
+        node = state_in if m >= 0.0 else state_out
+        if m == 0.0 or not self._station_end(end):
+            return float(node.Pt)
+        face = self._station_face(end, state_in, state_out, flows or {}, eval_ctx)
+        P = float(node.P)
+        if face is not None:
+            P += (-1.0 if end == "from" else 1.0) * face[0].dP
+        A = float(self.area_from if end == "from" else self.area_to)
+        return P + float(_moving_head(abs(m), P, node, A, 0.0, self.regime == "incompressible").dP)
+
     def _delivering_static(
         self, state_in: NetworkMixtureState, state_out: NetworkMixtureState, terms: list[tuple]
     ) -> tuple[float, dict[str, float]]:
         """The duct's static at the end the gas leaves by, as the pressure-form
         row has it: the node's Pt (P at a station or at rest) moved by the
         terms of that end, and its partials by unknown."""
-        fwd = float(state_in.m_dot) > 0.0
+        fwd = float(state_in.m_dot) >= 0.0
         nid, node = (self.to_node, state_out) if fwd else (self.from_node, state_in)
         w, kinds = (1.0, ("to", "exit_head")) if fwd else (-1.0, ("from", "from_head"))
         P, dP = float(node.Pt), {f"{nid}.Pt": 1.0}
@@ -15860,10 +15634,10 @@ class CrossflowSegmentElement(ChannelElement):
         terms: list[tuple],
         eval_ctx: EvalContext | None,
     ) -> tuple["_ChokedExit", str, str, str, None, str] | None:
-        """The ``_ChokedExit`` term of a pressure-form segment whose delivering
+        """The ``_ChokedExit`` term of a segment whose delivering
         end would stand below its flow's sonic pressure, None elsewhere.
 
-        Compressible ribbed and pin-fin rows, which had no limit to their flow
+        Compressible rows, whose friction alone sets no limit to their flow
         (Mach 1.6 at a pressure ratio of 3), and the incompressible stand-in a
         compressible solve starts from: without it that one carried up to 9 %
         more than the ducts can, its stations came out below their own sonic
@@ -16003,11 +15777,10 @@ class CrossflowSegmentElement(ChannelElement):
         A^2), even in m, at that end's section, at the chamber's static P
         (the duct-end static to O(q / P)); compressible ``_ChamberStatic``.
         rho is that of the gas the segment carries -- the from-node's for
-        m >= 0, the to-node's reversed, as ``_duct_ends`` reads. Behind a
+        m >= 0, the to-node's reversed. Behind a
         reservoir entry (``entry_K``) that is the entry term's density too
         (#1137), so the two heads cancel to the entry loss K q at one
-        density, as the compressible duct ends carry it (Pt_out + K/(1+K) of
-        the entry drop): a hot merge chamber put (1 + K) q_e - q_h 7.9 % off
+        density: a hot merge chamber put (1 + K) q_e - q_h 7.9 % off
         the compressible flow when only one of them took the carried gas.
         Its partials: the chamber's P, that gas's T0.
         """
@@ -16028,12 +15801,11 @@ class CrossflowSegmentElement(ChannelElement):
         already discharges at static continuity: the dynamic head is lost by
         construction (a merge chamber's side is one, #1545). Into any other
         MomentumChamberNode the exit total meets the
-        chamber's Pt and the head is carried, not lost (``_duct_ends``,
-        ``_chamber_head``). ChannelElement's exit head at a pressure
+        chamber's Pt and the head is carried, not lost (``_chamber_head``). ChannelElement's exit head at a pressure
         boundary would charge it a second time (#588).
 
         A BARE segment (no station at either end, no ``entry_K``) has no
-        convention of its own: ``_duct_ends`` runs it Pt to Pt as a
+        convention of its own: it runs Pt to Pt as a
         ChannelElement, so its exit follows ChannelElement's, the head lost
         into a PressureBoundary in either direction (#1138). Opted out with
         the rest, it never paid that head and flowed 2.9x the channel.
@@ -16109,8 +15881,7 @@ class CrossflowSegmentElement(ChannelElement):
 
         The one "has a station" predicate every gate reads (#1150): the
         reservoir ends (``_feed_K``, ``exit_in``), the exit head into a
-        chamber (``exit_head``), the area change, the duct ends
-        (``_duct_ends``), the exit head into a boundary (``_exit_head_lost``)
+        chamber (``exit_head``), the area change, the exit head into a boundary (``_exit_head_lost``)
         and the report. Before #1150 four of them asked only for this
         segment's own ``from_kappa`` or ``entry_K``, the fifth also for a
         neighbour's station: a segment with only a neighbour's station was
@@ -16183,7 +15954,7 @@ class CrossflowSegmentElement(ChannelElement):
         segment has no terminal ends: it is a ChannelElement, Pt to Pt."""
         return not self._is_bare() and not self._station_end(end)
 
-    def _feed_K(self, pressure_form: bool) -> float | None:
+    def _feed_K(self) -> float | None:
         """The from-end's entry loss coefficient, or None for no entry term.
 
         ``entry_K`` where it is set (both regimes, unchanged). Otherwise a
@@ -16192,39 +15963,37 @@ class CrossflowSegmentElement(ChannelElement):
         reservoir entry with no loss, K = 0 (#1150, owner decision
         2026-11-14): the gas accelerates out of rest, one dynamic head at
         the to-end's section, the forward mirror of the reversed
-        ``exit_in``. In the pressure-form row only: the mass-flow row's duct
-        ends already take that node's Pt (``_duct_ends``' terminal), so an
-        entry_K = 0 there adds K/(1 + K) = 0 of the drop; leaving the term
-        out keeps those rows bit for bit. A moving from-node (a
+        ``exit_in``. A moving from-node (a
         MomentumChamberNode) is not a node at rest: its head is
         ``_chamber_head``'s (#1152)."""
         if self.entry_K is not None:
             return self.entry_K
-        if (
-            pressure_form
-            and self._terminal_end("from")
-            and self._terminal_at_rest(getattr(self, "_upstream_node", None))
+        if self._terminal_end("from") and self._terminal_at_rest(
+            getattr(self, "_upstream_node", None)
         ):
             return 0.0
         return None
 
-    def _seed_exit_head(self) -> bool:
+    def _seed_exit_head(self, along: bool = True) -> bool:
         """Whether the start guess charges one velocity head: a duct of
-        segments pays one, where the gas is accelerated from rest to its first
-        station. The stations hold the static pressure, so a segment that
-        leaves one pays friction alone. Charged on every segment, a liner of 15
-        started at an eighth of its duct flow and did not solve (#1634). Half a
-        head at each end instead, the same whichever way the duct runs, takes
-        twice the evaluations on random liners: it turns the last segments
-        round. An exit with no to-station into a MomentumChamberNode, but as a
-        side stream, carries its head into the chamber. Before topology is
+        segments pays one, at the end its gas leaves by (``along``: the to-end),
+        what is left there of the speed it entered with. The stations hold the
+        static pressure and return the rest where they bleed. Charged on every
+        segment, a liner of 15 started at an eighth of its duct flow and did not
+        solve (#1634); at the inlet whichever way the duct runs, one with its
+        outlet 2 % below the supply started at a fifth and did not either
+        (#1652). An exit with no to-station into a MomentumChamberNode, but as
+        a side stream, carries its head into the chamber. Before topology is
         resolved the head is charged, as it always was."""
         if not hasattr(self, "_downstream_node"):
             return True
-        if self.from_kappa is not None and self._prev is not None:
-            return False
-        to_station = self.to_kappa is not None and self._next is not None
-        return to_station or self._terminal_at_rest(self._downstream_node)
+        if along:
+            station = self.to_kappa is not None and self._next is not None
+            node = self._downstream_node
+        else:
+            station = self.from_kappa is not None and self._prev is not None
+            node = getattr(self, "_upstream_node", None)
+        return not station and self._terminal_at_rest(node)
 
     def _terminal_at_rest(self, node: Any) -> bool:
         """Whether a terminal node (a segment end with no station) holds its
@@ -16234,7 +16003,7 @@ class CrossflowSegmentElement(ChannelElement):
         resolved) is at rest.
 
         The one predicate every reader of a terminal end asks (#1136): the
-        compressible terminal (``_duct_ends``), the incompressible reversed
+        reversed
         exit (``exit_in``), exit head (``exit_head``) and lossless entry
         (``_feed_K``, #1150), and the start guess (``_seed_exit_head``). Three of them asked "a PlenumNode or a
         boundary" and one "a MomentumChamberNode", which left a
@@ -16260,36 +16029,13 @@ class CrossflowSegmentElement(ChannelElement):
         its mean section for this guess (#1669)."""
         return self._is_lone() and super()._seed_flow_applies()
 
-    def _entry_share(self) -> float:
-        """The share of the entry term (``channel_entry_drop``, (1 + K) q)
-        the compressible duct ends add to the outlet Pt: K / (1 + K), the
-        loss K q. The dynamic head q is the outlet closure's own
-        (``_duct_ends``). 0 for no ``entry_K`` and for entry_K = 0, which
-        form no entry (#1188)."""
-        K = self.entry_K
-        return K / (1.0 + K) if K else 0.0
-
     def _applied_momentum_drop(self, terms: list[tuple]) -> float:
         """``dP_momentum``: the momentum terms the row applies, and only
-        those (#1155). The pressure-form row (incompressible, ribbed,
-        pin-fin) subtracts every term in full. The mass-flow row
-        (``residual_scale_kind`` "mdot") moves its end statics by the
-        station half-drops in full and adds only ``_entry_share`` of the
-        entry to the outlet Pt, its head being in the closure; reporting the
-        entry's full (1 + K) q there put 1759 Pa on an entry_K = 0 segment
-        whose row is the no-entry_K one, which reported 4e-14."""
+        those (#1155); its friction, and what the gas gains in speed by it, is
+        not among them."""
         if self._is_lone_taper():
             return 0.0  # as a channel's: its heads are not in its report either
-        if self.residual_scale_kind != "mdot":
-            return float(sum(t[0].dP for t in terms if t[5] != "friction"))
-        share = self._entry_share()
-        return float(
-            sum(
-                (share if t[5] == "entry" else 1.0) * t[0].dP
-                for t in terms
-                if t[5] != "entry" or share
-            )
-        )
+        return float(sum(t[0].dP for t in terms if t[5] != "friction"))
 
     def _momentum_drop_value(self, state_in, state_out, flows) -> float:
         return self._applied_momentum_drop(self._momentum_terms(state_in, state_out, flows))
@@ -16302,10 +16048,6 @@ class CrossflowSegmentElement(ChannelElement):
         *,
         eval_ctx: EvalContext | None = None,
     ) -> tuple[list[float], dict[int, dict[str, float]]]:
-        if self.residual_scale_kind == "mdot":
-            return self._compressible_station_residuals(
-                state_in, state_out, flows, eval_ctx=eval_ctx
-            )
         res, jac = super().residuals(state_in, state_out, eval_ctx=eval_ctx)
         row = jac[0]
         own = f"{self.id}.m_dot"
@@ -16330,55 +16072,6 @@ class CrossflowSegmentElement(ChannelElement):
                 res[0], jac[0] = throat.pressure_row()
         return res, jac
 
-    def _compressible_station_residuals(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        flows: dict[str, float] | None,
-        eval_ctx: EvalContext | None = None,
-    ) -> tuple[list[float], "LazyJacobian"]:
-        """m - m_calc: the Fanno flow between the duct's own end states.
-
-        The compressible channel row is a MASS FLOW (#481); the station terms
-        are pressures. Subtracting them from that row, as the incompressible
-        form does, mixed kg/s with Pa and solved a meaningless equation: a
-        1 um bleed segment held 1 kPa at zero flow (#585). The station terms
-        instead move the duct's end STATIC pressures, and the Fanno kernel
-        runs between the stagnation pressures of those static states
-        (``_duct_ends``, #802). As Ma -> 0 the row is the incompressible row's
-        Pt_in - Pt_out = dP_friction + dP_momentum, with that row's
-        dP_momentum: this row's own report leaves out the dynamic heads its
-        end closures carry (#1155).
-        """
-        f_mult = self.surface.f_multiplier if self.surface else 1.0
-        terms = self._momentum_terms(state_in, state_out, flows, eval_ctx)
-        src, dst, d_in, d_out = self._duct_ends(state_in, state_out, terms, eval_ctx)
-        m_calc, _, _ = self._compressible_flow(
-            src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
-        )
-        throat = self._inlet_throat(state_in, state_out, terms)
-        if throat is not None:
-            w = 1.0 if float(state_in.m_dot) > 0.0 else -1.0
-            residual, row = throat.flow_row()
-            if w * m_calc > w * (float(state_in.m_dot) - residual):
-                return [residual], LazyJacobian(lambda: {0: row})
-
-        def jacobian() -> dict[int, dict[str, float]]:
-            _, derivs, _ = self._compressible_flow(src, dst, f_mult, eval_ctx=eval_ctx)
-            # The kernel's two end Pt are the duct ends', chained below.
-            k_in = derivs.pop(f"{self.from_node}.Pt", 0.0)
-            k_out = derivs.pop(f"{self.to_node}.Pt", 0.0)
-            own = f"{self.id}.m_dot"
-            row: dict[str, float] = {own: 1.0}
-            for name, d in derivs.items():
-                row[name] = row.get(name, 0.0) - d
-            for k, partials in ((k_in, d_in), (k_out, d_out)):
-                for name, d in partials.items():
-                    row[name] = row.get(name, 0.0) - k * d
-            return {0: row}
-
-        return [state_in.m_dot - m_calc], LazyJacobian(jacobian)
-
     def _term_partials(self, term: tuple) -> dict[str, float]:
         """A momentum term's partials, keyed by unknown: this segment's flow,
         the neighbour segment's (through its flow at the shared station), and
@@ -16396,226 +16089,6 @@ class CrossflowSegmentElement(ChannelElement):
             out[key] = out.get(key, 0.0) + d
         return out
 
-    def _duct_ends(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        terms: list[tuple],
-        eval_ctx: EvalContext | None = None,
-    ) -> tuple[NetworkMixtureState, NetworkMixtureState, dict[str, float], dict[str, float]]:
-        """The Fanno kernel's two ends: stagnation pressures of the duct's own
-        end states, and their partials by unknown (#802).
-
-        A station node holds the STATIC pressure at the middle of its station
-        (Pt = P, a plenum). Half the station lies between it and the duct, so
-        the duct's end statics are
-
-            inlet   P_from - dP_half(from station)
-            outlet  P_to + dP_half(to station)   (the node's P at an exit:
-                                                  static continuity)
-
-        and each end's stagnation pressure is that static state's, moving at
-        this segment's flux |m| / A: the momentum chamber closure at the gas's
-        T0 and composition (``_moving_total_P``). Before #802 the kernel was
-        fed the node's P as the duct's P0, a dynamic head low: CR-3630 D.2
-        B(5,4,1)'s exit segment ran at 99.7% of that false choke, 81% of the
-        true one.
-
-        The gas is the one this segment carries: the from-node's (T0, Y) for
-        m >= 0, the to-node's for m < 0. Both ends use it, so at m = 0 both
-        stagnation pressures are the statics and the row stays continuous
-        through reversal. At the root the kernel's exit static is the outlet
-        static exactly. Wall heat the kernel carries (``_own_exit_gas``)
-        leaves the delivering end at its own exit T0 (#1640).
-
-        An end with no station (a reservoir entry, an exit) is a TERMINAL
-        node. Where it feeds the segment it is a reservoir: its own Pt. Where
-        the segment discharges into it, a node at rest (``_terminal_at_rest``:
-        a plenum, a combustor, a boundary, Pt = P) takes the closure of its P,
-        static continuity with the head lost; a moving node (a momentum
-        chamber) takes its Pt, as a
-        ChannelElement into a chamber. At rest the two meet at m = 0 (C1).
-        A reservoir entry's dynamic head is now the outlet closure's, so only
-        the loss K_in/(1 + K_in) of ``channel_entry_drop`` is added to the
-        outlet. An end at a station a NEIGHBOUR registers (``_station_end``)
-        is a station end: the node's P is the duct static there, in both
-        directions, closed to its moving Pt (#1150). Before, such a segment
-        ran Pt to Pt, so its boundary-fed leg never paid the head. A BARE
-        segment (``_is_bare``) is a ChannelElement: Pt to Pt, unchanged.
-
-        An end static below the sonic static P* of the flux is a choked end:
-        its Pt is continued below Pt*, never on the supersonic branch (see
-        ``closure``).
-        """
-        m = float(state_in.m_dot)
-        kinds = {t[5]: t for t in terms}
-        if self._is_bare():
-            return (
-                state_in,
-                state_out,
-                {f"{self.from_node}.Pt": 1.0},
-                {f"{self.to_node}.Pt": 1.0},
-            )
-        gas_id, gas = (self.from_node, state_in) if m >= 0.0 else (self.to_node, state_out)
-        own = f"{self.id}.m_dot"
-
-        # Wall heat the kernel carries leaves the delivering end at its own T0.
-        exit_T0, exit_keys = self._own_exit_gas(state_in, state_out, eval_ctx)
-
-        out_area = self.area_to if m >= 0.0 else self.area_from
-        contracts = m != 0.0 and max(self.area_from, self.area_to) > out_area
-
-        def in_mean_section(Pt: float, d: dict[str, float]) -> tuple[float, dict[str, float]]:
-            # The static a contraction's mean section has at the end's Pt: the
-            # kernel's target instead of that Pt (#1668). The same root; but
-            # between two totals the flow has no bound on its slope as the
-            # friction goes to nothing, and a third to a half of such ducts
-            # stalled. Whether it is choked or not: taken only from the choke
-            # on, the row jumped 90-fold there off the root, and a duct next to
-            # its choke stalled on that (review of #1670).
-            A = float(self.area)
-            a = _solver_tools.approach_static_pressure(Pt, exit_T0, abs(m) / A, gas.Y, False)
-            out = {name: float(a.dP_dPt) * v for name, v in d.items()}
-            out[own] = out.get(own, 0.0) + float(a.dP_dG) * (1.0 if m >= 0.0 else -1.0) / A
-            for key, coeff in exit_keys:
-                out[key] = out.get(key, 0.0) + float(a.dP_dTt) * coeff
-            for k, v in enumerate(a.dP_dY):
-                if v != 0.0:
-                    out[f"{gas_id}.Y[{k}]"] = out.get(f"{gas_id}.Y[{k}]", 0.0) + float(v)
-            return float(a.P), out
-
-        def closure(
-            e: float, de: dict[str, float], A: float, delivers: bool
-        ) -> tuple[float, dict[str, float]]:
-            # A: this end's own section (#812).
-            T0, T0_keys = (
-                (exit_T0, exit_keys) if delivers else (float(gas.Tt), [(f"{gas_id}.Tt", 1.0)])
-            )
-            if m == 0.0:
-                return e, dict(de)  # at rest: Pt = P (the closure is even in m)
-
-            def chained(c: _MovingTotalP, w: float, d: dict[str, float]) -> None:
-                # w * (c's own partials in m, T0 and Y) into d.
-                d[own] = d.get(own, 0.0) + w * c.dm
-                for key, coeff in T0_keys:
-                    d[key] = d.get(key, 0.0) + w * c.dT0 * coeff
-                for k, v in c.dY.items():
-                    d[f"{gas_id}.Y[{k}]"] = d.get(f"{gas_id}.Y[{k}]", 0.0) + w * v
-
-            # Subsonic branch only. At fixed flux, Pt(P) has its minimum at the
-            # sonic static P* and rises again below it (the supersonic branch,
-            # #637): there a falling end static would RAISE its Pt, reverse the
-            # drive and admit spurious roots. Below P* the end is choked and its
-            # Pt is continued as Pt* (1 - u^2), u = (P* - e) / P*: C1 at P*
-            # (dPt/dP = 0 on both sides) and monotone, so the end keeps a slope
-            # in its static. Holding Pt* instead added a plateau of its own to
-            # the kernel's choke plateau: a free exit pressure ran off to
-            # -3e7 Pa on it. Only an iterate sees this: at a root the kernel
-            # saturates at its choked flow for any target below Pt*.
-            s = _solver_tools.sonic_static_pressure(T0, abs(m) / A, gas.Y)
-            Ps = float(s.P)
-            if e >= Ps:
-                c = _moving_total_P(e, T0, gas.Y, m, A)
-                d = {name: c.dP * v for name, v in de.items()}
-                chained(c, 1.0, d)
-                return c.Pt, d
-            cs = _moving_total_P(Ps, T0, gas.Y, m, A)
-            if delivers and contracts:
-                # A throat: the end stands at P*, whatever is behind it. The
-                # kernel's own choke is the mean section's, up to a third above
-                # this one's flow (#1650).
-                d = {}
-                chained(cs, 1.0, d)  # at P*, dPt/dP = 0
-                return cs.Pt, d
-            u = (Ps - e) / Ps
-            w = 1.0 - u * u
-            d = {name: 2.0 * cs.Pt * u / Ps * v for name, v in de.items()}
-            # Through P*: u's own dependence plus Pt*'s (whose dP is ~0 there).
-            k_ps = -2.0 * cs.Pt * u * e / (Ps * Ps) + w * cs.dP
-            sgn = 1.0 if m >= 0.0 else -1.0
-            d[own] = d.get(own, 0.0) + k_ps * float(s.dP_dG) * sgn / A
-            for key, coeff in T0_keys:
-                d[key] = d.get(key, 0.0) + k_ps * float(s.dP_dTt) * coeff
-            for k, v in enumerate(s.dP_dY):
-                if v != 0.0:
-                    d[f"{gas_id}.Y[{k}]"] = d.get(f"{gas_id}.Y[{k}]", 0.0) + k_ps * float(v)
-            chained(cs, w, d)
-            return cs.Pt * w, d
-
-        def terminal(
-            node_id: str, state: NetworkMixtureState, node: Any, feeds: bool, A: float
-        ) -> tuple[float, dict[str, float]]:
-            if feeds or not self._terminal_at_rest(node):
-                if not feeds and contracts:
-                    # Into a moving chamber through a throat: no less than the
-                    # sonic Pt of the flow there (``closure`` far below P*).
-                    c = _solver_tools.sonic_static_pressure(exit_T0, abs(m) / A, gas.Y)
-                    if _moving_total_P(float(c.P), exit_T0, gas.Y, m, A).Pt > float(state.Pt):
-                        return closure(0.0, {}, A, True)
-                return float(state.Pt), {f"{node_id}.Pt": 1.0}
-            return closure(float(state.P), {f"{node_id}.P": 1.0}, A, True)
-
-        def static_end(
-            node_id: str, state: NetworkMixtureState, names: tuple[str, ...], w: float
-        ) -> tuple[float, dict[str, float]]:
-            # The node's static moved by the station's terms at this end.
-            e, de = float(state.P), {f"{node_id}.P": 1.0}
-            for name in names:
-                if name in kinds:
-                    e += w * kinds[name][0].dP
-                    for key, v in self._term_partials(kinds[name]).items():
-                        de[key] = de.get(key, 0.0) + w * v
-            return e, de
-
-        if self._station_end("from"):
-            # Its own station, or one a neighbour registers here: the node
-            # holds the duct's static, its gas moving, in both directions
-            # (#1150).
-            e, de = static_end(self.from_node, state_in, ("from",), -1.0)
-            Pt_in, d_in = closure(e, de, self.area_from, m < 0.0)
-        else:
-            Pt_in, d_in = terminal(
-                self.from_node,
-                state_in,
-                getattr(self, "_upstream_node", None),
-                m >= 0.0,
-                self.area_from,
-            )
-
-        if self._station_end("to"):
-            e, de = static_end(self.to_node, state_out, ("to",), 1.0)
-            Pt_out, d_out = closure(e, de, self.area_to, m >= 0.0)
-        else:
-            Pt_out, d_out = terminal(
-                self.to_node,
-                state_out,
-                getattr(self, "_downstream_node", None),
-                m < 0.0,
-                self.area_to,
-            )
-        # entry_K = 0 adds K/(1 + K) = 0 of the drop: the term is not formed,
-        # so the row is the one with no entry_K, entry for entry (#1150's rule).
-        # Formed, its zero partials were explicit zeros in the Jacobian's
-        # COO list, and the CSR conversion's unstable sort of duplicates then
-        # summed the round-off-zero entries in another order: one ulp apart
-        # on Linux aarch64 (#1188).
-        share = self._entry_share()
-        if "entry" in kinds and share:
-            t = kinds["entry"]
-            Pt_out += share * t[0].dP
-            for name, v in self._term_partials(t).items():
-                d_out[name] = d_out.get(name, 0.0) + share * v
-
-        src, dst = copy.copy(state_in), copy.copy(state_out)
-        if contracts and m > 0.0:
-            Pt_out, d_out = in_mean_section(Pt_out, d_out)
-            dst._at_static = True
-        elif contracts:
-            Pt_in, d_in = in_mean_section(Pt_in, d_in)
-            src._at_static = True
-        src.Pt, dst.Pt = Pt_in, Pt_out
-        return src, dst, d_in, d_out
-
     def htc_and_T(self, state: NetworkMixtureState, flows: dict[str, float] | None = None):
         return super().htc_and_T(state)
 
@@ -16630,18 +16103,7 @@ class CrossflowSegmentElement(ChannelElement):
         out = super().diagnostics(state_in, state_out, eval_ctx=eval_ctx)
         terms = self._momentum_terms(state_in, state_out, flows, eval_ctx)
         out["dP_momentum"] = self._applied_momentum_drop(terms)
-        if self.residual_scale_kind == "mdot":
-            # The duct the row solves, between its own end states (#802), not
-            # ChannelElement's node-to-node one.
-            src, dst, _, _ = self._duct_ends(state_in, state_out, terms, eval_ctx)
-            f_mult = self.surface.f_multiplier if self.surface else 1.0
-            _, _, flow = self._compressible_flow(
-                src, dst, f_mult, derivatives=False, eval_ctx=eval_ctx
-            )
-            choked = bool(flow.choked)
-            out["M_in_duct"] = float(flow.M_in)
-            out["M_exit_duct"] = float(flow.M_exit)
-        elif self.regime != "incompressible":
+        if self.regime != "incompressible":
             choked = self._is_bare() and out["choked"] == 1.0  # its channel's
             if not self._is_bare():
                 out["M_in_duct"], out["M_exit_duct"] = self._surface_duct_machs(
@@ -16749,7 +16211,7 @@ class CrossflowSegmentElement(ChannelElement):
         terms: list[tuple],
         eval_ctx: EvalContext | None = None,
     ) -> tuple[float, float]:
-        """Mach numbers of a compressible ribbed or pin-fin segment where its
+        """Mach numbers of a compressible segment where its
         gas enters and where it leaves, each in its own section."""
         m = float(state_in.m_dot)
         gas, w = (state_in, 1.0) if m >= 0.0 else (state_out, -1.0)
@@ -16858,15 +16320,20 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
     # (#1099).
     _init_kwarg_attrs = {"entry_K": "bypass_entry_K"}
 
-    def _seed_exit_head(self) -> bool:
+    def _seed_exit_head(self, along: bool = True) -> bool:
         """Every row, where a bleeding duct pays none: the jets join at rest
         and are brought up to the gap's speed, so its pressure falls from
         station to station beyond friction. Without it the impingement stress
         families take 9 and 20 % more evaluations."""
         if not hasattr(self, "_downstream_node"):
             return True
-        to_station = self.to_kappa is not None and self._next is not None
-        return to_station or self._terminal_at_rest(self._downstream_node)
+        if along:
+            station = self.to_kappa is not None and self._next is not None
+            node = self._downstream_node
+        else:
+            station = self.from_kappa is not None and self._prev is not None
+            node = getattr(self, "_upstream_node", None)
+        return station or self._terminal_at_rest(node)
 
     def __init__(
         self,

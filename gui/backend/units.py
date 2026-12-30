@@ -278,8 +278,6 @@ UNIT_MAP: dict[str, str] = {
     "heat_area_ratio": "-",
     "heat_area_exceeds_wetted": "-",
     "rayleigh_in_momentum": "-",
-    "rayleigh_omitted": "-",
-    "rayleigh_omitted_frac": "-",
     # Area change (#731)
     "F0": "m\u00b2",
     "F1": "m\u00b2",
