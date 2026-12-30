@@ -16625,7 +16625,9 @@ class CrossflowSegmentElement(ChannelElement):
                 T, P = float(node.T), float(node.P)
                 if not incompressible:
                     sonic_P = float(_solver_tools.sonic_static_pressure(gas.Tt, G, gas.Y).P)
-                    if sonic_P > P:
+                    # Its first pins' gap is choked at a feeding end, not the duct.
+                    choked = sonic == end and not (feeds and self._pin_gap() is not None)
+                    if sonic_P > P or choked:
                         T, P = self._moving_T(gas, sonic_P, m, A), sonic_P
                 at = cb.complete_state(T, P, gas.X)
                 mach = G / at.thermo.rho / at.thermo.a

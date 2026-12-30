@@ -480,3 +480,17 @@ def test_a_choked_end_at_a_chamber_reports_its_own_speed() -> None:
     a = cb.fanno_state_at_mach(abs(r["d.m_dot"]) / (0.5 * _A), 300.0, 1.0, cb.mass_to_mole(_AIR))
     assert r["d.mach_in"] == 1.0
     assert r["d.velocity"] == pytest.approx(cb.speed_of_sound(a.T, cb.mass_to_mole(_AIR)), rel=1e-6)
+
+
+def test_a_choked_inlet_behind_a_chamber_reports_its_own_speed() -> None:
+    """Mach 1 beside 203 m/s, the chamber's state (review of #1670)."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("a", Pt=3.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(MomentumChamberNode("p", area=4.0 * _A))
+    g.add_element(ChannelElement("l", "a", "p", length=0.05, diameter=0.05))
+    g.add_element(CrossflowSegmentElement("d", "p", "b", 0.05, _A, area_to=2.0 * _A))
+    r, X = _solve(g)[1], cb.mass_to_mole(_AIR)
+    at = cb.fanno_state_at_mach(r["d.m_dot"] / _A, 300.0, 1.0, X)
+    assert (r["d.mach_in"], r["d.M_in_duct"]) == pytest.approx((1.0, 1.0), abs=1e-9)
+    assert r["d.velocity"] == pytest.approx(cb.speed_of_sound(at.T, X), rel=1e-6)
