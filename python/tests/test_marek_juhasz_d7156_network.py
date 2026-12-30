@@ -178,7 +178,7 @@ def test_the_wall_k_is_immaterial() -> None:
 def test_run_19_starts_at_its_root_and_converges_cold() -> None:
     """Run 19's coolant passage runs at up to Mach 0.7 at 297 K. Seeded at its
     thermal group's mean 446 K, its pressures started 19% high (172.8 against
-    a 145.2 kPa root) and the default cold solve took the warm-start retry;
+    a 145.2 kPa root, 156 since #1671) and the default cold solve took the warm-start retry;
     the resistance seed now runs at each stream's own Tt (#990)."""
     import warnings
 
@@ -189,7 +189,7 @@ def test_run_19_starts_at_its_root_and_converges_cold() -> None:
     net.resolve_all_topology()
     seed = s._build_x0()
     x0 = dict(zip(s.unknown_names, seed, strict=True))
-    assert x0["k1.P"] == pytest.approx(145.2e3, rel=0.02)
+    assert x0["k1.P"] == pytest.approx(156.5e3, rel=0.02)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         # stall_handover=False: the cold attempt's stall detector measures

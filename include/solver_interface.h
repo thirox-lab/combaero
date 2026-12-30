@@ -169,6 +169,8 @@ std::tuple<double, double> pressure_loss_and_jacobian(double v, double rho,
 // boundary taking outflow at its static pressure) dissipates its exit velocity
 // head, exactly as the compressible Fanno form does (#588). rho is the
 // upstream static density, the same constant density the friction term uses.
+// D sets the flow area; Dh, 4 A / perimeter, the friction of a duct that is not
+// round, its Re and relative roughness too (0: D's, #1671).
 ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
                                              double P_static_up, double Tt_up,
                                              const std::vector<double> &Y_up,
@@ -176,7 +178,8 @@ ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
                                              double D, double roughness,
                                              const std::string &friction_model,
                                              double f_multiplier = 1.0,
-                                             bool exit_head_lost = false);
+                                             bool exit_head_lost = false,
+                                             double Dh = 0.0);
 
 
 

@@ -1848,7 +1848,7 @@ double crossflow_to_jet_ratio_at_x(double yn_d, double z_d, double C_D,
 double crossflow_to_jet_ratio_at_row(double yn_d, double z_d, double C_D,
                                      int row);  // row 1 is exactly 0
 // Incompressible; measured range channel P/P0 >= 0.72 (NASA CR-3630 Table D.1:
-// RMS 3.4% there, as the compressible network chain). Below ~0.7: extrapolation (#474).
+// RMS 3.4% there, as a compressible chain without friction). Below ~0.7: extrapolation (#474).
 
 // One row from NETWORK flows (#465): the generic core of a jet-plate row.
 // Gc/Gj = (m_crossflow/m_jet)(pi/4)/((yn/d)(z/d)), Re_j = 4 m_jet/(n pi d mu).
@@ -3455,12 +3455,13 @@ std::vector<double> htc_dY_from_properties(double T, double P, const std::vector
                                            double dh_dmu, double dh_dk, double dh_dPr);
 
 // Channel flow with Darcy friction; exit_head_lost adds the exit dynamic
-// head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588)
+// head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588). D sets the
+// flow area, Dh the friction of a duct that is not round (0: D's, #1671)
 ChannelResult channel_residuals_and_jacobian(
     double m_dot, double P_total_up, double P_static_up, double Tt_up,
     const std::vector<double>& Y_up, double P_static_down, double L, double D,
     double roughness, const std::string& friction_model,
-    double f_multiplier = 1.0, bool exit_head_lost = false);
+    double f_multiplier = 1.0, bool exit_head_lost = false, double Dh = 0.0);
 ```
 
 ### Momentum Chamber Closure

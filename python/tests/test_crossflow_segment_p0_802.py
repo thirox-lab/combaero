@@ -80,7 +80,7 @@ def _fanno(seg: ImpingementCrossflowElement, P0: float, P_exit_static: float) ->
         P_exit_static,
         False,
         seg.length,
-        seg.diameter,
+        seg.Dh,
         seg.roughness,
         seg.friction_model,
     )
@@ -236,11 +236,12 @@ def test_an_array_passes_what_the_false_choke_refused() -> None:
     negative and the diagnostics raised out of solve() (from 0.041 kg/s).
     It also reported every exit segment choked (M_exit_duct 1.0) at flows
     where the true duct runs at M ~ 0.35."""
-    _, r = _solve(_array(0.042, n=6))
+    _, r = _solve(_array(0.0415, n=6))
     d = r["__element_diag__"]["a__x6"]
     assert d["choked"] == 0.0
-    # 0.043 kg/s until #1650, at Mach 0.75: the array chokes at 0.0422.
-    assert 0.82 < d["M_in_duct"] < d["M_exit_duct"] < 0.90
+    # 0.043 kg/s until #1650, at Mach 0.75, and 0.042 until #1671: the gap's
+    # friction is its own since, and the array chokes at 0.0417.
+    assert 0.77 < d["M_in_duct"] < d["M_exit_duct"] < 0.90
     _, r = _solve(_array(0.03, n=6))
     assert r["__element_diag__"]["a__x6"]["M_exit_duct"] == pytest.approx(0.35, abs=0.02)
 

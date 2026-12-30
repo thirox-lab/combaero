@@ -123,12 +123,12 @@ def test_starved_rows_are_reported_unresolved() -> None:
     res_c, arr_c = _closed()
     s = arr_c.summarize(res_c["__element_diag__"])
     assert s["n_rows_unresolved"] == 0.0
-    net, arr = _with_bypass(0.05, hole_cd=HoleCd(exit_crossflow="none"))
+    net, arr = _with_bypass(0.027, hole_cd=HoleCd(exit_crossflow="none"))
     d = _solve(net)["__element_diag__"]
     s = arr.summarize(d)
     flagged = [i for i, f in enumerate(s["rows_unresolved"], 1) if f]
-    # Measured: rows 1-5 at 0.02-0.41% of the head, row 6 at 5.8%.
-    assert flagged == [1, 2, 3, 4, 5]
+    # Row 2, where the gap's pressure passes the plenum's: row 1 runs back.
+    assert flagged == [2] and s["rows_m_dot"][0] < 0.0 < s["rows_m_dot"][1]
     m = s["rows_m_dot"]
     assert max(abs(m[i - 1]) for i in flagged) < 0.1 * max(m)
 
@@ -137,8 +137,9 @@ def test_under_the_crossflow_cd_the_starved_rows_are_resolved() -> None:
     """The crossflow Cd (#800, default) makes a starved row's flow go as
     dP^1.07: the small flow now takes a drop above the chain's resolution, so
     no row is flagged, and the rows' flows rise monotonically from the
-    upstream end (none reversed)."""
-    net, arr = _with_bypass(0.05)
+    upstream end, none reversed at this bypass (at 0.035 kg/s the first row runs
+    back since #1671, at 0.05 the first three)."""
+    net, arr = _with_bypass(0.03)
     d = _solve(net)["__element_diag__"]
     s = arr.summarize(d)
     assert s["n_rows_unresolved"] == 0.0

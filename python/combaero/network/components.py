@@ -13969,7 +13969,7 @@ class ChannelElement(NetworkElement):
                 dst.Pt,
                 not lost,
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 self.friction_model,
                 f_mult,
@@ -13988,7 +13988,7 @@ class ChannelElement(NetworkElement):
                 dst.Pt,
                 not lost,
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 self.friction_model,
                 f_mult,
@@ -14128,6 +14128,15 @@ class ChannelElement(NetworkElement):
             # the two regimes disagreed by O(1), not O(Ma^2), at Ma -> 0 (#588).
             return self._incompressible_residuals(state_in, state_out, f_mult)
 
+    def _friction_diameter(self) -> float:
+        """The hydraulic diameter, 4 A / perimeter: the friction's length scale,
+        its Re's and its relative roughness's. By the round duct of the same
+        area a flat one passed 3 to 39 % too much in turbulent flow, several
+        times as much in laminar (#1671). The correlations are round ducts': in
+        LAMINAR flow f Re is 64 where parallel walls have 96, a square 57, so a
+        flat duct still passes too much there: 41 % at 1 : 20, 50 % at most."""
+        return float(self.Dh or self.diameter)
+
     def _incompressible_drop(
         self,
         src: NetworkMixtureState,
@@ -14176,6 +14185,7 @@ class ChannelElement(NetworkElement):
             self.friction_model,
             f_mult,
             self._exit_head_lost(m_dot),
+            self._friction_diameter(),
         )
         g = float(r.d_dP_dP_static_up)
         d: dict[str, float] = {f"{src_id}.Tt": float(r.d_dP_dTt_up)}
@@ -14646,7 +14656,7 @@ class ChannelElement(NetworkElement):
                 state_in.X,
                 u,
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 self.friction_model,
                 n_steps,
@@ -14668,7 +14678,7 @@ class ChannelElement(NetworkElement):
                 G,
                 state_in.X,
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 self.friction_model,
                 self.surface.f_multiplier if self.surface else 1.0,
@@ -14678,7 +14688,7 @@ class ChannelElement(NetworkElement):
                 duct.inlet.P,
                 duct.inlet.u,
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 state_in.X,
                 self.friction_model,
@@ -14760,7 +14770,7 @@ class ChannelElement(NetworkElement):
                 Pt_dn,
                 not self._exit_head_lost(1.0),
                 self.length,
-                self.diameter,
+                self._friction_diameter(),
                 self.roughness,
                 self.friction_model,
                 f_mult,
@@ -14846,14 +14856,15 @@ class ChannelElement(NetworkElement):
         * Single jet: the disc of radius ``R`` that Goldstein et al. (1986)
           average Nu over (Han Eq. 4.1 is an AVERAGE Nu out to R/D),
           ``pi (R_D d_jet)^2``.
-        * Anything else: the wetted wall, ``pi D L``.
+        * Anything else: the wetted wall, ``4 A L / Dh`` (``pi D L``, round).
         """
         model = self.surface.model if self.surface else None
         if isinstance(model, ImpingementModel) and self.area and model.z_d > 0.0:
             return self.area * model.xn_d / model.z_d
         if isinstance(model, SingleJetImpingementModel):
             return math.pi * (model.R_D * model.d_jet) ** 2
-        return math.pi * (self.diameter or 0.0) * self.length
+        D = self.diameter or 0.0
+        return math.pi * D * self.length * (D / (self.Dh or D) if D else 1.0)
 
     def _fill_convective_area(self) -> None:
         if self.surface and self.surface.area == 0.0:
@@ -15002,7 +15013,8 @@ class CrossflowSegmentElement(ChannelElement):
     sections are a sudden area change at the station, each half at its own.
 
     FRICTION follows ``ChannelElement``: Darcy-Weisbach on the
-    equivalent-area diameter (the C++ channel's circular convention, #463).
+    hydraulic diameter: ``Dh``, else the round duct's of the mean section
+    (#1671), with the correlations of round ducts (``ChannelElement``).
 
     COMPRESSIBLE, the friction is the Fanno flow of the duct between its own
     end states (#802): the station half-drops move the end STATIC pressures

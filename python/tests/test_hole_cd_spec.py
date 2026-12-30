@@ -440,16 +440,16 @@ def test_inlet_crossflow_none_on_a_duct_fed_panel_is_reported() -> None:
 
     # The pre-0.12 drive (supply_drive="static": station static, node T0),
     # measured on this liner (solved values, 3-digit pins): the duct's
-    # crossflow is strong (U1/Vi ~2.6, duct Mach 0.6) and McGreehan-Schotsch's term
-    # takes 40 % off the Cd; switched off, the Cd is the plenum-fed hole's.
+    # crossflow is strong (U1/Vi ~2.2) and McGreehan-Schotsch's term
+    # takes a third off the Cd; switched off, the Cd is the plenum-fed hole's.
     on = panel(HoleCd(supply_drive="static"))
     off = panel(HoleCd(inlet_crossflow="none", supply_drive="static"))
     assert on["Cd_inlet_crossflow_ignored"] == 0.0 and on["Cd_inlet_crossflow_degraded"] == 1.0
-    assert on["Cd_inlet_crossflow_U1_over_Vi"] == pytest.approx(2.628, abs=0.001)
-    assert on["Cd"] == pytest.approx(0.482, abs=0.001)
+    assert on["Cd_inlet_crossflow_U1_over_Vi"] == pytest.approx(2.185, abs=0.001)
+    assert on["Cd"] == pytest.approx(0.542, abs=0.001)
     assert off["Cd_inlet_crossflow_ignored"] == 1.0
     assert off["Cd_inlet_crossflow_U1_over_Vi"] == pytest.approx(
-        3.795, abs=0.002
+        2.734, abs=0.002
     )  # reported, read by nothing
     assert (
         off["Cd_inlet_crossflow_beyond_8pct"] == 0.0 and off["Cd_inlet_crossflow_degraded"] == 0.0
@@ -457,24 +457,24 @@ def test_inlet_crossflow_none_on_a_duct_fed_panel_is_reported() -> None:
     assert off["Cd"] == pytest.approx(0.807, abs=0.001)
     # The default, every hole from the duct total to the exit static (#1087).
     # With the term: Eq. 17 converted exactly, so the flow is the static
-    # drive's up to the static-temperature correction (+0.2 % here) and the
-    # reported Cd is on the total basis (89 % of this liner's drive is the
+    # drive's up to the static-temperature correction (+1 % here) and the
+    # reported Cd is on the total basis (85 % of this liner's drive is the
     # duct's dynamic head, Cd_supply_drive_head_fraction).
     on_t, off_t = panel(None), panel(HoleCd(inlet_crossflow="none"))
-    assert on_t["Cd_supply_drive_head_fraction"] == pytest.approx(0.889, abs=0.001)
-    assert on_t["Cd_inlet_crossflow_U1_over_Vi"] == pytest.approx(2.684, abs=0.001)
-    assert on_t["Cd"] == pytest.approx(0.166, abs=0.001)
-    assert on_t["m_dot"] / on["m_dot"] - 1.0 == pytest.approx(0.002, abs=0.002)
+    assert on_t["Cd_supply_drive_head_fraction"] == pytest.approx(0.846, abs=0.001)
+    assert on_t["Cd_inlet_crossflow_U1_over_Vi"] == pytest.approx(2.220, abs=0.001)
+    assert on_t["Cd"] == pytest.approx(0.221, abs=0.001)
+    assert on_t["m_dot"] / on["m_dot"] - 1.0 == pytest.approx(0.010, abs=0.002)
     # Without the term, the default f = 0 (owner, 2026-11-13; the held
     # normal-hole data): the plain Cd referenced to the station static and
     # converted onto the total exactly, so again the static drive's flow up to
-    # the static-temperature correction (-1.1 % here).
+    # the static-temperature correction (+0.7 % here).
     assert off_t["Cd_supply_recovery_fraction"] == 0.0
-    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(0.947, abs=0.001)
-    assert off_t["Cd_supply_recovery_q1"] == pytest.approx(32211.0, rel=1e-3)
-    assert off_t["Cd_supply_recovery_ratio"] == pytest.approx(0.243, abs=0.001)
-    assert off_t["Cd"] == pytest.approx(0.196, abs=0.001)
-    assert off_t["m_dot"] / off["m_dot"] - 1.0 == pytest.approx(-0.011, abs=0.002)
+    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(0.898, abs=0.001)
+    assert off_t["Cd_supply_recovery_q1"] == pytest.approx(29656.0, rel=1e-3)
+    assert off_t["Cd_supply_recovery_ratio"] == pytest.approx(0.335, abs=0.001)
+    assert off_t["Cd"] == pytest.approx(0.270, abs=0.001)
+    assert off_t["m_dot"] / off["m_dot"] - 1.0 == pytest.approx(0.007, abs=0.002)
     # supply_recovery=1.0: the plain Cd total -> static, the full head
     # recovered (the co-aligned behaviour). Fed with 1.3e5 Pa: at 1.5e5 the
     # first row bleeds so much that the duct before it chokes (#1650).
@@ -484,8 +484,8 @@ def test_inlet_crossflow_none_on_a_duct_fed_panel_is_reported() -> None:
     assert off_t["Cd_supply_recovery_fraction"] == 1.0
     assert off_t["Cd_supply_recovery_ratio"] == 1.0
     assert off_t["Cd"] == pytest.approx(0.804, abs=0.001)
-    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(1.225, abs=0.002)
-    assert off_t["m_dot"] / off["m_dot"] == pytest.approx(3.06, abs=0.02)
+    assert off_t["Cd_supply_drive_head_fraction"] == pytest.approx(1.133, abs=0.002)
+    assert off_t["m_dot"] / off["m_dot"] == pytest.approx(2.51, abs=0.02)
 
 
 @pytest.mark.parametrize(

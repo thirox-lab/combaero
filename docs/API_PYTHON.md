@@ -2198,7 +2198,11 @@ friction_model="haaland", htc_model="none", t_hot=None, surface=None,
 default_diameter=None)`, lengths in m:
 
 - `diameter`: found from a neighbouring element where it is not given; refused if
-  there is none. `Dh` is for a duct that is not round.
+  there is none. `Dh`, four times the area over the perimeter, is for a duct that
+  is not round: its friction, Reynolds number, heat transfer and wetted wall
+  follow it (#1671), its area is `diameter`'s. The friction correlations are
+  those of round ducts: laminar flow is 41 % too high in a duct of 1 : 20 and
+  50 % between parallel walls (f Re = 96, not 64).
 - `friction_model`: the friction factor of the pipe, `"haaland"` (default),
   `"colebrook"`, `"serghides"` or `"petukhov"`.
 - `regime`: `"compressible"` (default, Fanno flow, choking included) or
@@ -3112,7 +3116,7 @@ sharp = OrificeElement("sharp", "node1", "node2", diameter=0.01, compressible_mo
 # ChannelElement defaults:
 #   roughness=1e-5 [m], regime="compressible", friction_model="haaland",
 #   htc_model="none", surface=ConvectiveSurface(area=0.0, model=SmoothModel(correlation="gnielinski"))
-#   (when surface.area is left at 0, resolve_topology() auto-fills it to pi * D * L).
+#   (when surface.area is left at 0, resolve_topology() auto-fills it to the wetted wall, 4 A L / Dh).
 channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05, roughness=1e-4, regime="compressible")
 # Compressible channel (#481): residual m - m_calc, m_calc = A * fanno_channel_flow(
 # feeding node's Pt/Tt, other node's Pt). The duct is fed isentropically from the
@@ -3736,7 +3740,8 @@ High-accuracy analytical Jacobians are available for performance-critical solver
 from combaero import _solver_tools as st
 res_ori = st.orifice_residuals_and_jacobian(m_dot, P_tot, P_stat, Tt, Y, P_down, Cd, area)
 res_chan = st.channel_residuals_and_jacobian(m_dot, P_tot, P_stat, Tt, Y, P_down, L, D, roughness, correlation,
-                                             f_multiplier=1.0, exit_head_lost=False)  # True adds the exit head (#588)
+                                             f_multiplier=1.0, exit_head_lost=False,  # True adds the exit head (#588)
+                                             Dh=0.0)  # of a duct that is not round (0: D, #1671)
 # Mix and burn streams (cb.MassStream), Q [W] and 'fraction' after combustion,
 # at the streams' mixed Pt (st.mixer_from_streams_and_jacobians(streams).Pt_mix),
 # whose stream partials the result carries (#1244); keyword-only after streams
@@ -4624,10 +4629,10 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
 - **Flow split checked against the authors' own data**, NASA CR-3630
   Table D.1: 42 tests, 11 geometries, mc/mj 0 to 1
   (`python/tests/test_impingement_bypass_validation.py`). Worst row per
-  test in Gj/Gj_mean: z/d 2-3 median 0.021, max 0.100; z/d 1 up to 0.27,
+  test in Gj/Gj_mean: z/d 2-3 median 0.015, max 0.081; z/d 1 up to 0.57 (the measured
+  P/P0 within 0.035 everywhere, 0.006 in the mean),
   where the authors' own constant-Cd model misses by up to 1.2 (the hole Cd
-  falls with crossflow there, and wall shear matters). P/P0 mean error
-  0.007.
+  falls with crossflow there, and wall shear matters).
 - **Heat transfer:** Florschuetz et al. (1981) at the local Gc/Gj, CR-3630's
   own usage, blended with the crossflow's channel flow, which takes over where
   the crossflow outweighs the jets (#1624, below). A bypass at another temperature moves each row's
@@ -4658,7 +4663,7 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   a row whose plate total-pressure drop is below 1% of the gap's dynamic
   head (`UNRESOLVED_ROW_DPT_FRACTION`). Read its flow as
   unresolved. Its `Nu` does not hang on it: the surface there is cooled by the
-  gap's channel flow (#1624; on Table D.2 the 11 starved rows read +13 %, before
+  gap's channel flow (#1624; on Table D.2 the 15 starved rows read +9 %, before
   -81 %), and the wall's heat goes to the gas in the gap whatever the holes do.
 
 Spent air leaving through the target (#468) is a different configuration,
@@ -5042,7 +5047,7 @@ choice for whoever assembles the chain, not something this element decides.
 target footprint matched to the channel's crossflow cross-section,
 `A_flow * (xn/d) / (z/d)`, so the hole count follows from the channel; a single
 jet gets Goldstein's averaging disc, `pi (R_D d_jet)^2`; every other surface
-keeps the wetted wall `pi D L`. The channel diagnostics report the surface's
+keeps the wetted wall `4 A L / Dh` (`pi D L`, round). The channel diagnostics report the surface's
 own `Re_surface` and `surface_extrapolated`.
 
 **Pressure drop is not modelled here.** Model the jet plate's own orifice
@@ -5121,7 +5126,7 @@ cb.crossflow_to_jet_ratio_at_row(yn_d=8.0, z_d=2.0, C_D=cb.FLORSCHUETZ_1981_DEFA
 It depends on `(yn/d)(z/d)` only, not `xn/d` -- the source states the flow
 distribution is independent of streamwise hole spacing and hole pattern.
 
-**Pressure range (#474).** The model is incompressible. Its measured range, NASA CR-3630 Table D.1, reaches a channel pressure of 0.72 of the jet plenum's. Over that range it matches the measured distributions (rows 2-10, 11 geometries) with bias -0.0% and RMS 3.4%, the same as the compressible network chain (-0.6%, 3.4%). Below about 0.7 the two part by 4-11% and no data decide between them, so treat it as extrapolation there. The heat-transfer correlation itself held within 16% up to jet Mach ~1 on the data the paper excluded for compressibility.
+**Pressure range (#474).** The model is incompressible. Its measured range, NASA CR-3630 Table D.1, reaches a channel pressure of 0.72 of the jet plenum's. Over that range it matches the measured distributions (rows 2-10, 11 geometries) with bias -0.0% and RMS 3.4%, as a compressible network chain without wall friction (-0.6%, 3.4%); with its gap's friction the chain parts from the model by up to 11 % in a narrow gap (#1671). Below about 0.7 the two part by 4-11% and no data decide between them, so treat it as extrapolation there. The heat-transfer correlation itself held within 16% up to jet Mach ~1 on the data the paper excluded for compressibility.
 `FLORSCHUETZ_1981_DEFAULT_CD` (0.79) is the paper's own recommended default
 absent a measured value, and remains the default. To predict `C_D` from the
 plate's own geometry instead, pass `mcgreehan_schotsch_1988_cd` (see above);

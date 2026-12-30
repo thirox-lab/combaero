@@ -75,10 +75,16 @@ def _boundary(name: str, Pt: float) -> PressureBoundary:
 
 @cache
 def _chain(
-    xn_d: float, yn_d: float, z_d: float, momentum: bool = True, cd_crossflow: str | None = None
+    xn_d: float,
+    yn_d: float,
+    z_d: float,
+    momentum: bool = True,
+    cd_crossflow: str | None = None,
+    friction: float = 1.0,
 ) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
     """Solve an N-row inline array; return per-row (m_dot, Gc/Gj, Re_j).
-    ``cd_crossflow`` None keeps the plate's default law."""
+    ``cd_crossflow`` None keeps the plate's default law; ``friction``: the
+    gap's f_multiplier."""
     span = 12 * yn_d * D
     height = z_d * D
     g = FlowNetwork()
@@ -111,6 +117,7 @@ def _chain(
             seg = _FrictionOnlySegment(
                 f"x{i}", f"c{i}", to, length=xn_d * D, height=height, span=span
             )
+        seg.surface.f_multiplier = friction
         g.add_element(seg)
     res = NetworkSolver(g).solve()
     assert res["__success__"], res.get("__message__")
@@ -150,10 +157,12 @@ def test_fig6_spans_27_geometries() -> None:
 
 def test_the_network_reproduces_florschuetz_flow_model() -> None:
     """Q1: per-row Gc/Gj against Eq. 8 and Gj/Gj_mean against the cosh
-    distribution, over every Fig. 6 geometry, rows 2-10."""
+    distribution, over every Fig. 6 geometry, rows 2-10. Their model has no
+    wall friction, so 1 % of it here: with the gap's own (#1671; a tenth to a
+    quarter of it before) the worst row is 11 % off, which is what the model leaves out."""
     gc_err, gj_err = [], []
     for xn, yn, z in _geometries():
-        m, gc, _ = _chain(xn, yn, z)
+        m, gc, _ = _chain(xn, yn, z, friction=0.01)
         m_mean = sum(m) / N_ROWS
         beta = _beta(yn, z)
         for i in range(1, N_ROWS + 1):
@@ -185,7 +194,7 @@ def test_without_the_momentum_term_the_supply_stays_uniform() -> None:
     crossflow geometry (5, 4, 1) row 10's Gc/Gj comes out at twice Eq. 8.
     The hole Cd is held constant (``HoleCd(exit_crossflow='none')``) to isolate the
     momentum term: at twice Eq. 8 the crossflow Cd (#800) would act too."""
-    m, gc, _ = _chain(5.0, 4.0, 1.0, momentum=False, cd_crossflow="none")
+    m, gc, _ = _chain(5.0, 4.0, 1.0, momentum=False, cd_crossflow="none", friction=0.01)
     assert max(m) / min(m) < 1.05
     assert gc[-1] / cb.crossflow_to_jet_ratio_at_row(4.0, 1.0, CD, N_ROWS) > 2.0
 

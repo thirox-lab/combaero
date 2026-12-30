@@ -1923,11 +1923,12 @@ documents:
   verdict: 'The authors'' own data for the bypass configuration: Table D.1 scores the network''s flow
     split (Eq. 8 incompressible bias -0.0%, RMS 3.4%) and Table D.2 the array heat transfer (#730), both
     fidelity; it also fixes the documented Eq. 8 range (P/P0 >= ~0.7). Its rows past Gc/Gj 0.8 are the evidence
-    for the channel-flow part of the row Nu (#1624, cross-source, not fitted but for the blend exponent).'
+    for the channel-flow part of the row Nu (#1624, cross-source, not fitted but for the blend exponent). The measured P/P0 at z/d 1 bears out the wall friction of
+    the gap''s own hydraulic diameter: best at 0.7 to 1 of it, largest error 0.073 -> 0.027 (#1671).'
   read_for: ['#474 Eq. 8 pressure range', '#467 bypass flow distribution', '#467 bypass heat transfer
       (D.2)', '#713 eta_r reference temperature', '#729 starved/reversed rows', '#799/#800 Table 4.1 C_D
       with crossflow behind the D.1 reduction']
-  issues: [467, 474, 683, 705, 706, 709, 721, 728, 729, 730, 734, 782, 799, 800, 802, 1624]
+  issues: [467, 474, 683, 705, 706, 709, 721, 728, 729, 730, 734, 782, 799, 800, 802, 1624, 1671]
   records: [validation/cooling/extractions/florschuetz_metzger_su_1982_cr3630.md, validation/cooling/extractions/florschuetz_metzger_su_1982_cr3630_table_d2.md,
     validation/cooling/data/florschuetz_metzger_su1982/]
   code: ['python/combaero/network/impingement_array.py: bypass configuration (docstring cites CR-3630)',

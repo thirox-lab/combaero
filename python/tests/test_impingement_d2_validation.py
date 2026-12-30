@@ -312,12 +312,14 @@ def test_the_jet_heat_transfer() -> None:
     )
     assert {k: len(v) for k, v in groups.items()} == {
         "none": 100,
-        "inside": 196,
-        "outside": 104,
-        "starved": 11,
+        "inside": 202,
+        "outside": 98,
+        "starved": 15,
     }
-    assert n_unresolved == 2
-    assert abs(stats["none"][0]) < 0.07 and stats["none"][1] < 0.09
+    assert n_unresolved == 0
+    # 6.3 and 9.0 % until the gap had its own friction (#1671), 6.2 and 9.1 %
+    # since; the groups with a bypass each closer (outside RMS 13.3 to 12.4 %).
+    assert abs(stats["none"][0]) < 0.07 and stats["none"][1] < 0.095
     assert abs(stats["inside"][0]) < 0.04 and stats["inside"][1] < 0.23
     assert abs(stats["outside"][0]) < 0.09 and stats["outside"][1] < 0.15
     assert abs(stats["starved"][0]) < 0.15 and stats["starved"][1] < 0.17
