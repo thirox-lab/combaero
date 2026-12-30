@@ -28,9 +28,10 @@ from combaero.network.solver import GAP_ATTEMPT_MAX_EVALS
 _AIR = cb.species.dry_air_mass()
 
 
-def _array(near: float, far: float, ducts: bool = False) -> FlowNetwork:
+def _array(near: float, far: float, ducts: bool = False, friction: float = 0.2) -> FlowNetwork:
     """The issue's array: eight rows of 1 mm holes, supply 1 bar and 300 K,
-    1700 K gas beyond the exit; ``ducts``: each end behind one."""
+    1700 K gas beyond the exit; ``ducts``: each end behind one. ``friction``: of
+    the gap's own, about what it had when #1610 was found (#1671)."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("supply", Pt=1.0e5, Tt=300.0, Y=_AIR))
     ends = {"near": (near, 300.0), "far": (far, 1700.0)}
@@ -49,6 +50,8 @@ def _array(near: float, far: float, ducts: bool = False) -> FlowNetwork:
     )  # fmt: skip
     tail = "_p" if ducts else ""
     a.add_to(g, "s_p" if ducts else "supply", f"far{tail}", bypass=f"near{tail}")
+    for i in range(9):
+        g.elements[f"ia__x{i}"].surface.f_multiplier = friction
     return g
 
 
@@ -79,9 +82,9 @@ def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     assert "gaps fed at both ends" in r["__message__"]
 
 
-@pytest.mark.parametrize("near", [1.20e5, 1.218e5, 1.22e5])
+@pytest.mark.parametrize("near", [1.196e5, 1.2183e5])
 def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one-way root at 1.20 bar, the meeting one at the others: the start
+    """The one-way root at 1.196 bar, the meeting one at 1.218: the start
     that found it before finds it now, whatever the time limit."""
 
     def climb(*_a: object, **_k: object) -> None:
@@ -91,6 +94,17 @@ def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyP
     for timeout in (20.0, None):
         gap = _gap(_solve(_array(near, 1.22e5), timeout))
         assert (gap[0] > 0.0 > gap[-1]) == (near > 1.21e5)
+
+
+@pytest.mark.parametrize("near", [1.20e5, 1.21e5, 1.22e5, 1.229e5])
+def test_with_all_of_its_friction_the_gap_solves_cold(near: float) -> None:
+    """It holds the two flows apart from 1.194 to 1.229 bar, not only around
+    1.219, and no climb is needed there (#1671)."""
+    s = NetworkSolver(_array(near, 1.22e5, friction=1.0))
+    r = s.solve(timeout=60.0)
+    assert r["__success__"], r["__message__"]
+    assert _gap(r)[0] > 0.0 > _gap(r)[-1]
+    assert "gaps fed at both ends" not in r["__message__"]
 
 
 def test_which_ends_are_climbed() -> None:
