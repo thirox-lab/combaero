@@ -983,6 +983,16 @@ PYBIND11_MODULE(_core, m) {
         "brings no axial momentum (#1184). m_leaving = max(m_a - m_b, 0) +\n"
         "min(m_in, m_out): give the sums of the side flows that enter and that\n"
         "leave where a station has both (#1609).");
+  py::class_<combaero::StationImpulseFlow>(m, "StationImpulseFlow")
+      .def_readonly("m", &combaero::StationImpulseFlow::m)
+      .def_readonly("d_dm_a", &combaero::StationImpulseFlow::d_dm_a)
+      .def_readonly("d_dm_b", &combaero::StationImpulseFlow::d_dm_b);
+  m.def("station_impulse_flow", &combaero::station_impulse_flow, py::arg("m_a"),
+        py::arg("m_b"),
+        "The flow whose impulse over a side-stream station's static is the\n"
+        "station's mean: sqrt((m_a^2 + m_b^2) / 2) from the signed flows at its\n"
+        "ends, and sqrt((m_a^2 + m_b^2 + m_a m_b) / 2) where the gas parts\n"
+        "(m_a < 0 < m_b), the mean on either side of where it stands still (#1655).");
   m.def("segment_area_change_drop", &combaero::segment_area_change_drop, py::arg("m"),
         py::arg("P"), py::arg("T"), py::arg("X"), py::arg("area_from"), py::arg("area_to"),
         "Static drop over a duct segment from its area change alone (#812):\n"

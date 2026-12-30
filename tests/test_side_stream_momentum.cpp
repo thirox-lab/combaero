@@ -1033,3 +1033,26 @@ TEST(DuctFrictionRise, SlopesMatchCentralDifferences) {
     }
   }
 }
+
+// The mean of u^2 along a station between its two ends, u passing zero where the
+// gas parts (#1655).
+TEST(StationImpulseFlow, IsTheMeanOnEitherSideOfTheStagnationPoint) {
+  for (const auto& [a, b] : {std::pair{1.0, 2.0}, std::pair{-2.0, -0.5}, std::pair{1.0, -3.0}}) {
+    const auto r = combaero::station_impulse_flow(a, b);
+    EXPECT_NEAR(r.m * r.m, 0.5 * (a * a + b * b), 1e-14);
+  }
+  for (const auto& [a, b] : {std::pair{-1.0, 1.0}, std::pair{-0.2, 3.0}, std::pair{-5.0, 1.0}}) {
+    const double back = -a / (b - a);  // the part of the station that flows back
+    const auto r = combaero::station_impulse_flow(a, b);
+    EXPECT_NEAR(r.m * r.m, back * 0.5 * a * a + (1.0 - back) * 0.5 * b * b, 1e-14);
+    // Each leaves at P + 2 r.m^2 c - 2 m^2 c and has its head m^2 c on top: by
+    // flow, P in the mean.
+    const double free = (-a * (2.0 * r.m * r.m - a * a) + b * (2.0 * r.m * r.m - b * b)) / (b - a);
+    EXPECT_NEAR(free, 0.0, 1e-13);
+    const double h = 1e-6;
+    using combaero::station_impulse_flow;
+    EXPECT_NEAR(r.d_dm_a, (station_impulse_flow(a + h, b).m - station_impulse_flow(a - h, b).m) / (2 * h), 1e-8);
+    EXPECT_NEAR(r.d_dm_b, (station_impulse_flow(a, b + h).m - station_impulse_flow(a, b - h).m) / (2 * h), 1e-8);
+  }
+  EXPECT_EQ(combaero::station_impulse_flow(0.0, 0.0).m, 0.0);
+}

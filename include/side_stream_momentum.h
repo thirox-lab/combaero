@@ -97,6 +97,23 @@ namespace combaero {
 // at Mach 0.21, #1650). The segments therefore take from it only what jets and
 // bleeds carry (kappa's part) and close each end by chamber_merge_face_state,
 // every density at its own static pressure.
+//
+// The node's own momentum flux is the mean of its two ends', (m_a^2 + m_b^2) / 2.
+// Where the gas parts, m_a < 0 < m_b, that left each stream a dynamic head that
+// nobody had paid, and it is (m_a^2 + m_b^2 + m_a m_b) / 2 instead (#1655): the
+// one value for which the two streams' total pressure, by flow in the mean, is
+// the node's static (equal sections, low Mach number). So a side stream that
+// parts leaves without a loss of its own, as gas from a reservoir does. The same
+// value comes from the trapezoid rule on either side of the point where the gas
+// stands still. Compressible it loses 0.35 M^2 of a head, incompressible it
+// gains 0.7 M^2. Continuous where one flow stops, with a corner in that flow.
+// Bassett, Winterbone & Pearson's (2001) measured branch-to-leg loss K4 (Fig. 8,
+// 90 degrees, equal areas; eight points between a quarter and three quarters of
+// the flow), the feed's own head lost at the node: 0.148 RMS and +0.04 in the
+// mean, 0.209 and -0.17 before. Cross-source accuracy. A sharp tee loses more:
+// Idelchik's diagram 7-29 adds 0.3 (welded) or 1.5 (threaded) heads of a leg.
+// Where the streams meet, m_a > 0 > m_b, the mean of the ends stays: by flow they
+// lose |m_a m_b| / (2 rho A^2) in the mean, never gain.
 constexpr double STATION_KAPPA_MERGE_NORMAL = 0.0;
 constexpr double STATION_KAPPA_BLEED_BASSETT = 0.75;
 
@@ -115,6 +132,16 @@ struct StationHalfDrop {
   // drop is.
   std::vector<double> d_dY;
 };
+
+// The flow m >= 0 whose impulse m^2 / (rho A^2) over the node's static is the
+// station's: from the signed flows at its from- and its to-side.
+struct StationImpulseFlow {
+  double m = 0.0;       // [kg/s]
+  double d_dm_a = 0.0;  // [-]
+  double d_dm_b = 0.0;  // [-]
+};
+
+StationImpulseFlow station_impulse_flow(double m_a, double m_b);
 
 StationHalfDrop station_half_drop(double m_a, double m_b, double P, double T,
                                   const std::vector<double>& X, double area,
