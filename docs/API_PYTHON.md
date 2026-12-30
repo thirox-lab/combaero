@@ -4522,7 +4522,7 @@ set `extrapolated` (reported, not refused).
   with it from the Re at one end's Tt to the other's. The drop at one density, above, is the incompressible
   regime's. One segment tapered by up to 30 % is within
   4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
-  of 0.4, 15 % at 2; with much heat 18 % at 0.5 and 17 % at 2).
+  of 0.4, 15 % at 2; with much heat 6 % at 0.7, 18 % at 0.5 and 17 % at 2).
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
   walls come from the base correlation and the channel average is the
   same area-weighted combination. The result exposes `h_ribbed` and `h_smooth`

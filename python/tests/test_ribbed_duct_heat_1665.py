@@ -432,3 +432,29 @@ def test_a_cooled_pin_duct_can_be_held_by_a_row_between(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(components._PinThroat, "__init__", ends_only)  # noqa: SLF001
     assert flow() > 1.01 * held
+
+
+@pytest.mark.parametrize(
+    ("ratio", "h", "PR"), [(0.5, 1.0e5, 4.0), (0.7, 2000.0, 2.0), (1.5, 1.0e5, 4.0)]
+)
+def test_a_cooled_pin_taper_holds_each_row_in_its_own_section(
+    ratio: float, h: float, PR: float
+) -> None:
+    """One segment against one per row. Held by the outlet's gap in every row a
+    contraction to a half passed 20 % too little (review of #1672)."""
+    rows, T0 = 8, 1500.0
+    m = []
+    for n in (1, rows):
+        g = _net(PR, 300.0, T0, pins=True, n=n, h=h)
+        for i in range(n):
+            old = g.elements[f"d{i}"]
+            A = [_A * (1.0 + (ratio - 1.0) * k / n) for k in (i, i + 1)]
+            kw: dict = {"from_kappa": 0.0, "prev_seg": f"d{i - 1}"} if i else {"entry_K": 0.0}
+            kw |= {"to_kappa": 0.0, "next_seg": f"d{i + 1}"} if i < n - 1 else {}
+            e = CrossflowSegmentElement(
+                old.id, old.from_node, old.to_node, _L / n, A[0], area_to=A[1], **kw
+            )
+            e.surface = ConvectiveSurface(area=0.0377 / n, model=PinFinModel(N_rows=rows // n))
+            g.elements[old.id] = e
+        m.append(_solve(g)[1]["d0.m_dot"])
+    assert m[0] == pytest.approx(m[1], rel=0.05)

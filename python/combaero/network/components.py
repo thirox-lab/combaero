@@ -3829,10 +3829,13 @@ def _surface_friction_terms(
     gas: _DuctGas,
     area: float,
     own: str,
+    area_in: float | None = None,
 ) -> list[tuple[Any, str]]:
     """The friction of a compressible ribbed or pin-fin duct from the static
     ``P`` at its delivering end back, as (term, kind): "friction", and "pins"
-    ahead of a pin row that is choked."""
+    ahead of a pin row that is choked. ``area``: the section at that end, of
+    the states; ``area_in``: at the feeding one, where a taper's first row
+    stands, its last at the outlet."""
     if law.rows < 1:
         return [(_FrictionRise(law, f_mult, m, P, dP, gas, area), "friction")]
     w = 1.0 if m >= 0.0 else -1.0
@@ -3857,7 +3860,11 @@ def _surface_friction_terms(
         part = f_mult * (end - start) / rows
         add(_FrictionRise(law, part, m, P, dP, gas, area, span, cells), "friction")
         if cooled or end == rows:
-            throat = _PinThroat(m, P, dP, gas, area, law.blockage * area, span[0])
+            # Its gap in its own section: by the outlet's in every row a cooled
+            # contraction to a half passed 20 % too little (review of #1672).
+            back = (rows - end) / (rows - 1) if rows > 1 else 0.0
+            section = area + back * ((area if area_in is None else area_in) - area)
+            throat = _PinThroat(m, P, dP, gas, area, law.blockage * section, span[0])
             if throat.dP != 0.0:
                 add(throat, "pins")
         end = start
@@ -15786,7 +15793,7 @@ class CrossflowSegmentElement(ChannelElement):
             f_mult = self.surface.f_multiplier
             w = 1.0 if fwd else -1.0
             for rise, kind in _surface_friction_terms(
-                law, f_mult, m, P, dict(dP), gas, area[delivers], f"{self.id}.m_dot"
+                law, f_mult, m, P, dict(dP), gas, area[delivers], f"{self.id}.m_dot", area[feeds]
             ):
                 terms.append((rise, up_id, "a", up_id, None, kind))
                 P, dP = P + w * rise.dP, dict(dP)
