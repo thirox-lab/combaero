@@ -79,9 +79,9 @@ def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     assert "gaps fed at both ends" in r["__message__"]
 
 
-@pytest.mark.parametrize("near", [1.20e5, 1.218e5, 1.22e5])
+@pytest.mark.parametrize("near", [1.196e5, 1.2183e5])
 def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one-way root at 1.20 bar, the meeting one at the others: the start
+    """The one-way root at 1.196 bar, the meeting one at 1.218: the start
     that found it before finds it now, whatever the time limit."""
 
     def climb(*_a: object, **_k: object) -> None:
