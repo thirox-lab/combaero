@@ -1818,7 +1818,10 @@ ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
                                        double roughness,
                                        const std::string &friction_model,
                                        double f_multiplier,
-                                       bool exit_head_lost) {
+                                       bool exit_head_lost, double Dh) {
+  if (!(Dh >= 0.0)) {
+    throw std::invalid_argument("channel_residuals_and_jacobian: Dh must not be negative");
+  }
   (void)P_total_up;
   (void)P_static_down;
   const std::vector<double> X_up = combaero::mass_to_mole(combaero::normalize_fractions(Y_up));
@@ -1826,20 +1829,22 @@ ChannelResult channel_residuals_and_jacobian(double m_dot, double P_total_up,
   auto [mu, dmu_dT, dmu_dP] = viscosity_and_jacobians(Tt_up, P_static_up, X_up);
 
   double area = 0.25 * M_PI * D * D;
-  const double Re = std::abs(m_dot) * D / (mu * area);
+  const double d_h = Dh > 0.0 ? Dh : D;
+  const double Re = std::abs(m_dot) * d_h / (mu * area);
 
-  // The drop f (L/D) rho v|v| / 2 written with F = f Re, finite at zero flow
-  // (64, laminar), in place of f = 64 / Re: with Re = |m| D / (mu A),
+  // The drop f (L/D) rho v|v| / 2, D the hydraulic diameter, written with
+  // F = f Re, finite at zero flow (64, laminar), in place of f = 64 / Re: with
+  // Re = |m| D / (mu A),
   //   dP = m F(Re) mu L / (2 rho A D^2),
   //   d dP/dm = [F + Re F'(Re)] mu L / (2 rho A D^2),
   // linear in m down to zero, with no floor under Re. f's own floor (Re ~
   // 1e-6, |m| ~ 1e-13 kg/s in a 1 cm air duct) made the drop quadratic below
   // it, with a slope that vanished: a solve restarted from a flow of 1e-15
   // kg/s did not move (#1550).
-  auto [F, dF_dRe] = friction_f_re_and_jacobian(friction_model, Re, roughness / D);
+  auto [F, dF_dRe] = friction_f_re_and_jacobian(friction_model, Re, roughness / d_h);
   F *= f_multiplier;
   dF_dRe *= f_multiplier;
-  const double scale = mu * L / (2.0 * rho * area * D * D);
+  const double scale = mu * L / (2.0 * rho * area * d_h * d_h);
 
   const double dP_calc = m_dot * F * scale;
 

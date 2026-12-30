@@ -515,7 +515,9 @@ def test_the_c3x_coolant_through_one_splitter_gives_the_per_hole_flows() -> None
     easiest = min(flows, key=lambda c: a[f"{c}_in.Pt"])
     _, w = _solve(_c3x_coolant(mod, easiest)[0])
     assert w["__success__"], w["__message__"]
-    assert w["__reference_swaps__"]["split"]["reference"] == f"{worst}_in"
+    # The two walls' 8th holes are one path twice: either may be named.
+    found = w["__reference_swaps__"]["split"]["reference"]
+    assert a[f"{found}.Pt"] == pytest.approx(a[f"{worst}_in.Pt"], rel=1e-9)
     assert w["__reference_swap_solves__"] == 2
     for c in flows:
         assert w[f"{c}_in.Pt"] == pytest.approx(b[f"{c}_in.Pt"], rel=1e-8), c
@@ -526,7 +528,7 @@ def test_the_c3x_coolant_through_one_splitter_gives_the_per_hole_flows() -> None
         assert b[f"{c}_in.Pt"] == pytest.approx(a[f"{c}_in.Pt"], rel=1e-8), c
         valve = b["__element_diag__"][f"split__{c}_in"]["valve_dPt"]
         assert valve == pytest.approx(a[f"{worst}_in.Pt"] - a[f"{c}_in.Pt"], rel=1e-7, abs=1e-3)
-        assert valve >= -1e-6
+        assert valve >= -1e-3  # 0 at the reference's twin, of 4e5 Pa
     assert b["coolant.Pt"] == pytest.approx(a[f"{worst}_in.Pt"], rel=1e-8)
 
 

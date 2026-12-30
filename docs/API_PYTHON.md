@@ -2198,7 +2198,9 @@ friction_model="haaland", htc_model="none", t_hot=None, surface=None,
 default_diameter=None)`, lengths in m:
 
 - `diameter`: found from a neighbouring element where it is not given; refused if
-  there is none. `Dh` is for a duct that is not round.
+  there is none. `Dh`, four times the area over the perimeter, is for a duct that
+  is not round: its friction, Reynolds number, heat transfer and wetted wall
+  follow it (#1671), its area is `diameter`'s.
 - `friction_model`: the friction factor of the pipe, `"haaland"` (default),
   `"colebrook"`, `"serghides"` or `"petukhov"`.
 - `regime`: `"compressible"` (default, Fanno flow, choking included) or

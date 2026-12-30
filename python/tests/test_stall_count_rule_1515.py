@@ -23,7 +23,12 @@ from typing import Any
 
 import pytest
 
-from combaero.network import CrossflowSegmentElement, FlowNetwork, NetworkSolver
+from combaero.network import (
+    ChannelElement,
+    CrossflowSegmentElement,
+    FlowNetwork,
+    NetworkSolver,
+)
 from combaero.network import solver as solver_mod
 from combaero.network.solver import (
     _STALL_COUNT_EVALS,
@@ -129,14 +134,21 @@ def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     machine; the warm-start retry then converges to the same root. (effusion
     19, 3,629 evaluations, was the draw here until #1535, bleed_station 26,
     1,253, until #1634: they no longer stall.) Started cold: since #1640 a chain
-    takes the proxy first, and never comes here."""
-    monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
+    takes the proxy first, and never comes here. With the friction it had
+    before #1671, that of the round duct of its area: no draw of 240 stalls so
+    with its own."""
+
+    def old_start() -> None:
+        monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
+        monkeypatch.setattr(ChannelElement, "_friction_diameter", lambda e: float(e.diameter))
+
+    old_start()
     r, fired, counts = _solve_stress("effusion", 33, monkeypatch, frozen=True)
     assert r["__outcome__"] == "converged"
     assert fired and fired[0] <= 1.25 * _STALL_COUNT_EVALS  # 209 measured
     assert counts["F"] < 2 * _STALL_COUNT_EVALS, counts  # 243 measured
     monkeypatch.undo()
-    monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
+    old_start()
     real, _, _ = _solve_stress("effusion", 33, monkeypatch, frozen=False)
     assert real["__outcome__"] == "converged"
     x, x_real = r["__x_solution__"], real["__x_solution__"]

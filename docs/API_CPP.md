@@ -3450,12 +3450,13 @@ std::vector<double> htc_dY_from_properties(double T, double P, const std::vector
                                            double dh_dmu, double dh_dk, double dh_dPr);
 
 // Channel flow with Darcy friction; exit_head_lost adds the exit dynamic
-// head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588)
+// head m|m| / (2 rho A^2), dissipated at a stagnant sink (#588). D sets the
+// flow area, Dh the friction of a duct that is not round (0: D's, #1671)
 ChannelResult channel_residuals_and_jacobian(
     double m_dot, double P_total_up, double P_static_up, double Tt_up,
     const std::vector<double>& Y_up, double P_static_down, double L, double D,
     double roughness, const std::string& friction_model,
-    double f_multiplier = 1.0, bool exit_head_lost = false);
+    double f_multiplier = 1.0, bool exit_head_lost = false, double Dh = 0.0);
 ```
 
 ### Momentum Chamber Closure

@@ -205,10 +205,17 @@ def test_the_flow_distribution_matches_the_authors_data() -> None:
     """Row-by-row Gj/Gj_mean over all 42 tests (STALLED aside: none).
 
     Measured 2026-12-28 (#1650, every density at its own static pressure),
-    worst row per test: z/d >= 2 median 0.020, max 0.069; z/d = 1 up to 0.441
-    (B(5,4,1) mc/mj 0.99, row 10: its P/P0 is 0.762 against 0.76 measured,
-    the rest is the hole law, see the authors'-law test below). P/P0 mean
-    absolute error 0.0066, worst 0.073.
+    worst row per test: z/d >= 2 median 0.015, max 0.081; z/d = 1 up to 0.568
+    (B(5,4,1) mc/mj 0.99, row 10: its P/P0 is 0.735 against 0.76 measured).
+    P/P0 mean absolute error 0.0059, worst 0.035.
+
+    The gap's friction is its own since #1671 (0.020, 0.069, 0.441, 0.0066 and
+    0.073 with a tenth to a quarter of it, that of the round duct of the same
+    area). The
+    measured pressures agree better, by half in the worst row, best at 0.7 to 1
+    of it. At B(5,4,1) mc/mj 0.99 it raises the gap's pressure over the first
+    rows 0.4 % above the plenum's: they run back, where the authors have 0.00
+    to 0.07 of the mean flow.
 
     NOT strictly like for like: the authors reduced Table D.1's Gj/Gj_mean
     with their own Table 4.1 Cd(Gc/Gj) above each plate's break point
@@ -246,18 +253,19 @@ def test_the_flow_distribution_matches_the_authors_data() -> None:
     # 0.02 * 1.98 = 0.04, cannot be told from the data: the guard is
     # 0.100 + 0.04.
     assert max(wide) < 0.14
-    # The same band on B(5,4,1)'s row 10, measured 3.19: 0.441 + 0.064.
-    assert max(narrow) < 0.51
+    # The same band on B(5,4,1)'s row 10, measured 3.19: 0.568 + 0.064.
+    assert max(narrow) < 0.64
     # Main before #1650: 0.0073 and 0.107.
-    assert statistics.mean(p_err) < 0.0070
-    assert max(p_err) < 0.09
+    assert statistics.mean(p_err) < 0.0065
+    assert max(p_err) < 0.05
 
 
 def test_the_distribution_under_the_authors_own_hole_law() -> None:
     """Like for like: Table D.1's Gj was reduced with the authors' Table 4.1
     Cd(Gc/Gj), here in the network too (the plates it covers). P/P0 is
-    measured. 2026-12-28: P/P0 mean 0.0059, worst 0.059; Gj/Gj_mean mean
-    0.039, worst row 0.281. Before #1650: 0.0072, 0.092, 0.047 and 0.350."""
+    measured. With the gap's own friction (#1671): P/P0 mean 0.0060, worst
+    0.033; Gj/Gj_mean mean 0.032, worst row 0.397. With a tenth of it 0.0059,
+    0.059, 0.039 and 0.281; before #1650 0.0072, 0.092, 0.047 and 0.350."""
     p_err: list[float] = []
     gj_err: list[float] = []
     for key in _solved():
@@ -271,20 +279,25 @@ def test_the_distribution_under_the_authors_own_hole_law() -> None:
         f"\nauthors' law, {len(p_err) // N_ROWS} tests: P/P0 mean {statistics.mean(p_err):.4f} max"
         f" {max(p_err):.3f}; Gj/Gj_mean mean {statistics.mean(gj_err):.4f} max {max(gj_err):.3f}"
     )
-    assert statistics.mean(p_err) < 0.0065 and max(p_err) < 0.075
-    assert statistics.mean(gj_err) < 0.043 and max(gj_err) < 0.32
+    assert statistics.mean(p_err) < 0.0065 and max(p_err) < 0.045
+    assert statistics.mean(gj_err) < 0.036 and max(gj_err) < 0.46
 
 
 def test_row_ones_crossflow_is_the_bypass() -> None:
     """Gc/Gj at row 1 is the initial crossflow alone: where it is large the
     table pins the hand-off directly. Rows with z/d >= 2 and measured Gc/Gj
-    above 0.3; measured worst 2026-10-22: 11%, which includes the table's own
-    mass closure (down to 0.91) between the metered bypass and the jets."""
+    above 0.3; measured worst 2026-12-30: 8%, which includes the table's own
+    mass closure (down to 0.91) between the metered bypass and the jets. Where
+    the row itself is starved, below a third of the mean jet, the ratio is that
+    of its flow: B(5,4,2) mc/mj 1.01, 0.16 of the mean against 0.21."""
     errs = []
     for key, rows in _table().items():
         if key[2] == 1 or key[3] == 0.0 or rows[0]["Gc_Gj"] < 0.3:
             continue
-        _, gc, _ = _solve(key)
+        gj, gc, _ = _solve(key)
+        if rows[0]["Gj_Gjbar"] < 1.0 / 3.0:
+            assert gj[0] == pytest.approx(rows[0]["Gj_Gjbar"], abs=0.08)
+            continue
         errs.append(abs(gc[0] / rows[0]["Gc_Gj"] - 1.0))
     print(f"\nrow-1 Gc/Gj: n {len(errs)}, worst {max(errs):.1%}")
     assert len(errs) >= 8
@@ -345,8 +358,8 @@ def test_the_network_discretises_the_authors_model() -> None:
     solved apart from it. At xn/d 5, z/d 2 and 3 at every bypass, and z/d 1
     while no jet stagnates (up to 0.2 of the jets' flow).
 
-    A friction of 3 %, not none: B(5,4,2) at mc/mj 1.01 does not solve below
-    1 %, and at 3 % the worst row is 6.1e-4 off, that friction's own share.
+    A friction of 0.7 %, not none, and the worst row is 6.5e-4 off, that
+    friction's own share: it goes with it.
     With both flows of a station at its node's density (before #1650) it was
     0.081, at B(5,4,1) mc/mj 0.2, and 0.074 at that test; no refinement of the
     chain reduces that.
@@ -357,7 +370,7 @@ def test_the_network_discretises_the_authors_model() -> None:
     for key in _solved():
         if key[0] != 5 or key[2] == 1 and key[3] > 0.2:
             continue
-        gj, _, p = _solve(key, law="none", friction=0.03)
+        gj, _, p = _solve(key, law="none", friction=0.007)
         want_gj, want_p = _compressible_model(key)
         err = max(abs(a - b) for a, b in zip(gj, want_gj, strict=True))
         worst, n = max(worst, err), n + 1
