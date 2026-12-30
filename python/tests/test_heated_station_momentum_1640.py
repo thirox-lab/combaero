@@ -330,14 +330,13 @@ def test_heat_where_two_streams_meet_is_booked_by_stream(
     assert not r["__success__"]
 
 
-def test_a_chains_wall_heat_needs_no_stage_of_its_own() -> None:
-    """The first stage, wall heat out of the momentum, put this chain's hot
-    duct past the fold of its cooled flow (the review of #1651)."""
+def test_a_strongly_cooled_duct_beside_a_chain_solves_cold() -> None:
+    """The mass-flow row's cooled flow folded here (the review of #1651)."""
     g = _chain(Q=0.0, length=0.0443, walls=True, jets=True, feed=(None, 1.03426e5))
     for i in range(_N + 1):
         g.elements[f"s{i}"].surface.area = g.walls[f"w{i}"].contact_area = 0.02185
-    s, _ = _solve(g)
-    assert [e.id for e in s._rayleigh_heated_elements()] == ["hot"]  # noqa: SLF001
+    _, r = _solve(g)
+    assert r["hot.rayleigh_in_momentum"] == 1.0
 
 
 def test_the_frictionless_chain_is_reversible() -> None:
@@ -439,7 +438,7 @@ def _duct_ends(g: FlowNetwork, eid: str) -> tuple:
     a.m_dot = b.m_dot = r[f"{eid}.m_dot"]
     flows = s._network_flows(seg, x)  # noqa: SLF001
     terms = seg._momentum_terms(a, b, flows, ctx)  # noqa: SLF001
-    return seg, r, ctx, a, b, terms, seg._duct_ends(a, b, terms, ctx)  # noqa: SLF001
+    return seg, r, ctx, a, b, terms, seg._delivering_static(a, b, terms)[0]  # noqa: SLF001
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -448,7 +447,7 @@ def test_a_mixing_station_counts_a_ducts_own_wall_heat_once(reverse: bool) -> No
     kernel ends at that, and the step goes from there to the mix."""
     ends = {"feed": (None, 1e5), "P_out": 1.06e5} if reverse else {}
     g = _chain(Q=0.0, walls=True, jets=True, **ends)
-    seg, r, ctx, a, b, terms, (src, dst, _, _) = _duct_ends(g, "s2" if reverse else "s1")
+    seg, r, ctx, a, b, terms, P_out = _duct_ends(g, "s2" if reverse else "s1")
     nid, T0_exit, _ = ctx.rayleigh_exit[seg.id]
     node = a if reverse else b
     assert nid == "n1" and abs(T0_exit - node.Tt) > 1.0
@@ -460,19 +459,17 @@ def test_a_mixing_station_counts_a_ducts_own_wall_heat_once(reverse: bool) -> No
     assert static == pytest.approx(
         end_static(m, m_other, node.P, node.Tt, area=_A, **gases), rel=1e-9
     )
-    # and that end's total pressure is that gas's
-    out = src if reverse else dst
-    total = _moving_total_P(static, T0_exit, _AIR, m, _A).Pt
-    assert out.Pt == pytest.approx(total, rel=1e-9)
+    # and there the row's own static is that one
+    assert P_out == pytest.approx(static, rel=1e-12)
 
 
 def test_a_heated_duct_leaves_into_a_node_at_rest_at_its_exit_T0() -> None:
     g = _chain(Q=0.0, walls=True)
-    seg, r, ctx, _, b, _, (_, dst, _, _) = _duct_ends(g, f"s{_N}")
+    seg, r, ctx, a, b, _, P_out = _duct_ends(g, f"s{_N}")
     T0_exit = ctx.rayleigh_exit[seg.id][1]
     assert T0_exit > r[f"n{_N - 1}.Tt"] + 1.0
-    total = _moving_total_P(b.P, T0_exit, _AIR, r[f"{seg.id}.m_dot"], _A).Pt
-    assert dst.Pt == pytest.approx(total, rel=1e-9)
+    assert P_out == b.P
+    assert seg._own_exit_gas(a, b, ctx)[0] == T0_exit  # noqa: SLF001
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -540,9 +537,10 @@ def test_chains_start_from_the_stand_in() -> None:
 
 
 def test_a_slow_machine_reaches_the_same_solution(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A liner whose stand-in stalls is left with its cold start, which needs
+    """A liner whose stand-in stalls is left with its cold start, which needed
     105 evaluations: the 5 s rule, there to free time for the stand-in, ended
-    it on a CI runner. Here the solver's clock runs six times too fast."""
+    it on a CI runner. Here the solver's clock runs six times too fast. None of
+    36 such liners has a stand-in that stalls since #1652: it is made to."""
     real, t0 = time.perf_counter, time.perf_counter()
     monkeypatch.setattr(time, "perf_counter", lambda: t0 + 6.0 * (real() - t0))
     solve = NetworkSolver._solve_impl  # noqa: SLF001
@@ -551,6 +549,8 @@ def test_a_slow_machine_reaches_the_same_solution(monkeypatch: pytest.MonkeyPatc
     def spy(self: NetworkSolver, *a: object, **k: object) -> dict:
         r = solve(self, *a, **k)
         if k.get("x0") is None and not self._in_warmstart_proxy:  # noqa: SLF001
+            if k["init_strategy"] == "outletref_warmstart":
+                r = {**r, "__success__": False, "__x_solution__": None}
             cold.append((k["init_strategy"], bool(r["__success__"])))
         return r
 

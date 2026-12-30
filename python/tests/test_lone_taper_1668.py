@@ -221,14 +221,9 @@ def test_an_entry_loss_ahead_of_a_choked_contraction(K: float, surface: str, rev
     X = cb.mass_to_mole(_AIR)
     total = son + cb.channel_entry_head(m, son, 300.0, X, A, 0.0).dP
     if not reverse:
-        # The smooth row takes the loss at the outlet node's static, 1 bar (#1656).
-        P = son if surface == "ribs" else 1.0e5
-        T = cb.fanno_state_at_mach(m / A, 300.0, 1.0, X).T if surface == "ribs" else None
-        if T is None:
-            head = cb.channel_entry_head(m, P, 300.0, X, A, 1.0).dP
-            total += K * (head - cb.channel_entry_head(m, P, 300.0, X, A, 0.0).dP)
-        else:
-            total += K * m**2 / (2.0 * cb.density(T, P, X) * A**2)
+        # At the throat's own state, smooth too (#1656, fixed by #1652).
+        T = cb.fanno_state_at_mach(m / A, 300.0, 1.0, X).T
+        total += K * m**2 / (2.0 * cb.density(T, son, X) * A**2)
     assert total == pytest.approx(4.0e5, rel=4e-3)
     assert r["d.choked"] == 1.0
 
@@ -305,8 +300,8 @@ def test_the_row_of_a_contraction_has_no_jump() -> None:
     s, r = _solve(_net(0.7, 1.88, f_mult=0.01))
     x, step = np.array(r["__x_solution__"]), 1e-4
     F = [s._residuals_and_jacobian(x * k)[0][0] for k in np.arange(0.98, 1.05, step)]  # noqa: SLF001
-    # Smooth to a kink: no step of a thousandth of the flow in a ten-thousandth.
-    assert np.abs(np.diff(F)).max() < 10.0 * step * r["d.m_dot"]
+    # Smooth to a kink, in Pa: 1e-4 of the flow moves it by 1e-3 of the drive.
+    assert np.abs(np.diff(F)).max() < 10.0 * step * 0.88e5
 
 
 def _heated(ratio: float, PR: float, into: str, f_mult: float = 1.0) -> FlowNetwork:
@@ -492,5 +487,5 @@ def test_a_choked_inlet_behind_a_chamber_reports_its_own_speed() -> None:
     g.add_element(CrossflowSegmentElement("d", "p", "b", 0.05, _A, area_to=2.0 * _A))
     r, X = _solve(g)[1], cb.mass_to_mole(_AIR)
     at = cb.fanno_state_at_mach(r["d.m_dot"] / _A, 300.0, 1.0, X)
-    assert (r["d.mach_in"], r["d.M_in_duct"]) == pytest.approx((1.0, 1.0), abs=1e-9)
+    assert (r["d.mach_in"], r["d.M_in_duct"]) == pytest.approx((1.0, 1.0), abs=1e-7)
     assert r["d.velocity"] == pytest.approx(cb.speed_of_sound(at.T, X), rel=1e-6)

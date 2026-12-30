@@ -519,10 +519,6 @@ BC_RAMP_LAM0 = 0.05
 BC_RAMP_LAM_MIN = 1.0e-3
 BC_RAMP_MAX_SOLVES = 40
 
-#: Element attributes that only warm-start a kernel's own inner solve (the
-#: Fanno and Fanno-Rayleigh march). A retry that starts cold drops them.
-_KERNEL_WARM_STARTS = ("_last_G", "_last_M_exit")
-
 #: Name suffix of a recirculation tear node's Tt unknown (#1451):
 #: ``<node id>.Tt_loop``, the node's mixed Tt as every node that takes gas
 #: from it reads it (#1532); its row closes it on the Tt the pass derives.
@@ -542,6 +538,11 @@ SEED_LOSSLESS_FRACTION = 1.0e-2
 #: which they stop.
 SEED_COMPRESSIBLE_PASSES = 4
 SEED_COMPRESSIBLE_RTOL = 0.05
+#: Passes of the start's own temperatures (_seed_temperatures, #1652): each
+#: re-solves the flows with them. 0 passes solve 353 of 378 networks (liners,
+#: station chains, stress families), 1 to 8 all 356, within 0.4 % of the same
+#: evaluations.
+SEED_TEMPERATURE_PASSES = 3
 #: Seed flux, as a fraction of the sonic flux at the upstream Pt, from which
 #: an element's seed K is re-fitted to its compressible kernel (about M 0.2).
 SEED_COMPRESSIBLE_FLUX_GATE = 0.3
@@ -671,6 +672,15 @@ _ROOT_REACH_ROW_FLOOR = 1e-6
 #:     are demoted to RESIDUAL_TOO_LARGE even after LM fallback.
 _SCALED_ACCEPT_TOL = 1e-5
 _SCALED_POLISH_XTOL = 1e-12
+#: Damped Newton steps that finish a solve whose method stopped on its step
+#: above a tolerance (_newton_finish, #1652), and halvings of each. A row is
+#: kinked where its duct chokes: there every step is halved and |F| falls by 2.
+#: Guards only, the steps end where |F| stops falling. Scans: steps 0, 1, 2, 4,
+#: 8, 16, 32, 64 leave 27, -, -, 26, 26, 25, 25, 25 of 380 networks unsolved,
+#: the same evaluations from 24 on; stress series 67 needs 8, a chain with
+#: every duct at Mach 1 needs 16. Halvings 1, 2, 4, 8, 16: series 67 needs 2.
+_NEWTON_FINISH_STEPS = 32
+_NEWTON_FINISH_HALVINGS = 8
 #: Exact-Jacobian Newton steps tried before the hybr polish (#1462). Scan
 #: over the 640 stress draws (as scripts/stress/run.py solves them, 4 procs):
 #: verdicts are the same at every count (580 ok, 598 converged, 0
@@ -2358,11 +2368,15 @@ class NetworkSolver:
         T_seed = float(ref["T"])
         rho = float(cb.density(T_seed, P_ref, X_ref))
         m_ref = max(float(ref["m_dot"]), SEED_MDOT_FLOOR)
-        K_list = []
+        K_list, K_back = [], []
         for e in els:
-            k = e._seed_resistance(rho, P_ref, m_ref)
-            if k is None or not math.isfinite(k) or k < 0.0:
+            both = (
+                e._seed_resistance(rho, P_ref, m_ref),
+                e._seed_reverse_resistance(rho, P_ref, m_ref),
+            )
+            if any(k is None or not math.isfinite(k) or k < 0.0 for k in both):
                 return None
+            chamber = 0.0
             node = net.nodes[e.to_node]
             if (
                 isinstance(node, MomentumChamberNode)
@@ -2376,12 +2390,15 @@ class NetworkSolver:
                 # times its flow, past sonic, and stalled there (#1581): 552
                 # of 1100 random merge networks solve without it, 578 with
                 # half a head, 577 with one.
-                k += 1.0 / (2.0 * rho * node.area**2)
-            K_list.append(k)
+                chamber = 1.0 / (2.0 * rho * node.area**2)
+            K_list.append(both[0] + chamber)
+            K_back.append(both[1] + chamber)
         # The loose machines go last, with no resistance of their own.
         els = els + loose
         K_list += [0.0] * len(loose)
-        K = np.array(K_list)
+        K_back += [0.0] * len(loose)
+        # By a flow along the element, and by one against it.
+        K = np.array([K_list, K_back])
         if not np.any(K > 0.0):
             return None
         # A fraction loss is a pressure ratio, Pt_dn = Pt_up (1 - xi), at any
@@ -2421,8 +2438,8 @@ class NetworkSolver:
         pinned = set(range(len(els) - len(loose), len(els)))
         for k in pinned:
             frac[k] = (1.0 - els[k].pt_factor, None)
-        sized = [k for k in range(len(els)) if k not in frac and K[k] > 0.0]
-        K[K == 0.0] = SEED_LOSSLESS_FRACTION * (K[sized] if sized else K[K > 0.0]).min()
+        sized = [k for k in range(len(els)) if k not in frac and np.all(K[:, k] > 0.0)]
+        K[K == 0.0] = SEED_LOSSLESS_FRACTION * (K[:, sized] if sized else K[K > 0.0]).min()
 
         free = [nid for nid in net.nodes if nid not in fixed and nid not in walls]
         # With every pressure given, the propagated start does, and is kept,
@@ -2475,13 +2492,17 @@ class NetworkSolver:
                 # Every pressure fixed (by boundaries and machines): each
                 # element's flow follows from its own drop, dPt = K m |m|.
                 dp = a_fix - b_fix
-                return p, np.sign(dp) * np.sqrt(np.abs(dp) / K), a_fix, b_fix
+                return (
+                    p,
+                    np.sign(dp) * np.sqrt(np.abs(dp) / np.where(dp < 0.0, K[1], K[0])),
+                    a_fix,
+                    b_fix,
+                )
             pa, pb = a_fix, b_fix
             pu = pu0
             for _ in range(SEED_MAX_ITER):
-                K_it = K
+                K_it = np.where(m < 0.0, K[1], K[0])
                 if frac:
-                    K_it = K.copy()
                     for k, (xi, mr) in frac.items():
                         if mode[k] == 2 and mr is not None:
                             r2 = min(abs(m[k]) / mr, 1.0) ** 2
@@ -2571,7 +2592,7 @@ class NetworkSolver:
                     elif mr is not None:
                         if abs(m_new[k]) < mr:
                             mode[k] = 2
-                    elif K[k] * m_new[k] * m_new[k] < xi * pu[k]:
+                    elif K[0, k] * m_new[k] * m_new[k] < xi * pu[k]:
                         mode[k] = 2  # it would take less at this flow
                     if mode[k] != was:
                         switches[k] += 1
@@ -2588,6 +2609,25 @@ class NetworkSolver:
             return None
         p, m, pa, pb = root
         m = self._balanced_machine_flows(els, m, pinned, idx, inj)
+        # Each element's gas at the temperature its flow brings, not at the
+        # network's mean (#1652).
+        T_els = np.full(len(els), T_seed)
+        for _ in range(SEED_TEMPERATURE_PASSES):
+            T_new = self._seed_temperatures(els, m, T_seed)
+            hotter = T_new / T_els
+            if np.max(np.abs(np.log(hotter))) <= SEED_COMPRESSIBLE_RTOL:
+                break  # one gas temperature: the start stands as it is
+            T_els = T_new
+            # Every head is 1 / rho; a fraction loss's drop is no head, the one
+            # it loses behind it is.
+            K = K * np.where([k in frac for k in range(len(els))], 1.0, hotter)
+            for k, (fwd, rev) in frac_q_exit.items():
+                frac_q_exit[k] = (fwd * hotter[k], rev * hotter[k])
+            root = picard(K, m)
+            if root is None:
+                return None
+            p, m, pa, pb = root
+            m = self._balanced_machine_flows(els, m, pinned, idx, inj)
         # Compressible elements (#971): the incompressible K misses what their
         # residual's own kernel does past low Mach -- a short duct between
         # plenums passes the choked flux on a small Pt difference. An element
@@ -2606,7 +2646,7 @@ class NetworkSolver:
                 hi = float(max(pa[k], pb[k]))
                 area = float(getattr(els[k], "area", 0.0) or 0.0)
                 if hi > 0.0 and area > 0.0:
-                    sonic = area * float(cb.fanno_sonic_mass_flux(hi, T_seed, X_ref))
+                    sonic = area * float(cb.fanno_sonic_mass_flux(hi, float(T_els[k]), X_ref))
                     if abs(m[k]) >= SEED_COMPRESSIBLE_FLUX_GATE * sonic:
                         active.add(k)
             if not active:
@@ -2616,9 +2656,10 @@ class NetworkSolver:
                 hi, lo = max(pa[k], pb[k]), min(pa[k], pb[k])
                 if not hi - lo > 0.0:
                     continue
-                m_c = els[k]._seed_flow(float(hi), float(lo), T_seed, X_ref, Y_ref)
+                along = bool(pa[k] >= pb[k])
+                m_c = els[k]._seed_flow(float(hi), float(lo), float(T_els[k]), X_ref, Y_ref, along)
                 if m_c is not None and m_c > 0.0 and math.isfinite(m_c):
-                    K_new[k] = (hi - lo) / (m_c * m_c)
+                    K_new[0 if along else 1, k] = (hi - lo) / (m_c * m_c)
             moved = np.max(np.abs(np.log(K_new / K)))
             K = K_new
             root = picard(K, m)
@@ -2650,6 +2691,30 @@ class NetworkSolver:
             into = sum(m_map.get(u.id, 0.0) for u in net.get_upstream_elements(end) if u is not e)
             m_map[e.id] = sign * (out - into)
         return p_map, m_map
+
+    def _seed_temperatures(self, els: list[Any], m: np.ndarray, T_mean: float) -> np.ndarray:
+        """The total temperature each element's gas arrives at under the flows
+        ``m``: the boundaries', mixed at every node by mass. No heat from walls
+        or combustion; ``T_mean`` where nothing flows."""
+        nodes = self.network.nodes
+        idx = {nid: i for i, nid in enumerate(nodes)}
+        up = [e.from_node if mi >= 0.0 else e.to_node for e, mi in zip(els, m, strict=True)]
+        dn = [e.to_node if mi >= 0.0 else e.from_node for e, mi in zip(els, m, strict=True)]
+        A, b = np.zeros((len(idx), len(idx))), np.zeros(len(idx))
+        for u, d, mi in zip(up, dn, m, strict=True):
+            A[idx[d], idx[d]] += abs(mi)
+            A[idx[d], idx[u]] -= abs(mi)
+        floor = 1e-9 * (float(np.max(np.abs(m))) + SEED_MDOT_FLOOR)
+        for nid, i in idx.items():
+            T_own = getattr(nodes[nid], "Tt", None) if nodes[nid].is_boundary else None
+            if T_own is not None:
+                A[i, :], b[i] = 0.0, float(T_own)
+                A[i, i] = 1.0
+            else:
+                A[i, i] += floor
+                b[i] = floor * T_mean
+        T = np.linalg.solve(A, b)
+        return np.array([T[idx[u]] for u in up])
 
     def _fuel_out(self, fnode: "FuelBoundary", x: np.ndarray) -> float:
         """The fuel flowing out of the boundary [kg/s]: its unknown at a root,
@@ -7507,11 +7572,6 @@ class NetworkSolver:
                 except BaseException as exc:
                     self._tag_eval_where(exc, relay_ctx.eval_where)
                     raise
-            # Before any element Jacobian is read (LazyJacobians compute on
-            # first read): for each node whose composition moves with x, the
-            # directions it moves in -- where a costly d/dY is worth computing,
-            # and the only directions it is needed along.
-            ctx.composition_directions = self._composition_directions(relay, x)
             rows: list[int] = []
             cols: list[int] = []
             data: list[float] = []
@@ -7587,40 +7647,6 @@ class NetworkSolver:
         is active (#642); the Jacobian is the same."""
         off = getattr(self, "_homotopy_offset", None)
         return res if off is None else res - off
-
-    @staticmethod
-    def _composition_directions(relay: dict[str, Any], x: np.ndarray) -> dict[str, list[Any]]:
-        """Per node whose derived composition moves with the unknowns, an
-        orthonormal basis of the directions it moves in.
-
-        A node's dY/dx_j, over all unknowns j, span at most (inflow
-        compositions - 1) directions: ONE for a plenum mixing two gases. An
-        element differentiating along that basis and projecting back,
-        g = sum_i (dG/dv_i) v_i, has g . dY/dx_j = dG/dY . dY/dx_j exactly for
-        every j, at one directional derivative instead of one per species.
-
-        A node fed by one gas has dY/dx = 0 up to rounding (~1e-17/m); the
-        columns are weighted by |x_j| (the change in Y over a 100% change of
-        x_j) and directions below 1e-10 of that, or 1e-9 of the largest, are
-        dropped.
-        """
-        directions: dict[str, list[Any]] = {}
-        for nid, cols in relay.items():
-            vecs = [
-                pkg["Y"] * max(abs(x[idx]), 1e-3)
-                for idx, pkg in cols.items()
-                if pkg.get("Y") is not None
-            ]
-            if not vecs:
-                continue
-            M = np.column_stack(vecs)
-            if float(np.max(np.abs(M))) <= 1e-10:
-                continue
-            U, S, _ = np.linalg.svd(M, full_matrices=False)
-            keep = max(1e-10, 1e-9 * S[0]) < S
-            if np.any(keep):
-                directions[nid] = [U[:, i].copy() for i in np.flatnonzero(keep)]
-        return directions
 
     def _jacobian_at_last(self, x: np.ndarray) -> Any:
         """The deferred Jacobian of the last residual-only evaluation, if it
@@ -8148,10 +8174,6 @@ class NetworkSolver:
             "init_strategy": init_strategy,
             "lambda_steps": lambda_steps,
         }
-        if x0 is None and auto_retry and not getattr(self, "_in_rayleigh_stage", False):
-            heated = self._rayleigh_heated_elements()
-            if heated:
-                return self._solve_rayleigh_staged(heated, kw)
         staged_first: list[Any] = []
         # Why each fuel-fixed stage failed (#1470), for the chain's final message.
         staged_notes: list[str] = []
@@ -8299,25 +8321,6 @@ class NetworkSolver:
         self._restore_solve_state(saved)
         sol["__message__"] = f"{primary_msg} [wall-free warm-start retry also failed]"
         return self._with_caught(sol)
-
-    def _rayleigh_heated_elements(self) -> list[Any]:
-        """Channels whose cold solve is staged (#551): those that carry their
-        wall heat into a node of their own. A duct whose exit state the solver
-        derives (#672) is not: staging gives the adiabatic stage 60% of the
-        budget, and a stress draw whose cold solve needed 17 s then lost it.
-        Nor is a crossflow segment (#1640): the incompressible stand-in a
-        chain starts from has its wall heat in the stations' momentum. 52
-        random wall-heated chains: 42 solve in 137 s, staged 40 in 156 s.
-        None with thermal coupling off: no wall moves heat (the wall-free seed
-        of a staged solve runs with it off)."""
-        self.network.resolve_all_topology()
-        if not self.network.thermal_coupling_enabled:
-            return []
-        return [
-            el
-            for el in self.network.elements.values()
-            if getattr(el, "_rayleigh_ends", None) and not isinstance(el, CrossflowSegmentElement)
-        ]
 
     def _crossflow_cd_plates(self) -> list[Any]:
         """Jet plates whose hole Cd follows the crossflow (#800)."""
@@ -8711,51 +8714,6 @@ class NetworkSolver:
         )
         return sol
 
-    def _solve_rayleigh_staged(self, heated: list[Any], kw: dict[str, Any]) -> dict[str, Any]:
-        """Cold solve of a network with Fanno-Rayleigh channels, in two stages
-        (#551): first with their heat left out of the momentum (adiabatic
-        Fanno, the full retry chain), then the exact problem from that root.
-
-        Cold, a guess's node temperatures put extreme heating or cooling into
-        every heated duct's first iterates, and an impingement crossflow chain
-        stalled for 22 s; from the adiabatic root, whose flows differ by the
-        O(M^2) Rayleigh change only, it converged in 0.7 s. If the exact stage
-        fails, the plain cold chain runs in the time left.
-        """
-        t0 = time.time()
-        timeout = kw.get("timeout")
-        self._in_rayleigh_stage = True
-        # Restore each duct's own flag, never clear it: a solve nested inside
-        # stage 1 (the wall-free seed solves the same elements) used to switch
-        # the heat back on under the outer stage (#672).
-        was = [getattr(el, "_rayleigh_suspended", False) for el in heated]
-        try:
-            for el in heated:
-                el._rayleigh_suspended = True
-            seed = self.solve(**{**kw, "timeout": None if timeout is None else 0.6 * timeout})
-        finally:
-            for el, flag in zip(heated, was, strict=True):
-                el._rayleigh_suspended = flag
-            self._in_rayleigh_stage = False
-
-        def left() -> float | None:
-            return None if timeout is None else max(timeout - (time.time() - t0), 1.0)
-
-        if seed.get("__success__", False) and seed.get("__x_solution__") is not None:
-            sol = self.solve(**{**kw, "timeout": left()}, x0=np.asarray(seed["__x_solution__"]))
-            if sol.get("__success__", False):
-                sol["__message__"] = (
-                    f"{str(sol.get('__message__', '')).strip()} [from the adiabatic-momentum "
-                    "solution: heated channels solved without, then with, their heat in "
-                    "the momentum]"
-                )
-                return sol
-        self._in_rayleigh_stage = True
-        try:
-            return self.solve(**{**kw, "timeout": left()})
-        finally:
-            self._in_rayleigh_stage = False
-
     def _solve_with_other_starts(
         self,
         spec: OtherStarts,
@@ -8942,15 +8900,6 @@ class NetworkSolver:
                 if remaining is not None and remaining < 0.5:
                     break
                 set_lam(lam)
-                if x is None:
-                    # A cold start inherits nothing from the failed attempts:
-                    # the Fanno kernels' warm-start guesses left by them kept
-                    # a stress draw's gentle end from solving (random 34,
-                    # rescued once they are dropped).
-                    for el in self.network.elements.values():
-                        for k in _KERNEL_WARM_STARTS:
-                            if k in vars(el):
-                                delattr(el, k)
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
@@ -10526,6 +10475,55 @@ class NetworkSolver:
                 best_res_norm = norm_c
                 best_scaled_norm = float(np.linalg.norm(res_c * inv_D_f))
 
+        def _newton_finish() -> None:
+            """Exact-Jacobian Newton steps from best_x down to the root, each
+            halved until |F| falls (#1652).
+
+            hybr ends on its step, not on |F|: where it does so above the
+            limit, next to the root of a pressure row in Pa, a few of these
+            finish it (stress random 35 from 0.48 Pa in 1 step, a chain with
+            every duct at Mach 1 from 2.3e-3 Pa in 4). It ends on a root both
+            tolerances accept or leaves the point as it was: two tanks at rest,
+            brought inside the limit on |F| alone, missed the retry that
+            solves them."""
+            nonlocal best_x, best_res, best_res_norm, best_scaled_norm
+            x, res, norm = best_x, best_res, best_res_norm
+            for _ in range(_NEWTON_FINISH_STEPS):
+                if _timeout_eff[0] is not None and (
+                    time.perf_counter() - start_time > _timeout_eff[0]
+                ):
+                    return
+                try:
+                    F, jac = self._residuals_and_jacobian(x, compute_jacobian=True)
+                    J = jac.toarray() if sp.issparse(jac) else np.asarray(jac)
+                    step = np.linalg.lstsq(
+                        J * inv_D_f[:, None] * D_x[None, :], -np.asarray(F) * inv_D_f, rcond=None
+                    )[0]
+                except Exception:  # noqa: BLE001  # the point stands as it is
+                    return
+                for k in range(_NEWTON_FINISH_HALVINGS):
+                    x_n = x + 0.5**k * step * D_x
+                    try:
+                        res_n, _ = self._residuals_and_jacobian(x_n, compute_jacobian=False)
+                    except Exception:  # noqa: BLE001, S112  # a step too long
+                        continue
+                    norm_n = float(np.linalg.norm(res_n))
+                    if norm_n < norm:
+                        break
+                else:
+                    break
+                x, res, norm = x_n, np.asarray(res_n).copy(), norm_n
+                # At the root, not just inside.
+                if norm <= 1e-3 * _RESIDUAL_TOL and (
+                    _candidate_scaled_residual(x, res)[0] <= _SCALED_ACCEPT_TOL
+                ):
+                    break
+            if norm <= _RESIDUAL_TOL and (
+                _candidate_scaled_residual(x, res)[0] <= _SCALED_ACCEPT_TOL
+            ):
+                best_x, best_res, best_res_norm = x, res, norm
+                best_scaled_norm = float(np.linalg.norm(res * inv_D_f))
+
         def _newton_polish_steps(s_best: float) -> tuple[float, bool]:
             """Up to _NEWTON_POLISH_STEPS exact-Jacobian Newton steps from best_x (#1462).
 
@@ -10688,6 +10686,18 @@ class NetworkSolver:
                     f"Converged (|F|={final_norm:.1e}; {method} stopped on its "
                     f"progress test at the root)."
                 )
+            if (
+                success
+                and use_jac
+                and math.isfinite(final_norm)
+                and not (
+                    final_norm <= _RESIDUAL_TOL
+                    and _candidate_scaled_residual(best_x, best_res)[0] <= _SCALED_ACCEPT_TOL
+                )
+            ):
+                # The step test ended it short of a tolerance (#1652).
+                _newton_finish()
+                final_x, final_norm = best_x, float(best_res_norm)
             # Guard against methods (e.g. lm) that report success at a
             # non-zero local minimum of ||F||^2. Written NaN-safe: a NaN
             # norm is not a converged one.
@@ -10975,9 +10985,8 @@ class NetworkSolver:
 
         # A node at or below zero pressure is not a gas state, whatever the
         # residuals say: an element's continuation can close its row there (a
-        # Fanno kernel's C1 continuation below the sonic static: a crossflow
-        # array on its false choke "converged" with the free exit at -113 kPa,
-        # #810). Not admissible. Checked here, before anything evaluates the
+        # crossflow array on a false choke "converged" with the free exit at
+        # -113 kPa, #810). Not admissible. Checked here, before anything evaluates the
         # state: the element diagnostics below raise on a converged state they
         # cannot evaluate, and that raise used to escape solve() before the
         # second-law check (NaN sigma) could demote the root. NaN-safe.
@@ -11677,16 +11686,8 @@ class NetworkSolver:
         # power than its primary jet carries and a lossless (loss_factor = 0)
         # ideal-tee split at Mach, both outside their models. The walls' own
         # check stays a report: it was not part of that audit.
-        # Not inside the adiabatic first stage of a heated-channel solve
-        # (_solve_rayleigh_staged): its root leaves the heat out of the
-        # momentum on purpose -- the very sigma < 0 of #551 -- and is only the
-        # seed of the exact stage, which is judged in full. Refusing it sent
-        # that stage through the whole retry chain (a grid example 3.5 -> 14 s).
-        _seed_stage = any(
-            getattr(el, "_rayleigh_suspended", False) for el in self.network.elements.values()
-        )
         _sigma_bad = list(sol_dict["__second_law_failures__"])
-        if success and _sigma_bad and not _seed_stage:
+        if success and _sigma_bad:
             from .second_law import SIGMA_TOL
 
             success = False

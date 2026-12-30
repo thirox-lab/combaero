@@ -298,7 +298,7 @@ def test_a_dead_loop_reports_its_supplys_composition() -> None:
             assert r["N2.rho"] == pytest.approx(cb.density(500.0, 2e5, X), rel=1e-6)
 
 
-@pytest.mark.parametrize("d", [1.0, 0.1, 1e-3])
+@pytest.mark.parametrize("d", [1.0, 0.1, 5e-4])
 def test_a_dead_loop_on_a_flowing_plenum_reports_its_gas(d: float) -> None:
     """The plenum's own flow from 0.1 kg/s down to 1e-7 of that."""
     solved = 0

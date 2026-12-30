@@ -296,7 +296,8 @@ def test_ribbed_drop_exceeds_smooth_at_the_same_flow() -> None:
     a, b = _element_states(0.35)
     rib = a.Pt - b.Pt - _rib_element().residuals(a, b)[0][0]
     smooth = a.Pt - b.Pt - _element(SmoothModel()).residuals(a, b)[0][0]
-    assert rib > 2.0 * smooth
+    # Both with what the gas gains in speed by it, and the heads at the ends.
+    assert rib > 1.7 * smooth
 
 
 def test_friction_multiplier_scales_the_ribbed_drop() -> None:

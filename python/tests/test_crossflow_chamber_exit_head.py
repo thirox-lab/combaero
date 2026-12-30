@@ -2,7 +2,7 @@
 
 A chain's exit segment (no to-station) into a moving chamber is a terminal
 node: compressible, the duct's exit TOTAL meets the chamber's Pt
-(``_duct_ends``, #802). Incompressible, the station static met the chamber's
+(#802). Incompressible, the station static met the chamber's
 Pt instead -- the duct's head lost, the chamber's invented -- so the regimes
 differed O(q), 4.7 % in flow at exit Mach 0.07 against 0.8 % on a plenum
 exit. Now the incompressible row carries the exit head
@@ -209,7 +209,7 @@ def test_impingement_chamber_exit_jacobian(perturb: float) -> None:
 @pytest.mark.parametrize("m", [0.01, -0.01])
 def test_only_a_chamber_exit_carries_the_head(kind: str, m: float) -> None:
     """A plenum or boundary exit keeps static continuity: no exit-head term,
-    either direction. A chamber exit carries it, incompressible only."""
+    either direction. A chamber exit carries it, in either regime (#1652)."""
     g = FlowNetwork()
     g.add_node(_pb("sup", 1.02e5))
     g.add_node(PlenumNode("s1"))
@@ -228,8 +228,7 @@ def test_only_a_chamber_exit_carries_the_head(kind: str, m: float) -> None:
         seg.resolve_topology(g)
         st = NetworkMixtureState(1.01e5, 1.01e5, Tt=300.0, m_dot=m, Y=Y)
         kinds = [t[5] for t in seg._momentum_terms(st, st, {})]
-        expected = kind == "chamber" and regime == "incompressible"
-        assert ("exit_head" in kinds) == expected, kinds
+        assert ("exit_head" in kinds) == (kind == "chamber"), kinds
 
 
 def _hot_merge(
@@ -321,8 +320,9 @@ def test_hot_merge_chamber_exit_jacobian(p_sup: float, p_exit: float, perturb: f
 
 @pytest.mark.parametrize("kind", ["plenum", "boundary", "chamber", "station"])
 def test_seed_charges_the_head_only_where_the_exit_loses_it(kind: str) -> None:
-    """The start guess charges one head from rest to rest or to a station, not
-    into a MomentumChamberNode, which takes it with the exit total."""
+    """The start guess charges one head where the gas comes to rest, not at a
+    station, which holds its static pressure, nor into a MomentumChamberNode,
+    which takes it with the exit total. Drawn the other way, the same (#1652)."""
     g = _bleed_chain("incompressible", 1.02e5, 1.0e5)
     if kind != "chamber":
         g = FlowNetwork()
@@ -350,7 +350,9 @@ def test_seed_charges_the_head_only_where_the_exit_loses_it(kind: str) -> None:
     for el in g.elements.values():
         el.resolve_topology(g)
     seg = g.elements["s1x"]
-    assert seg._seed_exit_head() == (kind != "chamber")
+    assert seg._seed_exit_head() == (kind in ("boundary", "plenum"))
+    # Backwards it leaves into the plenum it starts from, or at a station.
+    assert seg._seed_exit_head(False) == (seg._prev is None)
 
 
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])
@@ -366,7 +368,7 @@ def test_the_seed_change_moves_no_root(regime: str, monkeypatch: pytest.MonkeyPa
     new = CrossflowSegmentElement._seed_exit_head
     for build in builds:
         xs = []
-        for seed in (lambda self: True, new):
+        for seed in (lambda self, along=True: True, new):
             monkeypatch.setattr(CrossflowSegmentElement, "_seed_exit_head", seed)
             r = NetworkSolver(build()).solve()
             assert r["__success__"], r.get("__message__")

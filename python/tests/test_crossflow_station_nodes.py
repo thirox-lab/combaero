@@ -144,7 +144,7 @@ def test_generic_segment_station_is_refused() -> None:
 @pytest.mark.parametrize("main_inlet", [None, "x2"])
 def test_chain_exit_into_momentum_chamber_solves(main_inlet: str | None) -> None:
     """An exit segment (no to-station) into a chamber is a terminal node: the
-    duct's exit Pt meets the chamber's Pt (``_duct_ends``), not refused."""
+    duct's exit Pt meets the chamber's Pt, not refused."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("sup", Pt=1.05e5, Tt=300.0, Y=Y))
     g.add_node(PressureBoundary("exit", Pt=1.0e5, Tt=300.0, Y=Y))

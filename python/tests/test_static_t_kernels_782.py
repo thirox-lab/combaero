@@ -122,13 +122,16 @@ def test_the_bleed_station_drops_use_the_static_density() -> None:
     b = s._get_node_state(s.network.nodes[el.to_node], x, s._last_solve_ctx)
     a.m_dot = b.m_dot = float(m_a)
     terms = {t[5]: t[0].dP for t in el._momentum_terms(a, b, s._network_flows(el, x))}
-    assert terms["entry"] == pytest.approx(entry, rel=1e-8)
+    # The head is the true one at Mach numbers, not G^2 / (2 rho) (#1650).
+    P_in = P_a + terms["friction"]
+    head = cb.channel_entry_head(m_a, P_in, Tt, X_AIR, A, 0.0).dP
+    assert terms["entry"] == pytest.approx(head, rel=1e-8)
+    assert head > 1.02 * entry
     assert terms["to"] == pytest.approx(P_a - P, rel=1e-8)
-    # The report is what the compressible row applies (#1155): the station's
-    # drops in full, K/(1 + K) = 0 of the entry (its head is the outlet
-    # closure's).
+    # The report is what the row applies (#1155): the station's drop and the
+    # head that brings the gas from rest.
     d = r["__element_diag__"]
-    assert d["s0"]["dP_momentum"] == pytest.approx(P_a - P, rel=1e-8)
+    assert d["s0"]["dP_momentum"] == pytest.approx(P_a - P + head, rel=1e-8)
     assert d["s1"]["dP_momentum"] == pytest.approx(P - P_b, rel=1e-8)
 
 

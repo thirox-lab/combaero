@@ -1,9 +1,12 @@
-"""Compressible ChannelElement in mass-flow form (#481).
+"""Compressible ChannelElement: the pressure its flow needs (#1652).
 
-The residual is m - m_calc with m_calc the Fanno flow the end states drive
-(fanno_channel_flow). It saturates at the choked flow, so a choked duct
-converges ON its choked flow -- the former drop-given-m form patched a drop in
-past choke with a barrier and converged choked ducts 5-20% above it.
+The row marches the duct's own static back from its outlet, no lower than the
+flow's sonic one, so a choked duct converges on its choked flow. The flows are
+those of the Mach-march kernel (fanno_channel_flow) to FRICTION_MU: the row
+takes the friction factor's viscosity at the gas's stagnation temperature, the
+kernel at the local static one.
+
+From #481 to #1652 the row was that kernel's flow, m - m_calc.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ Y = list(cb.mole_to_mass(X))
 D, L, ROUGH = 0.02, 1.0, 1e-5
 A = math.pi * D * D / 4
 PT, TT = 2.0e5, 300.0
+#: What the viscosity at T0 for that at T costs, 0.06 % of the flow at Mach 1.
+FRICTION_MU = 8e-4
 M_CHOKE = cb.fanno_choked_mass_flux(PT, TT, X, L, D, ROUGH, "haaland") * A
 
 
@@ -73,9 +78,12 @@ def test_a_choked_duct_passes_exactly_its_choked_flow(P_down: float) -> None:
     s = NetworkSolver(_duct(P_down))
     r = s.solve()
     assert r["__success__"], r["__message__"]
-    assert r["c.m_dot"] == pytest.approx(M_CHOKE, rel=1e-8)
+    assert r["c.m_dot"] == pytest.approx(M_CHOKE, rel=FRICTION_MU)
+    # Independent of the pressure behind it, to the last digits.
+    lower = NetworkSolver(_duct(0.5 * P_down)).solve()
+    assert r["c.m_dot"] == pytest.approx(lower["c.m_dot"], rel=1e-10)
     assert r["__element_diag__"]["c"]["choked"] == 1.0
-    assert r["__element_diag__"]["c"]["M_exit_duct"] == 1.0
+    assert r["__element_diag__"]["c"]["M_exit_duct"] == pytest.approx(1.0, abs=1e-9)
 
 
 @pytest.mark.parametrize("P_down", [1.3e5, 9.0e4, 3.0e4])
@@ -84,7 +92,7 @@ def test_a_recovered_exit_chokes_at_the_same_flow(P_down: float) -> None:
     flow is still the duct's choked flow (was up to 1.2 x)."""
     r = NetworkSolver(_duct(P_down, coupling="total")).solve()
     assert r["__success__"], r["__message__"]
-    assert r["c.m_dot"] == pytest.approx(M_CHOKE, rel=1e-8)
+    assert r["c.m_dot"] == pytest.approx(M_CHOKE, rel=FRICTION_MU)
 
 
 @pytest.mark.parametrize(
@@ -97,7 +105,7 @@ def test_unchoked_flows_are_the_fanno_flows(P_down: float, m_ref: float) -> None
     integrals, #485: 0.1-0.3% lower than before, f(Re))."""
     r = NetworkSolver(_duct(P_down)).solve()
     assert r["__success__"]
-    assert r["c.m_dot"] == pytest.approx(m_ref, abs=1e-6)
+    assert r["c.m_dot"] == pytest.approx(m_ref, rel=FRICTION_MU)
     assert r["__element_diag__"]["c"]["choked"] == 0.0
 
 
@@ -122,7 +130,7 @@ def test_an_imposed_flow_above_choke_raises_the_supply_pressure() -> None:
     Pt_p = r["p.Pt"]
     T_p = s._derived_states["p"][0]
     assert cb.fanno_choked_mass_flux(Pt_p, T_p, X, L, D, ROUGH, "haaland") * A == pytest.approx(
-        1.2 * M_CHOKE, rel=1e-7
+        1.2 * M_CHOKE, rel=FRICTION_MU
     )
     assert Pt_p > PT
 
@@ -155,7 +163,7 @@ def test_reversed_flow_is_fed_from_the_downstream_node() -> None:
     assert m_rev < 0.0
     assert -m_rev == pytest.approx(m_fwd, rel=1e-10)
     G = cb.fanno_channel_flow(2.0e5, 900.0, X, 1.5e5, False, L, D, ROUGH, "haaland").G
-    assert m_fwd == pytest.approx(G * A, rel=1e-9)
+    assert m_fwd == pytest.approx(G * A, rel=FRICTION_MU)
 
 
 @pytest.mark.parametrize(
@@ -248,37 +256,26 @@ def test_the_global_jacobian_carries_the_feeding_composition(
     assert _jac_err(s, np.array(r["__x_solution__"])) < 1e-6
 
 
-def test_only_a_moving_composition_is_differentiated() -> None:
-    """The column costs two length integrals per direction, so it is computed
-    only where the feeding node's composition moves, and only along the
-    directions it moves in."""
-    mixing = NetworkSolver(_mixing_net({"CO2": 1.0}, 2.05e5, False))
-    air = {cb.species_name(i): x for i, x in enumerate(X) if x > 0.0}
-    single = NetworkSolver(_mixing_net(air, 2.05e5, False))
-    for s, expected in ((mixing, {"p"}), (single, set())):
+def test_the_row_carries_the_feeding_gass_composition() -> None:
+    """Its partials are the feeding node's, whichever end that is."""
+    for reversed_duct in (False, True):
+        s = NetworkSolver(_mixing_net({"CO2": 1.0}, 2.05e5, reversed_duct))
         x = np.array(s.solve()["__x_solution__"])
-        dirs = s._composition_directions(s._propagate_states(x), x)
-        assert set(dirs) == expected
-        # Two gases mix: one direction, Y_air - Y_co2 normalised.
-        assert all(len(v) == 1 for v in dirs.values())
         ctx = EvalContext()
         s._propagate_states(x, ctx=ctx)
-        ctx.composition_directions = dirs
-        jac = s.network.elements["c"].residuals(
-            s._get_node_state(s.network.nodes["p"], x, ctx),
-            s._get_node_state(s.network.nodes["out"], x, ctx),
-            eval_ctx=ctx,
-        )[1]
-        has_y = any(".Y[" in k for k in jac[0])
-        assert has_y == bool(expected)
+        ends = ("out", "p") if reversed_duct else ("p", "out")
+        states = [s._get_node_state(s.network.nodes[n], x, ctx) for n in ends]
+        for st in states:
+            st.m_dot = float(x[s.unknown_names.index("c.m_dot")])
+        jac = s.network.elements["c"].residuals(*states, eval_ctx=ctx)[1]
+        assert {k.split(".Y[")[0] for k in jac[0] if ".Y[" in k} == {"p"}
 
 
-def test_the_residual_row_is_scaled_as_a_mass_flow() -> None:
-    """Mis-scaled by ref_p it stalled a GUI tee network (697 evaluations)."""
-    c = ChannelElement("c", "a", "b", length=L, diameter=D, regime="compressible")
-    assert c.residual_scale_kind == "mdot"
-    i = ChannelElement("i", "a", "b", length=L, diameter=D, regime="incompressible")
-    assert i.residual_scale_kind == "p"
+def test_the_residual_row_is_a_pressure_in_either_regime() -> None:
+    """RESIDUAL-ROW-SCALING: the kind follows the row's units."""
+    for regime in ("compressible", "incompressible"):
+        c = ChannelElement("c", "a", "b", length=L, diameter=D, regime=regime)
+        assert c.residual_scale_kind == "p"
 
 
 def test_the_spatial_profile_starts_at_the_ducts_inlet_static_state() -> None:

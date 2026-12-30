@@ -259,8 +259,8 @@ def test_a_neighbours_station_is_a_station(layout: str, reversed_: bool, regime:
 ENTRY_HALF = {
     ("incompressible", False): 0.010671447204308378,
     ("incompressible", True): -0.012840326341502627,
-    ("compressible", False): 0.010670618594559488,
-    ("compressible", True): -0.012824138575944104,
+    ("compressible", False): 0.010670331933906574,
+    ("compressible", True): -0.012823510982967502,
 }
 
 
@@ -289,17 +289,13 @@ def test_the_one_predicate() -> None:
         (_b1("incompressible", False), "x", None),
     ):
         g.resolve_all_topology()
-        assert g.elements[eid]._feed_K(True) == feed, (eid, feed)
+        assert g.elements[eid]._feed_K() == feed, (eid, feed)
     g = _b1("incompressible", False)
     g.resolve_all_topology()
     x = g.elements["x"]
     assert not x._is_bare()
     assert x._station_end("from") and not x._station_end("to")
     assert x._terminal_end("to") and not x._terminal_end("from")
-    # Compressible: the duct end already takes the node's Pt, no term.
-    g = _selfst("compressible", False)
-    g.resolve_all_topology()
-    assert g.elements["x"]._feed_K(False) is None
     # A bare segment has no terminal ends: a ChannelElement.
     g = FlowNetwork()
     g.add_node(PressureBoundary("sup", Pt=P0 + DP, Tt=300.0, Y=Y))
@@ -307,7 +303,7 @@ def test_the_one_predicate() -> None:
     g.add_element(_seg("x", "sup", "exit", "incompressible"))
     g.resolve_all_topology()
     x = g.elements["x"]
-    assert x._is_bare() and not x._terminal_end("from") and x._feed_K(True) is None
+    assert x._is_bare() and not x._terminal_end("from") and x._feed_K() is None
 
 
 POINTS = ["root", "perturbed", "m=0", "m=+1e-7", "m=-1e-7"]

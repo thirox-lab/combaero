@@ -389,15 +389,29 @@ def test_sweep_empty_params():
     assert len(df) == 0
 
 
-def test_sweep_solves_cold_when_the_warm_seed_fails():
+def test_sweep_solves_cold_when_the_warm_seed_fails(monkeypatch):
     # #1054: the previous row's solution carries absolute pressures, so a jump
     # from 1.5 to 6 bar seeds the 6 bar row far from its root, and the warm
-    # solve stalls (no_progress on every platform at this jump). The row is
-    # solved cold instead, and the row after it continues from it.
+    # solve can stall. It did here until #1652; no jump up to 40 bar does now,
+    # so its failure is made. The row is solved cold instead, and the row after
+    # it continues from it.
     import gui
 
     example = Path(gui.__file__).parent / "examples" / "iso5167_orifice_metering.json"
     runner = NetworkRunner.from_file(example)
+    from combaero.network import NetworkSolver
+
+    solve, warm = NetworkSolver.solve, []
+
+    def first_warm_fails(self, *args, **kw):
+        r = solve(self, *args, **kw)
+        if kw.get("x0") is not None:
+            warm.append(r)
+            if len(warm) == 1:
+                r = {**r, "__success__": False, "__converged__": False}
+        return r
+
+    monkeypatch.setattr(NetworkSolver, "solve", first_warm_fails)
     params = pd.DataFrame(
         {"supply.Pt": [1.5e5, 6.0e5, 6.0e5], "sink.Pt": [1.4e5, 5.99e5, 5.975e5]},
         index=["low", "jump", "next"],

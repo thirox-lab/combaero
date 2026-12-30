@@ -67,8 +67,8 @@ def test_the_target_is_met_on_the_branch_asked_for(target: float, branch: str) -
     assert r["burner.Tt"] == pytest.approx(target, abs=1e-3)
     assert (r["fuel.phi"] < 1.0) if branch == "lean" else (r["fuel.phi"] > 1.0)
     assert r["fuel.m_dot"] > 0.0
-    # the mass row, to solver tolerance
-    assert r["inj.m_dot"] == pytest.approx(r["fuel.m_dot"], rel=1e-4)
+    # the mass row, to solver tolerance: 1e-5 of the largest flow, the air's
+    assert r["inj.m_dot"] == pytest.approx(r["fuel.m_dot"], abs=1.1e-5 * r["exit.m_dot"])
 
 
 def test_lean_is_the_default() -> None:

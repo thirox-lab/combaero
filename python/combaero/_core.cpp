@@ -990,18 +990,18 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("d_dP", &combaero::HeatedRise::d_dP)
       .def_readonly("d_dT_in", &combaero::HeatedRise::d_dT_in)
       .def_readonly("d_dT_out", &combaero::HeatedRise::d_dT_out)
-      .def_readonly("d_dphi_in", &combaero::HeatedRise::d_dphi_in)
-      .def_readonly("d_dphi_out", &combaero::HeatedRise::d_dphi_out)
+      .def_readonly("d_dphi", &combaero::HeatedRise::d_dphi)
       .def_readonly("d_dY", &combaero::HeatedRise::d_dY)
       .def_readonly("choked", &combaero::HeatedRise::choked);
+  m.def("duct_heat_station", &combaero::duct_heat_station, py::arg("k"), py::arg("cells"),
+        "Where duct_heated_rise reads its phi[k]: from the inlet 0 to the outlet 1,\n"
+        "1 at k = 0 (#1652).");
   m.def("duct_heated_rise", &combaero::duct_heated_rise, py::arg("m"), py::arg("P"),
-        py::arg("Tt_in"), py::arg("Tt_out"), py::arg("X"), py::arg("area"), py::arg("phi_in"),
-        py::arg("phi_out"),
-        py::arg("cells") = combaero::DUCT_HEAT_CELLS,
+        py::arg("Tt_in"), py::arg("Tt_out"), py::arg("X"), py::arg("area"), py::arg("phi"),
         "duct_friction_rise with wall heat in the momentum (#1665): stagnation\n"
-        "temperature linear from Tt_in to Tt_out, phi too (the whole duct's with\n"
-        "either end's friction factor), marched from the outlet's static P back\n"
-        "to the inlet. choked: sonic ahead of the\n"
+        "temperature linear from Tt_in to Tt_out, marched from the outlet's static\n"
+        "P back to the inlet. phi[k]: the whole duct's phi with the friction factor\n"
+        "at duct_heat_station(k, len(phi) - 1), the outlet first. choked: sonic ahead of the\n"
         "outlet, where a cooled flow is fastest; the static is held there.");
   py::class_<combaero::StationImpulseFlow>(m, "StationImpulseFlow")
       .def_readonly("m", &combaero::StationImpulseFlow::m)
@@ -9351,6 +9351,10 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         "  Re : Reynolds number [-]\n\n"
         "Returns: tuple(friction_factor [-], derivative [-])");
 
+  m.def("friction_f_re_and_jacobian", &solver::friction_f_re_and_jacobian, py::arg("tag"),
+        py::arg("Re"), py::arg("e_D"),
+        "(f Re, d(f Re)/dRe) of a pipe friction model by tag: finite down to\n"
+        "Re = 0, where it is 64 (#1156).");
   m.def("friction_and_jacobian", &solver::friction_and_jacobian, py::arg("tag"),
         py::arg("Re"), py::arg("e_D"),
         "Dispatcher: selects friction_and_jacobian_* by tag string.\n\n"

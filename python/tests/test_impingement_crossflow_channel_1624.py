@@ -712,7 +712,8 @@ def test_no_step_at_zero_jet_flow_under_gas_from_below() -> None:
             y = x.copy()
             y[s._name_to_index[f"ia__p{i}.m_dot"]] = m
             F.append(np.asarray(s._residuals(y)))
-        assert np.abs(F[0] - F[1]).max() < 1e-8, i
+        # In each row's scale: 1e-12 kg/s of a gap's laminar slope is 1e-7 Pa.
+        assert np.abs((F[0] - F[1]) / s._build_residual_scales(x)).max() < 1e-8, i
     J = s._residuals_and_jacobian(x)[1].toarray()
     assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-5
 

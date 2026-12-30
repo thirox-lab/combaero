@@ -27,7 +27,6 @@ import pytest
 import combaero as cb
 from combaero.network import (
     ChannelElement,
-    CrossflowSegmentElement,
     EffusionLiner,
     FlowNetwork,
     HoleCd,
@@ -96,18 +95,20 @@ def test_a_reversed_main_inlet_is_booked_at_the_main_face() -> None:
     assert r["__second_law__"]["duct"]["sigma_norm"] == pytest.approx(expected, rel=1e-6)
 
 
-def test_a_proxy_root_with_a_reversed_main_seeds_the_solve(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#1131's path, on a neighbour of its liner (pitch 15 mm, the gas at
-    its 120,300 Pa; 14 and 16 mm solve without it since #1671), started cold (a chain takes the proxy first since
-    #1640): the cold attempt stalls, the outlet-referenced proxy's root (duct reversed) passes
-    the second law and seeds the compressible solve, whose root passes too."""
+def test_a_proxy_root_with_a_reversed_main_seeds_the_solve() -> None:
+    """#1131's path, on a neighbour of its liner (pitch 8 mm, the gas at
+    120,300 Pa): the outlet-referenced proxy's root, duct reversed, passes the
+    second law and is a start for the compressible solve, whose root passes too.
+    Taken by hand: none of 108 such liners needs it since #1652."""
+    s = NetworkSolver(_liner_into_chamber(3.27e-3, 8.0e-3, 1.203e5))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        monkeypatch.setattr(CrossflowSegmentElement, "prefers_warm_start", False)
-        r = NetworkSolver(_liner_into_chamber(3.27e-3, 15.0e-3, 1.203e5)).solve(timeout=60.0)
+        seed = s._outlet_ref_incompressible_seed()  # noqa: SLF001
+        assert seed is not None
+        assert seed[s.unknown_names.index("duct.m_dot")] < 0.0
+        r = s.solve(x0=seed, timeout=60.0)
     assert r["__success__"], r["__message__"]
     assert r["duct.m_dot"] < 0.0 and not r.get("__second_law_failures__")
-    assert "warm-start auto-retry" in str(r["__message__"])
 
 
 def test_the_1131_liner_with_a_reversed_main_solves() -> None:

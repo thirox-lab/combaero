@@ -13,12 +13,20 @@ at its start vector). The law's dCd/dCd0 now scales the hole's partials.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-from _jacobian_sweep import Case, point, resolved_solver
+from _jacobian_sweep import Case, resolved_solver
 
 import combaero as cb
 
 CASE = Case("impingement_bypass", 0, 1, 0)
+#: That start vector as it was; its flows moved with the start rule of #1652.
+POINT = {
+    "ia__c1.P": 340221.0, "ia__c2.P": 329362.0, "ia__c3.P": 316299.0,
+    "ia__x0.m_dot": 0.1332, "ia__x1.m_dot": 0.140752, "ia__x2.m_dot": 0.154379,
+    "ia__x3.m_dot": 0.172453, "ia__p1.m_dot": 0.00755199, "ia__p2.m_dot": 0.0136275,
+    "ia__p3.m_dot": 0.0180733,
+}  # fmt: skip
 
 
 def _row_inputs(s, el, x, dP: float = 0.0, m: float | None = None):
@@ -38,8 +46,8 @@ def _row_inputs(s, el, x, dP: float = 0.0, m: float | None = None):
 
 @pytest.fixture(scope="module")
 def solver_at_start():
-    x0, _ = point(CASE, "start vector")
     s = resolved_solver(CASE)
+    x0 = np.array([POINT[n.replace(".Pt", ".P")] for n in s.unknown_names])
     s._residuals_and_jacobian(x0)
     return s, x0
 

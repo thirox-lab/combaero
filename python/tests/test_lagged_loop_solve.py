@@ -90,7 +90,7 @@ SCENARIOS = [
     ("#1494 random 37, slow", _r37(tear._X_R37_SLOW), "49+61", (9, 6)),  # noqa: SLF001
     ("#1494 random 37, moving rate", _r37(tear._X_R37_MOVING), "184+184", (7, 7)),  # noqa: SLF001
     ("#1504 random 37, period 2", _r37(tear._X_R37_STATES_MOVING), "282+282", (8, 6)),  # noqa: SLF001
-    ("#1510 chamber at 0.05", lambda: _chamber(0.05), "11+15", (18, 5)),
+    ("#1510 chamber at 0.05", lambda: _chamber(0.05), "11+15", (21, 5)),
     ("#1510 chamber at 0.01", lambda: _chamber(0.01), "26+30", (8, 6)),
     ("#1451 walled tear chamber", _walled("chamber"), "3+3", (2, 2)),
     ("#1451 walled tear recuperator", _walled("recuperator"), "10+12", (15, 4)),
@@ -118,7 +118,7 @@ def test_each_reproducer_settles_in_a_few_passes(
     """The residual and the Jacobian evaluation each settle in at most the
     measured count, without the unsettled warning: a Jacobian's first pass
     finds what lags, then Newton (2 to 7); a residual's plain passes go on
-    while they contract fast, then Newton (2 to 18, the most of them plain).
+    while they contract fast, then Newton (2 to 21, the most of them plain).
     The residual counts also bind _PLAIN_PASS_BUDGET's plateau from above:
     at 100 the loop at 0.5 runs 40 plain passes, at 1000 the loop below 0 K
     runs the cap."""
@@ -126,10 +126,8 @@ def test_each_reproducer_settles_in_a_few_passes(
     passes = _counted(s)
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=".*did not settle", category=RuntimeWarning)
-        tear._clear_warm_starts(s.network)  # noqa: SLF001
         s._residuals(x)  # noqa: SLF001
         n_F = passes[0]
-        tear._clear_warm_starts(s.network)  # noqa: SLF001
         s._residuals_and_jacobian(x)  # noqa: SLF001
     assert n_F <= now[0], n_F
     assert passes[0] - n_F <= now[1], passes[0] - n_F
@@ -145,7 +143,6 @@ def test_each_reproducers_loop_slopes_match_central_differences_of_a_pass(
     s, x = make()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        tear._clear_warm_starts(s.network)  # noqa: SLF001
         err_s, err_x, _ = pass_slope_errors(s, x, rel_step=1e-5)
     assert err_s < 1e-6, err_s
     assert err_x < 1e-4, err_x

@@ -66,12 +66,9 @@ window the spread chose), "roundoff" (the ladder reached ``P_STEP_FLOOR |P|``
 with its tightest window the smallest), "one-sided <element>", "plain" for a
 non-pressure column.
 
-Kernel warm starts (``_last_G``, ``_last_M_exit``) are cleared before every
-evaluation: with them, one x read twice differs by ~1e-11, the noise in a
-structurally zero column (#1157), and a warm-started flow column needed a
-1e-5 step. F is then a function of x up to the state other fixed points
-keep: a ThermalWall with k(T) layers starts its conductivity iteration from
-the previous call's (``components.py``, converged to ~1e-12 relative).
+F is a function of x up to the state other fixed points keep: a ThermalWall with
+k(T) layers starts its conductivity iteration from the previous call's
+(``components.py``, converged to ~1e-12 relative).
 
 Cost: a pressure column takes 8 residual evaluations, 4 more per extension
 (at most 18 from the default step), against 4 for the old rule.
@@ -152,8 +149,6 @@ PREFER_LARGER = 2.0
 #: The kernels the network's ducts call, and the position of P_target in
 #: their arguments (``Pt0`` is the first).
 _KERNELS = {"fanno_channel_flow": 3, "fanno_rayleigh_channel_flow": 4}
-#: The kernels' warm starts (``solver._KERNEL_WARM_STARTS``).
-_WARM_STARTS = ("_last_G", "_last_M_exit")
 
 
 def is_pressure(name: str) -> bool:
@@ -257,10 +252,6 @@ def _recording(record: list) -> Iterator[None]:
 def _evaluate(s: NetworkSolver, x: np.ndarray) -> tuple[np.ndarray, dict[str, list[float]]]:
     """F at x with the kernels started cold, and each element's drives in
     call order."""
-    for el in getattr(getattr(s, "network", None), "elements", {}).values():
-        for key in _WARM_STARTS:
-            if key in vars(el):
-                delattr(el, key)
     record: list = []
     with _recording(record):
         F = np.asarray(s._residuals(x), dtype=float)

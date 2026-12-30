@@ -151,13 +151,13 @@ def test_warm_start_with_inflated_mdot_is_judged_on_solution_scales(
     assert s_sol <= solver_mod._SCALED_ACCEPT_TOL  # noqa: SLF001
 
 
-def _solve_jet_chain_8_with_clock_jump_on_first_polish(
+def _solve_with_clock_jump_on_first_polish(
     monkeypatch: pytest.MonkeyPatch,
     *,
     timeout: float,
     jump_to: float,
 ) -> tuple[NetworkSolver, dict[str, Any], bool]:
-    """Run jet_chain(8) (auto_retry=False) with a frozen clock that jumps to
+    """Run random(5) (auto_retry=False) with a frozen clock that jumps to
     jump_to on the first residual/Jacobian evaluation after primary hybr
     returns (i.e. inside the first scaled polish pass)."""
     clock = [0.0]
@@ -176,7 +176,7 @@ def _solve_jet_chain_8_with_clock_jump_on_first_polish(
 
     monkeypatch.setattr(solver_mod, "root", _track_primary)
 
-    net, _ = FAMILIES["jet_chain"](8)
+    net, _ = FAMILIES["random"](5)
     solver = NetworkSolver(net)
     orig_rj = solver._residuals_and_jacobian  # noqa: SLF001
 
@@ -200,10 +200,8 @@ def test_polish_timeout_reports_timeout_not_residual_too_large(
     remaining budget exists for LM fallback, the outcome must be TIMEOUT
     (never RESIDUAL_TOO_LARGE), the message must say the polish was cut short
     and report max|F/D_f|, and the best point must be kept."""
-    _, r, jumped = _solve_jet_chain_8_with_clock_jump_on_first_polish(
-        monkeypatch, timeout=0.4, jump_to=0.30
-    )
-    assert jumped, "expected scaled polish to start on jet_chain(8)"
+    _, r, jumped = _solve_with_clock_jump_on_first_polish(monkeypatch, timeout=0.4, jump_to=0.30)
+    assert jumped, "expected scaled polish to start on random(5)"
     assert not r["__success__"], r["__message__"]
     assert r["__outcome__"] == SolveOutcome.TIMEOUT, r["__outcome__"]
     msg = str(r["__message__"])
@@ -220,10 +218,10 @@ def test_cut_short_polish_does_not_block_lm_fallback_polish(
     20 s), _polished_x must NOT be marked so the LM fallback's remaining 6.95 s
     budget can still polish best_x to convergence instead of ending as TIMEOUT
     with time left (falsified against 792b6522)."""
-    solver, r, jumped = _solve_jet_chain_8_with_clock_jump_on_first_polish(
+    solver, r, jumped = _solve_with_clock_jump_on_first_polish(
         monkeypatch, timeout=20.0, jump_to=13.05
     )
-    assert jumped, "expected primary scaled polish to start on jet_chain(8)"
+    assert jumped, "expected primary scaled polish to start on random(5)"
     assert r["__outcome__"] != SolveOutcome.TIMEOUT, r["__message__"]
     assert r["__success__"], r["__message__"]
     x = np.asarray(r["__x_solution__"], dtype=float)
@@ -237,14 +235,14 @@ def test_unpolishable_scaled_residual_is_demoted_naming_worst_row(
     fallback cannot beat it either), the solve is demoted to
     RESIDUAL_TOO_LARGE and its message names the row with the largest scaled
     residual. LM fallback must not re-accept the demoted point."""
-    # Below the ~6.9e-8 floor that both polish and LM reach on jet_chain(15).
+    # Below the ~1.5e-7 floor that both polish and LM reach on series(36).
     monkeypatch.setattr(solver_mod, "_SCALED_ACCEPT_TOL", 1e-9)
-    _, r = _solve_family("jet_chain", 15, monkeypatch, auto_retry=False)
+    _, r = _solve_family("series", 36, monkeypatch, auto_retry=False)
     assert not r["__success__"], r["__message__"]
     assert r["__outcome__"] == SolveOutcome.RESIDUAL_TOO_LARGE
     msg = str(r["__message__"])
     assert "max|F/D_f|" in msg, msg
-    assert "CrossflowSegmentElement 's1'" in msg, msg
+    assert "EffectiveAreaConnectionElement" in msg, msg
     assert "[mdot]" in msg, msg
 
 

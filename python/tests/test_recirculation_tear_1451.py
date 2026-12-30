@@ -39,7 +39,7 @@ from combaero.network import (
     PlenumNode,
     PressureBoundary,
 )
-from combaero.network.solver import _KERNEL_WARM_STARTS, TEAR_SUFFIX
+from combaero.network.solver import TEAR_SUFFIX
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
@@ -60,13 +60,6 @@ def _loop(Q: float) -> FlowNetwork:
     g.add_element(OrificeElement("r", "N3", "N1", Cd=0.7, diameter=0.01, correlation="fixed"))
     g.nodes["N3"].energy_boundaries.append(EnergyBoundary("cool", Q=Q))
     return g
-
-
-def _clear_warm_starts(net: FlowNetwork) -> None:
-    for el in net.elements.values():
-        for attr in _KERNEL_WARM_STARTS:
-            if attr in vars(el):
-                delattr(el, attr)
 
 
 @pytest.mark.parametrize("Q", [-40.0, -60.0, -80.0, -100.0, -120.0])
@@ -145,7 +138,6 @@ def test_the_tear_columns_and_rows_match_finite_differences(make) -> None:
     for x in (x0, x0 * (1.0 + 0.02 * rng.normal(size=x0.size))):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _clear_warm_starts(s.network)
             _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
             fd = fd_jacobian(s, x)
         cols = np.maximum(np.abs(x), 1e-12)[None, :]
@@ -163,11 +155,8 @@ def test_the_residual_is_history_free_with_a_tear() -> None:
     y = x0 * 1.03
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _clear_warm_starts(s.network)
         a = s._residuals(x0)  # noqa: SLF001
-        _clear_warm_starts(s.network)
         s._residuals(y)  # noqa: SLF001
-        _clear_warm_starts(s.network)
         b = s._residuals(x0)  # noqa: SLF001
     assert a.tobytes() == b.tobytes()
 
@@ -272,7 +261,6 @@ def test_a_walled_tear_reads_its_own_unknown_in_its_jacobian(layout: str) -> Non
     for x in (x0, x0 * (1.0 + 0.02 * rng.normal(size=x0.size))):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _clear_warm_starts(s.network)
             _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
             fd = fd_jacobian(s, x)
         cols = np.maximum(np.abs(x), 1e-12)[None, :]
@@ -493,7 +481,6 @@ def test_a_reversal_loop_through_an_inline_injection_matches_finite_differences(
         assert x[s.unknown_names.index("c.m_dot")] < 0.0
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _clear_warm_starts(s.network)
             _, J = s._residuals_and_jacobian(x)  # noqa: SLF001
             fd = fd_jacobian(s, x)
         cols = np.maximum(np.abs(x), 1e-12)[None, :]

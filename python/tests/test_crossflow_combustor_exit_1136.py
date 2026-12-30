@@ -161,10 +161,9 @@ def test_terminal_at_rest_is_the_nodes_own_definition(node: object, at_rest: boo
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])
 @pytest.mark.parametrize("m", [0.01, -0.01])
 def test_combustor_exit_terms_and_terminal(regime: str, m: float) -> None:
-    """The momentum terms and the compressible terminal of a combustor exit
-    are a plenum exit's: incompressible reversed carries the reservoir
-    acceleration (``exit_in``) and no exit head; compressible forward the
-    exit end is the closure of the node's static P, not its Pt."""
+    """The momentum terms of a combustor exit are a plenum exit's: reversed
+    they carry the reservoir acceleration (``exit_in``), forward no exit head,
+    the duct's static there being the node's."""
     for kind in ("combustor", "plenum"):
         g = _chain(kind, regime, P0 + 2000.0, P0)
         for el in g.elements.values():
@@ -174,24 +173,22 @@ def test_combustor_exit_terms_and_terminal(regime: str, m: float) -> None:
         st_out = NetworkMixtureState(1.0e5, 1.0e5, Tt=300.0, m_dot=m, Y=Y)
         terms = seg._momentum_terms(st_in, st_out, {"s0x": m})
         kinds = [t[5] for t in terms]
-        assert ("exit_in" in kinds) == (regime == "incompressible" and m < 0.0), (kind, kinds)
+        assert ("exit_in" in kinds) == (m < 0.0), (kind, kinds)
         assert "exit_head" not in kinds
-        _, dst, _, d_out = seg._duct_ends(st_in, st_out, terms)
-        if m > 0.0:
-            # static continuity: the exit end's Pt is the closure of P, above P
-            assert "nd.P" in d_out and "nd.Pt" not in d_out, (kind, d_out)
-            assert dst.Pt > st_out.P
-        else:
-            assert d_out == {"nd.Pt": 1.0}
+        if regime == "compressible" and m > 0.0:
+            P, dP = seg._delivering_static(st_in, st_out, terms)
+            assert P == st_out.P and dP == {"nd.Pt": 1.0}
 
 
 def test_seed_charges_the_chain_one_head() -> None:
-    """On the way to the station; from there to the combustor friction alone."""
+    """At the end the gas leaves by: into the combustor, or back into the
+    supply. To and from the station friction alone (#1652)."""
     g = _chain("combustor", "incompressible", P0 + 2000.0, P0)
     for el in g.elements.values():
         el.resolve_topology(g)
-    assert g.elements["s0x"]._seed_exit_head() is True
-    assert g.elements["s1x"]._seed_exit_head() is False
+    s0x, s1x = g.elements["s0x"], g.elements["s1x"]
+    assert (s0x._seed_exit_head(), s1x._seed_exit_head()) == (False, True)
+    assert (s0x._seed_exit_head(False), s1x._seed_exit_head(False)) == (True, False)
 
 
 def test_combustor_station_is_refused() -> None:

@@ -3,9 +3,7 @@
 
 An F/J evaluation used to leave its per-evaluation quantities on the model:
 the node aggregates, the wall heat, the fuel flow (steps 2a-2c), and last the
-wall-heated duct's own exit state (``ChannelElement._rayleigh_exit``) and the
-composition directions every element was handed before its Jacobian was read
-(``_composition_directions``). They live in the evaluation's ``EvalContext``
+wall-heated duct's own exit state (``ChannelElement._rayleigh_exit``). They live in the evaluation's ``EvalContext``
 now. Pinned over every stress family, at the start point and at a perturbed
 point: no node, element, wall, layer or boundary attribute changes, through
 an eager F+J, a residual-only F and its deferred J; and that deferred J is
@@ -13,8 +11,8 @@ bitwise the direct one.
 
 The ideal tee no longer keeps the port densities of the last point evaluated
 for its post-solve energy check (``_last_port_rho``): the solver hands it the
-ports' states at the root it checks. Still written: the Fanno kernels' warm
-starts (step 4).
+ports' states at the root it checks. The Fanno kernels' warm starts, the last
+of them, went with the mass-flow row (#1652).
 """
 
 from __future__ import annotations
@@ -28,13 +26,12 @@ import numpy as np
 import pytest
 
 from combaero.network import NetworkSolver
-from combaero.network.solver import _KERNEL_WARM_STARTS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
 from networks import FAMILIES  # noqa: E402
 
-#: Model attributes an evaluation may still write: the Fanno warm starts (step 4).
-STILL_WRITTEN: frozenset[str] = frozenset(_KERNEL_WARM_STARTS)
+#: Model attributes an evaluation may still write: none since #1652.
+STILL_WRITTEN: frozenset[str] = frozenset()
 
 
 def _model_objects(net: Any) -> list[tuple[str, Any]]:
@@ -119,16 +116,6 @@ def test_no_evaluation_writes_onto_the_model(family: str) -> None:
             assert _diff(before, _snapshot(net)) == [], "deferred J"
 
 
-def _clear_warm_starts(net: Any) -> None:
-    """The Fanno kernels' warm starts move their roots at round-off (step 4):
-    each evaluation below starts without them, so the two paths are compared
-    from the same kernel state."""
-    for el in net.elements.values():
-        for attr in _KERNEL_WARM_STARTS:
-            if attr in vars(el):
-                delattr(el, attr)
-
-
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_the_deferred_jacobian_is_the_direct_one(family: str) -> None:
     """F with the Jacobian deferred, then assembled, is bitwise F and J
@@ -138,9 +125,7 @@ def test_the_deferred_jacobian_is_the_direct_one(family: str) -> None:
     for x in _points(s):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            _clear_warm_starts(net)
             F_direct, J_direct = s._residuals_and_jacobian(x)  # noqa: SLF001
-            _clear_warm_starts(net)
             F_res, _ = s._residuals_and_jacobian(x, compute_jacobian=False)  # noqa: SLF001
             J_def = s._jacobian_at_last(x)  # noqa: SLF001
         assert F_res.tobytes() == F_direct.tobytes()
@@ -191,15 +176,11 @@ def test_a_channel_override_forwarding_kwargs_is_bitwise_the_base() -> None:
     net, _ = FAMILIES["impingement"](0)
     base = NetworkSolver(net)
     sub = _impingement_with(Forwarding)
-    for s in (base, sub):
-        _clear_warm_starts(s.network)
     x = np.array(base._build_x0(), dtype=float)  # noqa: SLF001
     assert np.array_equal(x, np.array(sub._build_x0(), dtype=float))  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _clear_warm_starts(base.network)
         Fa, Ja = base._residuals_and_jacobian(x)  # noqa: SLF001
-        _clear_warm_starts(sub.network)
         Fb, Jb = sub._residuals_and_jacobian(x)  # noqa: SLF001
     assert Fa.tobytes() == Fb.tobytes()
     assert (Ja != Jb).nnz == 0
@@ -239,39 +220,6 @@ def _main_face_net() -> Any:
     return g
 
 
-@pytest.mark.parametrize("deferred", [False, True], ids=["eager", "deferred"])
-def test_every_channel_jacobian_is_read_with_the_composition_directions(
-    deferred: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The solver sets the directions before any element Jacobian is read, on
-    both paths -- including a main-face channel, whose Jacobian is chained
-    onto the face (#1487 review: it was resolved before the directions were
-    set, and took the per-species path at about 13 % more F+J time)."""
-    from combaero.network import ChannelElement
-
-    seen: list[tuple[str, bool]] = []
-    base = ChannelElement._compressible_flow
-
-    def spy(self: Any, *args: Any, **kw: Any) -> Any:
-        if kw.get("derivatives", True):
-            ctx = kw.get("eval_ctx")
-            seen.append((self.id, ctx is not None and ctx.composition_directions is not None))
-        return base(self, *args, **kw)
-
-    monkeypatch.setattr(ChannelElement, "_compressible_flow", spy)
-    s = NetworkSolver(_main_face_net())
-    x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        if deferred:
-            s._residuals_and_jacobian(x, compute_jacobian=False)  # noqa: SLF001
-            assert s._jacobian_at_last(x) is not None  # noqa: SLF001
-        else:
-            s._residuals_and_jacobian(x)  # noqa: SLF001
-    assert {eid for eid, _ in seen} == {"ca", "cf", "oa", "os", "hout"}
-    assert [eid for eid, ok in seen if not ok] == []
-
-
 def test_a_main_face_jacobian_assembled_twice_is_chained_once() -> None:
     """The deferred Jacobian chains a main-face element onto its face once:
     assembled twice at the same x it is the same, and the eager one (#1487
@@ -280,9 +228,7 @@ def test_a_main_face_jacobian_assembled_twice_is_chained_once() -> None:
     x = np.array(s._build_x0(), dtype=float)  # noqa: SLF001
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        _clear_warm_starts(s.network)
         _, J_eager = s._residuals_and_jacobian(x)  # noqa: SLF001
-        _clear_warm_starts(s.network)
         s._residuals_and_jacobian(x, compute_jacobian=False)  # noqa: SLF001
         J1 = s._jacobian_at_last(x)  # noqa: SLF001
         J2 = s._jacobian_at_last(x)  # noqa: SLF001

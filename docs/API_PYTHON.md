@@ -1997,7 +1997,7 @@ print(f"System Mass Flow: {results['feed.m_dot']} kg/s")
 > [!TIP]
 > **Agent Hint**: Use `net.to_dict()` to get a JSON-serializable representation of the network, and `FlowNetwork.from_dict()` to rebuild it. The GUI saves its own schema (`NetworkRunner`), not this one.
 
-**Copying a network.** `copy.deepcopy(net)` works on a built, resolved or solved network (#1164). The copy is the same model: it holds the solved state and re-solves to the same root, and its F and J at the solution are bit-identical to the original's at matched evaluation history. The match needs history because an evaluation leaves the Fanno kernels' warm starts (`_last_G`, `_last_M_exit`) on the elements, and the next evaluation's inner solve starts from them. Two evaluations at the same x, back to back, can therefore differ in the last bits (up to about 1e-8 relative in J); the copy inherits that state like any other. `to_dict` keeps only constructor arguments; a deep copy keeps everything. Pickle protocols 0 and 1 are not supported by pybind11 objects (they abort the interpreter); `copy` and the default `pickle` protocol are fine.
+**Copying a network.** `copy.deepcopy(net)` works on a built, resolved or solved network (#1164). The copy is the same model: it holds the solved state and re-solves to the same root, and its F and J at the solution are bit-identical to the original's: an evaluation leaves nothing on the elements that the next one reads (#1652). `to_dict` keeps only constructor arguments; a deep copy keeps everything. Pickle protocols 0 and 1 are not supported by pybind11 objects (they abort the interpreter); `copy` and the default `pickle` protocol are fine.
 
 The input structs a network can hold pickle (and so copy) from their read-write fields: `OrificeGeometry`, `JetRowGeometry`, `RibGeometry`, `PinFinGeometry`, the correlation sets (`RibCorrelationSet`, `RibRatioSet`, `JetArrayCorrelationSet`, `SingleJetImpingementSet`, `PinFinNuSet`, `PinFinFrictionSet`, `PinFinRatioModifier`) and the structs nested in them (`RibTerm`, `RibRange`, `StatedAccuracy`, `RatioBaseline`, `ImpingementRange`, `JetArrayGeometricFit`). Result structs (`MixerResult`, `ChannelResult`, `WallCouplingResult`, ...) do not pickle. They are outputs, and a network keeps none of them between evaluations.
 
@@ -2061,8 +2061,9 @@ Additional `combaero.network` exports: base classes `NetworkElement` and `Turbom
 
 **Resistance-network cold start, on by default.** `solver.resistance_seed = True` replaces the cold start's node pressures and element flows with the root of the network as quadratic resistances:
 - **The network:** each element is dPt = K m|m|, with K its incompressible start-guess estimate (`_seed_resistance`) at the reference density. Pressure boundaries are fixed, a `MassFlowBoundary` injects its m_dot (a sink draws it), and every other node conserves mass.
-- **A channel's K:** friction at f = 0.02, plus one exit head only where its residual loses it: the declared exit is a pressure boundary that takes the flow at its static pressure (#360). Between plenums a channel carries friction alone. Charging the head on every segment started the ten 1.22 cm segments of the D-7156 film rig 14 kPa high against a 13 Pa root, and the cold solve stalled (#971). A `CrossflowSegmentElement` charges the head wherever its exit has a to-station or ends on a node at rest (a plenum, a combustor, a boundary): static continuity loses it there by construction. Into a `MomentumChamberNode` with no to-station the exit carries its head into the chamber and none is charged. A bare segment's residual is a channel's since #1138, but its start guess still follows this segment rule. Before the topology is resolved the exit is unknown and the head is charged as before. A network built from the estimate keeps it: the stress splitter sizes its supply from it.
-- **Compressible elements:** the incompressible K misses choking. A short duct between plenums passes the choked flux on a small Pt difference. So once the quadratic root is found, any compressible channel or orifice whose seed flux reaches `SEED_COMPRESSIBLE_FLUX_GATE` (0.3) of the sonic flux at its upstream Pt has its K re-fitted. The new K is the drop over the flow the residual's own C++ kernel passes at the seed's pressures (`_seed_flow`: Fanno for a channel, the orifice's compressible model). The root is then re-solved, for at most `SEED_COMPRESSIBLE_PASSES` (4) passes, stopping once ln K moves less than `SEED_COMPRESSIBLE_RTOL`. Below the gate the start is unchanged. The kernels run at the reference temperature: the flow component's mean boundary Tt (#899, #990).
+- **A channel's K:** friction at f = 0.02, plus one exit head only where its residual loses it, at the end the gas leaves by: a pressure boundary that takes the flow at its static pressure (#360). Drawn against its flow a channel starts as its mirror image (#1652). Between plenums a channel carries friction alone. Charging the head on every segment started the ten 1.22 cm segments of the D-7156 film rig 14 kPa high against a 13 Pa root, and the cold solve stalled (#971). A duct of `CrossflowSegmentElement`s charges one head, at the end the gas leaves by if that is a node at rest (a plenum, a combustor, a boundary); at its stations none, since they hold the static pressure and return what the duct slows down (#1634, #1652). Into a `MomentumChamberNode` the exit carries its head into the chamber and none is charged. An `ImpingementCrossflowElement` charges one a row. Before the topology is resolved the exit is unknown and the head is charged as before. A network built from the estimate keeps it: the stress splitter sizes its supply from it.
+- **The gas:** each element at the temperature its flow brings, mixed from the boundaries' Tt at the nodes, without walls or combustion (`SEED_TEMPERATURE_PASSES`, #1652). At the network's mean, a duct of 333 K coolant beside 1133 K gas started with a third of its flow.
+- **Compressible elements:** the incompressible K misses choking. A short duct between plenums passes the choked flux on a small Pt difference. So once the quadratic root is found, any compressible channel or orifice whose seed flux reaches `SEED_COMPRESSIBLE_FLUX_GATE` (0.3) of the sonic flux at its upstream Pt has its K re-fitted. The new K is the drop over the flow the residual's own C++ kernel passes at the seed's pressures (`_seed_flow`: Fanno for a channel, the orifice's compressible model). The root is then re-solved, for at most `SEED_COMPRESSIBLE_PASSES` (4) passes, stopping once ln K moves less than `SEED_COMPRESSIBLE_RTOL`. Below the gate the start is unchanged. The kernels run at the element's own start temperature.
 - **Why it always has a start:** the network is monotone, so it has exactly one solution, found by damped fixed-point iteration on the conductances (`SEED_MAX_ITER`, `SEED_RELAX`, `SEED_MDOT_FLOOR`; a lossless connection gets `SEED_LOSSLESS_FRACTION` of the smallest K).
 - **The gate:** it applies when every element offers an estimate (orifice, channel, pressure loss with a shipped correlation, area change, lossless connection) and every node is a plenum, momentum chamber, combustor, wall or boundary. Any other network (junctions, ejectors, plates, ...) keeps the propagated start unchanged.
 - **Why:** the propagated start sets each node's pressure from its neighbours one element at a time. In a large network of resistances decades apart, it leaves a duct carrying MPa at the guessed flow. 48 of 160 stress random draws stalled there even made incompressible and adiabatic.
@@ -2608,8 +2609,7 @@ conventions at the node the flow goes into.
     regimes (#1136). Into a `MomentumChamberNode` (a side stream of a merge
     chamber aside, see the receiver table) the exit is
     total-receiving instead: the duct's exit `Pt` meets the chamber's `Pt`,
-    compressible and incompressible alike (the incompressible row carries the
-    exit head `m^2/(2 rho A_to^2)`, its low-Mach limit). A segment on its own (no
+    compressible and incompressible alike (the row carries the exit head). A segment on its own (no
     station at either end, a neighbour's included, no `entry_K`) is a
     `ChannelElement` instead: total-receiving, its head lost only into a
     pressure boundary, forward or reversed, and reported as a channel's
@@ -2619,8 +2619,8 @@ conventions at the node the flow goes into.
     its own (#1150).
   - On the feed side the mirror holds. A stationed segment fed by a node at
     rest at an end with no station and no `entry_K` accelerates out of it
-    with no loss, the same as `entry_K=0` (#1150). The compressible duct end
-    takes that node's `Pt`; the incompressible row carries the entry head.
+    with no loss, the same as `entry_K=0` (#1150). The row carries the entry
+    head.
     A feed from a moving `MomentumChamberNode` is not covered by this rule.
 - **Total-receiving:** the element matches the downstream `Pt`, so the
   receiving node decides what happens to the head (see receiver table below;
@@ -3118,36 +3118,37 @@ sharp = OrificeElement("sharp", "node1", "node2", diameter=0.01, compressible_mo
 #   htc_model="none", surface=ConvectiveSurface(area=0.0, model=SmoothModel(correlation="gnielinski"))
 #   (when surface.area is left at 0, resolve_topology() auto-fills it to the wetted wall, 4 A L / Dh).
 channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05, roughness=1e-4, regime="compressible")
-# Compressible channel (#481): residual m - m_calc, m_calc = A * fanno_channel_flow(
-# feeding node's Pt/Tt, other node's Pt). The duct is fed isentropically from the
-# node the flow comes FROM (reversed flow: the to_node), discharges with its exit
-# head lost into a PressureBoundary (coupling "static"/default) or recovered into
-# anything else, and its flow SATURATES at the choked flow -- a choked duct
-# converges on its choked flow, never past it. At exactly equal end Pt (zero
-# drive) the flow is 0 and its partials are the mean of the forward and reverse
-# sub-floor slopes (#1209). Diagnostics: "choked",
-# "M_in_duct", "M_exit_duct". Where the feeding node mixes gases, its Jacobian
-# carries d/dY along the directions that composition moves in (#489).
+# Compressible channel (#1652): a pressure balance in Pa, like every other duct,
+#   Pt_in - Pt_out - friction - exit head = 0,
+# with the duct's flow as its unknown. The friction is the Fanno line's, marched
+# in pressure at the duct's flow (cb.duct_friction_rise), from the outlet
+# back. The duct is fed isentropically from the node the flow comes FROM
+# (reversed flow: the to_node) and loses its exit head into a PressureBoundary
+# (coupling "static"/default) or brings it into anything else. A flow the duct
+# cannot pass at its outlet's static pressure raises that pressure to the sonic
+# one, so a choked duct converges on its choked flow. At rest the row is
+# continuous, with the laminar slope of the gas on either side. Until 0.13 the
+# row was a mass flow, m - A fanno_channel_flow(...). That kernel reads the
+# viscosity at the static temperature, this row at T0: 0.1 % of the flow for 9 of
+# 10 random ducts, up to 0.3 % in short ones near Mach 1. Diagnostics: "choked",
+# "M_in_duct", "M_exit_duct".
 # On a ThermalWall (#551) the duct carries its heat in the momentum
-# (fanno_rayleigh_channel_flow, Tt linear from the feeding node's to the duct's
-# exit Tt); diagnostics "rayleigh_in_momentum" = 1. Into a plenum or chamber fed
+# (cb.duct_heated_rise, Tt linear from the feeding node's to the duct's exit
+# Tt); diagnostics "rayleigh_in_momentum" = 1. Into a plenum or chamber fed
 # by this duct alone, with no wall of its own, the exit Tt is that node's. Into
 # any other node (one mixing other streams, one with its own wall, a boundary)
 # the solver forms the duct's own exit state from its stream and its own wall
-# heat, through the same mixer and relay as a node (#672). Only where no flow
-# enters the receiving node does the duct fall back to adiabatic Fanno flow,
-# reporting the omitted first-order Rayleigh change ("rayleigh_omitted_frac",
-# flag "rayleigh_omitted").
+# heat, through the same mixer and relay as a node (#672).
 # At an end on a node at rest (#888; `state_at_rest`, Pt = P by the node's own
 # definition: PlenumNode, CombustorNode, PressureBoundary, MassFlowBoundary),
 # "mach_in" / "mach_out" and the inlet reference block ("velocity", "Re",
 # "rho_ref", "mu_ref", ...) are the duct's own state there, not the node's (a
 # reservoir's P = Pt, T = Tt; an outflow boundary's static P with the arriving
-# Tt): compressible, the Fanno station at that end's Mach (so they equal
+# Tt): compressible, its own state at that end's Mach (so they equal
 # "M_in_duct" / "M_exit_duct"); incompressible, the residual's density state,
 # Tt at the approach static P where the node holds a total pressure. An end on
 # a moving node (MomentumChamberNode, Pt > P) reports its node's static state;
-# a compressible ribbed / pin-fin channel its own states at both ends (#1661), an
+# a compressible channel its own states at both ends (#1661), an
 # incompressible one the inlet's; CrossflowSegmentElement keeps the node states.
 # "P_in" ... "Tt_out" stay the nodes'. Reporting only; the heat-transfer
 # correlation was already at the duct's inlet static state (#636).
@@ -4519,7 +4520,7 @@ set `extrapolated` (reported, not refused).
   `ThermalWall` their heat is in this momentum too (#1665, C++
   `duct_heated_rise`), Tt linear from the feeding node's to the duct's own exit
   Tt as in a smooth duct (`rayleigh_in_momentum` = 1), and the friction factor
-  with it from the Re at one end's Tt to the other's. The drop at one density, above, is the incompressible
+  with it, at the Re of the Tt at each of the march's stations. The drop at one density, above, is the incompressible
   regime's. One segment tapered by up to 30 % is within
   4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
   of 0.4, 15 % at 2; with much heat 6 % at 0.7, 18 % at 0.5 and 17 % at 2).
@@ -4918,10 +4919,10 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 
 - **Taper (#812).** `area` is the from-end's section; `area_to` (default: the
   same) the to-end's. Set later as `area_from` and `area_to`, either moves the
-  mean section with it (#1674). Each end's station half-drop, joining jets and
-  static-to-total closure use its own section, friction the mean; Pt carries
-  across bar friction (an isentropic area change). The pressure-form row
-  (incompressible, or a ribbed / pin-fin surface) adds Bernoulli's
+  mean section with it (#1674). Each end's station half-drop and joining jets use
+  their own section, friction the mean; the area change itself loses nothing. The
+  compressible row takes it at the gas's own states, the incompressible one adds
+  Bernoulli's
   `cb.segment_area_change_drop` (m^2/(2 rho) (1/A_to^2 - 1/A_from^2), even in
   m) wherever it holds the static at the from-end: a station, a momentum
   chamber, or an end without a station that the reversed gas leaves by
@@ -4951,42 +4952,27 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   the forward entry takes it at its station, so a K = 0 segment's two
   directions are mirror images (#1136; at the reservoir's own P the
   reversed regime gap was +3.8 % at exit Mach 0.31, now +0.62 %).
-- **Compressible: the Fanno duct runs between the duct's own end states
-  (#802).** A station node holds a STATIC pressure, so it is not the duct's
-  stagnation pressure. The duct's inlet static is `P_from` less half the
-  from-station, and its outlet static is `P_to` plus half the to-station (at
-  an exit, the node's P). Each end's Pt is the stagnation pressure of that
-  static state at the segment's flux, from the momentum chamber closure. An
-  end with no station is a terminal node. Where it feeds the segment, its own
-  Pt is used: a reservoir entry also adds only the loss `K_in/(1 + K_in)` of
-  `channel_entry_drop` to the outlet. Where the segment discharges into it, a
-  node at rest (`state_at_rest`: a plenum, a combustor, a boundary) takes
-  static continuity, and a momentum chamber takes Pt continuity. An end static
-  below the sonic static P* of the flux is choked: its Pt is continued C1
-  below Pt*, never on the supersonic branch. Before #802
-  the node's static P was fed as the duct's P0, a dynamic head low, so exit
-  segments choked early: CR-3630 D.2 B(5,4,1) at mc/mj 1.01 runs its exit
-  segment at 81% of its true choked flow, not at 99.7% of the false one. The
-  diagnostics `choked`, `M_in_duct` and `M_exit_duct` report this duct (a
-  ribbed or pin-fin segment's own ends since #1661); they
-  used to report every exit segment choked.
-- **`dP_momentum` is what the row applies (#1155).** The pressure-form row
-  (incompressible, or a ribbed / pin-fin surface) subtracts every momentum
-  term in full, and reports their sum (a compressible ribbed or pin-fin one's
-  friction, with the speed the gas gains by it and by the wall's heat, is not among
-  them, #1659; what a
-  choke at its exit or between its pins leaves over is): the
-  station halves, the entry's
-  (1 + K) q, a reversed exit's reservoir head, the exit head into a chamber
-  and a taper's Bernoulli term. The compressible mass-flow row carries the
-  dynamic heads in its end closures, so it reports the station halves and
-  the entry loss K q alone (the halves as static shifts; their effect on the
-  ends' Pt differs by O(M^2)). No `entry_K` and `entry_K = 0` give the same
-  row and report the same (to O(M^2) at a momentum chamber, whose head is
-  taken at another section and pressure than an entry's), and the two regimes
-  differ by the entry head q.
-  Before, the compressible report added the entry's full (1 + K) q, a head the row never
-  added: 1759 Pa for `entry_K = 0` against 4e-14 Pa with no `entry_K`.
+- **Compressible: the duct runs between its own end states (#802, #1652).** A
+  station node holds a STATIC pressure, so it is not the duct's stagnation
+  pressure. The duct's inlet static is `P_from` less half the from-station, its
+  outlet static `P_to` plus half the to-station (at an exit, the node's P), and
+  its friction and heat act between those two. An end with no station is a
+  terminal node: feeding the segment, a node at rest gives it one dynamic head
+  at the duct's own states, plus `entry_K` lost; where the segment discharges, a
+  node at rest (`state_at_rest`: a plenum, a combustor, a boundary) takes static
+  continuity and a momentum chamber takes Pt continuity. A flow that would leave
+  below its sonic static P* leaves at P*: choked. The diagnostics `choked`,
+  `M_in_duct` and `M_exit_duct` report this duct.
+- **`dP_momentum` is what the row applies (#1155).** Every row subtracts every
+  momentum term in full and reports their sum: the station halves, the entry's
+  (1 + K) q, a reversed exit's reservoir head, the exit head into a chamber, a
+  taper's Bernoulli term, and what a choke at its exit or between its pins
+  leaves over. A compressible duct's friction, with the speed the gas gains by it
+  and by the wall's heat, is not among them (#1659). No `entry_K` and
+  `entry_K = 0` give the same row and report the same. Until #1652 a smooth
+  compressible segment reported the station halves and the entry loss K q alone:
+  a segment fed from rest at a pressure ratio of 1.05 reports 4.5 kPa now where
+  it reported 0.
 - **Bleed scored on Bassett's own measured K5** (Fig. 7c, 43 points): MAE
   0.039 in K overall, 0.021 at q >= 0.6 (the few-percent bleed of an effusion
   station). Bassett measured psi = 1-3; a station bleeding through holes far

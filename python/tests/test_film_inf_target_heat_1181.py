@@ -21,7 +21,7 @@ import warnings
 import numpy as np
 import pytest
 from _fd_jacobian import fd_jacobian, scaled_error
-from test_film_inf_wall_heat_1169 import KEY, _cold, _net
+from test_film_inf_wall_heat_1169 import KEY, _net
 
 from combaero.network import EnergyBoundary, FlowNetwork, NetworkSolver
 
@@ -77,7 +77,6 @@ def _x(s: NetworkSolver) -> np.ndarray:
 
 
 def _F(s: NetworkSolver, x: np.ndarray) -> np.ndarray:
-    _cold(s)
     return np.asarray(s._residuals(x), dtype=float)
 
 
@@ -132,7 +131,8 @@ def test_one_pass_reads_the_target_heat_at_this_x() -> None:
 def test_the_target_solve_and_the_fixed_q_solve_agree() -> None:
     """The two solves reach the same root: the fixed-Q network solved with
     the target's solved heat holds the node at Tt_target and gives the same
-    T_inf, to the solve's tolerance."""
+    T_inf, to what two solves agree to: 1e-7 of it (3e-8 measured; the worst
+    of 189 stress networks is as far from its own polished root)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s = NetworkSolver(_net_with(EnergyBoundary("heat", Tt_target=TT_TARGET)))
@@ -142,17 +142,15 @@ def test_the_target_solve_and_the_fixed_q_solve_agree() -> None:
         q = NetworkSolver(_net_with(EnergyBoundary("heat", Q=float(r["heat.Q"]))))
         rq = q.solve()
         assert rq["__success__"]
-    assert abs(q._derived_states["g"][0] - TT_TARGET) < 1e-6
-    assert abs(q._film_inf_states[KEY][0] - T_target) < 1e-6
+    assert abs(q._derived_states["g"][0] - TT_TARGET) < 1e-7 * TT_TARGET
+    assert abs(q._film_inf_states[KEY][0] - T_target) < 1e-7 * T_target
 
 
 def _jac_err(s: NetworkSolver, x: np.ndarray) -> float:
-    _cold(s)
     J = s._residuals_and_jacobian(x)[1]
     orig = s._residuals
 
     def F(z: np.ndarray) -> np.ndarray:
-        _cold(s)
         return orig(z)
 
     s._residuals = F

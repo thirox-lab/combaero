@@ -1,8 +1,8 @@
 """A bare crossflow segment's exit follows ChannelElement's (#1138).
 
 A ``CrossflowSegmentElement`` with no station at either end (its neighbours'
-included) and no ``entry_K`` has no convention of its own: ``_duct_ends``
-runs it Pt to Pt, as a ``ChannelElement``. Its ``_exit_head_lost`` opted out
+included) and no ``entry_K`` has no convention of its own: it runs
+Pt to Pt, as a ``ChannelElement``. Its ``_exit_head_lost`` opted out
 with every other segment (#588, whose reason, station nodes at static
 continuity, holds only for a segment with a station or an entry), so it
 never paid the exit dynamic head into a PressureBoundary, in either

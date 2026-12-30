@@ -10,10 +10,7 @@ Three things stopped it:
   blank instance copy builds, now refusing _r and dunder names.
 
 A copy must be the same model: it re-solves to the same root, and its F and
-J at the solution are bit-identical to the original's at matched evaluation
-history. An evaluation leaves the Fanno kernels' warm starts (_last_G,
-_last_M_exit) on the elements, so two back-to-back evaluations at one x can
-differ in the last bits; here both start from the solve's own warm starts.
+J at the solution are bit-identical to the original's.
 """
 
 from __future__ import annotations

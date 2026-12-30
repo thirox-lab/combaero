@@ -41,7 +41,7 @@ def test_a_draw_every_other_start_failed_is_solved_by_the_homotopy(
     """The mechanism, not the machine: the 5 s budget is wall-clock, and a CI
     runner ran out of it before the rescue (on a desktop it takes ~1.6 s)."""
     monkeypatch.setattr(solver_mod, "NEWTON_HOMOTOPY_BUDGET", 120.0)
-    g, _ = FAMILIES["random"](179)
+    g, _ = FAMILIES["random"](67)
     r = _solve(g, timeout=None)
     assert r["__success__"], r["__message__"]
     assert "Newton homotopy" in r["__message__"]
@@ -51,7 +51,7 @@ def test_a_draw_every_other_start_failed_is_solved_by_the_homotopy(
 
 def test_without_the_retry_that_draw_fails() -> None:
     """Off by default: every non-converging solve would pay its budget."""
-    g, _ = FAMILIES["random"](179)
+    g, _ = FAMILIES["random"](67)
     s = NetworkSolver(g)
     s.resistance_seed = False
     assert s.homotopy_retry is False
@@ -81,7 +81,7 @@ def test_a_cold_solve_that_succeeds_never_enters_it() -> None:
 def test_its_budget_is_the_callers(monkeypatch: pytest.MonkeyPatch) -> None:
     """homotopy_budget caps it within the timeout; None (the GUI) gives it all
     the time the timeout leaves."""
-    g, _ = FAMILIES["random"](179)
+    g, _ = FAMILIES["random"](67)
     s = NetworkSolver(g)
     s.resistance_seed = False
     s.homotopy_retry = True
