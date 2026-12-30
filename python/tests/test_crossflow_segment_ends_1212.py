@@ -189,14 +189,13 @@ def test_a_row_reports_the_duct_it_solves() -> None:
 @pytest.mark.parametrize("area_to", [3e-4, 8e-4])
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])
 def test_a_bare_taper_runs_the_same_both_ways(regime: str, area_to: float, ribbed: bool) -> None:
-    """A segment with no station runs Pt to Pt: no area change of its own,
-    whichever way the gas goes."""
+    """Drawn from its outlet to its inlet, the same duct."""
     m = []
-    for hi, lo in ((1.02e5, 1.0e5), (1.0e5, 1.02e5)):
+    for ends, sections in ((("P1", "P2"), (_AREA, area_to)), (("P2", "P1"), (area_to, _AREA))):
         g = FlowNetwork()
-        g.add_node(PressureBoundary("P1", Pt=hi, Tt=300.0, Y=_AIR))
-        g.add_node(PressureBoundary("P2", Pt=lo, Tt=300.0, Y=_AIR))
-        g.add_element(_seg("x", "P1", "P2", regime, ribbed, area_to=area_to))
+        g.add_node(PressureBoundary("P1", Pt=1.02e5, Tt=300.0, Y=_AIR))
+        g.add_node(PressureBoundary("P2", Pt=1.0e5, Tt=300.0, Y=_AIR))
+        g.add_element(_seg("x", *ends, regime, ribbed, area=sections[0], area_to=sections[1]))
         m.append(_solve(g)[1]["x.m_dot"])
     assert m[1] == pytest.approx(-m[0], rel=1e-9)
 

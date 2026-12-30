@@ -146,9 +146,16 @@ def test_combustor_exit_regime_gap_is_the_plenum_gap(dp: float, reversed_: bool)
     ],
 )
 def test_terminal_at_rest_is_the_nodes_own_definition(node: object, at_rest: bool) -> None:
-    assert CrossflowSegmentElement._terminal_at_rest(node) is at_rest
-    if node is not None:
-        assert at_rest is bool(node.state_at_rest)
+    kw: dict = {"length": 0.05, "area": A_DUCT}
+    stationed = CrossflowSegmentElement("s", "a", "b", entry_K=0.0, **kw)
+    assert stationed._terminal_at_rest(node) is at_rest
+    if node is None:
+        return
+    assert at_rest is bool(node.state_at_rest)
+    # Alone it meets a node as a ChannelElement does: static where its head is
+    # lost, at a pressure boundary, else total to total (#1668).
+    lone = CrossflowSegmentElement("s", "a", "b", **kw)
+    assert lone._terminal_at_rest(node) is isinstance(node, PressureBoundary)
 
 
 @pytest.mark.parametrize("regime", ["incompressible", "compressible"])

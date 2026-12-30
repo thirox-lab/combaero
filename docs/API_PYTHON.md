@@ -2609,11 +2609,11 @@ conventions at the node the flow goes into.
     chamber aside, see the receiver table) the exit is
     total-receiving instead: the duct's exit `Pt` meets the chamber's `Pt`,
     compressible and incompressible alike (the incompressible row carries the
-    exit head `m^2/(2 rho A_to^2)`, its low-Mach limit). A BARE segment (no
+    exit head `m^2/(2 rho A_to^2)`, its low-Mach limit). A segment on its own (no
     station at either end, a neighbour's included, no `entry_K`) is a
     `ChannelElement` instead: total-receiving, its head lost only into a
     pressure boundary, forward or reversed, and reported as a channel's
-    (#1138). Every one of these gates reads the same "has a station"
+    (#1138); a tapered one with each end in its own section (#1668). Every one of these gates reads the same "has a station"
     predicate, a neighbour's station included: a segment's end at a station
     its neighbour registers takes the node's `P` as the duct static, as at
     its own (#1150).
