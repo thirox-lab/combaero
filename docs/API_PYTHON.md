@@ -2201,8 +2201,8 @@ default_diameter=None)`, lengths in m:
   there is none. `Dh`, four times the area over the perimeter, is for a duct that
   is not round: its friction, Reynolds number, heat transfer and wetted wall
   follow it (#1671), its area is `diameter`'s. The friction correlations are
-  those of round ducts: laminar flow between parallel walls (f Re = 96, not 64)
-  is up to 41 % too high.
+  those of round ducts: laminar flow is 41 % too high in a duct of 1 : 20 and
+  50 % between parallel walls (f Re = 96, not 64).
 - `friction_model`: the friction factor of the pipe, `"haaland"` (default),
   `"colebrook"`, `"serghides"` or `"petukhov"`.
 - `regime`: `"compressible"` (default, Fanno flow, choking included) or
@@ -4632,8 +4632,7 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   test in Gj/Gj_mean: z/d 2-3 median 0.015, max 0.081; z/d 1 up to 0.57 (the measured
   P/P0 within 0.035 everywhere, 0.006 in the mean),
   where the authors' own constant-Cd model misses by up to 1.2 (the hole Cd
-  falls with crossflow there, and wall shear matters). P/P0 mean error
-  0.007.
+  falls with crossflow there, and wall shear matters).
 - **Heat transfer:** Florschuetz et al. (1981) at the local Gc/Gj, CR-3630's
   own usage, blended with the crossflow's channel flow, which takes over where
   the crossflow outweighs the jets (#1624, below). A bypass at another temperature moves each row's
@@ -4664,7 +4663,7 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   a row whose plate total-pressure drop is below 1% of the gap's dynamic
   head (`UNRESOLVED_ROW_DPT_FRACTION`). Read its flow as
   unresolved. Its `Nu` does not hang on it: the surface there is cooled by the
-  gap's channel flow (#1624; on Table D.2 the 11 starved rows read +13 %, before
+  gap's channel flow (#1624; on Table D.2 the 15 starved rows read +9 %, before
   -81 %), and the wall's heat goes to the gas in the gap whatever the holes do.
 
 Spent air leaving through the target (#468) is a different configuration,

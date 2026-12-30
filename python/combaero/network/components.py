@@ -14135,7 +14135,7 @@ class ChannelElement(NetworkElement):
         area a flat one passed 3 to 39 % too much in turbulent flow, several
         times as much in laminar (#1671). The correlations are round ducts': in
         LAMINAR flow f Re is 64 where parallel walls have 96, a square 57, so a
-        flat duct still passes up to 41 % too much there (1 : 20)."""
+        flat duct still passes too much there: 41 % at 1 : 20, 50 % at most."""
         return float(self.Dh or self.diameter)
 
     def _incompressible_drop(

@@ -75,25 +75,24 @@ A_SUP = {"reversed": 1.2e-4, "forward": 1e-3}
 #: PlenumNode's Pt unknown is its P. The reversed one is a POINT since #1178:
 #: the root of the kappa term that followed the leaving stream, with s3.P
 #: moved +193.43 Pa (from 102632.282588) so that s2x's duct drive is again
-#: 1.06 Pa, the #1157 case (at the old s3.P it is 194 Pa under the
+#: 1.08 Pa (at 1.03 the difference passed the bound in 5 of 24 round-off
+#: samples, #1673), the #1157 case (at the old s3.P it is 194 Pa under the
 #: arriving-flow term). Its stations are still reversed (s4, s5) and meeting
 #: (s3).
-#: Its gap pressures are those its flows need with the gap's own friction (#1671).
-#: The forward one is the root since #1671 with c1.P 8 and c2.P 5 Pa higher: at
-#: the root x2's drive is 1.3 Pa, next to the Fanno floor's joint, where the
-#: difference is as uncertain as the bound (#1650's root had x4's there).
+#: Its gap pressures are those its flows need (#1671).
+#: The forward one is the root since #1671.
 FIXED_X = {
     "reversed": {
         "s1.P": 101947.932693,
-        "c1.P": 100503.447663,
+        "c1.P": 100714.937113,
         "s2.P": 102656.168413,
-        "c2.P": 100459.270788,
-        "s3.P": 102825.716241,
-        "c3.P": 100359.420673,
+        "c2.P": 100666.810599,
+        "s3.P": 102825.666241,
+        "c3.P": 100548.149101,
         "s4.P": 101866.733778,
-        "c4.P": 100216.64685,
+        "c4.P": 100364.876879,
         "s5.P": 100819.780339,
-        "c5.P": 100071.667511,
+        "c5.P": 100155.327556,
         "s0x.m_dot": 0.00724152047452,
         "s1x.m_dot": 0.00443261598258,
         "p1.m_dot": 0.00280890449194,
@@ -112,32 +111,32 @@ FIXED_X = {
         "x5.m_dot": 0.0147697550452,
     },
     "forward": {
-        "s1.P": 101302.941245,
-        "c1.P": 100410.813609,
-        "s2.P": 101445.870259,
-        "c2.P": 100383.871091,
-        "s3.P": 101596.071405,
-        "c3.P": 100324.728938,
-        "s4.P": 101753.23177,
-        "c4.P": 100231.928115,
-        "s5.P": 101916.687995,
-        "c5.P": 100089.705791,
-        "s0x.m_dot": 0.0644079450991,
-        "s1x.m_dot": 0.0622026391148,
-        "p1.m_dot": 0.00220530598437,
-        "x1.m_dot": 0.00220530598437,
-        "s2x.m_dot": 0.0598024523539,
-        "p2.m_dot": 0.00240018676087,
-        "x2.m_dot": 0.00460549274524,
-        "s3x.m_dot": 0.0571838716725,
-        "p3.m_dot": 0.00261858068143,
-        "x3.m_dot": 0.00722407342667,
-        "s4x.m_dot": 0.0543215382252,
-        "p4.m_dot": 0.00286233344731,
-        "x4.m_dot": 0.010086406874,
-        "s5x.m_dot": 0.0511879783887,
-        "p5.m_dot": 0.00313355983646,
-        "x5.m_dot": 0.0132199667104,
+        "s1.P": 101330.364687,
+        "c1.P": 100516.499082,
+        "s2.P": 101465.201642,
+        "c2.P": 100492.606632,
+        "s3.P": 101608.021536,
+        "c3.P": 100432.61714,
+        "s4.P": 101759.076689,
+        "c4.P": 100324.143877,
+        "s5.P": 101918.279835,
+        "c5.P": 100150.054201,
+        "s0x.m_dot": 0.0638404179046,
+        "s1x.m_dot": 0.06174227438,
+        "p1.m_dot": 0.00209814352461,
+        "x1.m_dot": 0.00209814352461,
+        "s2x.m_dot": 0.0594494190032,
+        "p2.m_dot": 0.00229285537682,
+        "x2.m_dot": 0.00439099890144,
+        "s3x.m_dot": 0.0569301907352,
+        "p3.m_dot": 0.00251922826796,
+        "x3.m_dot": 0.00691022716939,
+        "s4x.m_dot": 0.0541489717424,
+        "p4.m_dot": 0.0027812189928,
+        "x4.m_dot": 0.00969144616219,
+        "s5x.m_dot": 0.0510652451788,
+        "p5.m_dot": 0.00308372656363,
+        "x5.m_dot": 0.0127751727258,
     },
 }
 
@@ -154,32 +153,32 @@ FIXED_X = {
 #: (+5.85e-3), giving these values.
 ROOT_X = {
     "reversed": {
-        "s1.P": 100039.787208,
-        "c1.P": 100040.094109,
-        "s2.P": 100054.108722,
-        "c2.P": 100040.038003,
-        "s3.P": 100038.21772,
-        "c3.P": 100039.973211,
-        "s4.P": 100356.947367,
-        "c4.P": 100037.641799,
-        "s5.P": 101383.180186,
-        "c5.P": 100018.105938,
-        "s0x.m_dot": 0.00984875725937,
-        "s1x.m_dot": 0.00988932049844,
-        "p1.m_dot": -4.05632390684e-05,
-        "x1.m_dot": -4.05632390684e-05,
-        "s2x.m_dot": 0.00961356057153,
-        "p2.m_dot": 0.000275759926903,
-        "x2.m_dot": 0.000235196687834,
-        "s3x.m_dot": 0.00971057346619,
-        "p3.m_dot": -9.70128946553e-05,
-        "x3.m_dot": 0.000138183793179,
-        "s4x.m_dot": 0.00839783824036,
-        "p4.m_dot": 0.00131273522582,
-        "x4.m_dot": 0.001450919019,
-        "s5x.m_dot": 0.0056886281348,
-        "p5.m_dot": 0.00270921010556,
-        "x5.m_dot": 0.00416012912456,
+        "s1.P": 100050.771599,
+        "c1.P": 100051.084526,
+        "s2.P": 100065.228152,
+        "c2.P": 100051.069095,
+        "s3.P": 100048.963602,
+        "c3.P": 100050.769236,
+        "s4.P": 100364.130912,
+        "c4.P": 100048.327361,
+        "s5.P": 101385.282008,
+        "c5.P": 100027.495257,
+        "s0x.m_dot": 0.00983056038704,
+        "s1x.m_dot": 0.009871521543,
+        "p1.m_dot": -4.09611559604e-05,
+        "x1.m_dot": -4.09611559604e-05,
+        "s2x.m_dot": 0.00959488668213,
+        "p2.m_dot": 0.000276634860873,
+        "x2.m_dot": 0.000235673704913,
+        "s3x.m_dot": 0.00969328085488,
+        "p3.m_dot": -9.83941727485e-05,
+        "x3.m_dot": 0.000137279532164,
+        "s4x.m_dot": 0.00838770697918,
+        "p4.m_dot": 0.0013055738757,
+        "x4.m_dot": 0.00144285340786,
+        "s5x.m_dot": 0.00568561466389,
+        "p5.m_dot": 0.00270209231529,
+        "x5.m_dot": 0.00414494572315,
     },
 }
 
@@ -230,6 +229,10 @@ def _build(supply: str, regime: str) -> FlowNetwork:
                 height=Z_D * D, span=SPAN, regime=regime,
             )
         )  # fmt: skip
+        # Ten times the gap's friction: its drives of 0.3 to 8 Pa on 1e5 Pa sat
+        # around the Fanno floor's 1 Pa, where a difference resolves no more
+        # than the bound (x2's 1.3 Pa read 0.9 to 7e-7; review of #1673).
+        net.elements[f"x{i}"].surface.f_multiplier = 10.0
     return net
 
 
