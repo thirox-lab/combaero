@@ -8601,7 +8601,8 @@ class NetworkSolver:
     def _low_gap_ends(self) -> dict[str, float]:
         """{boundary: its array's supply Pt} at the lower end of each
         impingement gap whose two ends both stand above the supply (#1610),
-        be it one array's or that of several in series (#1684).
+        be it one array's or that of several in series (#1684); of several
+        supplies the highest.
         Of ends at one pressure, the first."""
         net = self.network
         net.resolve_all_topology()
@@ -8609,27 +8610,22 @@ class NetworkSolver:
         for lead in net.elements.values():
             if not (isinstance(lead, ImpingementCrossflowElement) and lead.bypass_inlet):
                 continue
-            if lead._prev is not None:
-                continue  # it goes on from another array
-            last, supplies, passed = lead, set(), {lead.id}
+            last, plates, passed = lead, {}, {lead.id}
             while True:
-                plates = [
-                    e
-                    for e in net.get_upstream_elements(last.to_node)
-                    if isinstance(e, ImpingementPlateElement)
-                ]
-                supplies |= {(e.from_node, e.id) for e in plates}
+                for e in net.get_upstream_elements(last.to_node):
+                    if isinstance(e, ImpingementPlateElement):
+                        plates.setdefault(e.from_node, set()).add(e.id)
                 if last._next is None or last._next.id in passed:
                     break
                 last = last._next
                 passed.add(last.id)
             near = self._driving_boundary(lead.from_node, lead.id)
             far = self._driving_boundary(last.to_node, last.id)
-            fed_by = {node for node, _ in supplies}
-            if near is None or far is None or len(fed_by) != 1:
+            supplies = [self._supply_pressure(nid, rows) for nid, rows in plates.items()]
+            if near is None or far is None or not supplies or None in supplies:
                 continue
-            Pt = self._supply_pressure(fed_by.pop(), {plate for _, plate in supplies})
-            if Pt is not None and min(near.Pt, far.Pt) > Pt:
+            Pt = max(supplies)
+            if min(near.Pt, far.Pt) > Pt:
                 low = min((near, far), key=lambda b: b.Pt).id
                 out[low] = min(Pt, out.get(low, Pt))
         return out

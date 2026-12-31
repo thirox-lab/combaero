@@ -16333,12 +16333,12 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
         the gap's end Bernoulli, one, and the entry loss. Gas that leaves through the holes costs nothing.
         A head at every row, whichever way the holes ran, started a gap fed
         above its supply at half its flow, and it did not solve (#1684)."""
+        if along and self.entry_K is not None:  # from a reservoir
+            return 1.0 + self.entry_K, None
         before = self._prev if along else self._next
         if before is not None:
             return 2.0, before.id
-        if not along:
-            return 1.0, None
-        return (1.0 + self.bypass_entry_K if self.bypass_inlet else 2.0), None
+        return (2.0 if along else 1.0), None  # a closed end; the exit
 
     def __init__(
         self,

@@ -17,6 +17,7 @@ import combaero as cb
 import combaero.network.solver as solver_module
 from combaero.network import (
     ChannelElement,
+    CrossflowSegmentElement,
     FlowNetwork,
     HoleCd,
     ImpingementArray,
@@ -30,10 +31,13 @@ from combaero.network.solver import GAP_ATTEMPT_MAX_EVALS
 _AIR = cb.species.dry_air_mass()
 
 
-def _array(near: float, far: float, ducts: bool = False, friction: float = 0.2) -> FlowNetwork:
+def _array(
+    near: float, far: float, ducts: bool = False, friction: float = 0.2, lead_in: bool = False
+) -> FlowNetwork:
     """The issue's array: eight rows of 1 mm holes, supply 1 bar and 300 K,
     1700 K gas beyond the exit; ``ducts``: each end behind one. ``friction``: of
-    the gap's own, about what it had when #1610 was found (#1671)."""
+    the gap's own, about what it had when #1610 was found (#1671). ``lead_in``:
+    the near end at a node "entry", still to be fed."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("supply", Pt=1.0e5, Tt=300.0, Y=_AIR))
     ends = {"near": (near, 300.0), "far": (far, 1700.0)}
@@ -51,7 +55,11 @@ def _array(near: float, far: float, ducts: bool = False, friction: float = 0.2) 
         hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
     )  # fmt: skip
     tail = "_p" if ducts else ""
-    a.add_to(g, "s_p" if ducts else "supply", f"far{tail}", bypass=f"near{tail}")
+    if lead_in:
+        g.add_node(PlenumNode("entry"))
+    a.add_to(
+        g, "s_p" if ducts else "supply", f"far{tail}", bypass="entry" if lead_in else f"near{tail}"
+    )
     for i in range(9):
         g.elements[f"ia__x{i}"].surface.f_multiplier = friction
     return g
@@ -281,19 +289,23 @@ def test_arrays_that_share_their_low_end() -> None:
         assert NetworkSolver(g)._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
 
 
-def _in_series(near: float, rows: tuple[int, int], friction: float) -> FlowNetwork:
-    """Two arrays on one supply at 1 bar, the second's gap going on from the
-    first's; the far end at 1.22 bar."""
+def _in_series(
+    near: float, rows: tuple[int, int], friction: float, second: float | None = None
+) -> FlowNetwork:
+    """Two arrays on one supply at 1 bar (``second``: the second on its own), the
+    second's gap going on from the first's; the far end at 1.22 bar."""
     g = FlowNetwork()
     for n, P, T in (("supply", 1.0e5, 300.0), ("near", near, 300.0), ("far", 1.22e5, 1700.0)):
         g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
     g.add_node(PlenumNode("between"))
+    if second is not None:
+        g.add_node(PressureBoundary("supply_2", Pt=second, Tt=300.0, Y=_AIR))
     for a, n, start, end in (("ia", rows[0], "near", "between"), ("ib", rows[1], "between", "far")):
         ImpingementArray(
             a, n_rows=n, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
             plate_thickness=2e-3,
             hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
-        ).add_to(g, "supply", end, bypass=start)  # fmt: skip
+        ).add_to(g, "supply" if a == "ia" or second is None else "supply_2", end, bypass=start)  # fmt: skip
         for i in range(n + 1):
             g.elements[f"{a}__x{i}"].surface.f_multiplier = friction
     return g
@@ -312,3 +324,31 @@ def test_arrays_in_series_are_one_gap(near: float, rows: tuple[int, int], fricti
     r = _solve(g)
     assert all(r[f"{a}__p{i}.m_dot"] < 0.0 for a, n in zip(("ia", "ib"), rows, strict=True)
                for i in range(1, n + 1))  # fmt: skip
+
+
+@pytest.mark.parametrize("second", [1.0e5, 0.97e5, 1.03e5])
+def test_arrays_in_series_on_two_supplies(second: float) -> None:
+    """The climb starts at the higher one: below it that supply blows out of the
+    end, and the gap is not run by one flow."""
+    g = _in_series(1.22e5, (3, 3), 0.5, second)
+    assert NetworkSolver(g)._low_gap_ends() == {"near": max(second, 1.0e5)}  # noqa: SLF001
+    _solve(g)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_duct_that_leads_into_the_gap(named: bool) -> None:
+    """Whether it names the gap's first segment as its next or not, the gap is
+    entered from a node: it is climbed, and its start pays the entry."""
+    g = _array(1.208e5, 1.22e5, lead_in=True)
+    lead = g.elements["ia__x0"]
+    g.add_element(
+        CrossflowSegmentElement(
+            "duct", "near", "entry", length=0.01, area=lead.area, Dh=lead.Dh,
+            next_seg="ia__x0" if named else None,
+        )
+    )  # fmt: skip
+    s = NetworkSolver(g)
+    assert s._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
+    assert (lead._prev is not None) == named  # noqa: SLF001
+    assert lead._seed_heads(True) == (1.0, None)  # noqa: SLF001
+    _solve(g)
