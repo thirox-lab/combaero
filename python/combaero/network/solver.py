@@ -23,6 +23,7 @@ from . import _impossible_request, _other_starts
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
 from ._lagged_loop import FALLBACK_TT, LaggedLoop, is_gas_Tt
 from ._other_starts import OtherStarts
+from ._solution_curve import SolutionCurve
 from .components import (
     FLOW_REVERSAL_M_SCALE,
     LOSS_MISSING_FLAG,
@@ -565,17 +566,9 @@ _MAX_CAUGHT_RECORDS = 50
 # Evaluations after which an attempt at an impingement gap fed at both ends above
 # its supply stops, for the climb of the lower end to go next (#1610). Of 319
 # cold attempts that solved, half took 30, the slowest 268; those that did not
-# ran to over 1,000. 260 random arrays, supply 1 to 32 bar, ends up to six times
-# it: solved at 60 / 100 / 150 / 200 / 300 / 500: 234 / 239 / 243 / 243 / 242 /
-# 240 (221 without the climb), in the same time.
+# ran to over 1,000. Of 620 arrays 610 solve with 60, 615 with 100, 200 and 400
+# (#1681).
 GAP_ATTEMPT_MAX_EVALS = 200
-# The climb's step, in fractions of the way from the supply's pressure to the
-# end's own, halved where one fails, and where it gives up. Of the 62 of those
-# arrays that need it or fail, 43 to 45 solve for any step from 0.1 to 1 and an
-# end from 0.01 to 0.6. The halving is for ends next to where the layouts change:
-# without it 7 of 28 pressures of the issue's array fail, with it none.
-GAP_CLIMB_STEP = 0.5
-GAP_CLIMB_MIN_STEP = 0.05
 
 #: RESIDUAL-ROW-SCALING check (``NetworkSolver.check_row_kinds``): a row's
 #: units are those of the unknown family carrying an EXACT unit coefficient,
@@ -5934,11 +5927,8 @@ class NetworkSolver:
     def _boundary_seed_relay(self, nid: str) -> dict:
         """A flow boundary's relay from its own state alone: d(Pt)/d(own Pt
         unknown) = 1, no T or Y sensitivity (its T and Y are fixed)."""
-        out: dict = {}
-        for global_idx in self._unknown_indices.get(nid, []):
-            if self.unknown_names[global_idx].endswith(".Pt"):
-                out[global_idx] = {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 1.0}
-        return out
+        i = self._name_to_index.get(f"{nid}.Pt")
+        return {} if i is None else {i: {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 1.0}}
 
     def _propagate_pass(
         self,
@@ -6350,15 +6340,11 @@ class NetworkSolver:
                     )
                     pkg["T"] += float(mix_res.dTt_mix_dQ)
 
-            # 3. Add own unknowns (Pt) to the relay
-            node_unks = self._unknown_indices.get(nid, [])
-            for unk_idx in node_unks:
-                unk_name = self.unknown_names[unk_idx]
-                if unk_name.endswith(".Pt"):
-                    node_relay = relay[nid].setdefault(
-                        unk_idx, {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 0.0}
-                    )
-                    node_relay["Pt"] = 1.0
+            # 3. Add the node's own Pt to the relay
+            i_Pt = self._name_to_index.get(f"{nid}.Pt")
+            if i_Pt is not None:
+                own = {"T": 0.0, "Y": np.zeros(self._n_species), "Pt": 0.0}
+                relay[nid].setdefault(i_Pt, own)["Pt"] = 1.0
 
         return relay
 
@@ -8645,66 +8631,59 @@ class NetworkSolver:
     ) -> dict[str, Any] | None:
         """Impingement gaps fed at both ends above their supply that did not
         solve cold (#1610): with the lower end at the supply's pressure, then
-        from that root with the end raised to its own. None if it does not get
-        there.
+        from that root along the solutions to the end's own. None if it does not
+        get there.
 
         The two gap flows of a cold start meet inside the array, and that root
         exists in a narrow band of end pressures only. Outside it one flow, from
         the higher end, runs the whole gap: the layout of an array with one end
-        above its supply, which solves cold. Each attempt ends by its
-        evaluations (``GAP_ATTEMPT_MAX_EVALS``) before the clock ends it: a step
-        that fails is halved."""
+        above its supply, which solves cold. For one array a single curve joins the
+        two layouts and turns back many times between them, so it is followed by its
+        length (``SolutionCurve``, #1681), one end after the other."""
         t0 = time.time()
-        ends = {self.network.nodes[nid]: Pt for nid, Pt in low_ends.items()}
-        own = {b: float(b.Pt) for b in ends}
+        ends = {nid: self.network.nodes[nid] for nid in low_ends}
+        own = {nid: float(b.Pt) for nid, b in ends.items()}
         saved = self._snapshot_solve_state()
         caught, n_caught = list(self._caught_exceptions), self._caught_count
         kw: dict[str, Any] = {"method": method, "options": options, "use_jac": use_jac}
-        sol: dict[str, Any] = {}
-        reached, step, x, dx = 0.0, GAP_CLIMB_STEP, None, 0.0
+
+        def left() -> float | None:
+            return None if timeout is None else max(timeout - (time.time() - t0), 0.0)
+
+        def finish(x: np.ndarray) -> dict[str, Any]:
+            return self._solve_impl(timeout=left(), x0=x, max_evals=GAP_ATTEMPT_MAX_EVALS, **kw)
+
+        sol: dict[str, Any] | None = None
         self._in_gap_climb = True
         try:
-            while x is None or reached < 1.0:
-                at = 0.0 if x is None else min(1.0, reached + step)
-                left = None if timeout is None else timeout - (time.time() - t0)
-                if left is not None and left <= 0.0:
-                    break
-                for b, Pt in ends.items():
-                    b.Pt = own[b] if at >= 1.0 else Pt + at * (own[b] - Pt)
-                # A step's failure is not the solve's.
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    if x is None:
-                        sol = self._solve_flow_retries(
-                            timeout=left,
-                            x0=None,
-                            init_strategy="default",
-                            lambda_steps=None,
-                            auto_retry=True,
-                            **kw,
-                        )
-                    else:
-                        # On along the line through the last two: a plenum left at
-                        # its old pressure would read a gap that flows the other way.
-                        sol = self._solve_impl(
-                            timeout=left,
-                            x0=x + dx * (at - reached),
-                            max_evals=GAP_ATTEMPT_MAX_EVALS,
-                            **kw,
-                        )
-                if sol.get("__success__", False):
-                    x_at = np.asarray(sol["__x_solution__"], dtype=float)
-                    dx = 0.0 if x is None else (x_at - x) / (at - reached)
-                    x, reached = x_at, at
-                elif x is None or step < GAP_CLIMB_MIN_STEP:
-                    break
-                else:
-                    step *= 0.5
+            # A step's failure is not the solve's.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                for nid, b in ends.items():
+                    b.Pt = low_ends[nid]
+                sol = self._solve_flow_retries(
+                    timeout=left(),
+                    x0=None,
+                    init_strategy="default",
+                    lambda_steps=None,
+                    auto_retry=True,
+                    **kw,
+                )
+                for nid, b in ends.items():
+                    if sol is None or not sol.get("__success__", False):
+                        break
+                    b.Pt = own[nid]
+                    sol = SolutionCurve(self, b).follow(
+                        np.asarray(sol["__x_solution__"], dtype=float),
+                        low_ends[nid],
+                        finish,
+                        lambda: left() == 0.0,
+                    )
         finally:
-            for b, Pt in own.items():
-                b.Pt = Pt
+            for nid, b in ends.items():
+                b.Pt = own[nid]
             self._in_gap_climb = False
-        if x is None or reached < 1.0:
+        if sol is None or not sol.get("__success__", False):
             self._restore_solve_state(saved)
             self._caught_exceptions, self._caught_count = caught, n_caught
             return None
