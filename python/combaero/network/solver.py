@@ -2317,8 +2317,9 @@ class NetworkSolver:
 
         None when an element offers no resistance, a node is of a type the
         mass balance here does not cover, there is no pressure boundary, or a
-        metered splitter outlet leads only to given flows: nothing sets the
-        pressure behind it, in the solve neither.
+        metered splitter outlet leads only to given flows or a closed
+        restriction: nothing sets the pressure behind it, in the solve
+        neither.
         """
         net = self.network
         if not all(isinstance(n, _SEED_NODE_TYPES) for n in net.nodes.values()):
