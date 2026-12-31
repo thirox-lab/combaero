@@ -12123,9 +12123,16 @@ class SplitterOutletElement(NetworkElement):
         return "p" if self.reference else "mdot"
 
     def _seed_resistance(self, rho: float, P_ref: float, m_ref: float) -> float | None:
-        """Start guess: no loss, as a lossless connection. The fractions are
-        linear rows, which the first Newton step meets exactly."""
+        """Start guess: no loss of its own; the split is ``_seed_row``'s."""
         return 0.0
+
+    def _seed_row(self) -> dict[str, float]:
+        """{outlet element id: coefficient} of a metered outlet's row, linear
+        in the splitter's flows, for the start guess; empty for the reference,
+        whose row is Pt_in - Pt_out."""
+        if self.reference:
+            return {}
+        return {eid: float(eid == self.id) - self.fraction for eid in self.outlets}
 
     def unknowns(self) -> list[str]:
         return [f"{self.id}.m_dot"]

@@ -21,6 +21,7 @@ import combaero as cb
 from combaero.network import (
     ChannelElement,
     FlowNetwork,
+    FlowSplitter,
     IdealMomentumTeeElement,
     MassFlowBoundary,
     MomentumChamberNode,
@@ -304,3 +305,55 @@ def test_a_fraction_loss_inside_its_band_keeps_its_reference_flow_k(
     assert m_map["l"] > 0.0
     monkeypatch.setattr(PressureLossElement, "_seed_fraction", lambda self: None)
     assert _seed(build()) == (p_map, m_map)
+
+
+def _splitter(supply: str, fractions: dict[str, float]) -> FlowNetwork:
+    """A splitter over a wide hole and a long thin tube to 1 bar, fed at 5 g/s
+    or from 1.6 bar through an orifice. The tube is the reference."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=Y_AIR))
+    if supply == "mass":
+        g.add_node(MassFlowBoundary("in", m_dot=5.0e-3, Tt=300.0, Y=Y_AIR))
+    else:
+        g.add_node(PressureBoundary("res", Pt=1.6e5, Tt=300.0, Y=Y_AIR))
+        g.add_node(PlenumNode("in"))
+        g.add_element(
+            OrificeElement("feed", "res", "in", Cd=0.8, diameter=0.012, correlation="fixed")
+        )
+    for n in ("wide", "thin"):
+        g.add_node(PlenumNode(n))
+    g.add_element(
+        OrificeElement("a_wide", "wide", "out", Cd=0.8, diameter=0.02, correlation="fixed")
+    )
+    g.add_element(
+        ChannelElement("a_thin", "thin", "out", length=5.0, diameter=0.005, roughness=1.0e-6)
+    )
+    FlowSplitter("sp", "in", fractions, reference="thin").add_to(g)
+    return g
+
+
+@pytest.mark.parametrize("supply", ["mass", "pressure"])
+@pytest.mark.parametrize("thin", [0.5, 0.2])
+def test_a_splitter_seeds_its_split(supply: str, thin: float) -> None:
+    """The seed carries the splitter's own rows (#1679): each outlet its
+    fraction of the throughput and the reference's valve open. As lossless
+    connections the split was the branches' own, 2 % through the tube, and
+    the solve took 1051 evaluations at 5 g/s and a half (9 now)."""
+    p_map, m_map = _seed(_splitter(supply, {"wide": 1.0 - thin, "thin": thin}))
+    total = m_map["sp__wide"] + m_map["sp__thin"]
+    assert total == pytest.approx(5.0e-3 if supply == "mass" else m_map["feed"], rel=1e-9)
+    assert m_map["sp__thin"] == pytest.approx(thin * total, rel=1e-12)
+    assert m_map["a_thin"] == pytest.approx(thin * total, rel=1e-6)
+    assert p_map["in"] == pytest.approx(p_map["thin"], rel=1e-12)
+    assert p_map["wide"] < p_map["thin"]  # the metering the valve takes
+
+    s = NetworkSolver(_splitter(supply, {"wide": 1.0 - thin, "thin": thin}))
+    calls, evaluate = [0], s._residuals_and_jacobian
+
+    def counted(*a: object, **k: object) -> object:
+        calls[0] += 1
+        return evaluate(*a, **k)
+
+    s._residuals_and_jacobian = counted
+    assert s.solve()["__success__"]
+    assert calls[0] <= 20

@@ -45,6 +45,7 @@ from .components import (
     PlenumNode,
     PressureBoundary,
     PressureLossElement,
+    SplitterOutletElement,
     TurbomachineElement,
     WallNode,
     _applied_heat,
@@ -2449,6 +2450,13 @@ class NetworkSolver:
             if isinstance(e, ImpingementCrossflowElement)
         }
         head = {k: 1.0 / (2.0 * rho * float(els[k].area) ** 2) for k in gaps}
+        # A flow splitter's outlets are rows of the linear network too, as in
+        # the solve: the split it imposes and its open reference valve. As
+        # lossless connections they left the split to the branches' own
+        # resistances, a branch at a twentieth of its flow (#1679).
+        split = {
+            k: e._seed_row() for k, e in enumerate(els) if isinstance(e, SplitterOutletElement)
+        }
         # Without friction: that fraction of its own head. Of the smallest K
         # beside it, a row of holes, it came to several heads.
         for k in gaps:
@@ -2528,12 +2536,11 @@ class NetworkSolver:
                             K_it[k] = xi * pu[k] * (3.0 - 3.0 * r2 + r2 * r2) / (mr * mr)
                 G = 1.0 / (K_it * (np.abs(m) + SEED_MDOT_FLOOR))
                 ratio = [k for k in frac if mode[k] in (1, -1)]
-                for k in frac:
-                    if mode[k] != 2:
-                        G[k] = 0.0
+                rows = ratio + list(split)
+                G[rows] = 0.0
                 n_free = len(free)
-                L = np.zeros((n_free + len(ratio), n_free + len(ratio)))
-                b = np.zeros(n_free + len(ratio))
+                L = np.zeros((n_free + len(rows), n_free + len(rows)))
+                b = np.zeros(n_free + len(rows))
                 b[:n_free] = inj
                 for k, g in enumerate(G):
                     i, j = a_ix[k], b_ix[k]
@@ -2551,16 +2558,22 @@ class NetworkSolver:
                             b[j] += g * a_fix[k]
                 # A ratio's flow leaves its from node and enters its to node;
                 # its row is Pt_dn - (1 - xi) Pt_up = 0 in the flow's direction.
+                # So does a splitter outlet's; its row is its share of the
+                # splitter's flow, the reference's a ratio of one.
                 tied = np.zeros(n_free, dtype=bool)
-                for c, k in enumerate(ratio):
-                    col = n_free + c
+                col_of = {k: n_free + c for c, k in enumerate(rows)}
+                for k, col in col_of.items():
                     i, j = a_ix[k], b_ix[k]
                     for node, sign in ((i, 1.0), (j, -1.0)):
                         if node is not None:
                             L[node, col] += sign
                             tied[node] = True
-                    keep = 1.0 - frac[k][0]
-                    up, dn = ((i, a_fix[k]), (j, b_fix[k]))[:: mode[k]]
+                    if split.get(k):
+                        for eid, coef in split[k].items():
+                            L[col, col_of[at[eid]]] = coef
+                        continue
+                    keep = 1.0 if k in split else 1.0 - frac[k][0]
+                    up, dn = ((i, a_fix[k]), (j, b_fix[k]))[:: mode.get(k, 1)]
                     for (node, fix), coef in ((dn, 1.0), (up, -keep)):
                         if node is not None:
                             L[col, node] += coef
@@ -2592,8 +2605,8 @@ class NetworkSolver:
                 pa = np.array([p[i] if i is not None else a_fix[k] for k, i in enumerate(a_ix)])
                 pb = np.array([p[j] if j is not None else b_fix[k] for k, j in enumerate(b_ix)])
                 m_new = G * (pa - pb)
-                for c, k in enumerate(ratio):
-                    m_new[k] = z[n_free + c]
+                for k, col in col_of.items():
+                    m_new[k] = z[col]
                 if not np.all(np.isfinite(m_new)):
                     return None
                 pu = np.maximum(pa, pb)
