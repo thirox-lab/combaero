@@ -58,7 +58,7 @@ def test_either_end_of_a_long_gap(near: float, far: float) -> None:
 
 
 def _guess(
-    near: float | None, supply: float, far: float, T_near: float = 300.0
+    near: float | None, supply: float, far: float, T_near: float = 300.0, entry_K: float = 0.0
 ) -> tuple[dict, dict, FlowNetwork, float]:
     """(pressures, flows, the network, one head per flow squared) of the start."""
     g = FlowNetwork()
@@ -67,6 +67,7 @@ def _guess(
         g.add_node(PressureBoundary(n, Pt=P, Tt=T_near if n == "near" else 300.0, Y=_AIR))
     ImpingementArray(
         "ia", n_rows=5, d_jet=2e-3, xn_d=5.0, yn_d=4.0, z_d=1.5, span=0.1, plate_thickness=2e-3,
+        bypass_entry_K=entry_K,
         hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
     ).add_to(g, "supply", "far", **({} if near is None else {"bypass": "near"}))  # fmt: skip
     s = NetworkSolver(g)
@@ -129,17 +130,52 @@ def test_hot_gas_pays_for_its_own_density() -> None:
     assert p["near"] - p["ia__c1"] == pytest.approx(hotter * paid, rel=0.05)
 
 
-@pytest.mark.parametrize(("near", "friction"), [(1.6e5, 0.1), (2.0e5, 0.2), (2.3e5, 0.1)])
-def test_the_start_settles(near: float, friction: float, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("near", "far", "friction"),
+    [(1.6e5, 0.57e5, 0.1), (4.0e5, 0.57e5, 0.05), (2.2e5, 0.8e5, 0.05), (5.0e5, 0.8e5, 0.15)],
+)
+def test_the_start_settles(
+    near: float, far: float, friction: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """With the outlet below the supply some rows blow and others drink. Damped
     alike all the way, the start went round in circles and was wherever its
-    last step left it."""
+    last step left it. Damped by 0.75 the second and third still do; damped
+    after 125 steps the last one runs out."""
 
     def start(steps: int) -> list[float]:
         monkeypatch.setattr(solver_module, "SEED_MAX_ITER", steps)
-        s = NetworkSolver(_array(near, 0.57e5, friction=friction))
+        s = NetworkSolver(_array(near, far, friction=friction))
         s.network.resolve_all_topology()
         m = s._resistance_network_guess(s._infer_reference_state())[1]  # noqa: SLF001
         return [m[f"ia__x{i}"] for i in range(9)]
 
-    assert start(200) == pytest.approx(start(203), rel=1e-4)
+    assert start(200) == start(203)  # done before, so no step more
+
+
+@pytest.mark.usefixtures("_no_floor")
+def test_the_entry_loss_is_paid() -> None:
+    p, m, g, head = _guess(1.04e5, 1.0e5, 1.0e5, entry_K=1.5)
+    paid = p["near"] - p["ia__c1"] - _friction(g, m, head, range(1))
+    assert paid == pytest.approx(2.5 * head * m["ia__x0"] ** 2, rel=1e-4)
+
+
+@pytest.mark.usefixtures("_no_floor")
+def test_where_the_flow_parts_nothing_arrives() -> None:
+    """Supply above both ends: the segments on both sides of the parting pay for
+    all they carry."""
+    p, m, g, head = _guess(1.0e5, 1.05e5, 1.0e5)
+    i = next(i for i in range(1, 6) if m[f"ia__x{i - 1}"] < 0.0 < m[f"ia__x{i}"])
+    ends = [("near", 0), *((f"ia__c{j}", j) for j in range(1, 6)), ("far", 6)]
+    for to, x in ((ends[i - 1][0], i - 1), (ends[i + 1][0], i)):
+        paid = p[f"ia__c{i}"] - p[to] - _friction(g, m, head, range(x, x + 1))
+        assert paid == pytest.approx(2.0 * head * m[f"ia__x{x}"] ** 2, rel=1e-4)
+
+
+def test_a_gap_without_friction_starts_near_its_flow() -> None:
+    """It got a share of the holes' resistance, and a quarter of its flow."""
+    g = _array(1.3e5, 1.0e5, friction=0.0)
+    s = NetworkSolver(g)
+    x0 = s._build_x0()  # noqa: SLF001
+    start = dict(zip(s.unknown_names, x0, strict=True))
+    r = _solve(g)
+    assert start["ia__x0.m_dot"] == pytest.approx(r["ia__x0.m_dot"], rel=0.3)

@@ -16330,14 +16330,15 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
         at rest up to its speed, and the segment that brings some of it moving
         already. Momentum: P + G^2/rho is constant where jets join at rest, so
         two heads, less those that arrive; from the total pressure of the node at
-        the gap's end Bernoulli, one. Gas that leaves through the holes costs nothing.
+        the gap's end Bernoulli, one, and the entry loss. Gas that leaves through the holes costs nothing.
         A head at every row, whichever way the holes ran, started a gap fed
         above its supply at half its flow, and it did not solve (#1684)."""
         before = self._prev if along else self._next
         if before is not None:
             return 2.0, before.id
-        closed_end = along and not self.bypass_inlet
-        return (2.0 if closed_end else 1.0), None
+        if not along:
+            return 1.0, None
+        return (1.0 + self.bypass_entry_K if self.bypass_inlet else 2.0), None
 
     def __init__(
         self,
