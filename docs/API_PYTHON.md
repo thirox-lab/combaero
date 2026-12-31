@@ -4657,7 +4657,7 @@ arr.add_to(net, supply="supply", exit="exit", bypass="byp")   # adds ia__x0: byp
   (#1684): one flow from the higher end runs the whole gap, but where the ends
   are nearly alike; then the two flows can also meet inside. A cold start finds
   the second where it exists. Where it fails, `NetworkSolver` solves with the
-  lower end at the supply's pressure (of several, the highest) and follows the
+  lower end at the supply's pressure (of several, the lowest) and follows the
   solutions from there to the end's own (#1681). Next to where the two change
   over several can exist, and this gives the first on the way; a start (`x0`)
   near another keeps that one. Only the default cold start does so, not one with

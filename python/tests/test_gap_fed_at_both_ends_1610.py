@@ -290,22 +290,32 @@ def test_arrays_that_share_their_low_end() -> None:
 
 
 def _in_series(
-    near: float, rows: tuple[int, int], friction: float, second: float | None = None
+    near: float,
+    rows: tuple[int, int],
+    friction: float,
+    second: float | None = None,
+    plenum: bool = False,
 ) -> FlowNetwork:
-    """Two arrays on one supply at 1 bar (``second``: the second on its own), the
-    second's gap going on from the first's; the far end at 1.22 bar."""
+    """Two arrays on one supply at 1 bar (``second``: the second on its own;
+    ``plenum``: from a plenum fed two ways), the second's gap going on from the
+    first's; the far end at 1.22 bar."""
     g = FlowNetwork()
     for n, P, T in (("supply", 1.0e5, 300.0), ("near", near, 300.0), ("far", 1.22e5, 1700.0)):
         g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
     g.add_node(PlenumNode("between"))
     if second is not None:
         g.add_node(PressureBoundary("supply_2", Pt=second, Tt=300.0, Y=_AIR))
+    if plenum:  # fed two ways
+        g.add_node(PlenumNode("supply_2"))
+        for n, P in (("feed_1", 1.02e5), ("feed_2", 0.98e5)):
+            g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=_AIR))
+            g.add_element(ChannelElement(f"{n}_d", n, "supply_2", length=0.1, diameter=0.05))
     for a, n, start, end in (("ia", rows[0], "near", "between"), ("ib", rows[1], "between", "far")):
         ImpingementArray(
             a, n_rows=n, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
             plate_thickness=2e-3,
             hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
-        ).add_to(g, "supply" if a == "ia" or second is None else "supply_2", end, bypass=start)  # fmt: skip
+        ).add_to(g, "supply" if a == "ia" or "supply_2" not in g.nodes else "supply_2", end, bypass=start)  # fmt: skip
         for i in range(n + 1):
             g.elements[f"{a}__x{i}"].surface.f_multiplier = friction
     return g
@@ -326,12 +336,19 @@ def test_arrays_in_series_are_one_gap(near: float, rows: tuple[int, int], fricti
                for i in range(1, n + 1))  # fmt: skip
 
 
-@pytest.mark.parametrize("second", [1.0e5, 0.97e5, 1.03e5])
+@pytest.mark.parametrize("second", [1.0e5, 0.9e5, 1.21e5, 1.25e5])
 def test_arrays_in_series_on_two_supplies(second: float) -> None:
-    """The climb starts at the higher one: below it that supply blows out of the
-    end, and the gap is not run by one flow."""
+    """The climb starts at the lower one, also where the other is close below
+    the ends or above them."""
     g = _in_series(1.22e5, (3, 3), 0.5, second)
-    assert NetworkSolver(g)._low_gap_ends() == {"near": max(second, 1.0e5)}  # noqa: SLF001
+    assert NetworkSolver(g)._low_gap_ends() == {"near": min(second, 1.0e5)}  # noqa: SLF001
+    _solve(g)
+
+
+def test_a_supply_fed_two_ways_leaves_the_other_one() -> None:
+    """Its pressure is not known before the solve; the other array's is."""
+    g = _in_series(1.22e5, (3, 3), 0.5, plenum=True)
+    assert NetworkSolver(g)._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
     _solve(g)
 
 
