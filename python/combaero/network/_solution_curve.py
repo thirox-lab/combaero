@@ -48,6 +48,15 @@ ON_CURVE = 1e-6
 #: Steps along the curve, failed ones included: flat from 100, at 50 one does not
 #: arrive.
 MAX_STEPS = 200
+#: Times ON_CURVE that a step may end behind its start; more, and it is shortened.
+#: Flat from 1 to 100. Without it one of 110 networks of two to four arrays between
+#: the same ends goes round in circles; with none allowed, a corner is not passed.
+BACKWARD = 10.0
+#: Reversals in a row, one with every step, after which the curve is taken to go
+#: to and fro where another one crosses it (two arrays alike), and not round so many
+#: corners. Odd, so that it ends beyond the crossing. Of the 110 networks and 72
+#: pairs of arrays 179 solve with 7 to 15, 178 with 3 and 5, 177 with 25.
+TO_AND_FRO = 9
 #: Newton's steps (flat from 3 to 12) and the halvings of each (1 to 6).
 _NEWTON_STEPS = 8
 _NEWTON_HALVINGS = 3
@@ -83,7 +92,7 @@ class SolutionCurve:
             if out_of_time() or step < SHORTEST_STEP:
                 return None
             point = self._correct(z + step * along * self._unit)
-            if point is None:
+            if point is None or (point[0] - z) / self._unit @ along < -BACKWARD * ON_CURVE:
                 step *= SHORTEN
                 continue
             z_next, slopes = point
@@ -100,9 +109,7 @@ class SolutionCurve:
                     continue
             onward = self._tangent(slopes)
             back = back + 1 if onward @ along < 0.0 else 0
-            if back == 3:
-                # To and fro over a point where another curve crosses this one
-                # (two arrays alike): there the determinant's sign changes.
+            if back == TO_AND_FRO:  # there the determinant's sign changes
                 self._sense, onward, back = -self._sense, -onward, 0
             z, along = z_next, onward
             step = min(LENGTHEN * step, LONGEST_STEP)
@@ -116,17 +123,17 @@ class SolutionCurve:
             eid: {*e.all_source_nodes(), *e.all_sink_nodes()}
             for eid, e in solver.network.elements.items()
         }
-        reached, new = set(), {self._end.id}
+        reached, walked, new = set(), set(), {self._end.id}
         while new:
             reached |= new
-            open_ = {
+            walked |= {
                 n for n in new if n == self._end.id or not isinstance(nodes[n], PressureBoundary)
             }
-            new = {n for ends in links.values() if ends & open_ for n in ends} - reached
+            new = {n for ends in links.values() if ends & walked for n in ends} - reached
         names = solver.unknown_names
         pressures = np.array([solver._is_pressure_unknown(n) or n.endswith("_jct") for n in names])  # noqa: SLF001
         flows = np.array([solver._is_mdot_unknown(n) for n in names])  # noqa: SLF001
-        elements = [e for e, ends in links.items() if ends <= reached]
+        elements = [e for e, ends in links.items() if ends & walked]
         here = [i for e in elements for i in solver._unknown_indices.get(e, ()) if flows[i]]  # noqa: SLF001
         given = [nodes[n].Pt for n in reached if isinstance(nodes[n], PressureBoundary)]
         span = max(max(given) - min(given), rise)
@@ -141,20 +148,19 @@ class SolutionCurve:
         """(F, dF/dz) in the units above, each row by its largest slope; None
         where the network has no state."""
         solver, end = self._solver, self._end
-        own, names, last = end.Pt, solver.unknown_names, len(z) - 1
+        own, last = end.Pt, len(z) - 1
         # For this evaluation the pressure is an unknown by name, so its slopes
         # come with the others'. (Not in _unknown_indices: what a node or element
         # has there is read as a flow.)
         added = {f"{end.id}.P": last, f"{end.id}.Pt": last}
         try:
-            solver.unknown_names = [*names, f"{end.id}.Pt"]
             solver._name_to_index |= added  # noqa: SLF001
             end.Pt = float(z[-1])
             F, J = solver._residuals_and_jacobian(z)  # noqa: SLF001
         except (ValueError, RuntimeError, ArithmeticError):
             return None
         finally:
-            end.Pt, solver.unknown_names = own, names
+            end.Pt = own
             for name in added:
                 solver._name_to_index.pop(name, None)  # noqa: SLF001
         slopes = J.toarray() * self._unit

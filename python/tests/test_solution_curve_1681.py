@@ -216,22 +216,24 @@ def test_one_boundary_that_feeds_both_ends() -> None:
     assert _followed(_one_boundary())[0] is not None
 
 
-def _with_second_array(g: FlowNetwork, n_rows: int) -> FlowNetwork:
-    """Another array on the same supply and between the same ends."""
-    second = ImpingementArray(
-        "ib", n_rows=n_rows, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
-        plate_thickness=2e-3, hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
-    )  # fmt: skip
-    second.add_to(g, "supply", "far", bypass="near")
-    for i in range(n_rows + 1):
-        g.elements[f"ib__x{i}"].surface.f_multiplier = 0.5
+def _with_more_arrays(g: FlowNetwork, *arrays: tuple[int, float]) -> FlowNetwork:
+    """Further ones (rows, friction) on the same supply and between the same ends."""
+    for k, (n_rows, friction) in enumerate(arrays):
+        a = ImpingementArray(
+            f"i{k}", n_rows=n_rows, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
+            plate_thickness=2e-3,
+            hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+        )  # fmt: skip
+        a.add_to(g, "supply", "far", bypass="near")
+        for i in range(n_rows + 1):
+            g.elements[f"i{k}__x{i}"].surface.f_multiplier = friction
     return g
 
 
 def test_a_corner_of_more_than_a_right_angle() -> None:
     """Led by the direction before the corner, the curve went back and forth at it
     for all its steps."""
-    sol, points = _followed(_with_second_array(_array(1.4e5, 1.4e5, friction=0.5), 5))
+    sol, points = _followed(_with_more_arrays(_array(1.4e5, 1.4e5, friction=0.5), (5, 0.5)))
     assert sol is not None
     along = [curve._tangent(curve._rows(z)[1]) for curve, z in points]  # noqa: SLF001
     assert min(a @ b for a, b in zip(along, along[1:], strict=False)) < 0.0
@@ -241,7 +243,23 @@ def test_a_corner_of_more_than_a_right_angle() -> None:
 def test_where_two_curves_cross(P: float) -> None:
     """Two arrays alike turn at once: the determinant's sign changes there, and led
     by it alone the curve went back and forth."""
-    assert _followed(_with_second_array(_array(P, P, friction=0.5), 8))[0] is not None
+    assert _followed(_with_more_arrays(_array(P, P, friction=0.5), (8, 0.5)))[0] is not None
+
+
+def test_six_corners_in_a_row() -> None:
+    """Four arrays, six real reversals one after the other: taken for a crossing
+    after the third, the curve ran back to where it came from."""
+    g = _with_more_arrays(_array(1.4e5, 1.4e5, friction=0.5), (3, 0.8), (4, 0.5), (4, 0.5))
+    assert _followed(g)[0] is not None
+
+
+def test_a_step_that_ends_behind_its_start() -> None:
+    """Newton may come back to the curve behind the point it left from: the curve
+    then went round in circles, forward by its direction all the time."""
+    g = FlowNetwork()
+    for name, P, T in (("supply", 1.0e5, 300.0), ("near", 1.996e5, 300.0), ("far", 2.0e5, 1700.0)):
+        g.add_node(PressureBoundary(name, Pt=P, Tt=T, Y=cb.species.dry_air_mass()))
+    assert _followed(_with_more_arrays(g, (6, 0.5), (5, 0.8)))[0] is not None
 
 
 def test_an_unknown_heat_has_its_own_scale() -> None:
