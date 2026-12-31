@@ -336,7 +336,8 @@ def _splitter(supply: str, fractions: dict[str, float]) -> FlowNetwork:
 @pytest.mark.parametrize("thin", [0.5, 0.2])
 def test_a_splitter_seeds_its_split(supply: str, thin: float) -> None:
     """The seed carries the splitter's own rows (#1679): each outlet its
-    fraction of the throughput and the reference's valve open. As lossless
+    fraction of the throughput and the reference's valve open, but for the
+    lossless connection's SEED_LOSSLESS_FRACTION. As lossless
     connections the split was the branches' own, 2 % through the tube, and
     the solve took 1051 evaluations at 5 g/s and a half (9 now)."""
     p_map, m_map = _seed(_splitter(supply, {"wide": 1.0 - thin, "thin": thin}))
@@ -344,7 +345,7 @@ def test_a_splitter_seeds_its_split(supply: str, thin: float) -> None:
     assert total == pytest.approx(5.0e-3 if supply == "mass" else m_map["feed"], rel=1e-9)
     assert m_map["sp__thin"] == pytest.approx(thin * total, rel=1e-12)
     assert m_map["a_thin"] == pytest.approx(thin * total, rel=1e-6)
-    assert p_map["in"] == pytest.approx(p_map["thin"], rel=1e-12)
+    assert p_map["in"] == pytest.approx(p_map["thin"], rel=1e-5)
     assert p_map["wide"] < p_map["thin"]  # the metering the valve takes
 
     s = NetworkSolver(_splitter(supply, {"wide": 1.0 - thin, "thin": thin}))
@@ -357,3 +358,59 @@ def test_a_splitter_seeds_its_split(supply: str, thin: float) -> None:
     s._residuals_and_jacobian = counted
     assert s.solve()["__success__"]
     assert calls[0] <= 20
+
+
+@pytest.mark.parametrize("drive", [1.0e3, 2.0e4])
+def test_a_splitter_into_a_merge_chamber_keeps_its_head(drive: float) -> None:
+    """A splitter's reference that is a merge chamber's main inlet pays the
+    chamber's dynamic head (#1581) in the seed. Without it the chamber started
+    at the supply's pressure with 1.5 times the root's flow and the solve
+    stalled (review of #1679)."""
+    g = FlowNetwork()
+    for n, P in (("in", 1.0e5 + drive), ("side", 1.0e5 + drive), ("out", 1.0e5)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=Y_AIR))
+    g.add_node(MomentumChamberNode("ch", main_inlet="sp__ch", area=2.5e-4))
+    g.add_node(PlenumNode("B"))
+    for eid, a, b in (("jet", "side", "ch"), ("b", "B", "out")):
+        hole = OrificeElement(
+            eid, a, b, Cd=0.8, diameter=0.01, correlation="fixed", regime="compressible"
+        )
+        hole.in_pipe = False
+        g.add_element(hole)
+    g.add_element(
+        ChannelElement(
+            "tail", "ch", "out", length=0.6, diameter=0.02, roughness=1e-6, regime="compressible"
+        )
+    )
+    FlowSplitter("sp", "in", {"ch": 0.9, "B": 0.1}, reference="ch").add_to(g)
+    _, m_map = _seed(g)
+    root = NetworkSolver(g).solve()
+    assert root["__success__"], root["__message__"]
+    assert m_map["sp__ch"] == pytest.approx(root["sp__ch.m_dot"], rel=0.1)
+
+
+def test_a_metered_outlet_into_a_given_flow_has_no_seed() -> None:
+    """Nothing sets the pressure between a metering valve and a given flow, so
+    the network of resistances has no root, nor has the solve; as the
+    reference that outlet has one."""
+
+    def net(reference: str) -> FlowNetwork:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("res", Pt=1.2e5, Tt=300.0, Y=Y_AIR))
+        g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=Y_AIR))
+        g.add_node(MassFlowBoundary("sink", m_dot=1.0e-3, Tt=300.0, Y=Y_AIR))
+        for n in ("in", "A", "S"):
+            g.add_node(PlenumNode(n))
+        for eid, a, b, d in (
+            ("feed", "res", "in", 0.015),
+            ("a", "A", "out", 0.01),
+            ("s", "S", "sink", 0.01),
+        ):
+            g.add_element(OrificeElement(eid, a, b, Cd=0.8, diameter=d, correlation="fixed"))
+        FlowSplitter("sp", "in", {"A": 0.8, "S": 0.2}, reference=reference).add_to(g)
+        return g
+
+    assert _seed(net("A")) is None
+    _, m_map = _seed(net("S"))
+    assert m_map["sp__S"] == pytest.approx(1.0e-3, rel=1e-6)
+    assert m_map["feed"] == pytest.approx(5.0e-3, rel=1e-6)

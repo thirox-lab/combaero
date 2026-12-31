@@ -2316,7 +2316,9 @@ class NetworkSolver:
         stress random draws stalled even incompressible and adiabatic.
 
         None when an element offers no resistance, a node is of a type the
-        mass balance here does not cover, or there is no pressure boundary.
+        mass balance here does not cover, there is no pressure boundary, or a
+        metered splitter outlet leads only to given flows: nothing sets the
+        pressure behind it, in the solve neither.
         """
         net = self.network
         if not all(isinstance(n, _SEED_NODE_TYPES) for n in net.nodes.values()):
@@ -2451,7 +2453,8 @@ class NetworkSolver:
         }
         head = {k: 1.0 / (2.0 * rho * float(els[k].area) ** 2) for k in gaps}
         # A flow splitter's outlets are rows of the linear network too, as in
-        # the solve: the split it imposes and its open reference valve. As
+        # the solve: the split it imposes and its open reference valve, that
+        # with the lossless connection's resistance or a merge chamber's. As
         # lossless connections they left the split to the branches' own
         # resistances, a branch at a twentieth of its flow (#1679).
         split = {
@@ -2559,7 +2562,7 @@ class NetworkSolver:
                 # A ratio's flow leaves its from node and enters its to node;
                 # its row is Pt_dn - (1 - xi) Pt_up = 0 in the flow's direction.
                 # So does a splitter outlet's; its row is its share of the
-                # splitter's flow, the reference's a ratio of one.
+                # splitter's flow, the reference's its own resistance.
                 tied = np.zeros(n_free, dtype=bool)
                 col_of = {k: n_free + c for c, k in enumerate(rows)}
                 for k, col in col_of.items():
@@ -2572,7 +2575,12 @@ class NetworkSolver:
                         for eid, coef in split[k].items():
                             L[col, col_of[at[eid]]] = coef
                         continue
-                    keep = 1.0 if k in split else 1.0 - frac[k][0]
+                    if k in split:
+                        # Open, but for the head of a merge chamber it feeds.
+                        keep = 1.0
+                        L[col, col] += K_it[k] * (abs(m[k]) + SEED_MDOT_FLOOR)
+                    else:
+                        keep = 1.0 - frac[k][0]
                     up, dn = ((i, a_fix[k]), (j, b_fix[k]))[:: mode.get(k, 1)]
                     for (node, fix), coef in ((dn, 1.0), (up, -keep)):
                         if node is not None:
