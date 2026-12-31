@@ -2736,6 +2736,35 @@ class NetworkSolver:
             m_map[e.id] = sign * (out - into)
         return p_map, m_map
 
+    def _seed_state(self) -> tuple[dict[str, float], dict[str, float]]:
+        """The total pressure at every node and the flow of every element, as
+        the cold start has them, of the flow components that the resistance
+        network covers and that hold no merge chamber. A stream enters one
+        below the node's total pressure, so there the node does not show what
+        the stream needs."""
+        net = self.network
+        net.resolve_all_topology()
+        Pt: dict[str, float] = {}
+        m_dot: dict[str, float] = {}
+        for node_ids, elem_ids in self._flow_components():
+            if any(
+                isinstance(net.nodes[nid], MomentumChamberNode)
+                and len(net.get_upstream_elements(nid)) > 1
+                for nid in node_ids
+            ):
+                continue
+            with self._component_view(node_ids, elem_ids):
+                guess = self._resistance_network_guess(self._infer_reference_state())
+                if guess is not None:
+                    for nid in node_ids:
+                        node = self.network.nodes[nid]
+                        if isinstance(node, PressureBoundary):
+                            Pt[nid] = float(node.Pt)
+                        elif nid in guess[0]:
+                            Pt[nid] = guess[0][nid]
+                    m_dot.update(guess[1])
+        return Pt, m_dot
+
     def _seed_temperatures(self, els: list[Any], m: np.ndarray, T_mean: float) -> np.ndarray:
         """The total temperature each element's gas arrives at under the flows
         ``m``: the boundaries', mixed at every node by mass. No heat from walls

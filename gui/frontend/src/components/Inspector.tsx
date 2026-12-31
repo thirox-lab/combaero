@@ -944,7 +944,8 @@ const Inspector = () => {
 									<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 leading-snug flex flex-col gap-1">
 										<span>
 											The solve moved the open valve from outlet {started + 1}{" "}
-											to outlet {inUse + 1}: its path needs the most pressure.
+											to outlet {inUse + 1}: its path needs the most pressure,
+											or no other outlet can be open here.
 										</span>
 										<button
 											type="button"

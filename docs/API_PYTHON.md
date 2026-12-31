@@ -3227,11 +3227,20 @@ turb = TurbineElement("turb", "burner", "turbine_exit", pressure_ratio=4.0, eta_
 # metered outlet needing more would need a pump, a root the second-law check
 # refuses), and the SOLVE FINDS IT (auto_reference=True, default): it starts
 # from reference=, else the remainder, else first_guess (the largest seed
-# resistance K f^2 among the paths); after a root refused for pumps at
-# metered outlets (or a stalled iterate showing them) it moves the reference
-# to the outlet whose node needs the most Pt there and solves again from that
-# root, inlet raised to the new reference's Pt. An outer loop, never a switch
-# inside Newton; at most N - 1 swaps per splitter, never back to one tried.
+# resistance K f^2 among the paths). An outer loop, never a switch inside
+# Newton, over sets of references, none solved twice:
+# - a cold solve starts with the outlet its start guess has needing the most
+#   pressure (#1692), but where a merge chamber is in that part of the network:
+#   a stream enters one below the node's Pt, which the guess does not see. The
+#   given reference is solved after it if the guess's does not hold;
+# - after a root refused for pumps at metered outlets (or a stalled iterate
+#   showing them) the reference moves to the outlet whose node needs the most
+#   Pt there, and the network is solved again, cold; of splitters behind one
+#   another the last moves first (#1689);
+# - after a stall the other outlets of each splitter get one solve each;
+# - a set that leaves a part of the network without a pressure is not tried: a
+#   metered valve passes a flow, no pressure, so an outlet whose path ends in a
+#   mass-flow sink is the reference from the first solve (#1691).
 # At a fixed supply flow one swap is exact. Reported: __reference_swaps__ =
 # {splitter: {"reference", "start", "swapped_from": [...]}},
 # __reference_swap_solves__, __reference_swap_time__ [s], each outlet's

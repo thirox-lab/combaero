@@ -23,18 +23,24 @@ outlet needing more than the reference gets would need a pump, a root the
 second-law check refuses.
 
 **The reference is found, not picked** (``auto_reference``, default True).
-The solve starts from the user's ``reference``, else the remainder, else a
-first guess (the path with the largest seed resistance at its fraction). If
-the root is refused because a metered outlet would need a pump,
-``NetworkSolver.solve`` moves the reference to the outlet that needs the most
-pressure at that root and solves again from it (``solve_with_reference_swaps``):
-an outer loop around the smooth Newton problem, at most N - 1 swaps per
-splitter and never back to a reference already tried. At a fixed supply flow
-one swap is exact (the outlet pressures do not depend on the reference); at a
-fixed supply pressure the flows move and a second swap may follow. The swaps
-are reported (``__reference_swaps__``, the message, each outlet's
-``reference_swaps``). With no feasible reference, or ``auto_reference=False``,
-the refusal stands and names the outlet to make the reference.
+The user's ``reference``, else the remainder, else a first guess (the path
+with the largest seed resistance at its fraction) is where the search begins;
+``solve_with_reference_swaps`` finds the one that holds:
+
+* a cold solve starts with the outlet that needs the most pressure in its own
+  start guess, which costs next to nothing;
+* where a root is refused because a metered outlet would need a pump, the
+  reference moves to the outlet that needs the most pressure at that root. Of
+  splitters behind one another the last moves first: its inlet pressure
+  decides the others';
+* where the solve stalls, the other outlets are tried;
+* never a reference that leaves a part of the network without a pressure, as
+  a metered outlet into a mass-flow sink would.
+
+An outer loop around the smooth Newton problem. The swaps are reported
+(``__reference_swaps__``, the message, each outlet's ``reference_swaps``).
+With no feasible reference, or ``auto_reference=False``, the refusal stands
+and names the outlet to make the reference.
 
 Each outlet carries the inlet's Tt and composition; Pt follows each outlet's
 own path.
@@ -53,6 +59,7 @@ from .components import (
     NetworkNode,
     PressureBoundary,
     SplitterOutletElement,
+    _is_closed_restriction,
     delivery_Pt,
 )
 
@@ -260,6 +267,92 @@ def auto_reference_groups(net: FlowNetwork) -> dict[str, list[SplitterOutletElem
     return groups
 
 
+Groups = dict[str, list[SplitterOutletElement]]
+#: One reference outlet element per automatic splitter: {splitter id: element id}.
+References = dict[str, str]
+
+
+def _splitters_behind(net: FlowNetwork, groups: Groups) -> dict[str, set[str]]:
+    """{splitter id: the splitters of ``groups`` its outlets lead to}, along
+    the elements' own directions."""
+    behind: dict[str, set[str]] = {}
+    for sid, group in groups.items():
+        seen = {e.to_node for e in group}
+        todo = list(seen)
+        while todo:
+            for e in net.get_downstream_elements(todo.pop()):
+                new = set(e.all_sink_nodes()) - seen
+                seen |= new
+                todo += new
+        behind[sid] = {other for other, g in groups.items() if g[0].from_node in seen}
+    return behind
+
+
+def _floating_parts(net: FlowNetwork, groups: Groups, refs: References) -> list[set[str]]:
+    """The parts of the network whose pressure nothing sets, as sets of nodes,
+    with the outlets ``refs`` of ``groups`` open.
+
+    A metering valve passes a flow and no pressure, a closed element neither.
+    They cut the network into parts, and a part without a pressure boundary
+    (only given flows) has no pressure of its own: no solution has these
+    references."""
+    auto = {e.id for g in groups.values() for e in g}
+    next_to: dict[str, set[str]] = {nid: set() for nid in net.nodes}
+    for e in net.elements.values():
+        if isinstance(e, SplitterOutletElement):
+            cut = e.id not in refs.values() if e.id in auto else not e.reference
+        else:
+            cut = _is_closed_restriction(e)
+        if not cut:
+            ends = {*e.all_source_nodes(), *e.all_sink_nodes()}
+            for n in ends:
+                next_to[n] |= ends
+    floating: list[set[str]] = []
+    left = set(net.nodes)
+    while left:
+        todo = [left.pop()]
+        part = set(todo)
+        while todo:
+            new = next_to[todo.pop()] - part
+            part |= new
+            todo += new
+        left -= part
+        if not any(isinstance(net.nodes[n], PressureBoundary) for n in part):
+            floating.append(part)
+    return floating
+
+
+def _nearest_that_can_hold(
+    net: FlowNetwork, groups: Groups, refs: References, tried: list[References]
+) -> References | None:
+    """``refs`` or the set nearest to it that leaves no part of the network
+    without a pressure and is not one of ``tried``: each step opens a valve at
+    the edge of such a part. None where all of those were tried.
+
+    Where no set at all can hold (every flow given, say), the flows may still
+    agree and a solve find one of many pressures: ``refs`` itself then."""
+    queue = [refs]
+    # An open valve joins two parts, and each splitter has one.
+    if len(_floating_parts(net, groups, {})) > len(groups):
+        queue = []
+    some_can_hold = False
+    seen = {tuple(refs.values())}
+    for at in queue:  # grows: breadth first
+        floating = _floating_parts(net, groups, at)
+        some_can_hold |= not floating
+        if not floating and at not in tried:
+            return at
+        for sid, g in groups.items():
+            for e in g:
+                step = {**at, sid: e.id}
+                if tuple(step.values()) not in seen and any(
+                    (e.from_node in part) != (e.to_node in part) for part in floating
+                ):
+                    seen.add(tuple(step.values()))
+                    queue.append(step)
+    return None if some_can_hold or refs in tried else refs
+
+
 def _pumping(
     group: list[SplitterOutletElement], sol: dict[str, Any], at_root: bool = True
 ) -> list[str]:
@@ -282,9 +375,14 @@ def _pumping(
     return out
 
 
-def _set_reference(group: list[SplitterOutletElement], eid: str) -> None:
-    for e in group:
-        e.reference = e.id == eid
+def _references(groups: Groups) -> References:
+    return {sid: next(e.id for e in g if e.reference) for sid, g in groups.items()}
+
+
+def _set_references(groups: Groups, refs: References) -> None:
+    for sid, g in groups.items():
+        for e in g:
+            e.reference = e.id == refs[sid]
 
 
 def _attempt(solver: NetworkSolver, kw: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
@@ -295,22 +393,86 @@ def _attempt(solver: NetworkSolver, kw: dict[str, Any]) -> tuple[dict[str, Any],
     return sol, list(caught)
 
 
-def _raised_start(
-    solver: NetworkSolver, sol: dict[str, Any], raise_to: dict[str, float]
-) -> list[float] | None:
-    """The refused root as a start, each swapped splitter's inlet node at the
-    total pressure its new reference needs (its P too: an inlet node is at
-    rest)."""
-    x = sol.get("__x_solution__")
-    if x is None:
-        return None
-    x = list(x)
-    index = {name: i for i, name in enumerate(solver.unknown_names)}
-    for node, pt in raise_to.items():
-        for key in (f"{node}.P", f"{node}.Pt"):
-            if key in index and math.isfinite(pt):
-                x[index[key]] = pt
-    return x
+def _need(Pt: dict[str, float], m_dot: float) -> dict[str, float]:
+    """What each outlet asks of an open valve, largest for the one that has to
+    be open: its total pressure, or with the flow ``m_dot`` running back into
+    the inlet the lowest one's, against which every other can throttle."""
+    return Pt if m_dot >= 0.0 else {eid: -p for eid, p in Pt.items()}
+
+
+def _toward_the_neediest(
+    now: References, need: dict[str, dict[str, float]], behind: dict[str, set[str]]
+) -> References:
+    """``now`` with each splitter of ``need`` ({splitter: {outlet element:
+    the pressure it needs}}) on its neediest outlet. One with another of them
+    behind it waits: with a wrong reference behind it its own inlet asks for
+    too little, and a reference that is right would be left (#1689)."""
+    return {
+        **now,
+        **{
+            sid: max(p, key=lambda k: p[k])
+            for sid, p in need.items()
+            if not any(b in need and sid not in behind[b] for b in behind[sid])
+        },
+    }
+
+
+def _from_the_guess(
+    solver: NetworkSolver, groups: Groups, refs: References, behind: dict[str, set[str]]
+) -> References:
+    """The references the cold start's guess asks for, from ``refs`` on
+    (#1692). The guess holds the splits, so the pressure it has at each outlet
+    is what the path behind it needs; it costs a few small linear solves where
+    a wrong reference costs a solve. Splitters the guess does not cover keep
+    theirs. Leaves the network with some other references."""
+    from .second_law import SIGMA_TOL
+
+    seen = [refs]
+    while True:
+        _set_references(groups, refs)
+        Pt, m_dot = solver._seed_state()
+        need: dict[str, dict[str, float]] = {}
+        for sid, g in groups.items():
+            if g[0].from_node not in Pt:
+                continue
+            path = _need({e.id: Pt[e.to_node] for e in g}, sum(m_dot[e.id] for e in g))
+            # Equal paths differ by rounding: the second law's margin for a pump.
+            if max(path.values()) - path[refs[sid]] > SIGMA_TOL * Pt[g[0].from_node]:
+                need[sid] = path
+        asked = _toward_the_neediest(refs, need, behind)
+        if asked in seen or _floating_parts(solver.network, groups, asked):
+            return refs
+        seen.append(asked)
+        refs = asked
+
+
+def _after_a_refusal(
+    sol: dict[str, Any], groups: Groups, refs: References, behind: dict[str, set[str]]
+) -> list[References]:
+    """The references a refused root or a stalled iterate asks for; none where
+    it was refused for something else, or shows no pump. Two where a splitter
+    runs back there: the next root may have it forwards again."""
+    converged = bool(sol.get("__converged__", False))
+    pumps = {sid: _pumping(g, sol, at_root=converged) for sid, g in groups.items()}
+    failed = set(sol.get("__second_law_failures__") or []) if converged else set()
+    # A merge chamber a pump feeds is refused with it: its volume takes the
+    # stream at the splitter's inlet, below the pressure it enters at.
+    pumping = {eid for p in pumps.values() for eid in p}
+    fed = {e.to_node for g in groups.values() for e in g if e.id in pumping}
+    if not pumping or failed - pumping - fed:
+        return []
+    Pt = {
+        sid: {e.id: float(delivery_Pt(sol, e.id, e.to_node, -math.inf)) for e in g}
+        for sid, g in groups.items()
+        if pumps[sid]
+    }
+    as_it_runs = {
+        sid: _need(p, sum(float(sol[f"{e.id}.m_dot"]) for e in groups[sid]))
+        for sid, p in Pt.items()
+    }
+    asked = _toward_the_neediest(refs, as_it_runs, behind)
+    forwards = _toward_the_neediest(refs, Pt, behind)
+    return [asked] if forwards == asked else [asked, forwards]
 
 
 def solve_with_reference_swaps(solver: NetworkSolver, kw: dict[str, Any]) -> dict[str, Any]:
@@ -318,112 +480,165 @@ def solve_with_reference_swaps(solver: NetworkSolver, kw: dict[str, Any]) -> dic
     metered outlet needs a pump (``NetworkSolver.solve`` calls this when the
     network holds such a splitter).
 
-    An outer loop around the smooth problem, never a switch inside Newton.
-    After a root refused only for pumps at metered outlets, each such
-    splitter's reference moves to the outlet whose node needs the most total
-    pressure at that root, and the network is solved again from that root
-    (cold if the warm start fails). Per splitter at most N - 1 swaps, never
-    back to a reference already tried. A solve that then succeeds is
-    returned with the swaps reported; otherwise the first refusal is
-    returned, with the references restored and the swaps tried listed, so
-    its message still names the outlet to make the reference.
+    An outer loop around the smooth problem, never a switch inside Newton: a
+    walk through sets of references, one per splitter, none solved twice and
+    none that leaves a part of the network without a pressure
+    (``_floating_parts``). It starts from the references given; a
+    cold solve first from those its start guess asks for. Each solve without
+    success names the next set:
+
+    * a root refused only for pumps at metered outlets, or a stalled iterate
+      that shows them: each such splitter moves to the outlet that needs the
+      most total pressure there, one behind another first;
+    * a stall that shows none: the outlets of the references given that were
+      not tried yet, in turn.
+
+    A solve that succeeds is returned with the swaps reported. Otherwise the
+    solve with the references given is returned, or with the nearest that can
+    hold, and the network's references are as they were given. Its message
+    lists what was tried and names the outlet to make the reference.
 
     Reported: ``__reference_swaps__`` = {splitter: {"reference", "start",
     "swapped_from" (the references left, in order)}}, ``__reference_swap_solves__``
     (solves run, the first included), ``__reference_swap_time__`` [s], and
     on each outlet's diagnostics ``reference_swaps`` (swaps of its splitter).
     """
-    groups = auto_reference_groups(solver.network)
-    start = {sid: next(e.id for e in g if e.reference) for sid, g in groups.items()}
+    net = solver.network
+    groups = auto_reference_groups(net)
+    behind = _splitters_behind(net, groups)
+    given = _references(groups)
+    base = _nearest_that_can_hold(net, groups, given, []) or given
+    can_hold = not _floating_parts(net, groups, base)
+    x0, timeout = kw.get("x0"), kw.get("timeout")
     t0 = time.time()
-    first, first_warn = _attempt(solver, kw)
-    sol, caught = first, first_warn
-    n_solves = 1
-    tried = {sid: {ref} for sid, ref in start.items()}
-    left: dict[str, list[str]] = {sid: [] for sid in groups}
-    while not sol.get("__success__", False):
-        converged = bool(sol.get("__converged__", False))
-        pumps = {sid: _pumping(g, sol, at_root=converged) for sid, g in groups.items()}
-        failed = set(sol.get("__second_law_failures__") or []) if converged else set()
-        # A merge chamber a pump feeds is refused with it: its volume takes the
-        # stream at the splitter's inlet, below the pressure it enters at.
-        pumping = {eid for p in pumps.values() for eid in p}
-        fed = {e.to_node for g in groups.values() for e in g if e.id in pumping}
-        others = failed - pumping - fed
-        if not any(pumps.values()) or others:
-            break  # refused for something a reference cannot fix
-        moved = False
-        raise_to: dict[str, float] = {}
-        for sid, p in pumps.items():
-            g = groups[sid]
-            if not p or len(left[sid]) >= len(g) - 1:
-                continue
-            need = {e.id: float(delivery_Pt(sol, e.id, e.to_node, -math.inf)) for e in g}
-            new = max(need, key=lambda k: need[k])
-            if new in tried[sid]:
-                continue
-            old = next(e.id for e in g if e.reference)
-            _set_reference(g, new)
-            # The start: the refused root with the inlet raised to the new
-            # reference's pressure, which is its row (at a fixed supply flow,
-            # the root itself).
-            raise_to[g[0].from_node] = need[new]
-            tried[sid].add(new)
-            left[sid].append(old)
-            moved = True
-        if not moved:
-            break
-        timeout = kw.get("timeout")
-        rest = None if timeout is None else max(timeout - (time.time() - t0), 1.0)
-        warm = {**kw, "timeout": rest, "x0": _raised_start(solver, sol, raise_to)}
-        sol, caught = _attempt(solver, warm)
-        n_solves += 1
-        if not sol.get("__converged__", False):
-            sol, caught = _attempt(solver, {**kw, "timeout": rest})
+
+    def out_of_time() -> bool:
+        return timeout is not None and time.time() - t0 >= timeout
+
+    def solve_from(x: Any) -> tuple[dict[str, Any], list[Any]]:
+        left = None if timeout is None else timeout - (time.time() - t0)
+        return _attempt(solver, {**kw, "timeout": left, "x0": x})
+
+    starts = [(base, True)]  # and whether to walk on from there
+    if x0 is None and solver.resistance_seed:
+        starts.insert(0, (_from_the_guess(solver, groups, base, behind), True))
+    tried: list[References] = []
+    results: list[tuple[dict[str, Any], list[Any]]] = []
+    n_solves = 0
+    way = [given]
+    success = barred = False
+    for start, walk in starts:  # grows
+        if start != base and _floating_parts(net, groups, start):
+            continue
+        refs: References | None = start
+        root = None  # refused, with the references before these
+        way = [given]
+        while refs is not None and refs not in tried and not (n_solves and out_of_time()):
+            _set_references(groups, refs)
+            # A start given is for the references given; the others start cold.
+            sol, caught = solve_from(x0 if refs == base else None)
             n_solves += 1
+            found = sol.get("__converged__" if can_hold else "__success__", False)
+            if root is not None and not found and not out_of_time():
+                # Only then from the root refused before: a solve can creep from
+                # there for thousands of evaluations. Where one of many
+                # pressures is found, that root holds a better one.
+                sol, caught = solve_from(root)
+                n_solves += 1
+            tried.append(refs)
+            results.append((sol, caught))
+            way.append(refs)
+            success = bool(sol.get("__success__", False))
+            if success:
+                break
+            converged = bool(sol.get("__converged__", False))
+            if refs == base and not converged:
+                # A stall proves nothing about the references: the others of
+                # each splitter, one set each.
+                starts += [({**base, sid: e.id}, False) for sid, g in groups.items() for e in g]
+            asked = _after_a_refusal(sol, groups, refs, behind)
+            if not asked or not walk:
+                break
+            starts += [(other, True) for other in asked[1:]]
+            if refs == base:
+                barred = can_hold and bool(_floating_parts(net, groups, asked[0]))
+            root = sol.get("__x_solution__") if converged else None
+            refs = _nearest_that_can_hold(net, groups, asked[0], tried)
+        if success:
+            break
+    if not success:
+        # The solve with the references given, or with the nearest that can hold.
+        k = tried.index(base) if base in tried else 0
+        sol, caught = results[k]
+        way = [given, tried[k]]
+        _set_references(groups, given)
+    _report(sol, groups, base, way, [] if success else tried, barred)
+    sol["__reference_swap_solves__"] = n_solves
+    sol["__reference_swap_time__"] = time.time() - t0
+    for w in caught:
+        warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    return sol
+
+
+def _report(
+    sol: dict[str, Any],
+    groups: Groups,
+    base: References,
+    way: list[References],
+    failed: list[References],
+    barred: bool,
+) -> None:
+    """Write the search into the result: the way from the references given to
+    those of ``sol``, and after no success the sets that ``failed``. ``barred``:
+    the outlet the refusal advises leaves a part without a pressure."""
     names = {e.id: e.to_node for g in groups.values() for e in g}
-    swapped = {sid: v for sid, v in left.items() if v}
-    if swapped and not sol.get("__success__", False):
-        # No feasible reference: the first refusal, its references restored.
-        tried_text = "; ".join(
-            f"'{sid}': "
-            + " -> ".join(names[r] for r in [*v, next(e.id for e in groups[sid] if e.reference)])
-            for sid, v in swapped.items()
-        )
-        for sid, g in groups.items():
-            _set_reference(g, start[sid])
-        sol, caught = first, first_warn
+    ways = {sid: _without_repeats([refs[sid] for refs in way]) for sid in groups}
+    notes = []
+    if len(failed) > 1:
         what = (
             "found no feasible reference"
             if sol.get("__converged__", False)
             else "did not reach a solution"
         )
-        sol["__message__"] = (
-            f"{sol.get('__message__', '')} Automatic reference swaps {what} (tried {tried_text})."
+        order = [way[-1], *failed]
+        text = "; ".join(
+            f"'{sid}': " + ", ".join(names[r] for r in used)
+            for sid in groups
+            if len(used := list(dict.fromkeys(refs[sid] for refs in order))) > 1
         )
-        swapped = {}
-    elif swapped:
-        sol["__message__"] = f"{sol.get('__message__', '')} " + " ".join(
-            f"Flow splitter '{sid}': reference moved from '{names[v[0]]}' to "
-            f"'{names[next(e.id for e in groups[sid] if e.reference)]}', the outlet "
-            "needing the most pressure."
-            for sid, v in swapped.items()
+        notes.append(f"Automatic reference swaps {what} (tried {text}).")
+    if barred and failed:
+        notes.append(
+            "The reference advised above cannot hold: with it nothing sets the pressure in a "
+            "part of the network. At these fractions the supply's pressure is too low."
         )
-    for w in caught:
-        warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    for sid, refs_of in ways.items():
+        if refs_of[-1] != refs_of[0]:
+            why = (
+                "with the one given, nothing sets the pressure in a part of the network"
+                if base[sid] == refs_of[-1]
+                else "the outlet needing the most pressure"
+            )
+            notes.append(
+                f"Flow splitter '{sid}': reference moved from '{names[refs_of[0]]}' to "
+                f"'{names[refs_of[-1]]}', {why}."
+            )
+    if notes:
+        sol["__message__"] = " ".join([str(sol.get("__message__", "")), *notes])
     sol["__reference_swaps__"] = {
         sid: {
-            "reference": names[next(e.id for e in g if e.reference)],
-            "start": names[start[sid]],
-            "swapped_from": [names[r] for r in swapped.get(sid, [])],
+            "reference": names[used[-1]],
+            "start": names[used[0]],
+            "swapped_from": [names[r] for r in used[:-1]],
         }
-        for sid, g in groups.items()
+        for sid, used in ways.items()
     }
-    sol["__reference_swap_solves__"] = n_solves
-    sol["__reference_swap_time__"] = time.time() - t0
     diag = sol.get("__element_diag__") or {}
     for sid, g in groups.items():
         for e in g:
             if e.id in diag:
-                diag[e.id]["reference_swaps"] = float(len(swapped.get(sid, [])))
-    return sol
+                diag[e.id]["reference_swaps"] = float(len(ways[sid]) - 1)
+
+
+def _without_repeats(refs: list[str]) -> list[str]:
+    return [r for k, r in enumerate(refs) if k == 0 or r != refs[k - 1]]
