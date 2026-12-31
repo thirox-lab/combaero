@@ -28,6 +28,7 @@ from scipy.optimize import brentq
 import combaero as cb
 from combaero.network import (
     ChannelElement,
+    CompressorElement,
     FlowNetwork,
     FlowSplitter,
     LosslessConnectionElement,
@@ -35,6 +36,7 @@ from combaero.network import (
     MomentumChamberNode,
     NetworkSolver,
     OrificeElement,
+    OtherStarts,
     PlenumNode,
     PressureBoundary,
     PressureLossElement,
@@ -44,7 +46,7 @@ from combaero.network import (
 from combaero.network.components import SPLITTER_FRACTION_SUM_TOL
 from combaero.network.flow_splitter import (
     _from_the_guess,
-    _nearest_that_can_hold,
+    _nearest_without_floating_parts,
     _references,
     _toward_the_neediest,
     auto_reference_groups,
@@ -531,22 +533,22 @@ def test_an_outlet_into_a_given_flow_is_the_reference(reference: str) -> None:
 
 def test_an_outlet_into_a_given_flow_stays_the_reference() -> None:
     """20 g/s of A's share need more than the supply has. A as the reference
-    has no solution either, so the refusal takes its own advice back."""
+    has no solution either; it is tried, last, and S stays."""
     _, r = _solve(_into_a_sink(1.05e5, "S", sink=5.0e-3))
     assert not r["__success__"]
-    assert r["__reference_swap_solves__"] == 1
-    assert "make 'A' the reference" in r["__message__"]
-    assert "The reference advised above cannot hold" in r["__message__"]
+    assert r["__converged__"]
+    assert "found no feasible reference (tried 'sp': S, A)" in r["__message__"]
+    assert r["__reference_swaps__"]["sp"] == {"reference": "S", "start": "S", "swapped_from": []}
 
 
 def test_two_outlets_into_given_flows_have_no_reference() -> None:
     """Whichever is open, nothing sets the pressure behind the other. Flows
-    that contradict each other fail in one solve, and the reference stays as
-    given."""
+    that contradict each other stall, no better outlet is left to try, and the
+    reference stays as given."""
     g = _into_a_sink(1.2e5, "A")
     g.nodes["out"] = MassFlowBoundary("out", m_dot=4.5e-3, Tt=300.0, Y=AIR)
     groups = auto_reference_groups(g)
-    assert _nearest_that_can_hold(g, groups, _references(groups), []) == {"sp": "sp__A"}
+    assert _nearest_without_floating_parts(g, groups, _references(groups), []) is None
     _, r = _solve(g)
     assert not r["__success__"]
     assert r["__reference_swap_solves__"] == 1
@@ -567,9 +569,9 @@ def test_the_order_of_moves_and_the_sets_tried() -> None:
     s.network.resolve_all_topology()
     groups = auto_reference_groups(g)
     to_S = {"sp": "sp__S"}
-    assert _nearest_that_can_hold(g, groups, {"sp": "sp__A"}, []) == to_S
-    assert _nearest_that_can_hold(g, groups, {"sp": "sp__A"}, [to_S]) is None
-    assert _nearest_that_can_hold(g, groups, to_S, [to_S]) is None
+    assert _nearest_without_floating_parts(g, groups, {"sp": "sp__A"}, []) == to_S
+    assert _nearest_without_floating_parts(g, groups, {"sp": "sp__A"}, [to_S]) is None
+    assert _nearest_without_floating_parts(g, groups, to_S, [to_S]) is None
     Pt, _ = s._seed_state()
     assert Pt["A"] > Pt["S"]  # what the guess would ask for
     assert _from_the_guess(s, groups, to_S, {"sp": set()}) == to_S
@@ -592,6 +594,168 @@ def test_given_flows_that_agree_still_solve(reference: str) -> None:
     assert r["e_A.m_dot"] == pytest.approx(4.0e-3, rel=1e-9)
 
 
+@pytest.mark.parametrize("reference", ["rec", "vent"])
+def test_a_loop_with_a_compressor_sets_its_own_pressure(reference: str) -> None:
+    """Half of a given flow runs through an orifice and a compressor back to the
+    inlet: at that flow the orifice takes what the compressor gives, at one
+    pressure. No pressure boundary touches that part of the network with
+    ``rec`` open, and it is the one reference that holds."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("in", m_dot=0.02, Tt=300.0, Y=AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=AIR))
+    for n in ("rec", "vent", "m"):
+        g.add_node(PlenumNode(n))
+    for eid, a, b, d in (("r", "rec", "m", 0.01), ("v", "vent", "out", 0.03)):
+        hole = OrificeElement(eid, a, b, Cd=0.7, diameter=d, correlation="fixed")
+        hole.in_pipe = False
+        g.add_element(hole)
+    g.add_element(CompressorElement("c", "m", "in", pressure_ratio=1.3, eta_is=0.8))
+    FlowSplitter("sp", "in", {"rec": 0.5, "vent": 0.5}, reference=reference).add_to(g)
+    _, r = _solve(g)
+    assert r["__success__"], r["__message__"]
+    assert r["__reference_swaps__"]["sp"]["reference"] == "rec"
+    assert r["r.m_dot"] == pytest.approx(0.02, rel=1e-9)
+    assert r["in.Pt"] > 1.5e5
+
+
+def _two_on_one_inlet(references: tuple[str, str], header: float = 0.012) -> FlowNetwork:
+    """Two splitters on one inlet that both feed the header H. With H open in
+    both, two connections without a loss run side by side, which the network
+    refuses."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("res", Pt=1.5e5, Tt=300.0, Y=AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=AIR))
+    for n in ("in", "H", "o1", "o2"):
+        g.add_node(PlenumNode(n))
+    for eid, a, b, d in (
+        ("f", "res", "in", 0.015),
+        ("h", "H", "out", header),
+        ("e1", "o1", "out", 0.012),
+        ("e2", "o2", "out", 0.012),
+    ):
+        hole = OrificeElement(eid, a, b, Cd=0.7, diameter=d, correlation="fixed")
+        hole.in_pipe = False
+        g.add_element(hole)
+    FlowSplitter("s1", "in", {"H": 0.5, "o1": 0.5}, reference=references[0]).add_to(g)
+    FlowSplitter("s2", "in", {"H": 0.4, "o2": 0.6}, reference=references[1]).add_to(g)
+    return g
+
+
+@pytest.mark.parametrize("references", [("H", "o2"), ("o1", "H")])
+def test_a_set_the_network_refuses_is_a_failed_one(references: tuple[str, str]) -> None:
+    """The guess asks for H in both, which raises; the set given solves."""
+    g = _two_on_one_inlet(references)
+    _, r = _solve(g)
+    assert r["__success__"], r["__message__"]
+    assert [e.to_node for e in g.elements.values() if _is_reference(e)] == list(references)
+
+
+def test_a_set_given_that_the_network_refuses_raises() -> None:
+    """As without a search, and the references are left as given."""
+    g = _two_on_one_inlet(("H", "H"), header=0.004)
+    with pytest.raises(ValueError, match="validation failed"):
+        _solve(g)
+    assert [e.to_node for e in g.elements.values() if _is_reference(e)] == ["H", "H"]
+
+
+def test_a_fixed_splitters_valve_cuts_the_network_too() -> None:
+    """The metered outlet of a splitter that is not searched passes no
+    pressure either: behind it X has none, and A into X must be open."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("res", Pt=1.5e5, Tt=300.0, Y=AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=AIR))
+    g.add_node(MassFlowBoundary("sink", m_dot=5.0e-3, Tt=300.0, Y=AIR))
+    for n in ("A", "B", "C", "D", "X"):
+        g.add_node(PlenumNode(n))
+    for a, b in (("A", "X"), ("C", "X"), ("X", "sink"), ("B", "out"), ("D", "out")):
+        g.add_element(OrificeElement(f"e_{a}", a, b, Cd=0.7, diameter=0.01, correlation="fixed"))
+    FlowSplitter("auto", "res", {"A": 0.5, "B": 0.5}, reference="B").add_to(g)
+    FlowSplitter("fixed", "res", {"C": 0.5, "D": 0.5}, reference="D", auto_reference=False).add_to(
+        g
+    )
+    groups = auto_reference_groups(g)
+    assert list(groups) == ["auto"]
+    found = _nearest_without_floating_parts(g, groups, _references(groups), [])
+    assert found == {"auto": "auto__A"}
+
+
+def _script(monkeypatch: pytest.MonkeyPatch, results: dict[str, dict]) -> list[tuple]:
+    """Replace the solve by a table {reference node: result}; returns the log
+    of (reference node, x0 given, other_starts on)."""
+    log: list[tuple] = []
+
+    def solve(solver: NetworkSolver, kw: dict) -> tuple[dict, list]:
+        ref = next(e.to_node for e in solver.network.elements.values() if _is_reference(e))
+        log.append((ref, kw["x0"] is not None, solver.other_starts is not None))
+        base = {"__success__": False, "__converged__": False, "__message__": ref}
+        return {**base, **results.get(ref, {})}, []
+
+    monkeypatch.setattr(flow_splitter, "_attempt", solve)
+    return log
+
+
+def _refused(at: list[str], pumping: str) -> dict:
+    """A root refused at elements ``at``, the outlet ``pumping`` above the inlet."""
+    Pt = {f"{n}.Pt": 1.0e5 for n in ("in", "A", "S", *PATHS)} | {f"{pumping}.Pt": 2.0e5}
+    flows = {f"sp__{n}.m_dot": 1.0 for n in ("A", "S", *PATHS)}
+    more = {"__converged__": True, "__second_law_failures__": at, "__x_solution__": [0.0]}
+    return {**Pt, **flows, **more}
+
+
+@pytest.mark.parametrize("at", [["e_x"], ["e_x", "sp__o2"]])
+def test_a_root_refused_for_something_else_ends_the_search(
+    monkeypatch: pytest.MonkeyPatch, at: list[str]
+) -> None:
+    """Only a stall, or a pump alone, leaves the reference open. A root the
+    second law refuses at another element too is the network's own."""
+    log = _script(monkeypatch, {"o1": _refused(at, pumping="o2")})
+    _solve(_network("mass", reference="o1")[0])
+    assert log == [("o1", False, False)]
+
+
+def test_a_set_with_a_floating_part_comes_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S into a sink leaves A no choice, mostly. Where S does not hold, A is
+    solved after all: because it was given, or because the root asks for it,
+    and then also from that root. A node the pump feeds is refused with it."""
+    log = _script(monkeypatch, {"S": _refused(["e_x"], pumping="A")})
+    _solve(_into_a_sink(1.2e5, "A"))
+    assert log == [("S", False, False), ("A", False, False)]
+    log = _script(monkeypatch, {"S": _refused(["sp__A", "A"], pumping="A")})
+    _solve(_into_a_sink(1.2e5, "S"))
+    assert log == [("S", False, False), ("A", False, False), ("A", True, False)]
+
+
+def test_the_order_of_the_solves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The solver's rescues wait until each outlet had a plain solve, then the
+    guess's reference gets them and the one given; a start x0 goes to the
+    reference given alone. The settings and the references are put back."""
+    log = _script(monkeypatch, {})
+    net = _network("mass", reference="o3")[0]
+    s = NetworkSolver(net)
+    starts = s.other_starts = OtherStarts()
+    s._solve_entry()
+    plain = [("o1", False, False), ("o3", False, False), ("o2", False, False)]
+    assert log == [*plain, ("o1", False, True), ("o3", False, True)]
+    log.clear()
+    s._solve_entry(x0=[0.0])
+    assert log == [("o3", True, False), ("o1", False, False), ("o2", False, False)]
+    assert s.other_starts is starts
+    assert next(e.to_node for e in net.elements.values() if _is_reference(e)) == "o3"
+
+
+def test_the_refusal_of_a_backwards_splitter_names_the_lowest_outlet() -> None:
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("in", Pt=0.97e5, Tt=300.0, Y=AIR))
+    g.add_node(PressureBoundary("out", Pt=1.0e5, Tt=300.0, Y=AIR))
+    for n, d in (("A", 0.006), ("B", 0.01)):
+        g.add_node(PlenumNode(n))
+        g.add_element(OrificeElement(f"e_{n}", n, "out", Cd=0.7, diameter=d, correlation="fixed"))
+    FlowSplitter("sp", "in", {"A": 0.5, "B": 0.5}, reference="B", auto_reference=False).add_to(g)
+    _, r = _solve(g)
+    assert not r["__success__"]
+    assert "make 'A' the reference" in r["__message__"]
+
+
 def test_what_sets_the_pressure_behind_an_outlet() -> None:
     """A path back to the inlet does, also where only the reference's path sets
     the inlet's pressure; a closed orifice to a boundary does not."""
@@ -602,7 +766,7 @@ def test_what_sets_the_pressure_behind_an_outlet() -> None:
             g.add_element(extra)
         g.resolve_all_topology()
         groups = auto_reference_groups(g)
-        return _nearest_that_can_hold(g, groups, _references(groups), [])["sp"]
+        return _nearest_without_floating_parts(g, groups, _references(groups), [])["sp"]
 
     def hole(a: str, b: str, diameter: float) -> OrificeElement:
         return OrificeElement("x", a, b, Cd=0.8, diameter=diameter, correlation="fixed")

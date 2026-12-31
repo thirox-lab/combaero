@@ -3238,9 +3238,12 @@ turb = TurbineElement("turb", "burner", "turbine_exit", pressure_ratio=4.0, eta_
 #   Pt there, and the network is solved again, cold; of splitters behind one
 #   another the last moves first (#1689);
 # - after a stall the other outlets of each splitter get one solve each;
-# - a set that leaves a part of the network without a pressure is not tried: a
-#   metered valve passes a flow, no pressure, so an outlet whose path ends in a
-#   mass-flow sink is the reference from the first solve (#1691).
+# - a set that leaves a part of the network without a pressure comes after the
+#   nearest one that does not: a metered valve passes a flow, no pressure, so an
+#   outlet whose path ends in a mass-flow sink is the reference from the first
+#   solve (#1691). A loop with a compressor sets its own;
+# - the solver's rescues (other_starts, homotopy_retry, bc_ramp_retry) wait
+#   until each set had a plain solve.
 # At a fixed supply flow one swap is exact. Reported: __reference_swaps__ =
 # {splitter: {"reference", "start", "swapped_from": [...]}},
 # __reference_swap_solves__, __reference_swap_time__ [s], each outlet's
