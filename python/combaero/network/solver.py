@@ -534,6 +534,14 @@ SEED_MAX_ITER = 200
 SEED_RELAX = 0.5
 SEED_MDOT_FLOOR = 1.0e-4
 SEED_LOSSLESS_FRACTION = 1.0e-2
+#: An impingement gap's losses depend on its flows, and where some rows blow and
+#: others drink the iteration above can go round in circles: past this many
+#: steps it is damped more (#1684). Of 760 arrays fed at one end 118 ran out of
+#: steps without; 19 do with 0.75, 12 with 0.8, 7 with 0.85, 4 with 0.9 and
+#: 0.95, which take 7 and 33 % more steps. From 10 to 100 steps before it
+#: changes nothing but the work; ordinary arrays are done by 50.
+SEED_GAP_STEPS = 50
+SEED_GAP_RELAX = 0.85
 #: Passes that re-fit a compressible element's seed K to the flow its own
 #: kernel passes at the seed's pressures (#971), and the change in ln K under
 #: which they stop.
@@ -564,10 +572,9 @@ _SEED_NODE_TYPES = (
 _MAX_CAUGHT_RECORDS = 50
 
 # Evaluations after which an attempt at an impingement gap fed at both ends above
-# its supply stops, for the climb of the lower end to go next (#1610). Of 319
-# cold attempts that solved, half took 30, the slowest 268; those that did not
-# ran to over 1,000. Of 620 arrays 610 solve with 60, 615 with 100, 200 and 400
-# (#1681).
+# its supply stops, for the climb of the lower end to go next (#1610); it may
+# crawl on for over 1,000. Of 730 arrays all solve with 60 to 400, 726 with 40,
+# and with 400 they take 2 % more evaluations than with 200 (#1684).
 GAP_ATTEMPT_MAX_EVALS = 200
 
 #: RESIDUAL-ROW-SCALING check (``NetworkSolver.check_row_kinds``): a row's
@@ -2476,6 +2483,16 @@ class NetworkSolver:
             ]
         )
 
+        # What an impingement gap's segments pay for speeding up gas depends on
+        # the flows (#1684): (heads, the segment before) along and against.
+        at = {e.id: k for k, e in enumerate(els)}
+        gaps = {
+            k: [(n, at.get(before)) for n, before in (e._seed_heads(True), e._seed_heads(False))]
+            for k, e in enumerate(els)
+            if isinstance(e, ImpingementCrossflowElement)
+        }
+        head = {k: 1.0 / (2.0 * rho * float(els[k].area) ** 2) for k in gaps}
+
         def picard(
             K: np.ndarray, m: np.ndarray
         ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
@@ -2493,8 +2510,14 @@ class NetworkSolver:
                 )
             pa, pb = a_fix, b_fix
             pu = pu0
-            for _ in range(SEED_MAX_ITER):
+            for step in range(SEED_MAX_ITER):
                 K_it = np.where(m < 0.0, K[1], K[0])
+                for k, ways in gaps.items():
+                    n, before = ways[int(m[k] < 0.0)]
+                    if before is not None:
+                        brought = abs(m[before])
+                        n *= 1.0 - (brought / abs(m[k])) ** 2 if brought < abs(m[k]) else 0.0
+                    K_it[k] += head[k] * n
                 if frac:
                     for k, (xi, mr) in frac.items():
                         if mode[k] == 2 and mr is not None:
@@ -2591,7 +2614,8 @@ class NetworkSolver:
                         switches[k] += 1
                         switched = True
                 done = np.max(np.abs(m_new - m)) <= 1e-6 * (np.max(np.abs(m_new)) + SEED_MDOT_FLOOR)
-                m = SEED_RELAX * m + (1.0 - SEED_RELAX) * m_new
+                keep = SEED_GAP_RELAX if gaps and step >= SEED_GAP_STEPS else SEED_RELAX
+                m = keep * m + (1.0 - keep) * m_new
                 if done and not switched:
                     m = m_new
                     break
@@ -2616,6 +2640,8 @@ class NetworkSolver:
             K = K * np.where([k in frac for k in range(len(els))], 1.0, hotter)
             for k, (fwd, rev) in frac_q_exit.items():
                 frac_q_exit[k] = (fwd * hotter[k], rev * hotter[k])
+            for k in head:
+                head[k] *= hotter[k]
             root = picard(K, m)
             if root is None:
                 return None

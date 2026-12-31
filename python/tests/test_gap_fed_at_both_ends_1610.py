@@ -69,7 +69,7 @@ def _solve(g: FlowNetwork, timeout: float | None = 60.0) -> dict:
 
 @pytest.mark.parametrize(
     ("near", "ducts"),
-    [(1.208e5, False), (1.24e5, False), (1.27e5, False), (1.30e5, False), (1.21e5, True)],
+    [(1.196e5, False), (1.208e5, False), (1.24e5, False), (1.21e5, True), (1.30e5, True)],
 )
 def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     """From the higher end to the lower one, where no cold start gets there."""
@@ -83,9 +83,9 @@ def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     assert "gaps fed at both ends" in r["__message__"]
 
 
-@pytest.mark.parametrize("near", [1.196e5, 1.2183e5])
+@pytest.mark.parametrize("near", [1.18e5, 1.2183e5])
 def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one-way root at 1.196 bar, the meeting one at 1.218: the start
+    """The one-way root at 1.18 bar, the meeting one at 1.218: the start
     that found it before finds it now, whatever the time limit."""
 
     def climb(*_a: object, **_k: object) -> None:
@@ -245,10 +245,9 @@ def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_doomed_start_is_cut_short() -> None:
-    """Evaluations of the whole solve at 1.23 bar, cold start and climb: 228. The
-    cold start crawled for as long as it might until #1652: 416 with the limit
-    of 200, 716 with one of 500."""
-    s = NetworkSolver(_array(1.23e5, 1.22e5))
+    """Evaluations of the whole solve at 1.196 bar, cold start and climb: 376.
+    The cold start crawls for as long as it may: 676 with a limit of 500."""
+    s = NetworkSolver(_array(1.196e5, 1.22e5))
     inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
 
     def counted(*a: object, **kw: object) -> tuple:
@@ -257,7 +256,7 @@ def test_a_doomed_start_is_cut_short() -> None:
 
     s._residuals_and_jacobian = counted  # type: ignore[method-assign]  # noqa: SLF001
     assert s.solve(timeout=None)["__success__"]
-    assert count[0] < 400
+    assert count[0] < 520
 
 
 def test_arrays_that_share_their_low_end() -> None:

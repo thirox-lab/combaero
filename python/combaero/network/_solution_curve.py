@@ -25,8 +25,7 @@ if TYPE_CHECKING:
 # Lengths are in units of the largest flow (flows), of the span of the boundary
 # pressures (pressures), both near the followed boundary, and of an unknown's own
 # size (any other). Each constant was scanned on 468 arrays of jets, each followed
-# from its low end at the supply's pressure: 455 arrive, the other 13 have no
-# start to follow from. "Flat" is all 455.
+# from its low end at the supply's pressure. "Flat" is that all arrive.
 #: The first step (flat from 0.001 to 1) and the longest (0.05 to 30, at 0.25
 #: with a third more evaluations).
 FIRST_STEP = 0.1
@@ -36,8 +35,8 @@ LONGEST_STEP = 1.0
 SHORTEN = 0.25
 LENGTHEN = 2.0
 #: Where the pressure passes the goal and no solution is found there, a longer
-#: step is shortened before going on. Flat from 0.001 to 0.1; at 0.3 three arrays
-#: do not arrive, without it 38.
+#: step is shortened before going on. Flat from 0.001 to 0.1; at 0.3 five arrays
+#: do not arrive, without it 41.
 CROSSING_STEP = 0.01
 #: The curve is given up where even this step fails: flat from 1e-3 down, at 0.01
 #: seven do not arrive. With 1e-6 it creeps at a jump instead, where a flow that
@@ -54,8 +53,8 @@ MAX_STEPS = 200
 BACKWARD = 10.0
 #: Reversals in a row, one with every step, after which the curve is taken to go
 #: to and fro where another one crosses it (two arrays alike), and not round so many
-#: corners. Odd, so that it ends beyond the crossing. Of the 110 networks and 72
-#: pairs of arrays 179 solve with 7 to 15, 178 with 3 and 5, 177 with 25.
+#: corners. Odd, so that it ends beyond the crossing. Of the 110 networks 105 solve
+#: with 7 to 25, 104 with 3 and 5.
 TO_AND_FRO = 9
 #: Newton's steps (flat from 3 to 12) and the halvings of each (1 to 6).
 _NEWTON_STEPS = 8

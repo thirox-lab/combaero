@@ -16321,19 +16321,23 @@ class ImpingementCrossflowElement(CrossflowSegmentElement):
     _init_kwarg_attrs = {"entry_K": "bypass_entry_K"}
 
     def _seed_exit_head(self, along: bool = True) -> bool:
-        """Every row, where a bleeding duct pays none: the jets join at rest
-        and are brought up to the gap's speed, so its pressure falls from
-        station to station beyond friction. Without it the impingement stress
-        families take 9 and 20 % more evaluations."""
-        if not hasattr(self, "_downstream_node"):
-            return True
-        if along:
-            station = self.to_kappa is not None and self._next is not None
-            node = self._downstream_node
-        else:
-            station = self.from_kappa is not None and self._prev is not None
-            node = getattr(self, "_upstream_node", None)
-        return station or self._terminal_at_rest(node)
+        """None: what a gap pays follows its flows (``_seed_heads``). Before
+        topology is resolved a head is charged, as it always was."""
+        return not hasattr(self, "_downstream_node")
+
+    def _seed_heads(self, along: bool) -> tuple[float, str | None]:
+        """START GUESS ONLY: the velocity heads this segment pays to bring gas
+        at rest up to its speed, and the segment that brings some of it moving
+        already. Momentum: P + G^2/rho is constant where jets join at rest, so
+        two heads, less those that arrive; from the total pressure of the node at
+        the gap's end Bernoulli, one. Gas that leaves through the holes costs nothing.
+        A head at every row, whichever way the holes ran, started a gap fed
+        above its supply at half its flow, and it did not solve (#1684)."""
+        before = self._prev if along else self._next
+        if before is not None:
+            return 2.0, before.id
+        closed_end = along and not self.bypass_inlet
+        return (2.0 if closed_end else 1.0), None
 
     def __init__(
         self,
