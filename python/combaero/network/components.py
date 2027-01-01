@@ -3514,52 +3514,6 @@ class _ChokedExit:
                 self.extra[name] = self.extra.get(name, 0.0) + w * float(d)
 
 
-class _IsentropicAreaChange:
-    """The static drop over a tapered duct at one total pressure, as a drop
-    from its from-end to its to-end (#1650): the delivering end's static ``P``
-    (section ``A``) gives the total pressure, and that the other end's static in
-    ``A_far``, on the subsonic side. C++ ``segment_area_change_drop`` is its
-    low-Mach limit: 12 to 18 % too much flow at Mach 1 through a contraction,
-    and a second, supersonic root in a widening duct.
-
-    ``dP_end``: what ``P`` is a function of, by unknown."""
-
-    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
-
-    def __init__(
-        self,
-        m: float,
-        P: float,
-        dP_end: dict[str, float],
-        gas: tuple[NetworkMixtureState, str],
-        A: float,
-        A_far: float,
-    ) -> None:
-        state, src = gas
-        w = 1.0 if m >= 0.0 else -1.0
-        T0 = float(state.Tt)
-        head = cb.channel_entry_head(abs(m), P, T0, state.X, A, 0.0)
-        far = _solver_tools.approach_static_pressure(
-            P + head.dP, T0, abs(m) / A_far, state.Y, False
-        )
-        k = float(far.dP_dPt)
-        self.dP = w * (float(far.P) - P)
-        self.d_dm_a = k * head.d_dm_a + float(far.dP_dG) / A_far  # d|m| = w dm, twice w
-        self.d_dm_b = 0.0
-        self.d_dP = 0.0
-        self.d_dT = 0.0
-        self.d_dY: dict[int, float] = {}
-        by_P = w * (k * (1.0 + head.d_dP) - 1.0)
-        self.extra: dict[str, float] = {name: by_P * v for name, v in dP_end.items()}
-        by_T = w * (k * head.d_dT + float(far.dP_dTt))
-        self.extra[f"{src}.Tt"] = self.extra.get(f"{src}.Tt", 0.0) + by_T
-        for i, (a, b) in enumerate(zip(head.d_dY, far.dP_dY, strict=True)):
-            d = w * (k * float(a) + float(b))
-            if d != 0.0:
-                name = f"{src}.Y[{i}]"
-                self.extra[name] = self.extra.get(name, 0.0) + d
-
-
 class _Throat:
     """A duct's end as its throat, a widening one's inlet in the row
     (``_inlet_throat``) and either in the report (``_sonic_end``): the pressure
@@ -3625,10 +3579,10 @@ class _Throat:
 class _FeedHead:
     """What accelerates a segment's gas from a feeding node known by its total
     pressure (one at rest, a moving chamber, an ``entry_K``), as a drop of its
-    signed flow: one dynamic head, plus K lost, at the duct's delivering end,
-    its static ``P`` and section there (#1650), the one place the row knows
-    both. At the feeding end's section with the far end's static a taper fed
-    against its declaration flowed 30 % too much at Mach 0.4.
+    signed flow: one dynamic head, plus K lost, at the duct's feeding end, at the
+    static ``P`` that is left there after the friction and in its section. With the
+    far end's static a taper fed against its declaration flowed 30 % too much at
+    Mach 0.4 (#1650).
 
     ``dP_end``: what ``P`` is a function of, by unknown; ``src``: the feeding
     node, whose gas it is."""
@@ -3673,6 +3627,24 @@ class _DuctGas(NamedTuple):
             out[key] = out.get(key, 0.0) + x * d * c
 
 
+class _DuctWall(NamedTuple):
+    """What a compressible duct's friction is made of along its flow: the law
+    of each section (``law_at``; None: no friction) and the sections at its
+    feeding and at its delivering end, linear between."""
+
+    law_at: Callable[[float], "_SurfaceFriction | None"]
+    area_in: float
+    area_out: float
+
+    def area(self, x: float) -> float:
+        """The section at ``x`` of the way from the inlet to the outlet."""
+        return self.area_out + (1.0 - x) * (self.area_in - self.area_out)
+
+    @property
+    def tapers(self) -> bool:
+        return self.area_in != self.area_out
+
+
 class _FrictionRise:
     """A duct's friction at its own compressible states, as a
     drop of its signed flow (#1659): C++ ``duct_friction_rise`` from the static
@@ -3686,32 +3658,35 @@ class _FrictionRise:
     duct three roots);
     ``dP_end``: what ``P`` is a function of, by unknown; ``span``: the part of
     the duct it is, from the inlet 0 to the outlet 1. With wall heat in the
-    momentum (``gas``) C++ ``duct_heated_rise`` (#1665): without it a strongly
-    heated duct passed up to 53 % too much. ``choked``: sonic ahead of the
-    outlet, a cooled one."""
+    momentum (``gas``), or a section that changes, C++ ``duct_march_rise``
+    (#1665, #1678): without the heat a strongly heated duct passed up to 53 % too
+    much, in one section a long taper up to 11 %. A taper's ``dP`` ends in its
+    section at the feeding end. ``choked``: sonic ahead of the outlet, a cooled
+    or a widening one. ``section``: the part of ``dP`` the change of section is."""
 
-    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra", "choked")
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra", "choked", "section")
 
     def __init__(
         self,
-        law: "_SurfaceFriction",
+        wall: _DuctWall,
         part: float,
         m: float,
         P: float,
         dP_end: dict[str, float],
         gas: _DuctGas,
-        area: float,
         span: tuple[float, float] = (0.0, 1.0),
-        cells: int = cb.DUCT_HEAT_CELLS,
+        cells: int = cb.DUCT_MARCH_CELLS,
     ) -> None:
         state, src = gas.state, gas.src
         w = 1.0 if m >= 0.0 else -1.0
-        c = part * law.K / (law.A_c * law.D_c)
 
         def phi_at(x: float) -> tuple[float, float, list[float], float, float]:
-            # phi = K f (m / A_c)^2 = c |m| mu (f Re) with the Re of T0 at
-            # ``x``: by the flow, and by mu its partials in T0, Y and P.
-            T0 = gas.T(x)
+            # phi = K f (m / A_c)^2 = c |m| mu (f Re) with the Re of T0 and of the
+            # section at ``x``: by the flow, and by mu its partials in T0, Y, P.
+            T0, law = gas.T(x), wall.law_at(wall.area(x))
+            if law is None:
+                return 0.0, 0.0, [0.0] * len(state.X), 0.0, 0.0
+            c = part * law.K / (law.A_c * law.D_c)
             mu, dmu_dT, dmu_dP = _solver_tools.viscosity_and_jacobians(T0, P, state.X)
             Re = abs(m) * law.D_c / (law.A_c * mu)
             F, dF = law.f_re(Re)
@@ -3723,22 +3698,26 @@ class _FrictionRise:
 
         # A heat of nothing, by chance, still has its slope by either end's T0.
         heated = gas.T_out != float(state.Tt) or gas.keys != [(f"{src}.Tt", 1.0)]
-        if heated:
+        if heated or wall.tapers:
             # The factor at every station of the march: by the two ends' alone the
             # friction was up to 11 % off where Re passes the transition (#1652).
-            at = [span[0] + cb.duct_heat_station(k, cells) * (span[1] - span[0])
+            at = [span[0] + cb.duct_march_station(k, cells) * (span[1] - span[0])
                   for k in range(cells + 1)]  # fmt: skip
             law_at = [phi_at(x) for x in at]
-            r = cb.duct_heated_rise(
-                abs(m), P, *(gas.T(x) for x in span), state.X, area, [e[0] for e in law_at]
-            )
+            r = cb.duct_march_rise(
+                abs(m), P, *(gas.T(x) for x in span), state.X,
+                *(wall.area(x) for x in span), [e[0] for e in law_at],
+            )  # fmt: skip
             by_phi = [float(d) for d in r.d_dphi]
             by_T = (float(r.d_dT_in), float(r.d_dT_out))
         else:
             at, law_at = [span[0]], [phi_at(span[0])]
-            r = cb.duct_friction_rise(abs(m), P, float(state.Tt), state.X, area, law_at[0][0])
+            r = cb.duct_friction_rise(
+                abs(m), P, float(state.Tt), state.X, wall.area_out, law_at[0][0]
+            )
             by_phi, by_T = [float(r.d_dphi)], (float(r.d_dT),)
-        self.choked = heated and bool(r.choked)
+        self.choked = len(at) > 1 and bool(r.choked)
+        self.section = w * float(r.dP_section) if wall.tapers else 0.0
         self.dP = w * float(r.dP)
         # d|m| = w dm, twice w
         self.d_dm_a = float(r.d_dm) + sum(b * e[1] for b, e in zip(by_phi, law_at, strict=True))
@@ -3817,23 +3796,21 @@ class _PinThroat:
 
 
 def _surface_friction_terms(
-    law: "_SurfaceFriction",
+    wall: _DuctWall,
     f_mult: float,
     m: float,
     P: float,
     dP: dict[str, float],
     gas: _DuctGas,
-    area: float,
     own: str,
-    area_in: float | None = None,
 ) -> list[tuple[Any, str]]:
     """The friction of a compressible duct from the static
     ``P`` at its delivering end back, as (term, kind): "friction", and "pins"
-    ahead of a pin row that is choked. ``area``: the section at that end, of
-    the states; ``area_in``: at the feeding one, where a taper's first row
-    stands, its last at the outlet."""
-    if law.rows < 1:
-        return [(_FrictionRise(law, f_mult, m, P, dP, gas, area), "friction")]
+    ahead of a pin row that is choked. A taper's first row stands in the section
+    of the feeding end, its last in the outlet's."""
+    law = wall.law_at(wall.area_out)
+    if law is None or law.rows < 1:
+        return [(_FrictionRise(wall, f_mult, m, P, dP, gas), "friction")]
     w = 1.0 if m >= 0.0 else -1.0
     out: list[tuple[Any, str]] = []
 
@@ -3848,19 +3825,19 @@ def _surface_friction_terms(
     # others in one. Cooled, any of them can be the one: each on its own.
     rows = law.rows
     cooled = gas.T_out < float(gas.state.Tt)
-    cells = max(1, math.ceil(cb.DUCT_HEAT_CELLS / rows)) if cooled else cb.DUCT_HEAT_CELLS
+    cells = max(1, math.ceil(cb.DUCT_MARCH_CELLS / rows)) if cooled else cb.DUCT_MARCH_CELLS
     end = rows
     while end > 0:
         start = end - 1 if cooled or end == rows else 0
         span = (start / rows, end / rows)
         part = f_mult * (end - start) / rows
-        add(_FrictionRise(law, part, m, P, dP, gas, area, span, cells), "friction")
+        add(_FrictionRise(wall, part, m, P, dP, gas, span, cells), "friction")
         if cooled or end == rows:
             # Its gap in its own section: by the outlet's in every row a cooled
             # contraction to a half passed 20 % too little (review of #1672).
-            back = (rows - end) / (rows - 1) if rows > 1 else 0.0
-            section = area + back * ((area if area_in is None else area_in) - area)
-            throat = _PinThroat(m, P, dP, gas, area, law.blockage * section, span[0])
+            section = wall.area((end - 1) / (rows - 1) if rows > 1 else 1.0)
+            at = wall.area(span[0])  # of the duct, where P is
+            throat = _PinThroat(m, P, dP, gas, at, law.blockage * section, span[0])
             if throat.dP != 0.0:
                 add(throat, "pins")
         end = start
@@ -13711,7 +13688,7 @@ class ChannelElement(NetworkElement):
             dP=chain(s.dP_dG, s.dP_dTt, s.dP_dPt, sd.dP_dY),
         )
 
-    def _ribbed_friction(self) -> "_SurfaceFriction":
+    def _ribbed_friction(self, section: float | None = None) -> "_SurfaceFriction":
         """Ribbed channel: the correlation owns the friction factor.
 
         No multiplier on pipe friction. C++ ``rib_channel_friction`` returns
@@ -13731,8 +13708,8 @@ class ChannelElement(NetworkElement):
         (mu A)``.
         """
         model = self.surface.model
-        area = float(self.area or 0.0)
-        dh = self.Dh or self.diameter or 1.0
+        area = float(self.area or 0.0) if section is None else section
+        dh = self._friction_diameter(section) if self.diameter else 1.0
         geom = cb.RibGeometry(
             e_D=model.e_D, p_e=model.p_e, W_H=model.W_H, alpha_deg=model.alpha_deg
         )
@@ -13744,7 +13721,7 @@ class ChannelElement(NetworkElement):
 
         return _SurfaceFriction((self.length / dh) / 2.0, dh, area, factor)
 
-    def _pin_fin_friction(self) -> "_SurfaceFriction":
+    def _pin_fin_friction(self, section: float | None = None) -> "_SurfaceFriction":
         """Pin-fin array: the correlation owns the drop, per row.
 
             dP = 2 rho Vmax^2 N f(Re_D),   Vmax = mdot / (rho A_min)
@@ -13757,7 +13734,7 @@ class ChannelElement(NetworkElement):
         """
         model = self.surface.model
         blockage = float(cb.pin_fin_amin_over_afrontal(model.geometry()))
-        a_min = float(self.area or 0.0) * blockage
+        a_min = float((self.area or 0.0) if section is None else section) * blockage
 
         def factor(Re: float) -> tuple[float, float]:
             _, _, f, df, _, _ = self.surface._pin_fin_terms(Re, 0.7)
@@ -13768,7 +13745,7 @@ class ChannelElement(NetworkElement):
 
     def _surface_drop(
         self,
-        friction: "_SurfaceFriction",
+        along: "list[tuple[float, _SurfaceFriction]]",
         src: NetworkMixtureState,
         src_id: str,
         m_dot: float,
@@ -13781,7 +13758,8 @@ class ChannelElement(NetworkElement):
             d(dP)/dmdot = K/(rho A_c^2) (2 |mdot| f + mdot |mdot| f' D_c/(mu A_c))
 
         which is even in ``mdot`` and so does not flip sign at zero -- the
-        drop carries the sign.
+        drop carries the sign. Summed over ``along``, the law of each part of
+        the length (``_sections_along``).
 
         ``dP`` depends on the upstream state through ``rho`` (``-dP/rho``,
         #378) and through ``mu`` in Re, both from analytic property
@@ -13831,21 +13809,21 @@ class ChannelElement(NetworkElement):
                 if v != 0.0:
                     key = f"{src_id}.Y[{i}]"
                     dmu[key] = dmu.get(key, 0.0) + float(v)
-        K, D_c, A_c, factor, *_ = friction
-        dRe_dmdot = D_c / (A_c * mu) if mu > 0.0 else 0.0
-        Re = m_dot * dRe_dmdot
-        f, df_dRe = (f_mult * v for v in factor(Re))
-
-        coeff = K / (rho * A_c * A_c)
         m_abs_m = m_dot * abs(m_dot)
         # The exit head at the channel's own area, not the pins' A_min.
-        q_exit, dq_dmdot = self._exit_head(m_dot, rho, area)
-        dP = coeff * f * m_abs_m + q_exit
-        dP_dm = coeff * (2.0 * abs(m_dot) * f + m_abs_m * df_dRe * dRe_dmdot) + dq_dmdot
+        dP, dP_dm = self._exit_head(m_dot, rho, area)
+        d_dP_dmu = 0.0
+        for share, (K, D_c, A_c, factor, *_) in along:
+            dRe_dmdot = D_c / (A_c * mu) if mu > 0.0 else 0.0
+            Re = m_dot * dRe_dmdot
+            f, df_dRe = (f_mult * v for v in factor(Re))
+            coeff = share * K / (rho * A_c * A_c)
+            dP += coeff * f * m_abs_m
+            dP_dm += coeff * (2.0 * abs(m_dot) * f + m_abs_m * df_dRe * dRe_dmdot)
+            d_dP_dmu += coeff * m_abs_m * df_dRe * (-Re / mu) if mu > 0.0 else 0.0
         # Through rho (dP ~ 1/rho at fixed f, the exit head too) and through
         # mu in Re.
         d_dP_drho = -dP / rho if rho > 0.0 else 0.0
-        d_dP_dmu = coeff * m_abs_m * df_dRe * (-Re / mu) if mu > 0.0 else 0.0
         d = {
             k: d_dP_drho * drho.get(k, 0.0) + d_dP_dmu * dmu.get(k, 0.0)
             for k in dict.fromkeys([*drho, *dmu])
@@ -13884,27 +13862,35 @@ class ChannelElement(NetworkElement):
                 for name, d in ((own, t.d_dm_a), *t.extra.items()):
                     row[name] = row.get(name, 0.0) - d
             return [res], {0: row}
-        friction = self._surface_friction()
+        along = [
+            (share, self._surface_friction(section)) for share, section in self._sections_along()
+        ]
         return self._row_following_the_flow(
             state_in,
             state_out,
-            lambda src, dst, src_id, dst_id: self._surface_drop(friction, src, src_id, m_dot),
+            lambda src, dst, src_id, dst_id: self._surface_drop(along, src, src_id, m_dot),
         )
 
-    def _surface_friction(self) -> "_SurfaceFriction | None":
+    def _sections_along(self) -> list[tuple[float, float | None]]:
+        """(share of the length, section) of what the friction at one density is
+        summed over: this duct's own section (None), a taper's several."""
+        return [(1.0, None)]
+
+    def _surface_friction(self, area: float | None = None) -> "_SurfaceFriction | None":
         """The friction law of the duct's own momentum: a ribbed or pin-fin
         surface's, or a compressible smooth wall's (#1652). None for a smooth
-        incompressible duct, whose C++ row has its own."""
+        incompressible duct, whose C++ row has its own. ``area``: of a taper's
+        section there (#1678)."""
         model = self.surface.model if self.surface else None
         if isinstance(model, RibbedModel):
-            return self._ribbed_friction()
+            return self._ribbed_friction(area)
         if isinstance(model, PinFinModel):
-            return self._pin_fin_friction()
-        return self._smooth_friction() if self.regime == "compressible" else None
+            return self._pin_fin_friction(area)
+        return self._smooth_friction(area) if self.regime == "compressible" else None
 
-    def _smooth_friction(self) -> "_SurfaceFriction":
+    def _smooth_friction(self, section: float | None = None) -> "_SurfaceFriction":
         """A smooth or rough wall's Darcy factor, dP = f (L / Dh) rho V^2 / 2."""
-        Dh, model = self._friction_diameter(), self.friction_model
+        Dh, model = self._friction_diameter(section), self.friction_model
         e_D = self.roughness / Dh
 
         def factor(Re: float) -> tuple[float, float]:
@@ -13915,11 +13901,18 @@ class ChannelElement(NetworkElement):
             f = cb._core.friction_f_re_and_jacobian(model, Re, e_D)
             return float(f[0]), float(f[1])
 
-        K, A = self.length / (2.0 * Dh), float(self.area)
+        K, A = self.length / (2.0 * Dh), float(self.area) if section is None else section
         return _SurfaceFriction(K, Dh, A, factor, product=product)
 
     def _f_multiplier(self) -> float:
         return float(self.surface.f_multiplier) if self.surface else 1.0
+
+    def _duct_wall(self, area_in: float, area_out: float) -> _DuctWall:
+        """The friction along this duct's flow, by section where it tapers."""
+        if area_in != area_out:
+            return _DuctWall(self._surface_friction, area_in, area_out)
+        law = self._surface_friction()
+        return _DuctWall(lambda _: law, area_in, area_out)
 
     def _own_exit_gas(
         self,
@@ -13980,8 +13973,7 @@ class ChannelElement(NetworkElement):
             add(_ChokedExit(son, P, dict(dP), m, area, gas.keys, src_id))
         P_exit = P
         for term, kind in _surface_friction_terms(
-            self._surface_friction(), self._f_multiplier(), m, P, dict(dP),
-            gas, area, own,
+            self._duct_wall(area, area), self._f_multiplier(), m, P, dict(dP), gas, own
         ):  # fmt: skip
             add(term)
             choked = choked or kind == "pins" or term.choked
@@ -14075,13 +14067,18 @@ class ChannelElement(NetworkElement):
         # O(1), not O(Ma^2), at Ma -> 0 (#588).
         return self._incompressible_residuals(state_in, state_out, f_mult)
 
-    def _friction_diameter(self) -> float:
+    def _friction_diameter(self, section: float | None = None) -> float:
         """The hydraulic diameter, 4 A / perimeter: the friction's length scale,
         its Re's and its relative roughness's. By the round duct of the same
         area a flat one passed 3 to 39 % too much in turbulent flow, several
         times as much in laminar (#1671). The correlations are round ducts': in
         LAMINAR flow f Re is 64 where parallel walls have 96, a square 57, so a
-        flat duct still passes too much there: 41 % at 1 : 20, 50 % at most."""
+        flat duct still passes too much there: 41 % at 1 : 20, 50 % at most.
+
+        In a taper's ``section`` the round duct's of it; a given ``Dh`` is the
+        whole duct's."""
+        if section is not None and self._Dh_source != "user":
+            return math.sqrt(4.0 * section / math.pi)
         return float(self.Dh or self.diameter)
 
     def _incompressible_drop(
@@ -14093,6 +14090,7 @@ class ChannelElement(NetworkElement):
         m_dot: float,
         f_mult: float,
         head_lost: bool | None = None,
+        section: float | None = None,
     ) -> tuple[float, float, dict[str, float]]:
         """(dP, d dP/dm, {name: d dP/d name}) with ``src`` as the upstream node.
 
@@ -14100,8 +14098,9 @@ class ChannelElement(NetworkElement):
         under the solver's compressible-seed proxy, _incompressible_p_ref =
         "outlet"), plus the exit head where the flow discharges into a static
         sink (#360, #588). dP is odd in m_dot. ``head_lost`` overrides whether it
-        does.
+        does. ``section``: of a taper, the duct all in it.
         """
+        D = self.diameter if section is None else math.sqrt(4.0 * section / math.pi)
         p_ref_outlet = getattr(self, "_incompressible_p_ref", "inlet") == "outlet"
         if p_ref_outlet:
             p_rho, dp_rho, dp_rho_dm = dst.P, {f"{dst_id}.P": 1.0}, 0.0
@@ -14111,7 +14110,7 @@ class ChannelElement(NetworkElement):
             # so its static read the duct's density a dynamic head high (3% in
             # friction at Mach 0.18). A node with the duct's area already
             # carries this state.
-            A = math.pi * self.diameter * self.diameter / 4.0
+            A = math.pi * D * D / 4.0
             a = _solver_tools.approach_static_pressure(
                 float(src.Pt), float(src.Tt), abs(m_dot) / A, src.Y, True
             )
@@ -14129,12 +14128,12 @@ class ChannelElement(NetworkElement):
             src.Y,
             dst.P,
             self.length,
-            self.diameter,
+            D,
             self.roughness,
             self.friction_model,
             f_mult,
             self._exit_head_lost(m_dot) if head_lost is None else head_lost,
-            self._friction_diameter(),
+            self._friction_diameter(section),
         )
         g = float(r.d_dP_dP_static_up)
         d: dict[str, float] = {f"{src_id}.Tt": float(r.d_dP_dTt_up)}
@@ -14903,9 +14902,10 @@ class CrossflowSegmentElement(ChannelElement):
 
     TAPER (#812): ``area`` is the from-end's section, ``area_to`` (None: the
     same) the to-end's -- a tapering annulus or a growing liner. Each end's
-    station half-drop and joining jets read its own section; friction runs on
-    the mean. The area change itself loses nothing: the compressible row takes
-    each end's head at its own states, the incompressible adds Bernoulli's
+    station half-drop and joining jets read its own section, ``entry_K`` the
+    from-end's; friction runs in every section between, linear along it (#1678),
+    the heat transfer on the mean. The area change itself loses nothing: the
+    compressible row takes it along with the friction, the incompressible adds Bernoulli's
     m^2/(2 rho)(1/A_to^2 - 1/A_from^2) (C++ ``segment_area_change_drop``)
     wherever it holds the from-end's static: a station, a moving chamber, or a terminal end the
     reversed gas leaves by (#1153; a forward entry from rest already
@@ -14913,7 +14913,7 @@ class CrossflowSegmentElement(ChannelElement):
     sections are a sudden area change at the station, each half at its own.
 
     FRICTION follows ``ChannelElement``: Darcy-Weisbach on the
-    hydraulic diameter: ``Dh``, else the round duct's of the mean section
+    hydraulic diameter: ``Dh``, else the round duct's of each section
     (#1671), with the correlations of round ducts (``ChannelElement``).
 
     COMPRESSIBLE, the row is the same pressure balance with the duct's friction
@@ -15001,7 +15001,7 @@ class CrossflowSegmentElement(ChannelElement):
             from_node,
             to_node,
             length=length,
-            # A taper's friction runs on the mean section (#812).
+            # A taper's heat transfer runs on the mean section (#812).
             diameter=math.sqrt(
                 4.0 * (area if area_to is None else 0.5 * (area + area_to)) / math.pi
             ),
@@ -15413,7 +15413,9 @@ class CrossflowSegmentElement(ChannelElement):
                 gas.P += step[0].dP
             # At T0 where the regime is incompressible, else at the static T.
             st = _moving_static_T(gas, m, self.area_to, self._station_at_T0())
-            r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, entry_K)
+            # K heads of the section it enters, one at the to-end's.
+            K = entry_K * (self.area_to / self.area_from) ** 2
+            r = cb.channel_entry_drop(m, gas.P, st.T, gas.X, self.area_to, K)
             entry = _StaticChainedDrop(r, st, False, gas_node=self.from_node)
             if at_face:
                 for key, v in self._term_partials(step).items():
@@ -15539,13 +15541,17 @@ class CrossflowSegmentElement(ChannelElement):
         if choked is not None:
             terms.append(choked)
         P, dP = self._delivering_static(state_in, state_out, faces + terms)
-        law = self._surface_friction() if self.regime == "compressible" else None
-        if law is not None and not self._is_bare():
-            # What follows stands at the other end of the friction (#1659).
+        if (self.regime == "compressible" or area["from"] != area["to"]) and not self._is_bare():
+            # What follows stands at the other end of the friction, in the
+            # section there (#1659, #1678). The stand-in's row has its friction;
+            # here it takes the sections alone.
+            wall = self._duct_wall(area[feeds], area[delivers])
             f_mult = self._f_multiplier()
             w = 1.0 if fwd else -1.0
+            if self.regime != "compressible":
+                wall, f_mult = wall._replace(law_at=lambda _: None), 0.0
             for rise, kind in _surface_friction_terms(
-                law, f_mult, m, P, dict(dP), gas, area[delivers], f"{self.id}.m_dot", area[feeds]
+                wall, f_mult, m, P, dict(dP), gas, f"{self.id}.m_dot"
             ):
                 terms.append((rise, up_id, "a", up_id, None, kind))
                 P, dP = P + w * rise.dP, dict(dP)
@@ -15559,17 +15565,13 @@ class CrossflowSegmentElement(ChannelElement):
             # chamber's mix or a flame (#1137, #1146). The mirror of a duct is
             # the duct (#1153).
             K = self.entry_K if fwd and self.entry_K is not None else 0.0
-            r = _moving_head(abs(m), P, up, area[delivers], K, False)
+            r = _moving_head(abs(m), P, up, area[feeds], K, False)
             if fwd:
                 rest = self.entry_K is not None or self._terminal_at_rest(ends[feeds])
                 kind = "entry" if rest else "from_head"
             else:
                 kind = "exit_in" if self._terminal_at_rest(ends[feeds]) else "exit_head"
             terms.append((_FeedHead(r, m, dP, up_id), up_id, "a", up_id, None, kind))
-        elif m != 0.0 and self.area_from != self.area_to and not self._is_bare():
-            # Fed at a station, by the static at its own section (#812).
-            change = _IsentropicAreaChange(m, P, dP, (up, up_id), area[delivers], area[feeds])
-            terms.append((change, up_id, "a", up_id, None, "area"))
         return terms
 
     def _surface_duct(
@@ -15844,23 +15846,42 @@ class CrossflowSegmentElement(ChannelElement):
         f_mult: float,
         head_lost: bool | None = None,
     ) -> tuple[float, float, dict[str, float]]:
-        """ChannelElement's, a lone taper's exit head at the section the gas
-        leaves by: the mean section's, which goes as 1 / A^2, to scale."""
+        """ChannelElement's, a taper's summed over its sections (#1678), its
+        exit head at the one the gas leaves by."""
         at = (src, dst, src_id, dst_id, m_dot, f_mult)
-        if head_lost is None:
-            head_lost = self._exit_head_lost(m_dot)
-        whole = super()._incompressible_drop(*at, head_lost)
-        if self.area_from == self.area_to or not head_lost:
-            return whole
-        rest = super()._incompressible_drop(*at, False)
-        own = self.area_to if m_dot >= 0.0 else self.area_from
-        k = (float(self.area) / own) ** 2
-        d = {n: rest[2][n] + k * (v - rest[2][n]) for n, v in whole[2].items()}
-        return (
-            rest[0] + k * (whole[0] - rest[0]),
-            rest[1] + k * (whole[1] - rest[1]),
-            d,
-        )
+        if self.area_from == self.area_to:
+            return super()._incompressible_drop(*at, head_lost)
+        parts = [
+            (share, super()._incompressible_drop(*at, False, section))
+            for share, section in self._sections_along()
+        ]
+        if self._exit_head_lost(m_dot) if head_lost is None else head_lost:
+            own = self.area_to if m_dot >= 0.0 else self.area_from
+            parts += [
+                (w, super()._incompressible_drop(*at, lost, own))
+                for w, lost in ((1.0, True), (-1.0, False))
+            ]
+        d: dict[str, float] = {}
+        for w, part in parts:
+            for name, v in part[2].items():
+                d[name] = d.get(name, 0.0) + w * v
+        return sum(w * p[0] for w, p in parts), sum(w * p[1] for w, p in parts), d
+
+    def _sections_along(self) -> list[tuple[float, float | None]]:
+        """A taper's at the stations of the compressible march (#1678), each
+        for half of the cell on either side. In its mean section the friction of
+        one to twice its area was 11 % too small."""
+        if self.area_from == self.area_to:
+            return super()._sections_along()
+        n = cb.DUCT_MARCH_CELLS
+        x = [cb.duct_march_station(k, n) for k in range(n + 1)]
+        return [
+            (
+                0.5 * (x[max(k - 1, 0)] - x[min(k + 1, n)]),
+                self.area_from + x[k] * (self.area_to - self.area_from),
+            )
+            for k in range(n + 1)
+        ]
 
     def _is_plain_channel(self) -> bool:
         return self._is_bare()
@@ -16032,10 +16053,10 @@ class CrossflowSegmentElement(ChannelElement):
     def _applied_momentum_drop(self, terms: list[tuple]) -> float:
         """``dP_momentum``: the momentum terms the row applies, and only
         those (#1155); its friction, and what the gas gains in speed by it, is
-        not among them."""
+        not among them, what a taper's section takes is."""
         if self._is_lone_taper():
             return 0.0  # as a channel's: its heads are not in its report either
-        return float(sum(t[0].dP for t in terms if t[5] != "friction"))
+        return float(sum(t[0].section if t[5] == "friction" else t[0].dP for t in terms))
 
     def _momentum_drop_value(self, state_in, state_out, flows) -> float:
         return self._applied_momentum_drop(self._momentum_terms(state_in, state_out, flows))
@@ -16230,11 +16251,6 @@ class CrossflowSegmentElement(ChannelElement):
                 ).P
             return self._duct_mach(gas, float(P_in), m, A_in), M_out
         P += w * sum(t[0].dP for t in terms if t[5] in ("friction", "pins"))
-        if A_in != A_out:  # at one total pressure, as the row has it
-            T0 = float(gas.Tt)
-            Pt = P + cb.channel_entry_head(abs(m), P, T0, gas.X, A_out, 0.0).dP
-            at = _solver_tools.approach_static_pressure(Pt, T0, abs(m) / A_in, gas.Y, False)
-            P = float(at.P)
         return self._duct_mach(gas, P, m, A_in), M_out
 
     def _sonic_end(

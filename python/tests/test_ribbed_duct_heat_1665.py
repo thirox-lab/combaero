@@ -163,7 +163,7 @@ def _flow(PR: float, T_in: float, T_out: float, K: float, cells: int) -> float:
     def over(m: float) -> float:
         G = m / _A
         P = max(float(_solver_tools.sonic_static_pressure(T_out, G, _AIR).P), 1.0e5)
-        P += cb.duct_heated_rise(m, P, T_in, T_out, _X, _A, [K * G * G] * (cells + 1)).dP
+        P += cb.duct_march_rise(m, P, T_in, T_out, _X, _A, _A, [K * G * G] * (cells + 1)).dP
         return P + cb.channel_entry_head(m, P, T_in, _X, _A, 0.0).dP - PR * 1.0e5
 
     return brentq(over, 1e-6, 3.0, xtol=1e-13)
@@ -177,7 +177,7 @@ def test_the_steps_are_enough(PR: float, T_in: float, T_out: float, K: float) ->
     """The three worst of 240 random ducts: a tenth of a percent at the default,
     not at half of it."""
     ref = _flow(PR, T_in, T_out, K, 200)
-    error = [abs(_flow(PR, T_in, T_out, K, n) / ref - 1.0) for n in (cb.DUCT_HEAT_CELLS, 4)]
+    error = [abs(_flow(PR, T_in, T_out, K, n) / ref - 1.0) for n in (cb.DUCT_MARCH_CELLS, 4)]
     assert error[0] < 1.2e-3 < error[1]
 
 
@@ -185,19 +185,19 @@ def test_without_heat_it_is_the_friction_rise() -> None:
     """The same value, and the two ends' slopes add up to its one."""
     m, P, T, phi = 0.08, 1.2e5, 450.0, 3.0e4
     a = cb.duct_friction_rise(m, P, T, _X, _A, phi)
-    n = cb.DUCT_HEAT_CELLS
-    at = [cb.duct_heat_station(k, n) for k in range(n + 1)]
-    b = cb.duct_heated_rise(m, P, T, T, _X, _A, [phi * (0.8 + 0.4 * x) for x in at])
-    near = cb.duct_heated_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, [phi] * (n + 1))
+    n = cb.DUCT_MARCH_CELLS
+    at = [cb.duct_march_station(k, n) for k in range(n + 1)]
+    b = cb.duct_march_rise(m, P, T, T, _X, _A, _A, [phi * (0.8 + 0.4 * x) for x in at])
+    near = cb.duct_march_rise(m, P, T, T * (1.0 + 1e-7), _X, _A, _A, [phi] * (n + 1))
     assert b.dP == pytest.approx(a.dP, rel=1e-12) and not b.choked
     assert b.d_dm == pytest.approx(a.d_dm, rel=1e-12)
     assert near.dP == pytest.approx(a.dP, rel=1e-3)
     assert b.d_dT_in + b.d_dT_out == pytest.approx(a.d_dT, rel=1e-3)
-    same = cb.duct_heated_rise(m, P, T, T, _X, _A, [phi] * (n + 1))
+    same = cb.duct_march_rise(m, P, T, T, _X, _A, _A, [phi] * (n + 1))
     assert same.d_dT_in == pytest.approx(near.d_dT_in, rel=1e-4)
     assert same.d_dphi == pytest.approx(near.d_dphi, rel=1e-4)
     assert sum(same.d_dphi) == pytest.approx(a.d_dphi, rel=1e-12)
-    at_rest = cb.duct_heated_rise(0.0, P, T, 2.0 * T, _X, _A, [0.0] * (n + 1))
+    at_rest = cb.duct_march_rise(0.0, P, T, 2.0 * T, _X, _A, _A, [0.0] * (n + 1))
     assert at_rest.dP == 0.0
 
 
@@ -218,9 +218,9 @@ def test_the_kernels_slopes(
     x = [m, P, T_in, T_out, *(c * K * (m / _A) ** 2 for c in (0.6, 0.9, 0.7, 1.0, 1.1))]
 
     def dP(v: list[float], X: list[float] = _X) -> float:
-        return cb.duct_heated_rise(*v[:4], X, _A, v[4:]).dP
+        return cb.duct_march_rise(*v[:4], X, _A, _A, v[4:]).dP
 
-    r = cb.duct_heated_rise(*x[:4], _X, _A, x[4:])
+    r = cb.duct_march_rise(*x[:4], _X, _A, _A, x[4:])
     assert r.choked is choked
     slopes = [r.d_dm, r.d_dP, r.d_dT_in, r.d_dT_out, *r.d_dphi]
     for i, slope in enumerate(slopes):
@@ -246,11 +246,11 @@ def test_a_cooled_duct_short_of_its_choke_is_not_called_choked() -> None:
     """A jump back to hotter gas from a nearly sonic outlet, taken before the
     friction, passed Mach 1 there."""
     for PR, T_in, T_out, K in ((3.602, 680.0, 574.0, 2.617), (2.744, 1210.0, 836.0, 1.136)):
-        m = _flow(PR, T_in, T_out, K, cb.DUCT_HEAT_CELLS)
+        m = _flow(PR, T_in, T_out, K, cb.DUCT_MARCH_CELLS)
         G = m / _A
         assert 0.9e5 < _solver_tools.sonic_static_pressure(T_out, G, _AIR).P < 1.0e5
-        phi = [K * G * G] * (cb.DUCT_HEAT_CELLS + 1)
-        assert not cb.duct_heated_rise(m, 1.0e5, T_in, T_out, _X, _A, phi).choked
+        phi = [K * G * G] * (cb.DUCT_MARCH_CELLS + 1)
+        assert not cb.duct_march_rise(m, 1.0e5, T_in, T_out, _X, _A, _A, phi).choked
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -350,12 +350,12 @@ def test_the_slopes_with_a_heat_of_nothing() -> None:
     from combaero.network.components import _DuctGas, _FrictionRise  # noqa: PLC0415
 
     e = _net(1.5, 1500.0).elements["d0"]
-    law = e._surface_friction()  # noqa: SLF001
+    wall = e._duct_wall(_A, _A)  # noqa: SLF001
     gas = NetworkMixtureState(P=1.4e5, Pt=1.5e5, Tt=400.0, m_dot=0.05, Y=_AIR)
 
     def term(T_in: float, T_out: float) -> _FrictionRise:
         gas.Tt = T_in
-        return _FrictionRise(law, 1.0, 0.05, 1.2e5, {}, _DuctGas(gas, "a", T_out, [("x", 1.0)]), _A)
+        return _FrictionRise(wall, 1.0, 0.05, 1.2e5, {}, _DuctGas(gas, "a", T_out, [("x", 1.0)]))
 
     t, h = term(400.0, 400.0), 0.04
     fd_in = (term(400.0 + h, 400.0).dP - term(400.0 - h, 400.0).dP) / (2 * h)

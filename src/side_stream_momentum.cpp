@@ -380,47 +380,51 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
   return out;
 }
 
-double duct_heat_station(int k, int cells) {
+double duct_march_station(int k, int cells) {
   if (cells < 1 || k < 0 || k > cells) {
-    throw std::invalid_argument("duct_heat_station: k from 0 to cells, cells at least 1");
+    throw std::invalid_argument("duct_march_station: k from 0 to cells, cells at least 1");
   }
   const double r = static_cast<double>(k) / cells;
   return 1.0 - r * r * (3.0 - 2.0 * r);
 }
 
-HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area,
-                            const std::vector<double>& phi) {
+MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
+                          const std::vector<double>& X, double area_in, double area_out,
+                          const std::vector<double>& phi) {
   if (std::min(Tt_in, Tt_out) < thermo::T_FLOOR) {
     const double T_in = std::max(Tt_in, thermo::T_FLOOR);
     const double T_out = std::max(Tt_out, thermo::T_FLOOR);
-    HeatedRise at = duct_heated_rise(m, P, T_in, T_out, X, area, phi);
+    MarchRise at = duct_march_rise(m, P, T_in, T_out, X, area_in, area_out, phi);
     at.d_dT_in *= T_in == Tt_in ? 1.0 : 0.0;
     at.d_dT_out *= T_out == Tt_out ? 1.0 : 0.0;
     return at;
   }
-  if (!(area > 0.0) || !(P > 0.0) || std::isnan(Tt_in + Tt_out) || !(m >= 0.0) ||
-      phi.size() < 2 || !std::all_of(phi.begin(), phi.end(), [](double f) { return f >= 0.0; })) {
+  if (!(std::min(area_in, area_out) > 0.0) || !(P > 0.0) || std::isnan(Tt_in + Tt_out) ||
+      !(m >= 0.0) || phi.size() < 2 ||
+      !std::all_of(phi.begin(), phi.end(), [](double f) { return f >= 0.0; })) {
     throw std::invalid_argument(
-        "duct_heated_rise: area and P must be positive, m and phi not negative, both Tt numbers, "
+        "duct_march_rise: areas and P must be positive, m and phi not negative, both Tt numbers, "
         "phi at two stations at least");
   }
   const std::size_t stations = phi.size();
   const int cells = static_cast<int>(stations) - 1;
   // Station k stands for half of the cell on either side.
-  const auto edge = [&](int k) { return duct_heat_station(k, cells); };
+  const auto edge = [&](int k) { return duct_march_station(k, cells); };
   const auto share = [&](int k) {
     return 0.5 * (edge(std::max(k - 1, 0)) - edge(std::min(k + 1, cells)));
   };
-  HeatedRise out;
+  MarchRise out;
   out.d_dphi.assign(stations, 0.0);
   const std::size_t n = X.size();
-  if (Tt_in == Tt_out || m == 0.0) {
+  const bool tapers = area_in != area_out;
+  // One friction at the mean phi, where nothing else changes on the way.
+  const bool plain = Tt_in == Tt_out && !tapers;
+  if (plain || m == 0.0) {
     double mean = 0.0;
     for (int k = 0; k <= cells; ++k) {
       mean += share(k) * phi[static_cast<std::size_t>(k)];
     }
-    const FrictionRise r = duct_friction_rise(m, P, Tt_out, X, area, mean);
+    const FrictionRise r = duct_friction_rise(m, P, Tt_out, X, area_out, mean);
     out.dP = r.dP;
     out.d_dm = r.d_dm;
     out.d_dP = r.d_dP;
@@ -434,77 +438,136 @@ HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
       return out;
     }
   }
-  // The static p on its way up, with its partials.
-  struct Static {
-    double p, by_m, by_P, by_in, by_out;
-    std::vector<double> by_phi, by_Y;
+  // A pressure on its way up, with its slopes by m, P, Tt_in, Tt_out, phi[k], Y.
+  struct Traced {
+    double v;
+    std::vector<double> d;
   };
-  Static s{P, 0.0, 1.0, 0.0, 0.0, std::vector<double>(stations, 0.0),
-           std::vector<double>(n, 0.0)};
-  double x = 1.0;  // where it is, from the inlet (0) to the outlet (1)
-  // Chains a step whose result has the partials (k by p, a by m, t_in and t_out
-  // by the two ends' Tt, y by Y).
-  const auto chain = [&](double p, double k, double a, double t_in, double t_out,
-                         const std::vector<double>& y, const std::vector<double>* y2) {
-    s.p = p;
-    s.by_m = k * s.by_m + a;
-    s.by_P *= k;
-    s.by_in = k * s.by_in + t_in;
-    s.by_out = k * s.by_out + t_out;
-    for (double& f : s.by_phi) {
-      f *= k;
+  const std::size_t of_phi = 4;
+  const std::size_t of_Y = of_phi + stations;
+  // k times the slopes of ``from``, plus those of a step in the gas of ``at``.
+  const auto step = [&](double v, const Traced& from, double k, double by_m, double by_T,
+                        double at, const std::vector<double>& by_Y) {
+    Traced to{v, from.d};
+    for (double& d : to.d) {
+      d *= k;
     }
-    for (std::size_t j = 0; j < n; ++j) {
-      s.by_Y[j] = k * s.by_Y[j] + y[j] + (y2 != nullptr ? (*y2)[j] : 0.0);
+    to.d[0] += by_m;
+    to.d[2] += by_T * (1.0 - at);
+    to.d[3] += by_T * at;
+    for (std::size_t q = 0; q < n; ++q) {
+      to.d[of_Y + q] += by_Y[q];
     }
+    return to;
   };
+  const auto less = [](Traced a, const Traced& b) {
+    a.v -= b.v;
+    for (std::size_t q = 0; q < a.d.size(); ++q) {
+      a.d[q] -= b.d[q];
+    }
+    return a;
+  };
+  const Traced zero{0.0, std::vector<double>(of_Y + n, 0.0)};
+  Traced p = zero;  // the static
+  p.v = P;
+  p.d[1] = 1.0;
+  double x = 1.0;          // where it is, from the inlet (0) to the outlet (1)
+  double area = area_out;  // the section it is in
   const auto Tt_at = [&](double at) { return Tt_in + at * (Tt_out - Tt_in); };
-  const std::vector<double> none(n, 0.0);
+  const auto area_at = [&](double at) { return area_in + at * (area_out - area_in); };
+  const std::vector<double> Y = mole_to_mass(X);
+  const auto sonic = [&](double at) {
+    const solver::SonicStatic son = solver::sonic_static_pressure(Tt_at(at), m / area, Y);
+    return step(son.P, zero, 0.0, son.dP_dG / area, son.dP_dTt, at, son.dP_dY);
+  };
+  const auto total = [&]() {
+    const StationHalfDrop head = channel_entry_head(m, p.v, Tt_at(x), X, area, 0.0);
+    return step(p.v + head.dP, p, 1.0 + head.d_dP, head.d_dm_a, head.d_dT, x, head.d_dY);
+  };
+  // What the duct has too little in total pressure where its static is held at
+  // the sonic one, all of it until the next friction (``rub``).
+  Traced lack = zero;
+  // The subsonic static of the total pressure Pt here, or the sonic one.
+  const auto come_to = [&](const Traced& Pt) {
+    const solver::ApproachStatic to =
+        solver::approach_static_pressure(Pt.v, Tt_at(x), m / area, Y, false);
+    if (to.choked) {
+      p = sonic(x);
+      lack = less(total(), Pt);
+      return;
+    }
+    p = step(to.P, Pt, to.dP_dPt, to.dP_dG / area, to.dP_dTt, x, to.dP_dY);
+    lack = zero;
+  };
   const auto heat_to = [&](double x_up) {
-    const double Tt = Tt_at(x_up);
-    const MergeFaceState f = chamber_merge_face_state(m, Tt, X, m, s.p, Tt_at(x), X, 0.0, area,
-                                                      false, true);
+    const MergeFaceState f = chamber_merge_face_state(m, Tt_at(x_up), X, m, p.v, Tt_at(x), X,
+                                                      0.0, area, false, true);
     if (f.choked) {
       out.choked = true;
-      const SonicStaticState son = sonic_static_state(Tt, m / area, X);
-      // dP*/dY by a forward difference, as sonic_static_pressure has it.
-      const solver::SonicStatic at =
-          solver::sonic_static_pressure(Tt, m / area, mole_to_mass(X));
-      chain(son.P, 0.0, son.dP_dG / area, son.dP_dTt * (1.0 - x_up), son.dP_dTt * x_up,
-            at.dP_dY, nullptr);
+      p = sonic(x_up);
     } else {
-      chain(f.P_face, f.dPf_dP, f.dPf_dm_main + f.dPf_dm_out,
-            f.dPf_dT_main * (1.0 - x_up) + f.dPf_dT * (1.0 - x),
-            f.dPf_dT_main * x_up + f.dPf_dT * x, f.dPf_dY, &f.dPf_dY_main);
+      p = step(f.P_face, p, f.dPf_dP, f.dPf_dm_main, f.dPf_dT_main, x_up, f.dPf_dY_main);
+      p = step(p.v, p, 1.0, f.dPf_dm_out, f.dPf_dT, x, f.dPf_dY);
     }
     x = x_up;
   };
-  // Friction first and last: next to a sonic outlet a jump back to hotter gas
-  // passes Mach 1 before any friction has slowed it, a choke that is not there.
+  // At one total pressure and temperature.
+  const auto section_to = [&](double x_up) {
+    const double before = p.v;
+    const Traced Pt = less(total(), lack);
+    area = area_at(x_up);
+    come_to(Pt);
+    out.dP_section += p.v - before;
+  };
+  const auto rub = [&](int k, double part) {
+    const std::size_t at = static_cast<std::size_t>(k);
+    const FrictionRise r = duct_friction_rise(m, p.v, Tt_at(x), X, area, phi[at] * part);
+    p = step(p.v + r.dP, p, 1.0 + r.d_dP, r.d_dm, r.d_dT, x, r.d_dY);
+    p.d[of_phi + at] += r.d_dphi * part;
+  };
+  // Friction first: next to a sonic outlet a jump back to hotter gas, or to a
+  // narrower section, passes Mach 1 before any friction has slowed it, a choke
+  // that is not there.
   for (int k = 0; k <= cells; ++k) {
     if (k > 0) {
+      // The section half on either side of the heat: second order together.
+      if (tapers) {
+        section_to(0.5 * (x + edge(k)));
+      }
       heat_to(edge(k));
+      if (tapers) {
+        section_to(edge(k));
+      }
     }
-    const std::size_t at = static_cast<std::size_t>(k);
-    const FrictionRise r = duct_friction_rise(m, s.p, Tt_at(x), X, area, phi[at] * share(k));
-    chain(s.p + r.dP, 1.0 + r.d_dP, r.d_dm, r.d_dT * (1.0 - x), r.d_dT * x, r.d_dY, nullptr);
-    s.by_phi[at] = r.d_dphi * share(k);
+    if (!(lack.v > 0.0)) {
+      rub(k, share(k));
+      continue;
+    }
+    // A duct that widens faster than its friction lets it is sonic at its
+    // inlet, and nowhere else. So the friction of the cell just passed makes up
+    // for what the section took too much, or the static stays the sonic one.
+    rub(k, 0.5 * (edge(k - 1) - edge(k)));
+    come_to(less(total(), lack));
+    if (lack.v > 0.0) {
+      out.choked = true;
+      lack = zero;
+    }
+    if (k < cells) {
+      rub(k, 0.5 * (edge(k) - edge(k + 1)));
+    }
   }
-  if (Tt_in == Tt_out) {
-    // The value is duct_friction_rise's; only the slopes by one end need the
-    // march.
-    out.d_dT_in = s.by_in;
-    out.d_dT_out = s.by_out;
-    out.d_dphi = std::move(s.by_phi);
-    return out;
+  const auto phi_slopes = p.d.begin() + static_cast<std::ptrdiff_t>(of_phi);
+  const auto Y_slopes = p.d.begin() + static_cast<std::ptrdiff_t>(of_Y);
+  out.d_dT_in = p.d[2];
+  out.d_dT_out = p.d[3];
+  out.d_dphi.assign(phi_slopes, Y_slopes);
+  if (plain) {
+    return out;  // its value is duct_friction_rise's, above
   }
-  out.dP = s.p - P;
-  out.d_dm = s.by_m;
-  out.d_dP = s.by_P - 1.0;
-  out.d_dT_in = s.by_in;
-  out.d_dT_out = s.by_out;
-  out.d_dphi = std::move(s.by_phi);
-  out.d_dY = std::move(s.by_Y);
+  out.dP = p.v - P;
+  out.d_dm = p.d[0];
+  out.d_dP = p.d[1] - 1.0;
+  out.d_dY.assign(Y_slopes, p.d.end());
   return out;
 }
 

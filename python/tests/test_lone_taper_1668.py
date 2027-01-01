@@ -208,8 +208,9 @@ def test_a_choked_contraction_solves_with_little_friction(
 @pytest.mark.parametrize("surface", ["smooth", "ribs"])
 @pytest.mark.parametrize("K", [0.5, 1.5])
 def test_an_entry_loss_ahead_of_a_choked_contraction(K: float, surface: str, reverse: bool) -> None:
-    """K heads of its exit's flow, on top of the sonic total pressure there;
-    reversed the entry is an exit and costs nothing."""
+    """K heads of its entry's flow (#1678; its exit's before, 2.8 times as much at
+    0.6), on top of the sonic total pressure; reversed the entry is an exit and
+    costs nothing."""
     g = _net(0.6, 4.0, f_mult=1e-3, entry_K=K, surface=surface)
     if reverse:  # drawn against its flow, which leaves by the small section
         g = _net(1.0 / 0.6, 1.0, f_mult=1e-3, entry_K=K, surface=surface)
@@ -221,9 +222,7 @@ def test_an_entry_loss_ahead_of_a_choked_contraction(K: float, surface: str, rev
     X = cb.mass_to_mole(_AIR)
     total = son + cb.channel_entry_head(m, son, 300.0, X, A, 0.0).dP
     if not reverse:
-        # At the throat's own state, smooth too (#1656, fixed by #1652).
-        T = cb.fanno_state_at_mach(m / A, 300.0, 1.0, X).T
-        total += K * m**2 / (2.0 * cb.density(T, son, X) * A**2)
+        total += K * _head(total, 300.0, m / _A, False)
     assert total == pytest.approx(4.0e5, rel=4e-3)
     assert r["d.choked"] == 1.0
 

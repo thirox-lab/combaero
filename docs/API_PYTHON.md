@@ -3133,7 +3133,7 @@ channel = ChannelElement("channel", "node2", "node3", length=2.0, diameter=0.05,
 # 10 random ducts, up to 0.3 % in short ones near Mach 1. Diagnostics: "choked",
 # "M_in_duct", "M_exit_duct".
 # On a ThermalWall (#551) the duct carries its heat in the momentum
-# (cb.duct_heated_rise, Tt linear from the feeding node's to the duct's exit
+# (cb.duct_march_rise, Tt linear from the feeding node's to the duct's exit
 # Tt); diagnostics "rayleigh_in_momentum" = 1. Into a plenum or chamber fed
 # by this duct alone, with no wall of its own, the exit Tt is that node's. Into
 # any other node (one mixing other streams, one with its own wall, a boundary)
@@ -4518,12 +4518,14 @@ set `extrapolated` (reported, not refused).
   (0.60 at 2.5), or of its first in a widening segment. `choked` is 1 for either; `M_in_duct` and `M_exit_duct` are the
   duct's own, below 1 where the pins choke. C++ `duct_friction_rise`. On a
   `ThermalWall` their heat is in this momentum too (#1665, C++
-  `duct_heated_rise`), Tt linear from the feeding node's to the duct's own exit
+  `duct_march_rise`), Tt linear from the feeding node's to the duct's own exit
   Tt as in a smooth duct (`rayleigh_in_momentum` = 1), and the friction factor
   with it, at the Re of the Tt at each of the march's stations. The drop at one density, above, is the incompressible
-  regime's. One segment tapered by up to 30 % is within
-  4 % of the same duct in 16; divide a stronger taper (up to 9 % at an area ratio
-  of 0.4, 15 % at 2; with much heat 6 % at 0.7, 18 % at 0.5 and 17 % at 2).
+  regime's. A tapered segment has each part of its friction in its own section
+  (#1678): one of 0.4 to 2 times its area is within 0.7 % of the same duct in 16.
+  With strong heat divide any duct, tapered or not: its wall has one heat
+  transfer coefficient (one against 16 segments of one section: up to 4 %
+  ribbed, 14 % with pins).
 - **Heat transfer.** The correlation gives the ribbed side; the smooth
   walls come from the base correlation and the channel average is the
   same area-weighted combination. The result exposes `h_ribbed` and `h_smooth`
@@ -4919,9 +4921,14 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
 ```
 
 - **Taper (#812).** `area` is the from-end's section; `area_to` (default: the
-  same) the to-end's. Set later as `area_from` and `area_to`, either moves the
-  mean section with it (#1674). Each end's station half-drop and joining jets use
-  their own section, friction the mean; the area change itself loses nothing. The
+  same) the to-end's, linear between. Set later as `area_from` and `area_to`,
+  either moves the mean section with it (#1674), which the heat transfer runs on.
+  Each end's station half-drop and joining jets use their own section, `entry_K`
+  that of the from-end, and the friction every section on the way (#1678), with
+  the round duct's hydraulic diameter there; a given `Dh` holds for the whole
+  segment. The flow of a long taper is within 0.7 % of one-dimensional flow with
+  friction (area ratio 0.5 to 2, to L/D 80, choked too), and the area change
+  itself loses nothing. The
   compressible row takes it at the gas's own states, the incompressible one adds
   Bernoulli's
   `cb.segment_area_change_drop` (m^2/(2 rho) (1/A_to^2 - 1/A_from^2), even in
