@@ -223,16 +223,19 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
 //
 // A heated flow is fastest at the outlet. A cooled one can be sonic ahead of it,
 // where cooling slows the gas more than friction speeds it up; further up it has
-// no subsonic state. The static is then held at the sonic one, the pressure left
+// no subsonic state. Where a cell's friction does not make up for what its heat
+// took too much, the static is held at the sonic one, the pressure left
 // over is lost there, and ``choked`` says so. It takes more heat than a wall of
 // that friction gives (Reynolds analogy): 1 of 120 random cooled ducts within it.
 //
-// Where a widening section slows the gas by more than friction speeds it up,
-// the flow is fastest at the inlet and can be sonic there and nowhere else, as
-// both go as 1 / D. A march from a lower pressure comes to Mach 1 before it: the
-// static is held, and the friction of a cell counts only by what it has over
-// what the section took too much. So the inlet's total pressure is then the
-// throat's own, and rises with the flow on both sides of the choke.
+// Along a widening duct the section counts less and less against the friction
+// (1 / A against 1 / D), so the Mach number falls first and rises later: it can be
+// sonic at either end, never between, unless it is cooled. Where the inlet is the
+// faster end, a march from a lower pressure comes to Mach 1 before it. The static
+// is then held, and the friction of a cell counts only by what it has over what
+// the section and the heat took too much. So the inlet's total pressure is the
+// throat's own, and the pressure needed is continuous in the flow and rises with
+// it on both sides of the choke.
 struct MarchRise {
   double dP = 0.0;         // P_in - P_out, both static [Pa]
   double dP_section = 0.0; // the part of it the changing section takes [Pa]
@@ -249,10 +252,10 @@ struct MarchRise {
 // 0.1 to 50 at pressure ratios 1.02 to 8, heat within the Reynolds analogy:
 //   steps              4       8       16      32
 //   heated,  max of 120  0.15    0.044   0.012   0.003
-//   cooled,  max of 120  0.55    0.11    0.024   0.005
+//   cooled,  max of 118  0.16    0.058   0.015   0.004
 // Second order, no plateau: 8 is where the largest is a tenth of a percent, at
-// 1 ms a call. Sonic inside, cooled at or past the analogy, it is first order and
-// low: 2 to 3 % at 8, and the inlet's static then 17 to 19 % off.
+// 1 ms a call. Sonic inside, cooled at or past the analogy (1 of 119 in it), it is
+// first order: up to 3 % at 8, and the inlet's static then 17 to 19 % off.
 // Tapers of area 0.5 to 2 (#1678), against one-dimensional flow integrated on its
 // own: 300 random ones of L/D 2 to 80, median 0.03 %, largest 0.64 % at 8 steps.
 constexpr int DUCT_MARCH_CELLS = 8;

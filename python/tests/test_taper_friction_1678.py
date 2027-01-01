@@ -345,3 +345,81 @@ def test_eight_cells_are_enough_and_four_are_not() -> None:
     assert cb.DUCT_MARCH_CELLS == 8
     assert error[1] < 0.35 * error[0]
     assert error[2] < 0.35 * error[1]
+
+
+@pytest.mark.parametrize("surface", ["smooth", "pins"])
+def test_an_entry_loss_ahead_of_a_choked_inlet(surface: str) -> None:
+    """K heads on top of the throat's total pressure, in a widening duct too. The
+    first pin row's choke left them out: 4.5 % too much at K 0.5, and a smooth inlet at Mach 1 reported
+    the far reservoir's 0.33."""
+    K, PR = 0.5, 4.0
+    flow = {}
+    for k in (0.0, K):
+        s, r = _solve(_net(2.0, 1.4, PR, surface=surface, entry_K=k))
+        flow[k] = r["d0.m_dot"]
+        assert r["d0.choked"] == 1.0
+        x = np.array(r["__x_solution__"]) * (1.0 + 1e-5)
+        J = s._residuals_and_jacobian(x)[1].toarray()  # noqa: SLF001
+        assert scaled_error(J, fd_jacobian(s, x), x).max() < 1e-6
+        last = r
+    if surface == "smooth":
+        assert last["d0.mach_in"] == last["d0.M_in_duct"] == 1.0
+    # The same Mach number ahead of the throat, so flow and total go together.
+    G = flow[0.0] / _A
+    P = float(_solver_tools.sonic_static_pressure(300.0, G, _AIR).P)
+    if surface == "pins":
+        P = float(_solver_tools.approach_static_pressure(PR * 1e5, 300.0, G, _AIR, False).P)
+    with_loss = P + cb.channel_entry_head(flow[0.0], P, 300.0, _X, _A, K).dP
+    assert flow[K] == pytest.approx(flow[0.0] * PR * 1e5 / with_loss, rel=1e-6)
+
+
+@pytest.mark.parametrize("m", [0.0, 1e-9])
+def test_at_rest_each_stations_friction_has_its_own_temperature(m: float) -> None:
+    """It took the outlet's in all of them at exactly no flow: 5 times the slope at
+    the inlet of a duct from 300 to 1500 K."""
+    share = [0.5 * (a - b) for a, b in zip(*_neighbours(), strict=True)]
+    T = [300.0 + 1200.0 * cb.duct_march_station(k, 8) for k in range(9)]
+    r = cb.duct_march_rise(m, 1.0e5, 300.0, 1500.0, _X, _A, _A, [100.0] * 9)
+    P_in = math.sqrt(1.0e10 + 2.0 * _R * 100.0 * sum(s * t for s, t in zip(share, T, strict=True)))
+    assert r.dP == pytest.approx(P_in - 1.0e5, rel=1e-6)
+    for d, s, t in zip(r.d_dphi, share, T, strict=True):
+        assert d == pytest.approx(s * _R * t / P_in, rel=1e-5)
+    x = [300.0, 1500.0]
+    for i, slope in enumerate((r.d_dT_in, r.d_dT_out)):
+        rise = []
+        for h in (0.1, -0.1):
+            y = list(x)
+            y[i] += h
+            rise.append(cb.duct_march_rise(m, 1.0e5, *y, _X, _A, _A, [100.0] * 9).dP)
+        assert slope == pytest.approx((rise[0] - rise[1]) / 0.2, rel=1e-6)
+
+
+def _neighbours() -> tuple[list[float], list[float]]:
+    x = [cb.duct_march_station(k, 8) for k in range(9)]
+    return [x[max(k - 1, 0)] for k in range(9)], [x[min(k + 1, 8)] for k in range(9)]
+
+
+@pytest.mark.parametrize(
+    ("ratio", "T_in", "K", "over"),
+    [
+        (1.75, 530.0, 1.83, 1.001),
+        (1.45, 516.0, 1.55, 1.001),
+        (2.05, 517.0, 1.79, 1.001),
+        (1.0, 480.0, 1.2, 1.001),
+        (0.7, 480.0, 1.2, 1.001),
+    ],
+)
+def test_a_step_past_mach_1_that_friction_makes_up_for_is_no_choke(
+    ratio: float, T_in: float, K: float, over: float
+) -> None:
+    """The heat's step, like the section's, can take more than the gas has before
+    the same cell's friction gives it back. What was short was lost there, and
+    the duct called choked: up to 21 % off in total pressure in 3,000 random
+    ducts, now 6 %, in those choked inside."""
+    m, T_out = 0.2, 300.0
+    P = over * float(_solver_tools.sonic_static_pressure(T_out, m / (ratio * _A), _AIR).P)
+    v = [m, P, T_in, T_out, K]
+    r, fine = (_march(v, _A, ratio * _A, cells=n) for n in (8, 128))
+    assert r.choked == fine.choked
+    total = [P + x.dP + cb.channel_entry_head(m, P + x.dP, T_in, _X, _A, 0.0).dP for x in (r, fine)]
+    assert total[0] == pytest.approx(total[1], rel=0.02)

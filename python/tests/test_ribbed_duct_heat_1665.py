@@ -171,10 +171,10 @@ def _flow(PR: float, T_in: float, T_out: float, K: float, cells: int) -> float:
 
 @pytest.mark.parametrize(
     ("PR", "T_in", "T_out", "K"),
-    [(7.44, 758.0, 367.0, 1.81), (4.93, 1015.0, 492.0, 1.92), (7.75, 592.0, 2272.0, 4.11)],
+    [(6.845, 1180.0, 286.0, 6.958), (2.412, 284.0, 1434.0, 4.204), (7.75, 592.0, 2272.0, 4.11)],
 )
 def test_the_steps_are_enough(PR: float, T_in: float, T_out: float, K: float) -> None:
-    """The three worst of 240 random ducts: a tenth of a percent at the default,
+    """The worst of 240 random ducts that are not sonic inside: a tenth of a percent at the default,
     not at half of it."""
     ref = _flow(PR, T_in, T_out, K, 200)
     error = [abs(_flow(PR, T_in, T_out, K, n) / ref - 1.0) for n in (cb.DUCT_MARCH_CELLS, 4)]

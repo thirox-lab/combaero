@@ -417,9 +417,38 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
   out.d_dphi.assign(stations, 0.0);
   const std::size_t n = X.size();
   const bool tapers = area_in != area_out;
+  if (m == 0.0) {
+    // No flux: P_in^2 = P^2 + 2 R sum(Tt phi), each station at its own Tt.
+    const double R = specific_gas_constant(X);
+    double sum = 0.0;
+    double by_in = 0.0;
+    double by_out = 0.0;
+    for (int k = 0; k <= cells; ++k) {
+      const double part = share(k) * phi[static_cast<std::size_t>(k)];
+      sum += part * (Tt_in + edge(k) * (Tt_out - Tt_in));
+      by_in += part * (1.0 - edge(k));
+      by_out += part * edge(k);
+    }
+    const double P_in = std::sqrt(P * P + 2.0 * R * sum);
+    out.dP = 2.0 * R * sum / (P_in + P);
+    out.d_dP = P / P_in - 1.0;
+    out.d_dT_in = R * by_in / P_in;
+    out.d_dT_out = R * by_out / P_in;
+    for (int k = 0; k <= cells; ++k) {
+      out.d_dphi[static_cast<std::size_t>(k)] =
+          share(k) * R * (Tt_in + edge(k) * (Tt_out - Tt_in)) / P_in;
+    }
+    const double MW = mwmix(X) / 1000.0;
+    std::vector<double> by_X(n);
+    for (std::size_t j = 0; j < n; ++j) {
+      by_X[j] = -R * sum / P_in * species_molar_mass(j) / 1000.0 / MW;
+    }
+    out.d_dY = mole_gradient_to_mass(X, by_X);
+    return out;
+  }
   // One friction at the mean phi, where nothing else changes on the way.
   const bool plain = Tt_in == Tt_out && !tapers;
-  if (plain || m == 0.0) {
+  if (plain) {
     double mean = 0.0;
     for (int k = 0; k <= cells; ++k) {
       mean += share(k) * phi[static_cast<std::size_t>(k)];
@@ -431,12 +460,7 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
     for (int k = 0; k <= cells; ++k) {
       out.d_dphi[static_cast<std::size_t>(k)] = share(k) * r.d_dphi;
     }
-    out.d_dY = r.d_dY;
-    // By Tt at either end: half of it, to what an even profile gives.
-    out.d_dT_in = out.d_dT_out = 0.5 * r.d_dT;
-    if (m == 0.0) {
-      return out;
-    }
+    out.d_dY = r.d_dY;  // by Tt at either end: from the march below
   }
   // A pressure on its way up, with its slopes by m, P, Tt_in, Tt_out, phi[k], Y.
   struct Traced {
@@ -460,12 +484,25 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
     }
     return to;
   };
-  const auto less = [](Traced a, const Traced& b) {
-    a.v -= b.v;
-    for (std::size_t q = 0; q < a.d.size(); ++q) {
-      a.d[q] -= b.d[q];
+  // a v + b w, its slopes with them.
+  const auto sum = [](const Traced& v, double a, const Traced& w, double b) {
+    Traced to = v;
+    to.v = a * v.v + b * w.v;
+    for (std::size_t q = 0; q < to.d.size(); ++q) {
+      to.d[q] = a * v.d[q] + b * w.d[q];
     }
-    return a;
+    return to;
+  };
+  const auto less = [&](const Traced& v, const Traced& w) { return sum(v, 1.0, w, -1.0); };
+  const auto times = [&](const Traced& v, const Traced& w) {
+    Traced to = sum(v, w.v, w, v.v);
+    to.v = v.v * w.v;
+    return to;
+  };
+  const auto over = [&](const Traced& v, const Traced& w) {
+    Traced to = sum(v, 1.0 / w.v, w, -v.v / (w.v * w.v));
+    to.v = v.v / w.v;
+    return to;
   };
   const Traced zero{0.0, std::vector<double>(of_Y + n, 0.0)};
   Traced p = zero;  // the static
@@ -485,7 +522,7 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
     return step(p.v + head.dP, p, 1.0 + head.d_dP, head.d_dm_a, head.d_dT, x, head.d_dY);
   };
   // What the duct has too little in total pressure where its static is held at
-  // the sonic one, all of it until the next friction (``rub``).
+  // the sonic one, until the next friction (``rub``) makes up for it.
   Traced lack = zero;
   // The subsonic static of the total pressure Pt here, or the sonic one.
   const auto come_to = [&](const Traced& Pt) {
@@ -499,15 +536,43 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
     p = step(to.P, Pt, to.dP_dPt, to.dP_dG / area, to.dP_dTt, x, to.dP_dY);
     lack = zero;
   };
+  // P + G^2 / rho here.
+  const auto impulse = [&]() {
+    const double G = m / area;
+    const double R = specific_gas_constant(X);
+    const ChamberStaticState at = chamber_static_state(Tt_at(x), p.v, G, X);
+    const ChamberStaticStateDX by = chamber_static_state_dX(Tt_at(x), p.v, G, X);
+    const double c = G * G * R / p.v;
+    const double MW = mwmix(X) / 1000.0;
+    std::vector<double> by_X(n);
+    for (std::size_t j = 0; j < n; ++j) {
+      by_X[j] = c * (by.dT_dX[j] - at.T * species_molar_mass(j) / 1000.0 / MW);
+    }
+    return step(p.v + c * at.T, p, 1.0 + c * (at.dT_dP - at.T / p.v),
+                (2.0 * G * R / p.v * at.T + c * at.dT_dG) / area, c * at.dT_dTt, x,
+                mole_gradient_to_mass(X, by_X));
+  };
   const auto heat_to = [&](double x_up) {
+    // At one impulse, less what it lacks: at one Tt and flux a total pressure
+    // moves it by P / Pt as much, rho Tt ds = -dPt / rho_t.
+    const bool lacks = lack.v > 0.0;
+    const Traced short_of = lacks ? times(lack, over(p, total())) : zero;
     const MergeFaceState f = chamber_merge_face_state(m, Tt_at(x_up), X, m, p.v, Tt_at(x), X,
-                                                      0.0, area, false, true);
+                                                      short_of.v * area, area, false, true);
     if (f.choked) {
-      out.choked = true;
-      p = sonic(x_up);
-    } else {
-      p = step(f.P_face, p, f.dPf_dP, f.dPf_dm_main, f.dPf_dT_main, x_up, f.dPf_dY_main);
-      p = step(p.v, p, 1.0, f.dPf_dm_out, f.dPf_dT, x, f.dPf_dY);
+      const Traced had = less(impulse(), short_of);
+      x = x_up;
+      p = sonic(x);
+      lack = times(less(impulse(), had), over(total(), p));
+      return;
+    }
+    const double by_side = f.dPf_dJ * area;
+    p = step(f.P_face, p, f.dPf_dP, f.dPf_dm_main, f.dPf_dT_main, x_up, f.dPf_dY_main);
+    p = step(p.v, p, 1.0, f.dPf_dm_out, f.dPf_dT, x, f.dPf_dY);
+    if (lacks) {
+      p = sum(p, 1.0, short_of, by_side);
+      p.v = f.P_face;
+      lack = zero;
     }
     x = x_up;
   };
@@ -543,9 +608,9 @@ MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
       rub(k, share(k));
       continue;
     }
-    // A duct that widens faster than its friction lets it is sonic at its
-    // inlet, and nowhere else. So the friction of the cell just passed makes up
-    // for what the section took too much, or the static stays the sonic one.
+    // The friction of the cell just passed makes up for what the section and the
+    // heat took too much, or the static stays the sonic one: no subsonic state
+    // here, and the pressure left over is lost.
     rub(k, 0.5 * (edge(k - 1) - edge(k)));
     come_to(less(total(), lack));
     if (lack.v > 0.0) {
