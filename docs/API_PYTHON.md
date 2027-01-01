@@ -5002,7 +5002,10 @@ first = CrossflowSegmentElement("s0", "plenum", "b1", length=0.01, area=4e-3,
   node at rest (`state_at_rest`: a plenum, a combustor, a boundary) takes static
   continuity and a momentum chamber takes Pt continuity. A flow that would leave
   below its sonic static P* leaves at P*: choked. The diagnostics `choked`,
-  `M_in_duct` and `M_exit_duct` report this duct.
+  `M_in_duct` and `M_exit_duct` report this duct. `mach_in` and `mach_out` are those
+  at the nodes: at a station the gas at the node's own pressure, half a station
+  away from the duct's, and at a node at rest the duct's own end. Each is in the
+  section of its end (#1699).
 - **`dP_momentum` is what the row applies (#1155).** Every row subtracts every
   momentum term in full and reports their sum: the station halves, the entry's
   (1 + K) q, a reversed exit's reservoir head, the exit head into a chamber, a
