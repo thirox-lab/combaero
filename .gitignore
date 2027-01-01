@@ -132,6 +132,7 @@ TODO.md
 /docs/**
 !/docs/**/
 !/docs/**/*.md
+!/docs/archive/figures/*.png
 
 # Benchmark run outputs (auto-generated, not for tracking)
 benchmarks/runs/

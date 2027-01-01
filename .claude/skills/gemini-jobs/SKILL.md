@@ -1,71 +1,95 @@
 ---
 name: gemini-jobs
-description: Use when giving combaero work to Gemini (the Antigravity CLI, agy), checking its quota, continuing or reading one of its runs, or handling a permission it asks for.
+description: Use when giving work to Gemini (the Antigravity CLI, agy), checking its quota, continuing or reading one of its runs, or handling a permission it asks for.
 ---
 
 # Gemini jobs
 
-Claude alone schedules Gemini's work on combaero: which task, when, with how many cores. The owner starts none, so nothing is done twice. [GEMINI.md](../../../GEMINI.md) holds the rules Gemini itself follows; this skill is the side that sends the work.
+Gemini is a helper that runs without a person in front of it. A project's lead
+session decides what it gets, when, and with how many cores; the owner starts
+none, so nothing is done twice. The project's `GEMINI.md` holds the rules Gemini
+itself follows; this skill is the side that sends the work.
 
-`agy` needs the Bash sandbox disabled (network and its own credentials).
+**One account for all projects.** Its quota is shared, and two large jobs at once
+ran it dry. So: one large job at a time over all projects. Before one, tell the
+other lead sessions what and for how long, and see whether one is running.
+
+`agy` needs the network and its own credentials: run it outside the sandbox.
+
+**The project's own part** (where briefs lie, which form of a command its
+permission list takes) is in its `docs/GEMINI_JOBS.md`, where it has one.
 
 ## Before a job
 
-1. **Quota:** `agy -p "/usage" --output-format json`. No tokens spent; it gives the fraction left and the reset time of the weekly and the 5-hour limit. Gemini cannot see its own quota. One large job at a time: two together ran it dry.
-2. **Cores:** Gemini's share comes out of Claude's. Write the number into the brief (`pytest -n 2`, `PYTEST_XDIST_AUTO_NUM_WORKERS=2`, `CMAKE_BUILD_PARALLEL_LEVEL=2`).
-3. **Overlap:** no task that touches code in an open PR or in another agent's hands. Stack it or wait.
+1. **Quota:** `agy -p "/usage" --output-format json`. Costs no tokens; gives what
+   is left and the reset time of the weekly and the 5-hour limit. Gemini cannot
+   see its own quota.
+2. **Cores:** its use counts in the share of the project that sends the job. Write
+   the number into the brief, as the commands take it (`pytest -n 2`, `make -j2`).
+3. **Overlap:** nothing that touches code in an open pull request or in another
+   agent's hands. Stack it or wait.
 
-What it is good at: a second read of a PR, clear-cut bugs, refactoring behind a safety net it writes first, screening many files. Keep open design questions and new constants for yourself.
+**Good at:** a second read of a pull request or a study, clear-cut bugs,
+refactoring behind tests it writes first, screening many files or documents.
+**Keep for yourself:** open design questions, new constants, conclusions.
+
+**Not to it:** data its project has not released, what a blind test hides, papers
+under copyright unless the owner agreed. It is an outside service.
 
 ## The brief
 
-One file in `tmp/agent-inbox/`, complete in itself, since a resume can lose earlier messages:
-- the goal, the issue or PR, and the head SHA; what is out of scope;
+One file, complete in itself, since a resume can lose earlier messages:
+- the goal, the issue or pull request and the version; what is out of scope;
 - "done when", with the exact checks and the numbers to report;
-- the worktree and branch (own venv), the core limit, and who opens the PR;
-- "Report what you did not run. No ping. On a refused command, stop and name the rule you need."
+- the working copy and branch, its own environment, the core limit, and who opens
+  the pull request;
+- "Report what you did not run. On a refused command, stop and name the rule you
+  need."
 
 For a review, give the code and the goal, not your conclusion.
 
-Commands that its permission list refuses in a form we tend to write:
+Its permission list matches the form of a command: a relative path where a rule
+has one, `python -m pytest` and not the script. Write the commands into the brief
+in the form that is allowed.
 
-| Not | But |
-|---|---|
-| `.venv/bin/pytest` | `.venv/bin/python -m pytest` |
-| an absolute path to a script | run it from the worktree with a relative one |
-| a built test binary | `ctest --test-dir build -R <name> --output-on-failure` |
-| `cp` to keep a copy | commit first, `git checkout HEAD~1 -- <files>`, test, `git checkout HEAD -- <files>` |
-
-A job that only reads: `--mode plan`, and "no shell, built-in tools only" in the brief.
+A job that only reads: `--mode plan`, and "no shell, built-in tools only" in the
+brief.
 
 ## Running it
 
-```bash
-env -u VIRTUAL_ENV agy -p "Read tmp/agent-inbox/brief_<job>.md and do it." --output-format json > tmp/agent-inbox/gemini_<job>_out.json 2> tmp/agent-inbox/gemini_<job>_err.txt
-```
+    agy -p "Read <brief> and do it." --output-format json > out.json 2> err.txt
 
-- Run it in the background. A round takes minutes to 3 hours.
-- **A fresh conversation per job.** Keep its `conversation_id` with the brief; continue with `agy -r <id> -p "..."`.
-- **Never resume a conversation of the owner's,** in the terminal or on the web page, and never use `--continue`. Two writers fork its history, and Gemini then answers from the old branch.
+- In the background. A round takes minutes to 3 hours.
+- **A fresh conversation per job.** Keep its `conversation_id` with the brief;
+  continue with `agy -r <id> -p "..."`.
+- **Never resume a conversation of the owner's,** in the terminal or on the web
+  page, and never use `--continue`. Two writers fork its history, and Gemini then
+  answers from the old branch.
 
 ## Reading the result
 
-| The run shows | It means |
+| the run shows | it means |
 |---|---|
-| `status: SUCCESS`, empty `response` | a command was refused: see `denied_actions` and the `.err` file |
-| a quota error | wait for the reset time in the `.err` file, then resume the same id |
-| progress lines and no report | it stopped early: read `git status` in its worktree before resuming |
+| `status: SUCCESS`, empty `response` | a command was refused: see `denied_actions` and the error file |
+| a quota error | wait for the reset time in the error file, then resume the same id |
+| progress lines and no report | it stopped early: read the state of its working copy before resuming |
 
 Then, before anything reaches the owner:
-- **Re-measure every claim.** "Fixed" has been used for a smaller jump and for an unchanged slowdown; "root-caused" is an explanation. A constant it picked needs its scan (CLAUDE.md). Savings are estimated too high.
-- **Check what it changed unasked,** above all in tests and test harnesses.
-- An independent review where CLAUDE.md asks for one, with the verdict on the PR, and at most 5 rounds.
+- **Measure every claim again.** "Fixed" has been used for a smaller error and for
+  an unchanged slowdown; "root cause" for an explanation nobody tested. A constant
+  it picked needs its scan (`model-provenance`). Savings are estimated too high.
+- **Look for what it changed unasked,** above all in tests.
+- A review by someone else where the project asks for one.
 
 ## When it needs a permission
 
-Neither agent edits Gemini's settings, and nothing is granted by working around a refusal.
+Nobody but the owner edits Gemini's settings, and a refusal is not worked around.
 
-1. **Gemini stops** and reports the command, what it is for, and what it would do without it. It tries nothing else on its own.
-2. **Claude screens it.** Is it needed for the task? Does an allowed command do the same? If so, answer that and resume; the owner need not hear of it.
-3. **Otherwise ask the owner,** in one short message: the exact rule to paste, as narrow as the task allows; why; what it would let Gemini do beyond the task; your recommendation.
-4. **The owner decides and edits the settings.** A headless run reads them at its start, so resume after the edit. On a no, change the task or do that part yourself.
+1. **Gemini stops** and reports the command, what it is for, and what it would do
+   without it.
+2. **The lead session screens it.** Not needed, or an allowed command does the
+   same: answer that and resume.
+3. **Otherwise ask the owner** in one short message: the exact rule, as narrow as
+   the task allows; why; what it would allow beyond the task; your recommendation.
+4. **The owner decides and edits the settings.** A run reads them at its start:
+   resume after the edit. On a no, change the task or do that part yourself.
