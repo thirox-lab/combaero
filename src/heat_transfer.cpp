@@ -1414,7 +1414,8 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   };
 
   // Where a set of streams is at rest with nothing that flows behind any of
-  // their walls, no heat passes, whichever one starts (#1245).
+  // their walls, no heat passes, whichever one starts (#1245). A wall that
+  // conducts nothing leads to nothing.
   const auto flows = [&](int S, double C) {
     return S >= 0 ? gases[static_cast<std::size_t>(S)].m > 0.0 : C > 0.0;
   };
@@ -1425,7 +1426,8 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     for (std::size_t j = 0; j < n; ++j) {
       const auto &w = walls[j];
       const auto is_warm = [&](int S) { return S >= 0 && warm[static_cast<std::size_t>(S)]; };
-      if (still[j] && (flows(w.stream_a, w.C_a) || flows(w.stream_b, w.C_b) ||
+      if (still[j] && w.UA > 0.0 && w.share > 0.0 &&
+          (flows(w.stream_a, w.C_a) || flows(w.stream_b, w.C_b) ||
                        is_warm(w.stream_a) || is_warm(w.stream_b))) {
         still[j] = false;
         more = true;
@@ -1450,7 +1452,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   };
   for (std::size_t j = 0; j < n; ++j) {
     for (std::size_t s = 0; s < 2; ++s) {
-      if (gap_of(j, s) < 0 || walls[j].dT == 0.0) {
+      if (gap_of(j, s) < 0 || still[j] || walls[j].dT == 0.0) {
         continue;
       }
       const auto &w = walls[j];

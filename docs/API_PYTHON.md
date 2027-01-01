@@ -1596,7 +1596,8 @@ NTU ~ 1 and drove a stalled stream below 0 K.
 - **Model limit:** h and cp are constant along the wall: h at the inlet's state, cp
   the secant to the outlet. Segment the wall where they change much along it.
 - **Reported:** `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
-  (`Q / (C_min dT)`), `{wall}.counterflow` (1.0 or 0.0).
+  (`Q / (C_min dT)`, of the wall alone where it shares a stream),
+  `{wall}.counterflow` (1.0 or 0.0).
 
 Each side's heat goes into that element's `to_node` (or the node itself when
 the wall names a node). A **pressure boundary** cannot take it -- its state is

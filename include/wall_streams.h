@@ -19,7 +19,8 @@
 // these matrices is a share of a temperature, positive, and is formed without
 // differences, so that no stream can pass the temperatures around it, and nothing
 // grows as exp(NTU), the way a single exponential of the whole wall does. What the
-// rounding of all slices adds up to is some 1e-17 of the heat times the NTU. A wall
+// rounding of all slices adds up to is some 1e-16 of the heat times the NTU, 1e-15
+// at worst. A wall
 // that shares no stream is epsilon-NTU, in closed form.
 
 namespace combaero {

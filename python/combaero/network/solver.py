@@ -11784,7 +11784,8 @@ class NetworkSolver:
                 sol_dict[f"{wid}.Q"] = Q_passed
                 sol_dict[f"{wid}.T_hot"] = passed.T_hot
                 # The exchange: UA, NTU on the smaller capacity rate, and the
-                # effectiveness Q / (C_min dT) (0 between two reservoirs).
+                # effectiveness Q / (C_min dT), of the wall alone where it shares a
+                # stream (0 between two reservoirs).
                 C_min = min(cap_a.C, cap_b.C)
                 sol_dict[f"{wid}.UA"] = float(wall_res.UA)
                 sol_dict[f"{wid}.NTU"] = (

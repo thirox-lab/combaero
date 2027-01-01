@@ -176,7 +176,8 @@ Matrix inverse(Matrix a) {
 // mean where it falls as e^(-z x).
 std::pair<double, double> inlet_over_mean(double z) {
   if (z < 1e-3) {
-    return {1.0 + z / 2.0 + z * z / 12.0, 0.5 + z / 6.0 - z * z * z / 180.0};
+    const double z2 = z * z;
+    return {1.0 + z / 2.0 + z2 / 12.0 - z2 * z2 / 720.0, 0.5 + z / 6.0 - z * z2 / 180.0};
   }
   const double e = std::exp(-z);
   const double f = -std::expm1(-z);

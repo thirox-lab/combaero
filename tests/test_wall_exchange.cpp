@@ -643,3 +643,47 @@ TEST(WallSet, TheHeatCapacityOfSteamAndMethaneSettles) {
     }
   }
 }
+
+// Behind a wall that conducts nothing, or whose heat nothing takes up, nothing
+// flows: two gases at rest pass no heat, whichever one starts. Counted as a way
+// out, such a wall gave a slope of 250 K.
+TEST(WallSet, AWallWithoutConductanceLeadsNowhere) {
+  for (const auto& [UA, share] : {std::pair{0.0, 1.0}, std::pair{100.0, 0.0}}) {
+    const auto r = heat_of({{0, 1, 100.0, 0.0, 0.0, 500.0, false, 1.0},
+                            {0, -1, UA, 0.0, kInf, 0.0, false, share}});
+    EXPECT_EQ(r.Q[0], 0.0);
+    EXPECT_EQ(r.dQ_dC[0][0], 0.0) << UA;
+    EXPECT_EQ(r.dQ_dC[0][1], 0.0) << UA;
+  }
+}
+
+// A wall of a gap at rest with nothing that flows behind it takes none of the
+// gap's gas from another one: 78 K for the 100 K of the gas that starts.
+TEST(WallSet, AWallToStillGasTakesNothingOfAGap) {
+  WallOnStreams dead{-1, -1, 100.0, 0.0, 0.0, 100.0, false, 1.0};
+  WallOnStreams live{-1, -1, 100.0, 0.0, kInf, 100.0, false, 1.0};
+  dead.gap_a = live.gap_a = 0;
+  const auto r = heat_of({dead, live});
+  EXPECT_NEAR(r.dQ_dC_a[1][1], 100.0, 1e-9);
+  EXPECT_EQ(r.dQ_dC_a[1][0], 0.0);
+  EXPECT_EQ(r.dQ_dC_b[1][0], 0.0);
+}
+
+// The closed form's series for small walls, against differences of a wall's heat
+// on either side of where it takes over.
+TEST(WallSet, TheSlopesOfASmallLoneWall) {
+  const auto Q = [](double UA) {
+    return heat_of({{0, -1, UA, 1.0, kInf, 100.0, false, 1.0}}).Q[0];
+  };
+  for (double UA : {2e-4, 9e-4, 1.1e-3, 1e-2}) {
+    const double h = 0.1 * UA;
+    const auto r = heat_of({{0, -1, UA, 1.0, kInf, 100.0, false, 1.0}});
+    EXPECT_NEAR(r.Q[0], -100.0 * std::expm1(-UA), 1e-13) << UA;
+    // d/dUA of 1 - e^-UA, and by C of C (1 - e^(-UA / C))
+    EXPECT_NEAR(r.dQ_dUA[0][0], 100.0 * std::exp(-UA), 1e-12 * 100.0) << UA;
+    EXPECT_NEAR(r.dQ_dC[0][0], -100.0 * std::expm1(-UA) - 100.0 * UA * std::exp(-UA),
+                1e-6 * UA * UA * 100.0)
+        << UA;
+    EXPECT_NEAR((Q(UA + h) - Q(UA - h)) / (2.0 * h), r.dQ_dUA[0][0], 1e-2 * UA * UA * 100.0);
+  }
+}

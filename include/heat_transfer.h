@@ -759,9 +759,10 @@ WallCouplingResult wall_exchange_and_jacobian(
 // lose its size of the 1e16 a double holds. (A stream's only wall has the heat the
 // stream takes up, at any C.) Worst of 400 random sets, against 1e10: heats and
 // outlets 1e-2 (1e7), 2e-4 (1e8), 1e-5 (1e9), 5e-8 (1e11); slopes of a gas at rest
-// 6e-5, 9e-6, 8e-6, 8e-5. Well beyond it the outlet of a stream between several
-// walls is no longer held by its surroundings: what is left of its heat is below
-// the rounding of theirs. In a network such a stream's conductance fades before
+// 6e-5, 9e-6, 8e-6, 8e-5. Not to be relied on where several gases beyond the limit
+// exchange heat among themselves: their heat is no straight line in C there, and
+// can be off by a quarter and more, and their outlets with it. In a network the
+// conductance of a stream between several walls fades long before
 // (MIXER_HEAT_MDOT_FLOOR).
 constexpr double kWallSetMaxNtu = 1e9;
 // The outlets and their cp settle each other, to this part of C: the heats are at
