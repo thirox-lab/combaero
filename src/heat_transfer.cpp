@@ -1545,7 +1545,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   each_side([&](std::size_t j, std::size_t s, std::size_t i) {
     const int far = number(j, 1 - s);
     const bool alone = washes[i] == 1 && (far < 0 || washes[static_cast<std::size_t>(far)] == 1);
-    least[i] += alone ? 0.0 : walls[j].share * walls[j].UA / kWallSetMaxNtu;
+    least[i] += alone ? 0.0 : walls[j].share * walls[j].UA;
   });
 
   WallSetResult out;
@@ -1566,12 +1566,11 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   for (std::size_t i = 0; i < streams; ++i) {
     C[i] = capacity(i, 0.0);
   }
-  // A stream nearly at rest is solved at the least C, and its heat taken along
-  // its slope from there.
+  // A stream next to rest is solved at a least C.
   std::vector<double> C_used(count);
-  const auto solve = [&](bool with_slopes) {
+  const auto solve = [&](bool with_slopes, double most_ntu) {
     for (std::size_t i = 0; i < count; ++i) {
-      C_used[i] = std::max(C[i], least[i]);
+      C_used[i] = std::max(C[i], least[i] / most_ntu);
     }
     each_side([&](std::size_t j, std::size_t s, std::size_t i) {
       rate(j, s) = walls[j].share * walls[j].UA / C_used[i];
@@ -1579,7 +1578,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     return stream_wall_drives(count, along, with_slopes);
   };
   for (int pass = 0; pass < kWallSetCpPasses; ++pass) {
-    const StreamWallDrives now = solve(false);
+    const StreamWallDrives now = solve(false, kWallSetMaxNtu);
     double moved = 0.0;
     for (std::size_t i = 0; i < streams; ++i) {
       const double next = capacity(i, now.rise[i]);
@@ -1590,7 +1589,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
       break;
     }
   }
-  const StreamWallDrives means = solve(slopes);
+  const StreamWallDrives heats = solve(false, kWallSetMaxNtu);
 
   // A stream's only wall has the heat that stream takes up: exact however large
   // the wall, where the small difference of two temperatures is not. Of two such
@@ -1609,28 +1608,18 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
       continue;
     }
     if (by_rise[i] < 0) {
-      out.Q[i] = walls[i].UA * means.drive[i];
+      out.Q[i] = walls[i].UA * heats.drive[i];
     } else {
       const auto k = static_cast<std::size_t>(number(i, static_cast<std::size_t>(by_rise[i])));
-      out.Q[i] = side_sign(by_rise[i]) * C[k] * means.rise[k] / walls[i].share;
+      out.Q[i] = side_sign(by_rise[i]) * C[k] * heats.rise[k] / walls[i].share;
     }
   }
-  const bool at_least = [&] {
-    for (std::size_t i = 0; i < count; ++i) {
-      if (C_used[i] != C[i]) {
-        return true;
-      }
-    }
-    return false;
-  }();
-  if (!slopes && !at_least) {
+  if (!slopes) {
     return out;
   }
-  if (!slopes) {  // a stream nearly at rest takes its slope in C
-    WallSetResult full = wall_set_exchange_and_jacobian(walls, gases, true);
-    out.Q = std::move(full.Q);
-    return out;
-  }
+  // Their slopes at a larger one: next to rest they no longer change, and what the
+  // rounding takes of them grows with the NTU.
+  const StreamWallDrives means = solve(true, kWallSetSlopeNtu);
 
   // Slopes of the heats and the rises by the C's and by each wall's UA, dT and
   // share, the C's as they are; rate = share UA / C.
@@ -1712,9 +1701,6 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     }
     std::vector<double> by_C(count, 0.0);
     for (std::size_t k = 0; k < count; ++k) {
-      if (by_rise[i] < 0 || number(i, static_cast<std::size_t>(by_rise[i])) != static_cast<int>(k)) {
-        out.Q[i] += Q_C[i][k] * (C[k] - C_used[k]);
-      }
       for (std::size_t c = 0; c < count; ++c) {
         by_C[c] += Q_C[i][k] * dC[k][c];
       }

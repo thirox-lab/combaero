@@ -754,17 +754,13 @@ WallCouplingResult wall_exchange_and_jacobian(
 // and those that cool likewise: a wall that passes nothing takes nothing.
 
 // Most transfer units of a stream in a set of several walls, all of its walls
-// together. Beyond, next to no flow, the others' heat is followed along its slope
-// in C from there: what that leaves out falls with the limit, while the slopes
-// lose its size of the 1e16 a double holds. (A stream's only wall has the heat the
-// stream takes up, at any C.) Worst of 400 random sets, against 1e10: heats and
-// outlets 1e-2 (1e7), 2e-4 (1e8), 1e-5 (1e9), 5e-8 (1e11); slopes of a gas at rest
-// 6e-5, 9e-6, 8e-6, 8e-5. Not to be relied on where several gases beyond the limit
-// exchange heat among themselves: their heat is no straight line in C there, and
-// can be off by a quarter and more, and their outlets with it. In a network the
-// conductance of a stream between several walls fades long before
-// (MIXER_HEAT_MDOT_FLOOR).
-constexpr double kWallSetMaxNtu = 1e9;
+// together, for the heats: 400 random sets with gases next to rest no longer
+// change from 1e11 on (3e-2 of the largest heat at 1e9).
+constexpr double kWallSetMaxNtu = 1e13;
+// And for their slopes, which no longer change next to rest, while rounding takes
+// its size of the 1e16 a double holds. Slopes by the C of a gas at rest, worst of
+// 300 random sets against 1e10: 6e-5 (1e7), 9e-6 (1e8), 8e-6 (1e9), 8e-5 (1e11).
+constexpr double kWallSetSlopeNtu = 1e9;
 // The outlets and their cp settle each other, to this part of C: the heats are at
 // rounding from 1e-11 down. Each pass leaves a tenth to a fifth for air, more for
 // steam or methane over a wide range (31 passes at most in 1,200 random sets of

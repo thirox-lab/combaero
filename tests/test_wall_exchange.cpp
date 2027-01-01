@@ -687,3 +687,19 @@ TEST(WallSet, TheSlopesOfASmallLoneWall) {
     EXPECT_NEAR((Q(UA + h) - Q(UA - h)) / (2.0 * h), r.dQ_dUA[0][0], 1e-2 * UA * UA * 100.0);
   }
 }
+
+// Three gases next to rest that exchange heat among themselves, the first between
+// the two others: they come to one temperature. Followed along a slope in C from
+// 1e9 NTU the first one's outlet was 25 K off, and its heat by 2.5e6 K.
+TEST(WallSet, GasesNextToRestAmongThemselves) {
+  const double C = 1e-12;
+  const double C_far = 1e-7;
+  const std::vector<SharedStream> gas = {{1e-15, 1000.0, {}, 1000.0}};
+  const auto r = wall_set_exchange_and_jacobian({{0, -1, 100.0, 0.0, C_far, 100.0, false, 1.0},
+                                                 {0, -1, 100.0, 0.0, C_far, 0.0, false, 1.0}},
+                                                gas);
+  const double drop = 100.0 * C_far / (C + 2.0 * C_far);
+  EXPECT_NEAR(r.T_out[0], 1000.0 - drop, 0.01);
+  EXPECT_NEAR(r.Q[0], C_far * (100.0 - drop), 1e-3 * C_far * 100.0);
+  EXPECT_NEAR(r.Q[1], -C_far * drop, 1e-3 * C_far * 100.0);
+}
