@@ -158,7 +158,7 @@ def test_two_ducts_that_share_a_wall_and_an_outlet(
 
 @pytest.mark.parametrize("outlet", ["boundary", "plenum"])
 @pytest.mark.parametrize(("T_in", "T_ext"), [(1500.0, 300.0), (300.0, 1500.0)])
-@pytest.mark.xfail(strict=True, reason="a slow stream's several walls fade (#1707)")
+@pytest.mark.xfail(strict=True, reason="a slow stream's several walls fade (#1710)")
 def test_one_wall_drawn_as_two_is_the_same_wall(T_in: float, T_ext: float, outlet: str) -> None:
     """Walls that share a stream lost their conductance below 1e-6 kg/s: in two
     halves the hot gas left at 1353 K for 300 K, with half of the flow."""
