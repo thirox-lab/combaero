@@ -12317,24 +12317,29 @@ class SplitterOutletElement(NetworkElement):
     def second_law_hint(self, sol: dict[str, Any]) -> str:
         """Why the second-law check refused this outlet: it needs its total
         pressure raised to carry its fraction (a pump, not a valve). Names the
-        outlet that should be the reference: the one needing the most."""
+        outlet that should be the reference: the one needing the most, or with
+        the flow running back into the inlet the lowest."""
         if self.reference:
             return ""
         Pt_in = sol.get(f"{self.from_node}.Pt")
         Pt_out = delivery_Pt(sol, self.id, self.to_node)
-        if Pt_in is None or Pt_out is None or not float(Pt_out) > float(Pt_in):
+        if Pt_in is None or Pt_out is None:
+            return ""
+        way = -1.0 if float(sol.get(f"{self.id}.m_dot", 0.0)) < 0.0 else 1.0
+        rise = way * (float(Pt_out) - float(Pt_in))
+        if not rise > 0.0:
             return ""
         need = {
-            eid: float(delivery_Pt(sol, eid, nid, float("nan")))
+            eid: way * float(delivery_Pt(sol, eid, nid, float("nan")))
             for eid, nid in self._outlet_nodes.items()
         }
         worst = max(need, key=lambda k: need[k] if math.isfinite(need[k]) else -math.inf)
         ref_node = self._outlet_nodes.get(self._reference_id, self._reference_id)
         return (
             f"Flow splitter '{self.splitter}': outlet '{self.to_node}' needs its total "
-            f"pressure raised by {float(Pt_out) - float(Pt_in):.4g} Pa to carry fraction "
-            f"{self.fraction:g}, which no valve does. The reference outlet "
-            f"'{ref_node}' is not the most resistive path; make "
+            f"pressure raised by {rise:.4g} Pa to carry fraction "
+            f"{self.fraction:g}, which no valve does. The reference outlet '{ref_node}' "
+            f"{'is not the most resistive path' if way > 0.0 else 'is not the lowest'}; make "
             f"'{self._outlet_nodes.get(worst, worst)}' the reference."
         )
 
