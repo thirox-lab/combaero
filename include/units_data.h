@@ -1169,6 +1169,7 @@ inline constexpr Entry function_units[] = {
     {"SharedStream::m", "-", "kg/s"},
     {"SharedStream::T_in", "-", "K"},
     {"SharedStream::X", "-", "mol/mol"},
+    {"SharedStream::cp", "-", "J/(kg*K)"},
     {"WallOnStreams::UA", "-", "W/K"},
     {"WallOnStreams::C_a", "-", "W/K"},
     {"WallOnStreams::C_b", "-", "W/K"},

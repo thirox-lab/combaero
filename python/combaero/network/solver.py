@@ -171,9 +171,10 @@ class _WallSet:
 @dataclass
 class _WallExchange:
     """A wall's exchange (#627): its two sides (``b`` None without a stream
-    there, #970), their capacity rates and the coupling, with its own epsilon-NTU
-    slopes. ``shared``: the set of walls it shares streams with and its place
-    there; ``result.Q`` is then its heat among them."""
+    there, #970), their capacity rates and the coupling. As read, ``result`` is
+    that of the wall alone; ``shared``: the set of walls joined with it through
+    streams, maybe itself only, and its place there, whose heat ``result.Q`` is
+    then (#1707)."""
 
     wall: Any
     a: _WallSide
@@ -411,10 +412,12 @@ class _WallReader:
             if alone.wall is wall:
                 result = copy.copy(alone.result)
                 result.Q = known.heat.Q[i]
+                # Q / (C_min dT). Beside other walls that is no measure: their
+                # heat passes through this one too, also with no dT at its inlets
+                # (82 and -82 at 1 K). There it stays the wall's own, if alone.
                 most = min(alone.cap_a.C, alone.cap_b.C) * float(result.drive)
-                result.effectiveness = (
-                    result.Q / most if most != 0.0 and math.isfinite(most) else 0.0
-                )
+                if len(known.walls) == 1 and most != 0.0 and math.isfinite(most):
+                    result.effectiveness = result.Q / most
                 return replace(alone, result=result, shared=(known, i))
         return None
 

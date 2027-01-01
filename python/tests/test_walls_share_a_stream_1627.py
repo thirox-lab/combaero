@@ -2,8 +2,8 @@
 
 Each wall used to exchange with the stream's whole capacity rate. Every wall
 alone kept to the epsilon-NTU limit, and two together could heat a gas past
-the gas that heated it. Walls that share streams are solved together now, each
-stream at one mean temperature that all its walls drive against (C++
+the gas that heated it. Walls that share streams are solved together now, from
+the streams' own equations along them (#1707, C++
 ``wall_set_exchange_and_jacobian``), and each wall's heat moves with what all
 the others read.
 """
@@ -503,7 +503,7 @@ def _outlets(
             _solver_tools.WallOnStreams(*e, UA, C[a], C[b], T[a] - T[b], turn[a] != turn[b])
             for e, (a, b, UA) in zip(ends, walls, strict=True)
         ],
-        [_solver_tools.SharedStream(c) for c in C],
+        [_solver_tools.SharedStream(c, 300.0, cp=1.0) for c in C],
     ).Q
     out = T.copy()
     for (a, b, _), Q in zip(walls, heat, strict=True):

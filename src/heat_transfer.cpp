@@ -1554,7 +1554,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     const SharedStream &gas = gases[i];
     out.T_out[i] = gas.T_in + rise;
     if (gas.X.empty()) {
-      return std::max(gas.m, rest);
+      return std::max(gas.m * gas.cp, rest);
     }
     const auto [cp, by_in, by_out] = cp_secant_mass_and_jacobian(gas.T_in, out.T_out[i], gas.X);
     out.dC_dT_in[i] = gas.m * (by_in + by_out);

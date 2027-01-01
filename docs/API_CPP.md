@@ -2278,7 +2278,8 @@ struct WallOnStreams {
 struct SharedStream {        // cp the secant between its inlet and its own outlet
     double m;                // [kg/s]
     double T_in;             // [K]
-    std::vector<double> X;   // [mol/mol]; empty: m is its capacity rate [W/K]
+    std::vector<double> X;   // [mol/mol]; empty: a fluid of constant cp
+    double cp;               // [J/(kg*K)], that one's
 };
 struct WallSetResult {
     std::vector<double> Q;   // per wall [W], positive A->B

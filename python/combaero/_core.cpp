@@ -8815,14 +8815,17 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
   py::class_<SharedStream>(
       m, "SharedStream",
       "The gas of a stream several walls share: its flow [kg/s], inlet\n"
-      "temperature [K] and mole fractions (empty: m is its capacity rate [W/K]).")
-      .def(py::init([](double flow, double T_in, std::vector<double> X) {
-             return SharedStream{flow, T_in, std::move(X)};
+      "temperature [K] and mole fractions, or without those a constant cp\n"
+      "[J/(kg*K)].")
+      .def(py::init([](double flow, double T_in, std::vector<double> X, double cp) {
+             return SharedStream{flow, T_in, std::move(X), cp};
            }),
-           py::arg("m"), py::arg("T_in") = 0.0, py::arg("X") = std::vector<double>{})
+           py::arg("m"), py::arg("T_in"), py::arg("X") = std::vector<double>{},
+           py::arg("cp") = 0.0)
       .def_readonly("m", &SharedStream::m, "[kg/s]")
       .def_readonly("T_in", &SharedStream::T_in, "[K]")
-      .def_readonly("X", &SharedStream::X, "[mol/mol]");
+      .def_readonly("X", &SharedStream::X, "[mol/mol]")
+      .def_readonly("cp", &SharedStream::cp, "[J/(kg*K)]");
   py::class_<WallSetResult>(
       m, "WallSetResult",
       "The heat of walls that share streams, and its Jacobian [i][j]: wall i's\n"

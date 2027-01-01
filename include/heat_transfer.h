@@ -759,12 +759,16 @@ WallCouplingResult wall_exchange_and_jacobian(
 // lose its size of the 1e16 a double holds. (A stream's only wall has the heat the
 // stream takes up, at any C.) Worst of 400 random sets, against 1e10: heats and
 // outlets 1e-2 (1e7), 2e-4 (1e8), 1e-5 (1e9), 5e-8 (1e11); slopes of a gas at rest
-// 6e-5, 9e-6, 8e-6, 8e-5.
+// 6e-5, 9e-6, 8e-6, 8e-5. Well beyond it the outlet of a stream between several
+// walls is no longer held by its surroundings: what is left of its heat is below
+// the rounding of theirs. In a network such a stream's conductance fades before
+// (MIXER_HEAT_MDOT_FLOOR).
 constexpr double kWallSetMaxNtu = 1e9;
-// The outlets and their cp settle each other: each pass leaves a tenth to a
-// fifth, to this part of C. The heats are at rounding from 1e-11 down; 1e-15 is
-// below it and runs to the last pass.
-constexpr double kWallSetCpTol = 1e-13;
+// The outlets and their cp settle each other, to this part of C: the heats are at
+// rounding from 1e-11 down. Each pass leaves a tenth to a fifth for air, more for
+// steam or methane over a wide range (31 passes at most in 1,200 random sets of
+// 200 to 3500 K). A rise below some 3 K has a cp no better than this to settle.
+constexpr double kWallSetCpTol = 1e-11;
 constexpr int kWallSetCpPasses = 60;
 
 struct WallOnStreams {
@@ -785,7 +789,8 @@ struct WallOnStreams {
 struct SharedStream {
   double m = 0.0;         // [kg/s], >= 0
   double T_in = 0.0;      // [K]
-  std::vector<double> X;  // [mol/mol]; empty: m is its capacity rate [W/K]
+  std::vector<double> X;  // [mol/mol]; empty: a fluid of constant cp
+  double cp = 0.0;        // [J/(kg*K)], that one's
 };
 
 struct WallSetResult {

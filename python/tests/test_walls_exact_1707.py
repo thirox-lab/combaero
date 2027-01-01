@@ -102,3 +102,30 @@ def test_a_duct_beside_a_cooled_one_stays_within_what_surrounds_it(m: float) -> 
     assert r["__success__"], r["__message__"]
     for k in range(2):
         assert 300.0 - 1e-5 < r[f"d{k}.Tt_out"] < 1500.0
+
+
+def test_the_effectiveness_of_a_wall_beside_others_is_its_own() -> None:
+    """Heat of its neighbours passes through it too, also where its own inlets
+    are equally warm: by that heat it came out at 82 and -82."""
+
+    def solved(T_b: float, outer: bool) -> dict:
+        g = FlowNetwork()
+        for k, T in (("a", 500.0), ("b", T_b)):
+            g.add_node(MassFlowBoundary(f"{k}i", m_dot=2e-3, Tt=T, Y=_Y))
+            g.add_node(PressureBoundary(f"{k}o", Pt=101325.0, Tt=300.0, Y=_Y))
+            surface = ConvectiveSurface(area=0.05)
+            g.add_element(ChannelElement(k, f"{k}i", f"{k}o", 0.5, 0.02, surface=surface))
+        layers = [WallLayer(1e-3, 20.0)]
+        g.add_wall(ThermalWall("shared", "a", "b", layers=layers))
+        if outer:
+            side = HeatLoss(T_ext=1500.0, h=1000.0)
+            g.add_wall(ThermalWall("outer", "a", None, side_b=side, layers=layers))
+        r = NetworkSolver(g).solve(timeout=30.0)
+        assert r["__success__"], r["__message__"]
+        return r
+
+    own = solved(300.0, False)["shared.effectiveness"]
+    for T_b in (300.0, 499.0, 500.0, 501.0):
+        r = solved(T_b, True)
+        assert r["shared.Q"] > 100.0
+        assert r["shared.effectiveness"] == pytest.approx(own, rel=0.1)

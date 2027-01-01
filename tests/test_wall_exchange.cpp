@@ -207,6 +207,7 @@ std::vector<SharedStream> streams_of(const std::vector<WallOnStreams>& walls) {
       if (S >= 0) {
         streams.resize(std::max(streams.size(), static_cast<std::size_t>(S + 1)));
         streams[static_cast<std::size_t>(S)].m = C;
+        streams[static_cast<std::size_t>(S)].cp = 1.0;
       }
     }
   }
@@ -283,13 +284,13 @@ TEST(WallSet, OneWallAloneIsEpsilonNtu) {
       const WallCouplingResult alone = exchange(c.C_a, c.C_b, cf);
       const WallOnStreams wall{-1, -1, alone.UA, c.C_a, c.C_b, kTa - kTb, cf, 1.0};
       EXPECT_NEAR(heat_of({wall}).Q[0], alone.Q,
-                  1e-11 * std::abs(alone.Q));
+                  1e-14 * std::abs(alone.Q));
       if (std::isinf(c.C_a)) {
         continue;
       }
       WallOnStreams on = wall;
       on.stream_a = 0;
-      EXPECT_NEAR(heat_of({on}).Q[0], alone.Q, 1e-11 * std::abs(alone.Q))
+      EXPECT_NEAR(heat_of({on}).Q[0], alone.Q, 1e-14 * std::abs(alone.Q))
           << c.C_a << " " << c.C_b;
       // A neighbour that hardly conducts leaves it alone.
       const auto pair = heat_of(
@@ -603,5 +604,42 @@ TEST(WallSet, GasNextToRestDoesNotMoveItsNeighboursHeat) {
     const auto r = heat_of({{0, -1, 2.0, 1.0, kInf, 900.0, false, 1.0},
                             {0, 1, 5.0, 1.0, C, 100.0, false, 1.0}});
     EXPECT_NEAR(r.Q[0], alone, 1e-9 * alone + 1e3 * C) << C;
+  }
+}
+
+// One wall between two gases that hardly flow. Held at a limit of their NTU only
+// the ratio of their flows would be lost: 1.5e-10 W for 4.0e-10. And from doubled
+// slices the heat was rounding at 1e18 NTU, 5e-14 W the wrong way for 4e-16.
+TEST(WallSet, AWallAloneBetweenCreepingGasesKeepsTheirRatio) {
+  for (bool cf : {false, true}) {
+    for (double C : {1e-3, 1e-9, 1e-12, 1e-18, 1e-25}) {
+      const double dT = 600.0;
+      const double most = cf ? C : C * 2.0 * C / (C + 2.0 * C);
+      const auto r = heat_of({{0, 1, 1.0, C, 2.0 * C, dT, cf, 1.0}});
+      EXPECT_NEAR(r.Q[0], most * dT, 1e-12 * most * dT) << C << cf;
+    }
+  }
+}
+
+// The cp a gas settles at is that to its outlet, also where it takes many passes:
+// steam and methane over a thousand kelvin. Stopped at 1e-9, or after 8 passes,
+// the heat misses the enthalpy by 1e-10 and more.
+TEST(WallSet, TheHeatCapacityOfSteamAndMethaneSettles) {
+  std::vector<double> steam(combaero::dry_air().size(), 0.0);
+  std::vector<double> methane = steam;
+  steam[combaero::species_index_from_name("H2O")] = 1.0;
+  methane[combaero::species_index_from_name("CH4")] = 1.0;
+  for (double size : {3.0, 30.0}) {
+    const std::vector<SharedStream> gas = {{1e-3, 300.0, methane}, {1e-3, 2400.0, steam},
+                                           {1.3e-3, 600.0, steam}};
+    const auto r = wall_set_exchange_and_jacobian(
+        {{0, 1, size, 0.0, 0.0, -2100.0, false, 1.0}, {1, 2, size, 0.0, 0.0, 1800.0, true, 1.0}},
+        gas);
+    const std::array<double, 3> taken = {-r.Q[0], r.Q[0] - r.Q[1], r.Q[1]};
+    for (std::size_t i = 0; i < 3; ++i) {
+      const double rise = gas[i].m * (combaero::h_mass(r.T_out[i], gas[i].X) -
+                                      combaero::h_mass(gas[i].T_in, gas[i].X));
+      EXPECT_NEAR(taken[i], rise, 1e-11 * std::abs(r.Q[0])) << size << " " << i;
+    }
   }
 }

@@ -1952,8 +1952,9 @@ class ThermalWall:
     - Each side's h is its element's own (the channel correlation's
       perimeter-mean h, its ``Nu_multiplier`` included), applied to this
       patch: there is no face-by-face h.
-    - Along the wall the exchange is the two streams' epsilon-NTU integral
-      (below); parallel or counter flow follows from ``orientation`` and the
+    - Along the wall the exchange is that of the streams' own equations, all
+      their walls together (#1707; epsilon-NTU for a wall that shares no
+      stream); parallel or counter flow follows from ``orientation`` and the
       flow signs.
     - No heat flows ALONG the metal: walls of elements in series (a duct and
       the next one downstream) exchange heat only through the fluid. Their

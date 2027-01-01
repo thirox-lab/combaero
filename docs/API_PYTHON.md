@@ -1554,8 +1554,8 @@ tube = ThermalWall(
 along the wall, `Q = eps(NTU, C_r) C_min (T_aw,a - T_aw,b)` at each stream's
 inlet, with `NTU = UA / C_min` and `C = |m| cp`, cp the secant from the stream's
 inlet to its own outlet (#1707; before, to the other stream's inlet). In the
-reported NTU and effectiveness it is the latter, so that `C_min dT` is the exact
-maximum. Behind a combustor the side's composition moves with the unknowns too:
+reported NTU and effectiveness it is the latter: `C_min dT` is then the most a
+wall can pass that shares no stream with another. Behind a combustor the side's composition moves with the unknowns too:
 `ChannelResult.dh_dY` and `dT_aw_dY` (smooth channels; ribbed and pin-fin
 surfaces carry the same `dh_dY`, `dT_aw_dY`, and pressure-drop composition
 slopes, #1619) and
@@ -1591,9 +1591,8 @@ NTU ~ 1 and drove a stalled stream below 0 K.
     by what each can pass, those that cool it likewise.
   - A wall between two ducts that end in one node, also a single one, is part of
     each duct's own exit gas, by which its momentum goes.
-  - `{wall}.NTU` is the wall's own, with the whole stream, and
-    `{wall}.effectiveness` its heat over what would bring that stream to the other
-    side's inlet temperature.
+  - `{wall}.NTU` and `{wall}.effectiveness` are the wall's own, as if no other
+    wall shared its streams.
 - **Model limit:** h and cp are constant along the wall: h at the inlet's state, cp
   the secant to the outlet. Segment the wall where they change much along it.
 - **Reported:** `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`

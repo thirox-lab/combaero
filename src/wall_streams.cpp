@@ -172,6 +172,44 @@ Matrix inverse(Matrix a) {
   return b;
 }
 
+// u = z / (1 - e^-z) and its slope, z >= 0: a wall's inlet difference over its
+// mean where it falls as e^(-z x).
+std::pair<double, double> inlet_over_mean(double z) {
+  if (z < 1e-3) {
+    return {1.0 + z / 2.0 + z * z / 12.0, 0.5 + z / 6.0 - z * z * z / 180.0};
+  }
+  const double e = std::exp(-z);
+  const double f = -std::expm1(-z);
+  return {z / f, (f - z * e) / (f * f)};
+}
+
+// One wall that shares no stream: epsilon-NTU, exact at any size, where the
+// rounding of the doubled slices would grow with it.
+struct Lone {
+  double drive = 0.0;
+  double by_dT = 0.0;
+  double by_rate_a = 0.0;
+  double by_rate_b = 0.0;
+};
+
+Lone lone_wall(const StreamWall &w) {
+  // In counterflow the difference falls towards the outlet of the stream that
+  // changes more, beside which the other enters with its whole rise: D = (dT - r
+  // D) / u, r the lesser rate.
+  const bool b_more = w.rate_b > w.rate_a;
+  const double most = b_more ? w.rate_b : w.rate_a;
+  const double less = b_more ? w.rate_a : w.rate_b;
+  const auto [u, slope] = inlet_over_mean(w.counterflow ? most - less : most + less);
+  Lone r;
+  r.by_dT = 1.0 / (u + (w.counterflow ? less : 0.0));
+  r.drive = w.dT * r.by_dT;
+  const double by_most = -r.drive * r.by_dT * slope;
+  const double by_less = w.counterflow ? -r.drive * r.by_dT * (1.0 - slope) : by_most;
+  r.by_rate_a = b_more ? by_less : by_most;
+  r.by_rate_b = b_more ? by_most : by_less;
+  return r;
+}
+
 // Streams that walls join, one to nf forward, then the backward ones.
 class Doubling {
  public:
@@ -488,6 +526,32 @@ StreamWallDrives stream_wall_drives(std::size_t streams, const std::vector<Strea
       }
     }
     if (mine.empty()) {
+      continue;
+    }
+    if (mine.size() == 1) {
+      const std::size_t j = mine.front();
+      const StreamWall &w = walls[j];
+      const Lone lone = lone_wall(w);
+      out.drive[j] = lone.drive;
+      if (slopes) {
+        out.by_dT[j][j] = lone.by_dT;
+        out.by_rate_a[j][j] = lone.by_rate_a;
+        out.by_rate_b[j][j] = lone.by_rate_b;
+      }
+      for (const bool side_a : {true, false}) {
+        const int side = side_a ? w.a : w.b;
+        if (side < 0) {
+          continue;
+        }
+        const auto i = static_cast<std::size_t>(side);
+        const double rate = side_a ? -w.rate_a : w.rate_b;
+        out.rise[i] = rate * lone.drive;
+        if (slopes) {
+          out.rise_by_dT[i][j] = rate * lone.by_dT;
+          out.rise_by_rate_a[i][j] = rate * lone.by_rate_a - (side_a ? lone.drive : 0.0);
+          out.rise_by_rate_b[i][j] = rate * lone.by_rate_b + (side_a ? 0.0 : lone.drive);
+        }
+      }
       continue;
     }
     // Folded, every stream is two: along the walls' first half, and along their
