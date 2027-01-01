@@ -172,6 +172,23 @@ def test_the_undiluted_gas_takes_the_wall_heat_into_its_node() -> None:
     assert T_inf == float(mix.Tt_mix)
 
 
+def test_the_undiluted_gas_of_a_creeping_duct_takes_all_of_its_heat() -> None:
+    """Below 1e-6 kg/s too (#1675): energy by hand, and the slopes there."""
+    from combaero.network._eval_context import EvalContext
+
+    s = _fresh()
+    x = _x(s)
+    i = s.unknown_names.index("h0.m_dot")
+    x[i] = m = 2e-7
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)
+    X = cb.mass_to_mole(Y_AIR)
+    h = cb.h_mass(T_HOT, X) + ctx.wall_Q["g"] / m
+    T_inf = ctx.film_inf[KEY][0]
+    assert T_inf == pytest.approx(cb.calc_T_from_h_mass(h, X), rel=1e-6)
+    assert T_inf < 500.0  # it comes to its 400 K coolant's temperature
+
+
 def test_one_pass_reads_the_wall_heat_at_this_x() -> None:
     """A single pass (cap 1) gives T_inf, and F, of x alone: on a fresh
     solver and after an evaluation at another x alike. The mix read the
@@ -234,8 +251,17 @@ def test_the_jacobian_reaches_the_wall_heat_in_the_undiluted_gas() -> None:
     s = _fresh()
     unmix = s._film_unmix
 
-    def no_wall_relay(nid, pid, stream_info, _walls, *rest):  # noqa: ANN001, ANN202
-        return unmix(nid, pid, stream_info, [], *rest)
+    relay_mix = s._relay_mix
+
+    def no_wall_relay(*args):  # noqa: ANN002, ANN202
+        def without_walls(out, nid, streams, mix, _walls, *rest):  # noqa: ANN001, ANN202
+            return relay_mix(out, nid, streams, mix, [], *rest)
+
+        s._relay_mix = without_walls
+        try:
+            return unmix(*args)
+        finally:
+            s._relay_mix = relay_mix
 
     s._film_unmix = no_wall_relay
     assert _jac_err(s, xp) > 10.0 * JAC_TOL

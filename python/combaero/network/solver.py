@@ -212,6 +212,57 @@ class _WallHeat:
             return ex.a.eid
         return ex.b.eid
 
+    @property
+    def limited(self) -> bool:
+        """Whether that stream limits this heat to what brings it to the other
+        side's temperature, so that it goes to nothing with its flow, and takes
+        up all of it. Not where
+        - it is a node's own side, which has no such limit, or both sides go
+          into this node: that gives the node nothing;
+        - a wall of the set radiates or has a film: those drive with other
+          temperatures than the two gases', and could take a stream past any of
+          them, and with it what the stream's other walls drive with;
+        - several walls share the stream: what it carries from one to the other
+          fades next to rest (``NetworkSolver._stream_fade``), and its own heat
+          with it. Taken whole it would hang on which way the gas last went."""
+        ex = self.exchange
+        side, cap = (ex.a, ex.cap_a) if self.to_a or ex.b is None else (ex.b, ex.cap_b)
+        if not math.isfinite(cap.C) or len(self.passes) != 1:
+            return False
+        walls = [ex.wall] if ex.shared is None else [e.wall for e in ex.shared[0].walls]
+        if any(w.film or w.radiation_a or w.radiation_b for w in walls):
+            return False
+        of_a_gap = getattr(side.obj, "wall_gas_node", None) is not None
+        return of_a_gap or sum(side.eid in w.endpoints for w in walls) == 1
+
+    @property
+    def partly(self) -> bool:
+        """Whether a stream of the set next to rest holds some of it back."""
+        ex = self.exchange
+        walls = [ex] if ex.shared is None else ex.shared[0].walls
+        return any(e.fade != 1.0 for e in walls)
+
+    def alone(self) -> "_WallHeat":
+        """This heat in the stream's own exit gas, before it meets the others of
+        the node (#672): given by what the other side takes up, also where that
+        goes into the same node. Of two heats of one stream that nearly cancel
+        none may be taken up in part and the other whole."""
+        ex = self.exchange
+        other = ex.cap_b if self.to_a else ex.cap_a
+        return _WallHeat(ex, self.to_a, (other,)) if len(self.passes) == 2 else self
+
+
+class _HeatLift(NamedTuple):
+    """What a mixer is given so that it takes up all of the heat its streams
+    limit (``NetworkSolver._mixer_heat``): that heat ``Q``, the factor on it, the
+    factor's slope by the flow into the mixer, and the part of ``Q`` the mixer
+    takes up then."""
+
+    Q: float = 0.0
+    factor: float = 1.0
+    slope: float = 0.0
+    taken: float = 1.0
+
 
 class _WallReader:
     """The walls as one pass sees them: the one place that puts a wall's
@@ -890,6 +941,15 @@ _STALL_COUNT_MIN_REL = 0.03
 # made (in a driven net, the hotter the node the less it flows), not the
 # network's. A dead end's root takes up < 1e-12 of its heat (#626).
 _HEAT_FADE_TOL = 1e-6
+# A wall's heat to a stream is at most what its flow times its heat capacity
+# can take, so heat per flow stays finite however little flows, and the mixer's
+# fade below MIXER_HEAT_MDOT_FLOOR has no reason there: it left rows that stand
+# nearly still hundreds of kelvin short of their wall (#1675). That heat is
+# taken up whole down to this flow [kg/s], then as the cube of the flow. Heat of
+# the array of #1675 at 50 Pa against 1e-15: 2e-4 off at 1e-8, 2e-6 at 1e-10,
+# 2e-8 at 1e-12; flows, evaluations and time are the same from 1e-8 to 1e-15.
+# Below 1e-12 the partials of a mix of several streams are 0 (kMixerNoFlowBand).
+_WHOLE_HEAT_MDOT = 1e-12
 # An element whose ends' Pt agree to this share has no drive (_gas_at_rest,
 # #1637). Loops at rest agree to 8e-13 or better (orifices of 1 mm to 20 cm, 2
 # and 30 bar, 350 nudged starts); the drives of a real flow through 1 um holes
@@ -4765,6 +4825,30 @@ class NetworkSolver:
             )
         return {w.id: tuple(members) for _, members in sets if len(members) > 1 for w in members}
 
+    @staticmethod
+    def _mixer_heat(walls: list[_WallHeat], streams: list[Any]) -> tuple[float, _HeatLift]:
+        """(heat to give a mixer of ``streams`` [W], its lift): that of
+        ``walls``, the part the streams limit raised by what the mixer's fade
+        takes off it (``_WHOLE_HEAT_MDOT``)."""
+        Q = sum(float(w.Q) for w in walls)
+        # The mixer's total: the streams that arrive, all where none does.
+        flows = [float(s.m_dot) for s in streams]
+        arriving = [m for m in flows if m > 0.0]
+        total = sum(arriving or flows)
+        m = abs(total)
+        if m >= cb.MIXER_HEAT_MDOT_FLOOR or not any(w.limited for w in walls):
+            return Q, _HeatLift()
+        whole = sum(float(w.Q) for w in walls if w.limited)
+        at = max(m, _WHOLE_HEAT_MDOT)
+        phi, dphi = cb.mixer_heat_per_unit_flow(at)
+        part = at * phi
+        slope = 0.0
+        if m > _WHOLE_HEAT_MDOT:
+            slope = math.copysign((phi + at * dphi) / part**2, -total)
+        taken = m * cb.mixer_heat_per_unit_flow(m)[0] / part
+        lift = _HeatLift(whole, 1.0 / part, slope, taken)
+        return Q + (lift.factor - 1.0) * whole, lift
+
     def _evaluate_walls_for_node(
         self,
         nid: str,
@@ -4802,7 +4886,10 @@ class NetworkSolver:
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:
             ctx.wall_Q[nid] = sum(c.Q for c in out)
-            ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid)
+            ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid and len(c.passes) == 1)
+            ctx.wall_Q_whole[nid] = sum(c.Q for c in out if c.limited)
+            ctx.wall_Q_partly[nid] = sum(c.Q for c in out if c.limited and c.partly)
+            ctx.wall_Q_late[nid] = 0.0
         return out
 
     @staticmethod
@@ -5742,6 +5829,7 @@ class NetworkSolver:
         stream_info: list[tuple],
         mix_res: Any,
         wall_contributions: list[_WallHeat],
+        lift: _HeatLift,
         x: np.ndarray,
         relay: dict,
         up: Any,
@@ -5752,8 +5840,11 @@ class NetworkSolver:
         its streams (by flow into ``nid`` and through each stream's source
         node) and the wall heat it takes. Used for every node, and for a
         heated duct's exit state (its own stream and its own wall heat, #672).
+        ``lift``: of the heat the mixer was given (``_mixer_heat``).
         """
+        by_lift = float(mix_res.dTt_mix_dQ) * lift.Q * lift.slope if lift.slope else 0.0
         n_species = self._n_species
+        arriving = any(float(st[0].m_dot) > 0.0 for st in stream_info)
         # Iterate over stream_info (one entry per upstream stream, including
         # multiple entries for multi-port elements like TeeJunctionElement).
         for i, (s_up, elem, src_nid, coeffs) in enumerate(stream_info):
@@ -5787,6 +5878,8 @@ class NetworkSolver:
                         idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt_mix": 0.0}
                     )
                     node_relay["T"] += t_jac.d_mdot * coeff
+                    if not arriving or float(s_up.m_dot) >= 0.0:  # in the mix
+                        node_relay["T"] += by_lift * coeff
                     node_relay["Pt_mix"] += pt_jac.d_mdot * coeff
                     for k in range(n_species):
                         node_relay["Y"][k] += y_jacs[k].d_mdot * coeff
@@ -5833,6 +5926,7 @@ class NetworkSolver:
             for w in wall_contributions:
                 ex = w.exchange
                 f = dTt_mix_dQ * (-1.0 if w.to_a else 1.0)
+                f *= lift.factor if w.limited else 1.0
                 for cap in w.passes:
                     rest = math.prod(q.share for q in w.passes if q is not cap)
                     self._relay_uptake(out, f * rest * ex.result.Q, cap)
@@ -6289,7 +6383,10 @@ class NetworkSolver:
                 ):
                     done.add(f"{FILM_INF_PREFIX}{pid}")
 
-            wall_q = ctx.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+            wall_q, lift = 0.0, _HeatLift()
+            if nid in self._wall_coupled_nodes:
+                wall_q, lift = self._mixer_heat(wall_contributions, up_states)
+                ctx.wall_Q_late[nid] = lift.Q * (1.0 - lift.taken)
             if wall_q != 0.0 or target_cols:
                 acc_extra, acc_target = self._derived_state_kwargs.get(nid, (False, False))
                 derived_kw: dict[str, Any] = {}
@@ -6365,10 +6462,10 @@ class NetworkSolver:
                 for s_up, elem, _src, _coeffs in stream_info:
                     if elem is None or not hasattr(elem, "to_node") or not s_up.m_dot > 0.0:
                         continue
-                    own = [wc for wc in wall_contributions if wc.element == elem.id]
+                    own = [wc.alone() for wc in wall_contributions if wc.element == elem.id]
                     arrive = _solver_tools.mixer_from_streams_and_jacobians(
                         [cb.MassStream(s_up.m_dot, s_up.Tt, s_up.Pt, s_up.Y)],
-                        Q=sum(float(wc.Q) for wc in own),
+                        Q=self._mixer_heat(own, [s_up])[0],
                         fraction=0.0,
                     )
                     ctx.boundary_arrivals[(nid, elem.id)] = (
@@ -6384,10 +6481,11 @@ class NetworkSolver:
             for s_up, elem, src_nid, coeffs in stream_info:
                 if elem is None or nid not in getattr(elem, "_rayleigh_mix_ends", ()):
                     continue
-                own = [wc for wc in wall_contributions if wc.element == elem.id]
+                own = [wc.alone() for wc in wall_contributions if wc.element == elem.id]
+                own_q, own_lift = self._mixer_heat(own, [s_up])
                 exit_mix = _solver_tools.mixer_from_streams_and_jacobians(
                     [cb.MassStream(s_up.m_dot, s_up.Tt, s_up.Pt, s_up.Y)],
-                    Q=sum(float(wc.Q) for wc in own),
+                    Q=own_q,
                     fraction=0.0,
                 )
                 ctx.rayleigh_exit[elem.id] = (nid, float(exit_mix.Tt_mix), src_nid)
@@ -6400,6 +6498,7 @@ class NetworkSolver:
                         [(s_up, elem, src_nid, coeffs)],
                         exit_mix,
                         own,
+                        own_lift,
                         x,
                         relay,
                         up,
@@ -6418,6 +6517,7 @@ class NetworkSolver:
                     stream_info,
                     mix_res,
                     wall_contributions,
+                    lift,
                     x,
                     relay,
                     up,
@@ -6817,7 +6917,9 @@ class NetworkSolver:
             return False
         node = self.network.nodes[nid]
         ebs = getattr(node, "energy_boundaries", [])
-        wall_q = ctx.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+        wall_q, lift = 0.0, _HeatLift()
+        if nid in self._wall_coupled_nodes:
+            wall_q, lift = self._mixer_heat(wall_contributions, [st for st, _, _, _ in others])
         mix = _solver_tools.mixer_from_streams_and_jacobians(
             [cb.MassStream(st.m_dot, st.Tt, st.Pt, st.Y) for st, _, _, _ in others],
             Q=_applied_heat(node, extra_Q=wall_q, target_Q=ctx.target_Q),
@@ -6828,7 +6930,17 @@ class NetworkSolver:
         if with_relay:
             relay[key] = {}
             self._relay_mix(
-                relay[key], nid, others, mix, wall_contributions, x, relay, up, ctx, pass_state
+                relay[key],
+                nid,
+                others,
+                mix,
+                wall_contributions,
+                lift,
+                x,
+                relay,
+                up,
+                ctx,
+                pass_state,
             )
             # The Tt_target heat unknown's column, as at the node (#792).
             for _eb, i_q in self._target_q_columns.get(nid, ()):
@@ -11191,12 +11303,16 @@ class NetworkSolver:
         # stagnant (none). In a driven net heating a stream past ~1e5 K makes
         # it flow less, until the fade, which takes up less heat the less it
         # flows, offers a second, spurious root (100 kW into 1 mg/s of air
-        # under a 10 kPa drive: 5.8e7 K, 10 kW withheld).
+        # under a 10 kPa drive: 5.8e7 K, 10 kW withheld). Heat a stream limits
+        # does not fade (``_WHOLE_HEAT_MDOT``), unless a stream behind its wall
+        # fades for its own several walls (``_stream_fade``).
         _heat_faded: list[str] = []
         if success:
             assert ctx_check is not None
             for nid, node in self.network.nodes.items():
                 wall_q = ctx_check.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+                wall_q -= ctx_check.wall_Q_whole.get(nid, 0.0)
+                wall_q += ctx_check.wall_Q_partly.get(nid, 0.0)
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
@@ -11709,13 +11825,17 @@ class NetworkSolver:
             # reported as heat withheld.
             withheld = 0.0
             # The node's own walls gave it what it took up, no more (#1644).
-            q_own = ctx_root.wall_Q_own.get(nid, 0.0)
+            # Nor does what its streams limit fade, down to _WHOLE_HEAT_MDOT.
+            q_own = ctx_root.wall_Q_own.get(nid, 0.0) + ctx_root.wall_Q_whole.get(nid, 0.0)
             q_fading = q_given - q_own
             if q_fading != 0.0:
                 phi, _ = cb.mixer_heat_per_unit_flow(m_in)
                 withheld = q_fading * (1.0 - m_in * phi)
                 if abs(withheld) <= _WITHHELD_RTOL * abs(q_fading):
                     withheld = 0.0
+            late = ctx_root.wall_Q_late.get(nid, 0.0)
+            withheld += late
+            q_own -= late
             sol_dict[f"{nid}.Q_withheld"] = sol_dict.get(f"{nid}.Q_withheld", 0.0) + withheld
             if frac != 0.0 and not isinstance(node, CombustorNode) and m_in > 0.0:
                 Y_mix = np.zeros(self._n_species)
