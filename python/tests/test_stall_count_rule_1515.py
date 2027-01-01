@@ -68,7 +68,12 @@ def _stress(family: str, seed: int) -> FlowNetwork:
 
 
 def _solve_stress(
-    family: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, frozen: bool, **kw: Any
+    family: str,
+    seed: int,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    frozen: bool,
+    resistance_seed: bool = True,
 ) -> tuple[dict[str, Any], list[int], dict[str, int]]:
     """Solve a stress draw as scripts/stress/run.py does (lenient, homotopy and
     BC-ramp retries, 20 s). Returns the result, the phase lengths at which the
@@ -101,11 +106,12 @@ def _solve_stress(
     monkeypatch.setattr(NetworkSolver, "_residuals_and_jacobian", counted)
     s = NetworkSolver(_stress(family, seed))
     s.raise_internal_errors = False
+    s.resistance_seed = resistance_seed
     s.homotopy_retry = True
     s.bc_ramp_retry = True
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = s.solve(timeout=20.0, **kw)
+        r = s.solve(timeout=20.0)
     return r, fired, counts
 
 
@@ -126,16 +132,17 @@ def test_a_fast_hybr_that_recovers_is_not_cut(monkeypatch: pytest.MonkeyPatch) -
 def test_a_flat_lm_fallback_ends_after_a_bounded_count_on_any_clock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Machine independence. splitter 4 stalls. With the clock frozen (a
-    machine of unbounded speed) the phase ends about N evaluations on, on every
-    machine; the retry then converges to the same root. (The draws here before,
-    effusion 19 and 33 and bleed_station 26, no longer stall.)"""
-    r, fired, counts = _solve_stress("splitter", 4, monkeypatch, frozen=True)
+    """Machine independence. random 9 stalls from the propagated start. With the
+    clock frozen (a machine of unbounded speed) the phase ends about N
+    evaluations on, on every machine; the retry then converges to the same
+    root. (Four draws here before, the last splitter 4, stopped stalling as the
+    resistance-network start got better; this one does not use it.)"""
+    r, fired, counts = _solve_stress("random", 9, monkeypatch, frozen=True, resistance_seed=False)
     assert r["__outcome__"] == "converged"
-    assert fired and fired[0] <= 1.25 * _STALL_COUNT_EVALS  # 240 measured
-    assert counts["F"] < 3 * _STALL_COUNT_EVALS, counts  # 403 measured
+    assert fired and fired[0] <= 1.25 * _STALL_COUNT_EVALS  # 211 measured
+    assert counts["F"] < 3 * _STALL_COUNT_EVALS, counts  # 314 measured
     monkeypatch.undo()
-    real, _, _ = _solve_stress("splitter", 4, monkeypatch, frozen=False)
+    real, _, _ = _solve_stress("random", 9, monkeypatch, frozen=False, resistance_seed=False)
     assert real["__outcome__"] == "converged"
     x, x_real = r["__x_solution__"], real["__x_solution__"]
     assert len(x) == len(x_real)

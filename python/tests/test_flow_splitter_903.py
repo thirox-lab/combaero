@@ -29,6 +29,7 @@ from combaero.network import (
     ChannelElement,
     FlowNetwork,
     FlowSplitter,
+    LosslessConnectionElement,
     MassFlowBoundary,
     MomentumChamberNode,
     NetworkSolver,
@@ -602,11 +603,13 @@ def test_a_many_inlet_collector_closes_a_hand_energy_and_species_balance(collect
 
 
 def test_a_stalled_first_solve_also_moves_the_reference() -> None:
-    """A wrong reference can stall the cold start before it reaches the
-    refused root (stress splitter seed 9, incompressible, fixed supply flow,
-    started from the least demanding path). The best iterate already shows
-    the metered outlets flowing against their drop; the reference moves as
-    at a root, and the second solve succeeds."""
+    """A wrong reference can stall a solve before it reaches the refused root
+    (stress splitter seed 9, incompressible, fixed supply flow, the least
+    demanding path as reference). The best iterate already shows the metered
+    outlets flowing against their drop; the reference moves as at a root, and
+    the second solve succeeds. The cold start holds the split since #1679 and
+    no longer stalls, so the start is given: the outlets as open connections,
+    every branch at the flow its own resistance takes."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "stress"))
     from networks import FAMILIES
 
@@ -621,12 +624,19 @@ def test_a_stalled_first_solve_also_moves_the_reference() -> None:
     for e in outs:
         e.reference = e.id == easiest
     s = NetworkSolver(net)
+    s._build_x0()
+    unsplit, _ = FAMILIES["splitter"](9)
+    for e in outs:
+        unsplit.elements[e.id] = LosslessConnectionElement(e.id, e.from_node, e.to_node)
+    start = NetworkSolver(unsplit)
+    x0 = start._build_x0()
+    assert start.unknown_names == s.unknown_names
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         s._in_reference_swap = True  # the plain solve, no swap: it stalls
-        stalled = s.solve()
+        stalled = s.solve(x0=x0)
         s._in_reference_swap = False
-        r = s.solve()
+        r = s.solve(x0=x0)
     assert not stalled["__converged__"]
     assert r["__success__"], r["__message__"]
     assert r["__reference_swaps__"]["sp"]["swapped_from"] == [net.elements[easiest].to_node]
