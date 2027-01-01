@@ -16062,6 +16062,8 @@ class CrossflowSegmentElement(ChannelElement):
         else:
             if self._is_lone_taper():
                 out |= self._lone_taper_report(state_in, state_out, None, eval_ctx)
+            elif not self._is_bare():
+                out |= self._station_ends_report(state_in, state_out, terms, None, eval_ctx)
             return out
         end = self._sonic_end(state_in, state_out, terms, eval_ctx)
         choked = choked or any(
@@ -16072,6 +16074,8 @@ class CrossflowSegmentElement(ChannelElement):
         feeds = "from" if m > 0.0 else "to"
         if self._is_lone_taper():
             out |= self._lone_taper_report(state_in, state_out, end, eval_ctx)
+        elif not self._is_bare():
+            out |= self._station_ends_report(state_in, state_out, terms, end, eval_ctx)
         if end is not None and not (end == feeds and self._pin_gap() is not None):
             # That end is at Mach 1, not at the pressure of the node there (its
             # first pins' gap is, not the duct).
@@ -16136,18 +16140,72 @@ class CrossflowSegmentElement(ChannelElement):
                     )
                 )
             if not bool(getattr(obj, "state_at_rest", False)):
-                # A moving node's static state, as a channel's end there, but in
-                # this end's section and no faster than sound.
-                T, P = float(node.T), float(node.P)
-                if not incompressible:
-                    sonic_P = float(_solver_tools.sonic_static_pressure(gas.Tt, G, gas.Y).P)
-                    # Its first pins' gap is choked at a feeding end, not the duct.
-                    choked = sonic == end and not (feeds and self._pin_gap() is not None)
-                    if sonic_P > P or choked:
-                        T, P = self._moving_T(gas, sonic_P, m, A), sonic_P
-                at = cb.complete_state(T, P, gas.X)
+                at = self._node_state_in(node, gas, m, A, feeds, sonic == end)
                 mach = G / at.thermo.rho / at.thermo.a
             out["mach_in" if end == "from" else "mach_out"] = mach
+            if end == "from":
+                out |= _element_reference_block(
+                    at, m_dot=m, area=A, Dh=self.Dh or self.diameter, location="inlet"
+                )
+        return out
+
+    def _node_state_in(
+        self,
+        node: NetworkMixtureState,
+        gas: NetworkMixtureState,
+        m: float,
+        area: float,
+        feeds: bool,
+        sonic: bool,
+    ) -> Any:
+        """A node's static state as an end of this duct with the section ``area``
+        reports it: no faster than sound. ``gas``: the duct's at that end;
+        ``sonic``: that end is choked."""
+        T, P = float(node.T), float(node.P)
+        if self.regime != "incompressible":
+            least = float(_solver_tools.sonic_static_pressure(gas.Tt, abs(m) / area, gas.Y).P)
+            # Its first pins' gap is choked at a feeding end, not the duct.
+            if least > P or (sonic and not (feeds and self._pin_gap() is not None)):
+                T, P = self._moving_T(gas, least, m, area), least
+        return cb.complete_state(T, P, gas.X)
+
+    def _station_ends_report(
+        self,
+        state_in: NetworkMixtureState,
+        state_out: NetworkMixtureState,
+        terms: list[tuple],
+        sonic: str | None,
+        eval_ctx: EvalContext | None,
+    ) -> dict[str, float | str]:
+        """The ends of a segment between stations at their nodes' states (#802),
+        each in its own section, and where a node's gas is at rest at the duct's
+        own, as a channel's (#888). In the mean section, and with the gas of a
+        node at rest at its T0, ``mach_in`` and ``mach_out`` came out up to 1.9
+        in a taper and 1.07 in a constant one (#1699)."""
+        m = float(state_in.m_dot)
+        if m == 0.0:
+            return {}
+        out: dict[str, float | str] = {}
+        exit_T0 = self._own_exit_gas(state_in, state_out, eval_ctx)[0]
+        P_exit, _ = self._delivering_static(state_in, state_out, terms)
+        w = 1.0 if m > 0.0 else -1.0
+        P_entry = P_exit + w * sum(t[0].dP for t in terms if t[5] in ("friction", "pins"))
+        for end, node, obj, A in (
+            ("from", state_in, getattr(self, "_upstream_node", None), float(self.area_from)),
+            ("to", state_out, getattr(self, "_downstream_node", None), float(self.area_to)),
+        ):
+            feeds = (end == "from") == (m > 0.0)
+            gas = copy.copy(state_in if m > 0.0 else state_out)
+            gas.Tt = float(gas.Tt) if feeds else exit_T0
+            at_rest = self._terminal_end(end) and self._terminal_at_rest(obj)
+            if at_rest and self.regime != "incompressible":
+                P = P_entry if feeds else P_exit
+                at = cb.complete_state(self._moving_T(gas, P, m, A), P, gas.X)
+            else:
+                at = self._node_state_in(node, gas, m, A, feeds, sonic == end)
+            out["mach_in" if end == "from" else "mach_out"] = (
+                abs(m) / A / at.thermo.rho / at.thermo.a
+            )
             if end == "from":
                 out |= _element_reference_block(
                     at, m_dot=m, area=A, Dh=self.Dh or self.diameter, location="inlet"
