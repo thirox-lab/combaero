@@ -4837,8 +4837,9 @@ documents:
     two-microphone ratio (Eqs. 13, 41), zero mean flow through the hole. A steady grazing-inflow model
     without data (Sec. 3.2, Eq. 45) is mapped onto sound pressure and fitted (Eqs. 47-48). Grazing-flow
     resistance R/rho c ~ M/(1.87 + 0.17 dBL/d) (Eq. 54), reactance (Eq. 55), self-noise Strouhal 0.26
-    (Table III), cluster end corrections (Eqs. 68-70). Appendices A, C, D tabulate every point. PDF page =
-    report page + 4.'
+    (Table III), cluster end corrections (Eqs. 68-70). Appendices A, C, D tabulate the points. This scan
+    lacks report pages 62 and 63 (model 14 and the start of model 15 of Appendix A): PDF page = report
+    page + 4 up to page 61, + 2 after it.'
   status: screened
   verdict: 'Screened 2026-10-28 for steady Cd under crossflow: NONE -- every measurement is acoustic with
     zero mean flow, so suction and injection are not separable, and the lowest eta ~0.03-0.05 is far from

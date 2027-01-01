@@ -33,6 +33,19 @@ permission list takes) is in its `docs/GEMINI_JOBS.md`, where it has one.
 refactoring behind tests it writes first, screening many files or documents.
 **Keep for yourself:** open design questions, new constants, conclusions.
 
+**A cold reader** for texts (2027-01-01): given pull request texts and six questions
+(what is it about, what was wrong, whose results change, which words mean nothing to
+you, which sentence is hardest, 0 to 10) it scored an old text 2 and its rewrite 6,
+and named the places. A local 7B model gave both 8 and understood "every word": too
+weak to judge. Who wrote a text does not judge it: Gemini reads Claude's, Claude
+Gemini's. The questions are in the `write-pr` skill ("A cold read").
+
+**Reading only, it has found what two others missed** (combaero, 2027-01-01): asked
+to work the algebra of a kernel itself and to give numbers for every error, with no
+shell and no cores, it found four faults in code that had passed its author's tests
+and a reviewer's runs, and refuted the argument a fix rested on. Each took one
+short script to confirm. Name the claim to attack, and ask for cases with numbers.
+
 **Not to it:** data its project has not released, what a blind test hides, papers
 under copyright unless the owner agreed. It is an outside service.
 
@@ -60,6 +73,12 @@ brief.
     agy -p "Read <brief> and do it." --output-format json > out.json 2> err.txt
 
 - In the background. A round takes minutes to 3 hours.
+- **What lies outside the project** it opens only with `--add-dir <folder>`, for that
+  run alone; the owner's settings stay as they are. The shared skills:
+  `--add-dir` with the folder of this repository. It does not load them by itself,
+  so name the file to read in the brief. The flag may allow writing there too: say
+  "change nothing" for it, and give the smallest folder that does (one document's,
+  not the library).
 - **A fresh conversation per job.** Keep its `conversation_id` with the brief;
   continue with `agy -r <id> -p "..."`.
 - **Never resume a conversation of the owner's,** in the terminal or on the web
@@ -70,7 +89,7 @@ brief.
 
 | the run shows | it means |
 |---|---|
-| `status: SUCCESS`, empty `response` | a command was refused: see `denied_actions` and the error file |
+| `status: SUCCESS`, empty `response`, or one that stops in the middle | something was refused: see `denied_actions` (`read_file`: a file outside the project) and the error file |
 | a quota error | wait for the reset time in the error file, then resume the same id |
 | progress lines and no report | it stopped early: read the state of its working copy before resuming |
 
