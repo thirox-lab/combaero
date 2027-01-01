@@ -8812,6 +8812,17 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("dT", &WallOnStreams::dT, "[K]")
       .def_readonly("counterflow", &WallOnStreams::counterflow)
       .def_readonly("share", &WallOnStreams::share, "[-]");
+  py::class_<SharedStream>(
+      m, "SharedStream",
+      "The gas of a stream several walls share: its flow [kg/s], inlet\n"
+      "temperature [K] and mole fractions (empty: m is its capacity rate [W/K]).")
+      .def(py::init([](double flow, double T_in, std::vector<double> X) {
+             return SharedStream{flow, T_in, std::move(X)};
+           }),
+           py::arg("m"), py::arg("T_in") = 0.0, py::arg("X") = std::vector<double>{})
+      .def_readonly("m", &SharedStream::m, "[kg/s]")
+      .def_readonly("T_in", &SharedStream::T_in, "[K]")
+      .def_readonly("X", &SharedStream::X, "[mol/mol]");
   py::class_<WallSetResult>(
       m, "WallSetResult",
       "The heat of walls that share streams, and its Jacobian [i][j]: wall i's\n"
@@ -8821,14 +8832,20 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("dQ_dC_a", &WallSetResult::dQ_dC_a, "[K]")
       .def_readonly("dQ_dC_b", &WallSetResult::dQ_dC_b, "[K]")
       .def_readonly("dQ_ddT", &WallSetResult::dQ_ddT, "[W/K]")
-      .def_readonly("dQ_dshare", &WallSetResult::dQ_dshare, "[W]");
+      .def_readonly("dQ_dshare", &WallSetResult::dQ_dshare, "[W]")
+      .def_readonly("T_out", &WallSetResult::T_out, "Per shared stream [K]")
+      .def_readonly("dC_dT_in", &WallSetResult::dC_dT_in,
+                    "Of its capacity rate m cp(T_in, T_out) at a fixed rise [W/K^2]")
+      .def_readonly("dQ_dC", &WallSetResult::dQ_dC,
+                    "[i][s]: by shared stream s's capacity rate [K]");
   m.def("wall_set_exchange_and_jacobian", &wall_set_exchange_and_jacobian,
-        py::arg("walls"),
-        "Heat of walls that share streams (#1627).\n\n"
-        "Every stream has one mean temperature that all its walls drive against:\n"
-        "exact for walls between a stream and reservoirs, epsilon-NTU for one\n"
-        "wall alone, and no stream passes the temperatures around it.\n\n"
-        "Returns: WallSetResult with each wall's Q and analytic Jacobians.");
+        py::arg("walls"), py::arg("streams"), py::arg("slopes") = true,
+        "Heat of walls that share streams (#1627, #1707), from the streams' own\n"
+        "equations along the walls: exact at constant UA and cp, epsilon-NTU for\n"
+        "one wall alone, and no stream passes the temperatures around it. A\n"
+        "shared stream's cp is the secant between its inlet and its own outlet.\n\n"
+        "Returns: WallSetResult with each wall's Q and, with slopes, analytic\n"
+        "Jacobians.");
 
   m.def("wall_resistance_fixed_point_derivatives",
         &wall_resistance_fixed_point_derivatives, py::arg("T_hot"),

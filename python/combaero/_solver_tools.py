@@ -76,6 +76,7 @@ wall_coupling_and_jacobian_multilayer = _core.wall_coupling_and_jacobian_multila
 wall_exchange_and_jacobian = _core.wall_exchange_and_jacobian
 wall_set_exchange_and_jacobian = _core.wall_set_exchange_and_jacobian
 WallOnStreams = _core.WallOnStreams
+SharedStream = _core.SharedStream
 wall_resistance_fixed_point_derivatives = _core.wall_resistance_fixed_point_derivatives
 wall_radiation_sides = _core.wall_radiation_sides
 WallRadiationSides = _core.WallRadiationSides
@@ -139,6 +140,7 @@ __all__ = [
     "wall_exchange_and_jacobian",
     "wall_set_exchange_and_jacobian",
     "WallOnStreams",
+    "SharedStream",
     "wall_resistance_fixed_point_derivatives",
     "wall_radiation_sides",
     "WallRadiationSides",

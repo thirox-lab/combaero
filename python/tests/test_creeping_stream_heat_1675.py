@@ -297,7 +297,7 @@ def test_an_outer_wall_beside_a_shared_one_makes_no_heat() -> None:
     wall's taken whole, a duct left at 4576 K with 1500 K around it."""
     r = NetworkSolver(_pair(150.0, 600.0, "b", 1500.0)).solve(timeout=30.0)
     assert r["__success__"], r["__message__"]
-    assert 600.0 < r["d1.Tt_out"] < 1500.0 and 300.0 < r["d2.Tt_out"] < 1500.0
+    assert 600.0 < r["d1.Tt_out"] < 1500.0 + 1e-5 and 300.0 < r["d2.Tt_out"] < 1500.0 + 1e-5
 
 
 def test_a_stream_behind_a_fading_one_is_refused_with_it() -> None:

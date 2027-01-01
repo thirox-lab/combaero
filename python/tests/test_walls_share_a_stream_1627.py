@@ -377,7 +377,7 @@ def test_the_slopes_meet_finite_differences(name: str, monkeypatch: pytest.Monke
         chained(self, shared, i, *a)
         by = np.zeros_like(shared.by_inputs[i])
         by[5 * i : 5 * i + 5] = shared.by_inputs[i][5 * i : 5 * i + 5]
-        return by @ shared.inputs
+        return by @ shared.chained
 
     monkeypatch.setattr(NetworkSolver, "_shared_heat_slopes", own)
     assert _worst_T_slope(s, x) > 1e-4
@@ -428,14 +428,14 @@ def test_a_wall_that_passes_no_heat_takes_nothing_from_its_neighbour(T_c: float)
     _duct(g, "b", 2e-4, 400.0)
     g.add_wall(ThermalWall("hot", "b", None, side_b=HeatLoss(T_ext=1500.0, h=300.0)))
     alone = _solve(g)[1]["hot.Q"]
-    off = []
-    for m in (2e-5, 2e-6):
+    off, flows = [], (3e-6, 1.5e-6)
+    for m in flows:
         r = _solve(_pair(m, T_c))[1]
         off.append(abs(r["hot.Q"] / alone - 1.0))
         assert r["w.UA"] > 0.2 * r["hot.UA"]
     # Gone with the flow behind it, at first order.
     assert off[1] < 0.02
-    assert off[0] / off[1] == pytest.approx(10.0, rel=0.3)
+    assert off[0] / off[1] == pytest.approx(2.0, rel=0.2)
 
 
 def test_a_neighbours_flow_turns_round_without_a_step() -> None:
@@ -466,7 +466,7 @@ def test_a_neighbours_flow_turns_round_without_a_step() -> None:
     own, back, tail = (names[f"{e}.m_dot"] for e in ("c", "c_back", "c_tail"))
     x[own], x[back], x[tail] = 0.0, 2e-3, 2e-3
     relay = s._propagate_states(x, with_relay=True, ctx=EvalContext())
-    start = (outlet(1e-12)[0] - outlet(0.0)[0]) / 1e-12
+    start = (outlet(1e-10)[0] - outlet(0.0)[0]) / 1e-10
     assert abs(start) > 1e5
     assert relay["b_mix"][own]["T"] == pytest.approx(start, rel=1e-4)
     # and on to the flows around it
@@ -502,7 +502,8 @@ def _outlets(
         [
             _solver_tools.WallOnStreams(*e, UA, C[a], C[b], T[a] - T[b], turn[a] != turn[b])
             for e, (a, b, UA) in zip(ends, walls, strict=True)
-        ]
+        ],
+        [_solver_tools.SharedStream(c) for c in C],
     ).Q
     out = T.copy()
     for (a, b, _), Q in zip(walls, heat, strict=True):
@@ -512,10 +513,11 @@ def _outlets(
 
 
 @pytest.mark.parametrize("arrangement", ["star", "mesh"])
-def test_every_outlet_is_close_to_the_coupled_streams(arrangement: str) -> None:
+def test_every_outlet_is_that_of_the_coupled_streams(arrangement: str) -> None:
     """Three to five streams, walls from one to all others or between any two,
-    0.1 to 3 NTU each, either way round: the worst outlet. With the whole
-    stream for each wall 10 % off on average, up to 100 %."""
+    0.1 to 3 NTU each, either way round: the coupled equations, exactly (#1707).
+    One mean temperature for each stream was 2 % of the inlets' span off in the
+    worst outlet, the whole stream for each wall 10 %."""
     rng = np.random.default_rng(7)
     shared, alone = [], []
     for _ in range(300):
@@ -535,24 +537,22 @@ def test_every_outlet_is_close_to_the_coupled_streams(arrangement: str) -> None:
             off.append(np.abs(got - want).max() / np.ptp(T))
             if together:
                 assert T.min() - 1e-9 < got.min() and got.max() < T.max() + 1e-9
-    assert np.mean(shared) < 0.025 and np.max(shared) < 0.2
+    assert np.max(shared) < 1e-6
     assert np.mean(alone) > 0.1
 
 
-def test_segments_come_closer_to_the_coupled_streams() -> None:
-    """A passage drawn in 2 and 4 pieces: the error falls with their number
-    squared, for the small streams too. Shares of the stream fell with the
-    number only, behind each wall with the whole stream (review of #1658)."""
+def test_segments_change_nothing() -> None:
+    """A passage drawn in 1 to 8 pieces is the coupled streams, at any size of
+    the walls."""
     C, T = np.array([1.0, 0.1, 5.0]), np.array([400.0, 1500.0, 900.0])
-    turn, walls = np.ones(3), [(0, 1, 0.3), (0, 2, 1.5)]
-    want, off = _coupled(C, T, turn, walls), []
-    for pieces in (1, 2, 4, 8):
-        t = T
-        for _ in range(pieces):
-            t = _outlets(C, t, turn, [(a, b, UA / pieces) for a, b, UA in walls], True)
-        off.append(np.abs(t - want).max())
-    assert off[0] < 75.0
-    assert all(b < 0.35 * a for a, b in zip(off, off[1:], strict=False))
+    for size in (1.0, 30.0):
+        turn, walls = np.ones(3), [(0, 1, 0.3 * size), (0, 2, 1.5 * size)]
+        want = _coupled(C, T, turn, walls)
+        for pieces in (1, 2, 8):
+            t = T
+            for _ in range(pieces):
+                t = _outlets(C, t, turn, [(a, b, UA / pieces) for a, b, UA in walls], True)
+            assert t == pytest.approx(want, abs=1e-3)
 
 
 def test_a_small_stream_reaches_the_gas_a_strong_wall_holds() -> None:

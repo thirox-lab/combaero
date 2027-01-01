@@ -739,56 +739,40 @@ WallCouplingResult wall_exchange_and_jacobian(
     double R_fouling,
     bool counterflow);
 
-// Walls that share streams (#1627). Each wall alone against a stream's whole
-// capacity rate keeps to its epsilon-NTU limit, and two together could heat a
-// gas past the gas that heats it (2294 K by 1500 K). Here every stream has one
-// mean temperature that all its walls drive against:
-//   Q     = UA (dT + theta_a - theta_b)               for each wall,
-//   theta = psi(Z) sum(heat into the stream) / C      for each stream, its mean
-//           rise, psi(z) = 1 / (1 - e^-z) - 1 / z its share in the whole one
-//           where the rise goes as 1 - e^(-z x) along the walls.
-// One wall alone has z = UA (1 / C +- 1 / C_far), + parallel and - counter flow,
-// and this is epsilon-NTU, exactly. So it is for walls between a stream and
-// reservoirs, z = UA / C, which add up: Z = sum(z). A far stream's C counts
-// with what its other walls can draw from it, W (1 - exp(-UA / W)) each with W
-// on their far side: C + o^2 / (C + o), o their sum; they hold its temperature
-// as more flow would, and W is held likewise, kWallSetHoldDepth walls away. And beside other walls a wall's z goes over to D / C, D =
-// -C ln(1 - K / C) its epsilon-NTU conductance against the stream's mean, with
-// 1 - (g / sum(g))^2, g = 1 / (1 / UA + 1 / C_far) of the held C: a wall that
-// can pass nothing has no part in Z. (Its power 2: with 1 a dead neighbour moves
-// the outlet by 50 K of 1100, from 2 on by nothing; 4 is less accurate, by a
-// quarter in parallel flow.)
-// A negative z (counterflow against a smaller stream, whose rise is all at its
-// outlet) goes over to z / (1 - z q), q the other walls' part of either stream
-// by the same g: at high NTU a row of ducts in counterflow left up to 50 times
-// the inlets' span outside them without it.
-// A linear system with positive conductances only. Error of the outlets against
-// the coupled equations, mean over random sets of 3 to 5 streams, % of the
-// inlets' span, at up to 3 / 10 / 50 NTU a wall, either way
-// round: 0.6 / 1.5 / 3.0 one stream walled to the others, 1.0 / 2.2 / 3.9 walls
-// between any two. No stream passes the temperatures around it in these 12,000
-// sets, nor in 16,000 rows of 3 to 10 ducts in counterflow at up to 1,000 NTU
-// beside one to three reservoirs.
+// Walls that share streams (#1627, #1707): all their heat from the streams'
+// own equations along the walls (wall_streams.h), exact at constant UA and cp;
+// one wall alone is epsilon-NTU. What one wall gives the gas another takes from
+// it, so no stream passes the temperatures around it. A shared stream's cp is the
+// secant between its inlet and its own outlet: the heat it takes up is then its
+// enthalpy's rise, and the bound holds for cp(T) too.
 //
-// Several walls of one impingement plate (gap_a, gap_b) do not share a mean
-// temperature: their C is each wall's own view of the gap's gas, from the jets'
-// temperature it is driven by to the gas's it can heat (or cool) no further
-// than its far side. Walls that heat split the gap by what each can pass,
+// Several walls of one impingement plate (gap_a, gap_b) do not share a stream:
+// their C is each wall's own view of the gap's gas, from the jets' temperature it
+// is driven by to the gas's it can heat (or cool) no further than its far side.
+// Walls that heat split the gap by what each can pass,
 //   |dT| d C / (C + d),
 // and those that cool likewise: a wall that passes nothing takes nothing.
-// How many walls away a stream's hold is followed. Share of those 16,000 rows
-// with a stream past its surroundings, and the worst in spans of the inlets:
-// 1: 3.1 %, 1.7; 2: 0.4 %, 0.94; 3: 0.05 %, 0.53; 4 and 6: none. The outlets'
-// mean error is the same for all. Rows of 12 to 20 ducts at 1,000 NTU need 8
-// (0.4 % pass with 5); up to 100 NTU 5 is enough for them too.
-constexpr int kWallSetHoldDepth = 5;
+
+// Most transfer units of a stream in a set of several walls, all of its walls
+// together. Beyond, next to no flow, the others' heat is followed along its slope
+// in C from there: what that leaves out falls with the limit, while the slopes
+// lose its size of the 1e16 a double holds. (A stream's only wall has the heat the
+// stream takes up, at any C.) Worst of 400 random sets, against 1e10: heats and
+// outlets 1e-2 (1e7), 2e-4 (1e8), 1e-5 (1e9), 5e-8 (1e11); slopes of a gas at rest
+// 6e-5, 9e-6, 8e-6, 8e-5.
+constexpr double kWallSetMaxNtu = 1e9;
+// The outlets and their cp settle each other: each pass leaves a tenth to a
+// fifth, to this part of C. The heats are at rounding from 1e-11 down; 1e-15 is
+// below it and runs to the last pass.
+constexpr double kWallSetCpTol = 1e-13;
+constexpr int kWallSetCpPasses = 60;
 
 struct WallOnStreams {
   int stream_a = -1;  // the streams this wall shares with others in the set, by
   int stream_b = -1;  // number from 0; -1: its own stream, or a reservoir
   double UA = 0.0;    // [W/K]
-  double C_a = 0.0;   // capacity rates [W/K], +inf: a reservoir
-  double C_b = 0.0;
+  double C_a = 0.0;   // capacity rates [W/K], +inf: a reservoir. Of a shared
+  double C_b = 0.0;   // stream only what a gap on the other side sees of it
   double dT = 0.0;    // T_aw_a - T_aw_b at the inlets [K]
   bool counterflow = false;
   double share = 1.0;  // of Q that goes into the streams: below 1 where a node
@@ -797,13 +781,27 @@ struct WallOnStreams {
   int gap_b = -1;  // number from 0; its C is the wall's own view of that gas
 };
 
+// A shared stream's gas.
+struct SharedStream {
+  double m = 0.0;         // [kg/s], >= 0
+  double T_in = 0.0;      // [K]
+  std::vector<double> X;  // [mol/mol]; empty: m is its capacity rate [W/K]
+};
+
 struct WallSetResult {
   std::vector<double> Q;  // per wall [W], positive A->B
   // [i][j]: dQ_i by wall j's UA [K], C_a and C_b [K], dT [W/K], share [W]
   std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
+  // By shared stream: its outlet [K], and dC/dT_in [W/K^2] of its capacity rate
+  // m cp(T_in, T_out) at a fixed rise; [i][s]: dQ_i by that capacity rate, by
+  // whatever moves it but the rise [K].
+  std::vector<double> T_out, dC_dT_in;
+  std::vector<std::vector<double>> dQ_dC;
 };
 
-WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &walls);
+WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &walls,
+                                             const std::vector<SharedStream> &streams,
+                                             bool slopes = true);  // else Q and T_out alone
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
 // sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),

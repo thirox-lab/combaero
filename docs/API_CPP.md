@@ -2263,23 +2263,33 @@ WallCouplingResult wall_exchange_and_jacobian(
     const std::vector<double>& t_over_k_layers, double A,
     double R_fouling, bool counterflow);
 
-// Walls that share streams (#1627), solved together: every stream has one mean
-// temperature that all its walls drive against. Exact between a stream and
-// reservoirs, epsilon-NTU for one wall alone; heat_transfer.h has the equations.
+// Walls that share streams (#1627, #1707): all their heat from the streams' own
+// equations along the walls, exact at constant UA and cp. wall_streams.h has the
+// equations and the method, heat_transfer.h the limits.
 struct WallOnStreams {
     int stream_a, stream_b;  // shared streams by number from 0; -1: not shared
-    double UA, C_a, C_b;     // [W/K], C = +inf for a reservoir
+    double UA, C_a, C_b;     // [W/K], C = +inf for a reservoir; a shared stream's
+                             // is its gas's (below)
     double dT;               // T_aw_a - T_aw_b at the inlets [K]
     bool counterflow;
     double share;            // of Q that goes into the streams [-]
     int gap_a, gap_b;        // impingement gaps it shares with other walls of the plate; -1: none
 };
+struct SharedStream {        // cp the secant between its inlet and its own outlet
+    double m;                // [kg/s]
+    double T_in;             // [K]
+    std::vector<double> X;   // [mol/mol]; empty: m is its capacity rate [W/K]
+};
 struct WallSetResult {
     std::vector<double> Q;   // per wall [W], positive A->B
     // [i][j]: wall i's Q by wall j's input
     std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
+    std::vector<double> T_out, dC_dT_in;     // per shared stream [K], [W/K^2]
+    std::vector<std::vector<double>> dQ_dC;  // [i][s]: by stream s's capacity rate
 };
-WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams>& walls);
+WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams>& walls,
+                                             const std::vector<SharedStream>& streams,
+                                             bool slopes = true);
 // Both forms also give dQ_dR_wall = dQ/d(t/k) of any one layer (#932).
 
 // A k(T) wall (#932, #1201): each layer's t/k evaluated over its two face
