@@ -8790,6 +8790,9 @@ class NetworkSolver:
             "incompressible_mach_limit": self.incompressible_mach_limit,
             "resistance_seed": self.resistance_seed,
             "_stall_handover": self._stall_handover,
+            # Its solution is for the references this solve has, not for others
+            # a search of its own finds (#1693).
+            "_in_reference_swap": getattr(self, "_in_reference_swap", False),
         }
         request = _other_starts.Request(method, options, use_jac)
 
@@ -9096,6 +9099,9 @@ class NetworkSolver:
             seed_solver.raise_internal_errors = self.raise_internal_errors
             seed_solver._stall_handover = self._stall_handover
             seed_solver._superseded = self._superseded
+            # Of the same network: a search of its own would move the
+            # references under the one that runs (#1693).
+            seed_solver._in_reference_swap = getattr(self, "_in_reference_swap", False)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 r = seed_solver.solve(method=method, timeout=timeout, use_jac=use_jac)

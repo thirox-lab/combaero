@@ -727,8 +727,8 @@ def test_a_set_with_a_floating_part_comes_later(monkeypatch: pytest.MonkeyPatch)
 
 def test_the_order_of_the_solves(monkeypatch: pytest.MonkeyPatch) -> None:
     """The solver's rescues wait until each outlet had a plain solve, then the
-    guess's reference gets them and the one given; a start x0 goes to the
-    reference given alone. The settings and the references are put back."""
+    guess's reference gets them and the one given. A start x0 goes to every
+    set, the one given first. The settings and the references are put back."""
     log = _script(monkeypatch, {})
     net = _network("mass", reference="o3")[0]
     s = NetworkSolver(net)
@@ -738,9 +738,55 @@ def test_the_order_of_the_solves(monkeypatch: pytest.MonkeyPatch) -> None:
     assert log == [*plain, ("o1", False, True), ("o3", False, True)]
     log.clear()
     s._solve_entry(x0=[0.0])
-    assert log == [("o3", True, False), ("o1", False, False), ("o2", False, False)]
+    assert log == [("o3", True, False), ("o1", True, False), ("o2", True, False)]
     assert s.other_starts is starts
     assert next(e.to_node for e in net.elements.values() if _is_reference(e)) == "o3"
+
+
+def test_the_rescues_come_before_the_starts_from_a_refused_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _script(monkeypatch, {"S": _refused(["sp__A"], pumping="A")})
+    s = NetworkSolver(_into_a_sink(1.2e5, "S"))
+    s.other_starts = OtherStarts()
+    s._solve_entry()
+    plain = [("S", False, False), ("A", False, False)]
+    assert log == [*plain, ("S", False, True), ("A", True, False)]
+
+
+def test_without_time_one_solve_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No limit is too small for the first, and none of the later stages starts
+    after it."""
+    log = _script(monkeypatch, {"S": _refused(["sp__A"], pumping="A")})
+    s = NetworkSolver(_into_a_sink(1.2e5, "S"))
+    s.other_starts = OtherStarts()
+    r = s._solve_entry(timeout=0.0)
+    assert log == [("S", False, False)]
+    assert r["__reference_swap_solves__"] == 1
+
+
+@pytest.mark.parametrize("own_search", [False, True])
+def test_a_helper_solver_leaves_the_references_alone(own_search: bool) -> None:
+    """The solve without walls builds a solver of its own on the same network.
+    Within a search it must not search too: it moved the references, and the
+    report named an outlet that was not the open one (#1693)."""
+    g = _network("mass", reference="o3")[0]
+    s = NetworkSolver(g)
+    s._build_x0()
+    s._in_reference_swap = not own_search
+    x = s._wall_free_seed("hybr", 10.0, True)
+    refs = [e.to_node for e in g.elements.values() if _is_reference(e)]
+    assert (x is not None, refs) == ((True, ["o1"]) if own_search else (False, ["o3"]))
+
+
+def test_a_refused_sets_neighbours_are_tried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refused root of (o1, o2) asks for H in both, which the network does
+    not take; H in one of them holds."""
+    monkeypatch.setattr(flow_splitter, "_from_the_guess", lambda s, g, refs, b: refs)
+    g = _two_on_one_inlet(("o1", "o2"))
+    _, r = _solve(g)
+    assert r["__success__"], r["__message__"]
+    assert [e.to_node for e in g.elements.values() if _is_reference(e)].count("H") == 1
 
 
 def test_the_refusal_of_a_backwards_splitter_names_the_lowest_outlet() -> None:
@@ -753,7 +799,7 @@ def test_the_refusal_of_a_backwards_splitter_names_the_lowest_outlet() -> None:
     FlowSplitter("sp", "in", {"A": 0.5, "B": 0.5}, reference="B", auto_reference=False).add_to(g)
     _, r = _solve(g)
     assert not r["__success__"]
-    assert "make 'A' the reference" in r["__message__"]
+    assert "The reference outlet 'B' is not the lowest; make 'A' the reference" in r["__message__"]
 
 
 def test_what_sets_the_pressure_behind_an_outlet() -> None:

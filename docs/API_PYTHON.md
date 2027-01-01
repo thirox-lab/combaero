@@ -3228,7 +3228,7 @@ turb = TurbineElement("turb", "burner", "turbine_exit", pressure_ratio=4.0, eta_
 # refuses), and the SOLVE FINDS IT (auto_reference=True, default): it starts
 # from reference=, else the remainder, else first_guess (the largest seed
 # resistance K f^2 among the paths). An outer loop, never a switch inside
-# Newton, over sets of references, none solved twice:
+# Newton, over sets of references, each solved once, cold or from the x0 given:
 # - a cold solve starts with the outlet its start guess has needing the most
 #   pressure (#1692), but where a merge chamber is in that part of the network:
 #   a stream enters one below the node's Pt, which the guess does not see. The
@@ -3237,7 +3237,8 @@ turb = TurbineElement("turb", "burner", "turbine_exit", pressure_ratio=4.0, eta_
 #   showing them) the reference moves to the outlet whose node needs the most
 #   Pt there, and the network is solved again, cold; of splitters behind one
 #   another the last moves first (#1689);
-# - after a stall the other outlets of each splitter get one solve each;
+# - after a stall, or a set the network itself refuses, the other outlets of
+#   each splitter get one solve each;
 # - a set that leaves a part of the network without a pressure comes after the
 #   nearest one that does not: a metered valve passes a flow, no pressure, so an
 #   outlet whose path ends in a mass-flow sink is the reference from the first

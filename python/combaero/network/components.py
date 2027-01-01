@@ -12338,8 +12338,8 @@ class SplitterOutletElement(NetworkElement):
         return (
             f"Flow splitter '{self.splitter}': outlet '{self.to_node}' needs its total "
             f"pressure raised by {rise:.4g} Pa to carry fraction "
-            f"{self.fraction:g}, which no valve does. The reference outlet "
-            f"'{ref_node}' is not the most resistive path; make "
+            f"{self.fraction:g}, which no valve does. The reference outlet '{ref_node}' "
+            f"{'is not the most resistive path' if way > 0.0 else 'is not the lowest'}; make "
             f"'{self._outlet_nodes.get(worst, worst)}' the reference."
         )
 
