@@ -7,7 +7,7 @@ import time
 import traceback
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple
@@ -215,17 +215,32 @@ class _WallHeat:
     @property
     def limited(self) -> bool:
         """Whether that stream limits this heat to what brings it to the other
-        side's temperature, so that it goes to nothing with its flow. A node's
-        own side has no such limit; radiation and a film drive with other
-        temperatures than the two gases', and could take a stream past any of
-        them, and with it what the stream's other walls drive with. Nor does a
-        wall with both sides into this node count: it gives the node nothing."""
+        side's temperature, so that it goes to nothing with its flow, and takes
+        up all of it. Not where
+        - it is a node's own side, which has no such limit, or both sides go
+          into this node: that gives the node nothing;
+        - a wall of the set radiates or has a film: those drive with other
+          temperatures than the two gases', and could take a stream past any of
+          them, and with it what the stream's other walls drive with;
+        - several walls share the stream: what it carries from one to the other
+          fades next to rest (``NetworkSolver._stream_fade``), and its own heat
+          with it. Taken whole it would hang on which way the gas last went."""
         ex = self.exchange
-        cap = ex.cap_a if self.to_a or ex.b is None else ex.cap_b
+        side, cap = (ex.a, ex.cap_a) if self.to_a or ex.b is None else (ex.b, ex.cap_b)
         if not math.isfinite(cap.C) or len(self.passes) != 1:
             return False
         walls = [ex.wall] if ex.shared is None else [e.wall for e in ex.shared[0].walls]
-        return _all_plain(walls)
+        if any(w.film or w.radiation_a or w.radiation_b for w in walls):
+            return False
+        of_a_gap = getattr(side.obj, "wall_gas_node", None) is not None
+        return of_a_gap or sum(side.eid in w.endpoints for w in walls) == 1
+
+    @property
+    def partly(self) -> bool:
+        """Whether a stream of the set next to rest holds some of it back."""
+        ex = self.exchange
+        walls = [ex] if ex.shared is None else ex.shared[0].walls
+        return any(e.fade != 1.0 for e in walls)
 
     def alone(self) -> "_WallHeat":
         """This heat in the stream's own exit gas, before it meets the others of
@@ -235,11 +250,6 @@ class _WallHeat:
         ex = self.exchange
         other = ex.cap_b if self.to_a else ex.cap_a
         return _WallHeat(ex, self.to_a, (other,)) if len(self.passes) == 2 else self
-
-
-def _all_plain(walls: Iterable[Any]) -> bool:
-    """Whether none of the walls radiates or carries a film."""
-    return not any(w.film or w.radiation_a or w.radiation_b for w in walls)
 
 
 class _HeatLift(NamedTuple):
@@ -1455,7 +1465,6 @@ class NetworkSolver:
         self._wall_sets: dict[str, tuple[Any, ...]] = {}
         self._shared_streams: set[str] = set()
         self._shared_gaps: set[str] = set()
-        self._plain_streams: set[str] = set()
         # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
         self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
         # Elements whose residuals() / diagnostics() accept keyword eval_ctx.
@@ -4782,20 +4791,16 @@ class NetworkSolver:
     def _stream_fade(self, eid: str, x: np.ndarray) -> tuple[float, dict[int, float]]:
         """The part of its walls' conductance that a stream several of them
         share still carries from one to the other (#1627), with its slopes: 1
-        down to where the mixer takes up all of it (#1675), below that as a
-        node takes up its heat (``_node_heat_share``). A stream at rest would
-        conduct between its walls by the h of whichever end its gas last came
-        from: a step as the flow turns round, and an outlet T0 from the
-        difference of two heats."""
+        from MIXER_HEAT_MDOT_FLOOR up, below it as a node takes up its heat
+        (``_node_heat_share``). A stream at rest would conduct between its
+        walls by the h of whichever end its gas last came from: a step as the
+        flow turns round, and an outlet T0 from the difference of two heats."""
         i = next(iter(self._unknown_indices.get(eid, ())), None)
         m = math.inf if i is None else abs(float(x[i]))
-        floor = cb.MIXER_HEAT_MDOT_FLOOR
-        scale = floor / _WHOLE_HEAT_MDOT if eid in self._plain_streams else 1.0
-        m *= scale
-        if m >= floor:
+        if m >= cb.MIXER_HEAT_MDOT_FLOOR:
             return 1.0, {}
         phi, dphi = cb.mixer_heat_per_unit_flow(m)
-        return m * phi, {i: (phi + m * dphi) * (-scale if x[i] < 0.0 else scale)}
+        return m * phi, {i: (phi + m * dphi) * (-1.0 if x[i] < 0.0 else 1.0)}
 
     def _find_wall_sets(self) -> dict[str, tuple[Any, ...]]:
         """{wall: all walls that share a stream with it, directly or through
@@ -4818,9 +4823,6 @@ class NetworkSolver:
             sets.append(
                 (streams.union(*(q[0] for q in joined)), [w for q in joined for w in q[1]] + [wall])
             )
-        self._plain_streams = {
-            eid for streams, members in sets if _all_plain(members) for eid in streams
-        }
         return {w.id: tuple(members) for _, members in sets if len(members) > 1 for w in members}
 
     @staticmethod
@@ -4886,6 +4888,7 @@ class NetworkSolver:
             ctx.wall_Q[nid] = sum(c.Q for c in out)
             ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid and len(c.passes) == 1)
             ctx.wall_Q_whole[nid] = sum(c.Q for c in out if c.limited)
+            ctx.wall_Q_partly[nid] = sum(c.Q for c in out if c.limited and c.partly)
             ctx.wall_Q_late[nid] = 0.0
         return out
 
@@ -11301,13 +11304,15 @@ class NetworkSolver:
         # it flow less, until the fade, which takes up less heat the less it
         # flows, offers a second, spurious root (100 kW into 1 mg/s of air
         # under a 10 kPa drive: 5.8e7 K, 10 kW withheld). Heat a stream limits
-        # does not fade (``_WHOLE_HEAT_MDOT``).
+        # does not fade (``_WHOLE_HEAT_MDOT``), unless a stream behind its wall
+        # fades for its own several walls (``_stream_fade``).
         _heat_faded: list[str] = []
         if success:
             assert ctx_check is not None
             for nid, node in self.network.nodes.items():
                 wall_q = ctx_check.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
                 wall_q -= ctx_check.wall_Q_whole.get(nid, 0.0)
+                wall_q += ctx_check.wall_Q_partly.get(nid, 0.0)
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue

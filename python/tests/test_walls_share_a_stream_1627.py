@@ -601,15 +601,13 @@ def test_a_shared_stream_turns_round_without_a_step() -> None:
         s._propagate_states(x, with_relay=False, ctx=ctx)
         return [float(ctx.nodes[n].Tt) for n in ("a_mix", "c_mix")]
 
-    assert outlets(1e-19) == pytest.approx(outlets(-1e-19), abs=1e-3)
-    assert outlets(0.0) == pytest.approx(outlets(1e-19), abs=1e-3)
-    # and it does carry heat as soon as it flows, all of it from 1e-12 kg/s on
-    # (#1675; 1e-7 to 1e-15 kg/s alike: 200 of 200 networks with such a duct
-    # next to rest solve, at a quarter more time than with 1e-6).
-    assert outlets(2e-12)[1] > outlets(0.0)[1] + 5.0
+    assert outlets(1e-13) == pytest.approx(outlets(-1e-13), abs=1e-3)
+    assert outlets(0.0) == pytest.approx(outlets(1e-13), abs=1e-3)
+    # and it does carry heat as soon as it flows
+    assert outlets(2e-6)[1] > outlets(0.0)[1] + 5.0
 
 
-@pytest.mark.parametrize("flow", [3e-13, -6e-13, 3e-7, -6e-7, 1e-4])
+@pytest.mark.parametrize("flow", [3e-7, -6e-7, 1e-4])
 def test_the_slopes_hold_where_a_shared_stream_fades(flow: float) -> None:
     s, x = _through("opposed")
     x[s._name_to_index["b.m_dot"]] = flow

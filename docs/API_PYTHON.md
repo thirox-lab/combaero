@@ -1585,9 +1585,8 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   - Every wall of such a set reads the gas behind all the others: the rows of a
     liner on one hot duct depend on each other, and the solve takes 1.5 to 2
     times as long.
-  - A shared stream at rest hands on no heat from wall to wall: it fades below
-    1e-12 kg/s, or below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) where one of the
-    walls joined through streams radiates or has a film (#1675).
+  - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
+    wall to wall only in part, none at rest.
   - Several walls on one impingement plate split the gap's gas: those that heat it
     by what each can pass, those that cool it likewise.
   - A recuperator above some 5 NTU whose ducts have other walls too is as far off as
@@ -2022,7 +2021,7 @@ bookkeeping keys. Five of them say what happened:
 | `__wall_undetermined__` | `list[str]` | effusion plates with no cooling path at the root (#998): no coolant flow through the holes and no gas flow on the other side, so the wall temperature is undetermined (`no_cooling_path` 1, wall keys NaN). Reported INCONSISTENT, the plate named in `__message__`. |
 | `__wall_above_limit__` | `list[str]` | effusion plates with a face above `T_wall_limit`, their material's envelope hot end (#998; `wall_above_limit` 1). Reported only. |
 | `__fraction_unanchored__` | `list[str]` | fraction losses without `m_ref` on the blend of their two directions in a driven flow component, not a dead end (#1004; `fraction_unanchored` 1): more than 1 % of the loss is missing at that root. Reported only, never a demotion. Checked once on the outermost solve's result, after every retry has restored the boundaries; on a failed solve the losses flagged at the best iterate are named in `__message__`. |
-| `__heat_faded__` | `list[str]` | heated nodes at a root inside the heat fade below `MIXER_HEAT_MDOT_FLOOR`, taking up part of their heat: neither flowing nor stagnant, a root the fade makes. Reported INCONSISTENT. Heat a wall without radiation or film gives the stream into the node does not fade: the stream limits it, and the node takes up all of it (#1675). |
+| `__heat_faded__` | `list[str]` | heated nodes at a root inside the heat fade below `MIXER_HEAT_MDOT_FLOOR`, taking up part of their heat: neither flowing nor stagnant, a root the fade makes. Reported INCONSISTENT. Heat from a stream's one plain wall does not fade: the stream limits it, and the node takes up all of it (#1675), unless the walls it is joined to hold some back. |
 | `__supersonic_chambers__` | `list[str]` | compressible momentum chambers at a root past the sonic limit of their area, REFUSED: the chamber's Pt is below the sonic Pt* of its mass flux at its area, so no state of that area carries the flow (since #788 the closure has one root per Pt, so this is the only way past the sonic point; the supersonic root Newton once landed on is gone). Not a choked-bounded junction (below): the reason is in `__message__` (`'e1' (LosslessConnectionElement) feeds it, not a choked channel`, `row(s) [...] read its static pressure`, a channel wider than the chamber). Usually the element downstream is no restriction for that flow, or the chamber's area is too small for it. Also a merge chamber whose main inlet's face is choked: what the side streams leave of the outlet's impulse is below the least the main stream's flow has in the chamber's area (#1563). Reported INCONSISTENT. |
 | `__choked_bounded_junctions__` | `list[str]` | momentum chambers ACCEPTED past their sonic limit (#788): a choked compressible channel of no larger area discharges into the chamber, which is its under-expanded exit -- the "choked bounded" exit a pressure boundary takes (#636) -- and no row but the chamber's own reads its static pressure. The root is the one a `PlenumNode` in its place gives; the expansion loss Pt* - Pt sits in the channel's control volume (its sigma). The chamber reports as that plenum: `P` = `Pt`, `mach` 0, `T` = `Tt`, with `choked_bounded` 1, `P_sonic` / `Pt_sonic` (the sonic state of its flux at its area) and `expansion_loss` = Pt* - Pt; the channel reports its own choked exit (`mach_out` 1). `__x_solution__` keeps the chamber's P unknown, on the closure's continuation. |
 | `__impossible__` | `list[dict]` | on a failed solve, what the network probably asks for in vain (#1579), read at the iterate it returns: `kind` `"heat"` (`node`, `Q_out_kW`, `Q_held_kW` the heat its gas gives up down to 0 K, `m_dot`) or `"sonic"` (`node` a momentum chamber, `m_dot`, `m_sonic` the sonic flow through its area at its total state). Also in `__message__`. An estimate: it decides nothing. Empty where the solve succeeds, neither applies, or the iterate says nothing about the node's flow |
@@ -2387,8 +2386,9 @@ fluid. Three modes:
   unit heat and its derivative), so a dead end holds the temperature of what
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
   wall heat aimed at a `WallNode`. Heat a `ThermalWall` gives a stream into the
-  node is limited by that stream and reaches the node whole, unless a wall on that
-  stream, or joined to it through other streams' walls, radiates or has a film (#1675). One with the node itself as a side passes no more than the node takes up, so none is withheld there
+  node is limited by that stream and reaches the node whole (#1675), unless the
+  stream has several walls or is joined through walls to one that radiates or has
+  a film. One with the node itself as a side passes no more than the node takes up, so none is withheld there
   (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
   temperatures and its radiation are those of the heat passed. With none the
   wall is at the flowing side's own face balance, like an adiabatic one.
