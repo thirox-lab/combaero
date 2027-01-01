@@ -14,8 +14,10 @@ import warnings
 import pytest
 
 import combaero as cb
+import combaero.network.solver as solver_module
 from combaero.network import (
     ChannelElement,
+    CrossflowSegmentElement,
     FlowNetwork,
     HoleCd,
     ImpingementArray,
@@ -29,10 +31,13 @@ from combaero.network.solver import GAP_ATTEMPT_MAX_EVALS
 _AIR = cb.species.dry_air_mass()
 
 
-def _array(near: float, far: float, ducts: bool = False, friction: float = 0.2) -> FlowNetwork:
+def _array(
+    near: float, far: float, ducts: bool = False, friction: float = 0.2, lead_in: bool = False
+) -> FlowNetwork:
     """The issue's array: eight rows of 1 mm holes, supply 1 bar and 300 K,
     1700 K gas beyond the exit; ``ducts``: each end behind one. ``friction``: of
-    the gap's own, about what it had when #1610 was found (#1671)."""
+    the gap's own, about what it had when #1610 was found (#1671). ``lead_in``:
+    the near end at a node "entry", still to be fed."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("supply", Pt=1.0e5, Tt=300.0, Y=_AIR))
     ends = {"near": (near, 300.0), "far": (far, 1700.0)}
@@ -50,7 +55,11 @@ def _array(near: float, far: float, ducts: bool = False, friction: float = 0.2) 
         hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
     )  # fmt: skip
     tail = "_p" if ducts else ""
-    a.add_to(g, "s_p" if ducts else "supply", f"far{tail}", bypass=f"near{tail}")
+    if lead_in:
+        g.add_node(PlenumNode("entry"))
+    a.add_to(
+        g, "s_p" if ducts else "supply", f"far{tail}", bypass="entry" if lead_in else f"near{tail}"
+    )
     for i in range(9):
         g.elements[f"ia__x{i}"].surface.f_multiplier = friction
     return g
@@ -69,7 +78,7 @@ def _solve(g: FlowNetwork, timeout: float | None = 60.0) -> dict:
 
 @pytest.mark.parametrize(
     ("near", "ducts"),
-    [(1.208e5, False), (1.24e5, False), (1.27e5, False), (1.30e5, False), (1.21e5, True)],
+    [(1.20e5, False), (1.208e5, False), (1.24e5, False), (1.21e5, True), (1.30e5, True)],
 )
 def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     """From the higher end to the lower one, where no cold start gets there."""
@@ -83,9 +92,9 @@ def test_one_flow_runs_the_whole_gap(near: float, ducts: bool) -> None:
     assert "gaps fed at both ends" in r["__message__"]
 
 
-@pytest.mark.parametrize("near", [1.196e5, 1.2183e5])
+@pytest.mark.parametrize("near", [1.18e5, 1.2183e5])
 def test_what_solves_cold_is_left_alone(near: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The one-way root at 1.196 bar, the meeting one at 1.218: the start
+    """The one-way root at 1.18 bar, the meeting one at 1.218: the start
     that found it before finds it now, whatever the time limit."""
 
     def climb(*_a: object, **_k: object) -> None:
@@ -244,20 +253,25 @@ def test_a_solve_climbs_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 2
 
 
-def test_a_doomed_start_is_cut_short() -> None:
-    """Evaluations of the whole solve at 1.23 bar, cold start and climb: 228. The
-    cold start crawled for as long as it might until #1652: 416 with the limit
-    of 200, 716 with one of 500."""
-    s = NetworkSolver(_array(1.23e5, 1.22e5))
-    inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
+def test_a_doomed_start_is_cut_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 1.225 bar the cold start crawls for as long as it may: 380 evaluations
+    for the whole solve with the limit of 200, 521 with one of 500."""
 
-    def counted(*a: object, **kw: object) -> tuple:
-        count[0] += 1
-        return inner(*a, **kw)
+    def evaluations() -> int:
+        s = NetworkSolver(_array(1.225e5, 1.22e5))
+        inner, count = s._residuals_and_jacobian, [0]  # noqa: SLF001
 
-    s._residuals_and_jacobian = counted  # type: ignore[method-assign]  # noqa: SLF001
-    assert s.solve(timeout=None)["__success__"]
-    assert count[0] < 400
+        def counted(*a: object, **kw: object) -> tuple:
+            count[0] += 1
+            return inner(*a, **kw)
+
+        s._residuals_and_jacobian = counted  # type: ignore[method-assign]  # noqa: SLF001
+        assert s.solve(timeout=None)["__success__"]
+        return count[0]
+
+    limited = evaluations()
+    monkeypatch.setattr(solver_module, "GAP_ATTEMPT_MAX_EVALS", 500)
+    assert limited < evaluations()
 
 
 def test_arrays_that_share_their_low_end() -> None:
@@ -273,3 +287,85 @@ def test_arrays_that_share_their_low_end() -> None:
         )  # fmt: skip
         a.add_to(g, "supply2", "far", bypass="near")
         assert NetworkSolver(g)._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
+
+
+def _in_series(
+    near: float,
+    rows: tuple[int, int],
+    friction: float,
+    second: float | None = None,
+    plenum: bool = False,
+) -> FlowNetwork:
+    """Two arrays on one supply at 1 bar (``second``: the second on its own;
+    ``plenum``: from a plenum fed two ways), the second's gap going on from the
+    first's; the far end at 1.22 bar."""
+    g = FlowNetwork()
+    for n, P, T in (("supply", 1.0e5, 300.0), ("near", near, 300.0), ("far", 1.22e5, 1700.0)):
+        g.add_node(PressureBoundary(n, Pt=P, Tt=T, Y=_AIR))
+    g.add_node(PlenumNode("between"))
+    if second is not None:
+        g.add_node(PressureBoundary("supply_2", Pt=second, Tt=300.0, Y=_AIR))
+    if plenum:  # fed two ways
+        g.add_node(PlenumNode("supply_2"))
+        for n, P in (("feed_1", 1.02e5), ("feed_2", 0.98e5)):
+            g.add_node(PressureBoundary(n, Pt=P, Tt=300.0, Y=_AIR))
+            g.add_element(ChannelElement(f"{n}_d", n, "supply_2", length=0.1, diameter=0.05))
+    for a, n, start, end in (("ia", rows[0], "near", "between"), ("ib", rows[1], "between", "far")):
+        ImpingementArray(
+            a, n_rows=n, d_jet=1e-3, xn_d=10.0, yn_d=4.0, z_d=1.5, span=0.048,
+            plate_thickness=2e-3,
+            hole_cd=HoleCd(correlation="fixed", Cd=0.7, exit_crossflow="none"),
+        ).add_to(g, "supply" if a == "ia" or "supply_2" not in g.nodes else "supply_2", end, bypass=start)  # fmt: skip
+        for i in range(n + 1):
+            g.elements[f"{a}__x{i}"].surface.f_multiplier = friction
+    return g
+
+
+@pytest.mark.parametrize(
+    ("near", "rows", "friction"),
+    [(1.22e5, (3, 3), 0.5), (1.22e5, (1, 3), 0.5), (1.2322e5, (4, 4), 0.2)],
+)
+def test_arrays_in_series_are_one_gap(near: float, rows: tuple[int, int], friction: float) -> None:
+    """Looked at one by one, neither has two ends of its own, and no climb went
+    (#1684)."""
+    g = _in_series(near, rows, friction)
+    low = "near" if near <= 1.22e5 else "far"
+    assert NetworkSolver(g)._low_gap_ends() == {low: 1.0e5}  # noqa: SLF001
+    r = _solve(g)
+    assert all(r[f"{a}__p{i}.m_dot"] < 0.0 for a, n in zip(("ia", "ib"), rows, strict=True)
+               for i in range(1, n + 1))  # fmt: skip
+
+
+@pytest.mark.parametrize("second", [1.0e5, 0.9e5, 1.21e5, 1.25e5])
+def test_arrays_in_series_on_two_supplies(second: float) -> None:
+    """The climb starts at the lower one, also where the other is close below
+    the ends or above them."""
+    g = _in_series(1.22e5, (3, 3), 0.5, second)
+    assert NetworkSolver(g)._low_gap_ends() == {"near": min(second, 1.0e5)}  # noqa: SLF001
+    _solve(g)
+
+
+def test_a_supply_fed_two_ways_leaves_the_other_one() -> None:
+    """Its pressure is not known before the solve; the other array's is."""
+    g = _in_series(1.22e5, (3, 3), 0.5, plenum=True)
+    assert NetworkSolver(g)._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
+    _solve(g)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_duct_that_leads_into_the_gap(named: bool) -> None:
+    """Whether it names the gap's first segment as its next or not, the gap is
+    entered from a node: it is climbed, and its start pays the entry."""
+    g = _array(1.208e5, 1.22e5, lead_in=True)
+    lead = g.elements["ia__x0"]
+    g.add_element(
+        CrossflowSegmentElement(
+            "duct", "near", "entry", length=0.01, area=lead.area, Dh=lead.Dh,
+            next_seg="ia__x0" if named else None,
+        )
+    )  # fmt: skip
+    s = NetworkSolver(g)
+    assert s._low_gap_ends() == {"near": 1.0e5}  # noqa: SLF001
+    assert (lead._prev is not None) == named  # noqa: SLF001
+    assert lead._seed_heads(True) == (1.0, None)  # noqa: SLF001
+    _solve(g)

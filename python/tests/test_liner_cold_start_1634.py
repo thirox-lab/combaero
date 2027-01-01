@@ -87,8 +87,9 @@ def test_the_start_guess_charges_a_bleeding_duct_one_head() -> None:
     assert sum(back) == pytest.approx(sum(along), rel=1e-12)
 
 
-def test_an_impingement_gap_keeps_a_head_a_row() -> None:
-    """Its jets join at rest and are brought up to speed at every row."""
+def test_an_impingement_gap_pays_for_what_joins_it() -> None:
+    """Its jets are brought up to speed at every row, so it has no fixed head at
+    an end: two for each row's gas, less what arrives moving (#1684)."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("supply", Pt=1.03e5, Tt=300.0, Y=_AIR))
     g.add_node(PressureBoundary("exit", Pt=1.0e5, Tt=300.0, Y=_AIR))
@@ -96,4 +97,10 @@ def test_an_impingement_gap_keeps_a_head_a_row() -> None:
         "ia", n_rows=5, d_jet=2.54e-3, xn_d=5.0, yn_d=4.0, z_d=2.0, span=0.12, plate_thickness=2e-3
     ).add_to(g, "supply", "exit")
     g.resolve_all_topology()
-    assert all(g.elements[f"ia__x{i}"]._seed_exit_head() for i in range(1, 6))
+    gap = [g.elements[f"ia__x{i}"] for i in range(1, 6)]
+    assert not any(x._seed_exit_head() or x._seed_exit_head(False) for x in gap)
+    before = [None, *(x.id for x in gap[:-1])]
+    assert [x._seed_heads(True) for x in gap] == [(2.0, b) for b in before]
+    # Against it, the last one draws from the exit at rest.
+    after = [(2.0, x.id) for x in gap[1:]]
+    assert [x._seed_heads(False) for x in gap] == [*after, (1.0, None)]

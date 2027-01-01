@@ -219,11 +219,14 @@ def _family(name: str, seed: int) -> dict:
     return _solve(FAMILIES[name](seed)[0])[1]
 
 
-@pytest.mark.parametrize(("name", "seed"), [("random", 156), ("series", 67)])
+@pytest.mark.parametrize(("name", "seed"), [("random", 33), ("series", 67)])
 def test_a_solve_that_stops_short_of_its_root_is_finished(
     name: str, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """hybr ends on its step, next to the root and above a tolerance."""
+    """hybr ends on its step, next to the root and above a tolerance. Both
+    solve with the finish and fail without it at each of 22 nudges of their
+    pressures, from 1e-13 to 5e-7 of them; random 156, here before, hung on the
+    machine's rounding (#1694)."""
     assert _family(name, seed)["__success__"]
     monkeypatch.setattr(solver_mod, "_NEWTON_FINISH_STEPS", 0)
     assert not _family(name, seed)["__success__"]
