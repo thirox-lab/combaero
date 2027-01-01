@@ -218,17 +218,23 @@ class _WallHeat:
         side's temperature, so that it goes to nothing with its flow. A node's
         own side has no such limit; radiation and a film drive with other
         temperatures than the two gases', and could take a stream past any of
-        them. Nor does a wall between a node and a stream into it count: it
-        gives the node nothing."""
-        ex, wall = self.exchange, self.exchange.wall
+        them, and with it what the stream's other walls drive with. Nor does a
+        wall with both sides into this node count: it gives the node nothing."""
+        ex = self.exchange
         cap = ex.cap_a if self.to_a or ex.b is None else ex.cap_b
-        return (
-            math.isfinite(cap.C)
-            and len(self.passes) == 1
-            and wall.film is None
-            and wall.radiation_a is None
-            and wall.radiation_b is None
-        )
+        if not math.isfinite(cap.C) or len(self.passes) != 1:
+            return False
+        walls = [ex.wall] if ex.shared is None else [e.wall for e in ex.shared[0].walls]
+        return not any(w.film or w.radiation_a or w.radiation_b for w in walls)
+
+    def alone(self) -> "_WallHeat":
+        """This heat in the stream's own exit gas, before it meets the others of
+        the node (#672): given by what the other side takes up, also where that
+        goes into the same node. Of two heats of one stream that nearly cancel
+        none may be taken up in part and the other whole."""
+        ex = self.exchange
+        other = ex.cap_b if self.to_a else ex.cap_a
+        return _WallHeat(ex, self.to_a, (other,)) if len(self.passes) == 2 else self
 
 
 class _HeatLift(NamedTuple):
@@ -927,7 +933,7 @@ _HEAT_FADE_TOL = 1e-6
 # taken up whole down to this flow [kg/s], then as the cube of the flow. Heat of
 # the array of #1675 at 50 Pa against 1e-15: 2e-4 off at 1e-8, 2e-6 at 1e-10,
 # 2e-8 at 1e-12; flows, evaluations and time are the same from 1e-8 to 1e-15.
-# Below the mixer's own no-flow band (1e-12) its partials are 0.
+# Below 1e-12 the partials of a mix of several streams are 0 (kMixerNoFlowBand).
 _WHOLE_HEAT_MDOT = 1e-12
 # An element whose ends' Pt agree to this share has no drive (_gas_at_rest,
 # #1637). Loops at rest agree to 8e-13 or better (orifices of 1 mm to 20 cm, 2
@@ -4865,7 +4871,7 @@ class NetworkSolver:
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:
             ctx.wall_Q[nid] = sum(c.Q for c in out)
-            ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid)
+            ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid and len(c.passes) == 1)
             ctx.wall_Q_whole[nid] = sum(c.Q for c in out if c.limited)
             ctx.wall_Q_late[nid] = 0.0
         return out
@@ -6440,7 +6446,7 @@ class NetworkSolver:
                 for s_up, elem, _src, _coeffs in stream_info:
                     if elem is None or not hasattr(elem, "to_node") or not s_up.m_dot > 0.0:
                         continue
-                    own = [wc for wc in wall_contributions if wc.element == elem.id]
+                    own = [wc.alone() for wc in wall_contributions if wc.element == elem.id]
                     arrive = _solver_tools.mixer_from_streams_and_jacobians(
                         [cb.MassStream(s_up.m_dot, s_up.Tt, s_up.Pt, s_up.Y)],
                         Q=self._mixer_heat(own, [s_up])[0],
@@ -6459,7 +6465,7 @@ class NetworkSolver:
             for s_up, elem, src_nid, coeffs in stream_info:
                 if elem is None or nid not in getattr(elem, "_rayleigh_mix_ends", ()):
                     continue
-                own = [wc for wc in wall_contributions if wc.element == elem.id]
+                own = [wc.alone() for wc in wall_contributions if wc.element == elem.id]
                 own_q, own_lift = self._mixer_heat(own, [s_up])
                 exit_mix = _solver_tools.mixer_from_streams_and_jacobians(
                     [cb.MassStream(s_up.m_dot, s_up.Tt, s_up.Pt, s_up.Y)],

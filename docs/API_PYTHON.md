@@ -2385,9 +2385,9 @@ fluid. Three modes:
   at zero flow (`cb.mixer_heat_per_unit_flow(m)` returns the enthalpy rise per
   unit heat and its derivative), so a dead end holds the temperature of what
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
-  wall heat aimed at a `WallNode`. Heat a `ThermalWall` without radiation or film
-  gives a stream into the node is limited by that stream and reaches the node whole (#1675). One with the node itself as a
-  side passes no more than the node takes up, so none is withheld there
+  wall heat aimed at a `WallNode`. Heat a `ThermalWall` gives a stream into the
+  node is limited by that stream and reaches the node whole, unless a wall on that
+  stream radiates or has a film (#1675). One with the node itself as a side passes no more than the node takes up, so none is withheld there
   (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
   temperatures and its radiation are those of the heat passed. With none the
   wall is at the flowing side's own face balance, like an adiabatic one.

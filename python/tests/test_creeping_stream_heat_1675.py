@@ -17,6 +17,7 @@ from combaero.network import (
     EnergyBoundary,
     FlowNetwork,
     HeatLoss,
+    MassFlowBoundary,
     MomentumChamberNode,
     NetworkSolver,
     PlenumNode,
@@ -97,17 +98,114 @@ def test_heat_given_to_a_creeping_node_still_fades() -> None:
     assert not any(r["__success__"] for r in faded)
 
 
-def test_a_wall_back_into_its_own_node_gives_it_nothing() -> None:
-    """A chamber's wall that heats the duct into the chamber: what one half gives
-    the node the other takes, at any flow."""
-    g = _net(300.0, None)
+def _loss(wid: str, element: str, T: float, **kw: object) -> ThermalWall:
+    side = HeatLoss(T_ext=T, h=1000.0)
+    return ThermalWall(wid, element, None, side_b=side, layers=[WallLayer(1e-3, 20.0)], **kw)
+
+
+@pytest.mark.parametrize("T_ext", [300.0, 1500.0])
+def test_a_chambers_wall_on_the_duct_into_it(T_ext: float) -> None:
+    """What one half gives the node the other takes, at any flow. Booked as the
+    chamber's half alone, the heat of the duct's other wall did not close."""
+    g = _net(900.0, T_ext)
     g.nodes["p"] = MomentumChamberNode("p", area=0.01, surface=ConvectiveSurface(area=0.1))
-    g.add_wall(ThermalWall("w", "p", "d", layers=[WallLayer(1e-3, 20.0)]))
+    g.add_wall(ThermalWall("w2", "p", "d", layers=[WallLayer(1e-3, 20.0)]))
+    g.nodes["a"].Pt = 101395.0
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    assert 0.0 < r["d.m_dot"] < 1e-6
+    X = cb.mass_to_mole(_AIR)
+    gained = r["d.m_dot"] * (cb.h_mass(r["p.Tt"], X) - cb.h_mass(900.0, X))
+    assert abs(gained) == pytest.approx(abs(r["w.Q"]), rel=1e-6)
+    assert abs(r["p.Tt"] - 900.0) > 300.0
+    assert r["p.Q_withheld"] == 0.0
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-9
+
+
+def _pair(dp: float, T1: float, outlets: str, T_ext: float | None) -> FlowNetwork:
+    """Two fine ducts that exchange heat, to one outlet or to two alike."""
+    g = FlowNetwork()
+    for nid, T in (("a", T1), ("c", 300.0)):
+        g.add_node(PressureBoundary(nid, Pt=101325.0 + dp, Tt=T, Y=_AIR))
+    for nid in outlets:
+        g.add_node(PressureBoundary(nid, Pt=101325.0, Tt=300.0, Y=_AIR))
+    for eid, x, y in (("d1", "a", outlets[0]), ("d2", "c", outlets[-1])):
+        surface = ConvectiveSurface(area=0.00628)
+        g.add_element(ChannelElement(eid, x, y, length=1.0, diameter=0.002, surface=surface))
+    g.add_wall(ThermalWall("w", "d1", "d2", layers=[WallLayer(1e-3, 20.0)]))
+    if T_ext is not None:
+        g.add_wall(_loss("we", "d1", T_ext))
+    return g
+
+
+@pytest.mark.parametrize(
+    ("dp", "T1", "T_ext"), [(100.0, 1500.0, None), (150.0, 600.0, 1500.0), (300.0, 600.0, 1500.0)]
+)
+def test_two_ducts_that_share_a_wall_and_an_outlet(
+    dp: float, T1: float, T_ext: float | None
+) -> None:
+    """The ducts do not know whether they end in one place or in two. With the
+    shared wall's heat fading at a common outlet and the outer wall's not, a duct
+    left at 4576 K with 1500 K around it."""
+    one, two = (NetworkSolver(_pair(dp, T1, o, T_ext)).solve(timeout=30.0) for o in ("b", "bB"))
+    for r in (one, two):
+        assert r["__success__"], r["__message__"]
+    assert two["d1.m_dot"] < 1e-6
+    for key in ("d1.m_dot", "d2.m_dot", "d1.Tt_out", "d2.Tt_out"):
+        assert one[key] == pytest.approx(two[key], rel=1e-3)
+
+
+def test_a_ducts_own_gas_at_a_shared_outlet() -> None:
+    """What it reports there (``Tt_out``) and what its friction reads: both at
+    the far side's temperature."""
+    g = _pair(100.0, 1500.0, "b", None)
+    del g.walls["w"]
+    g.add_wall(_loss("we", "d1", 300.0))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    assert 0.0 < r["d1.m_dot"] < 1e-6 < r["d2.m_dot"]
+    assert r["d1.Tt_out"] == pytest.approx(300.0, abs=0.1)
+    assert r["d1.m_dot"] > 3e-7  # 1.67e-7 with the gas as hot as it came
+
+
+@pytest.mark.parametrize("other", ["radiation_a", "radiation_b", "film"])
+def test_a_wall_beside_a_radiating_or_filmed_one_is_not_limited_either(other: str) -> None:
+    """That one warms or cools the gas that drives the plain one: with one heat
+    whole and the other fading the gas came to 1721 K with 1490 K around."""
+    g = _net(800.0, 1490.0)
+    g.add_wall(_loss("w2", "d", 290.0))
     s = NetworkSolver(g)
-    r = s.solve(x0=_at(s, 5e-7), timeout=30.0)
-    assert r["__converged__"], r["__message__"]
-    assert r["p.Tt"] == pytest.approx(300.0, abs=1e-6)
-    assert abs(r["__ledger__"]["energy_closure"]) < 1e-9
+    seen = []
+    mixer_heat = s._mixer_heat  # noqa: SLF001
+
+    def spy(walls, streams):  # noqa: ANN001, ANN202
+        seen.extend(walls)
+        return mixer_heat(walls, streams)
+
+    s._mixer_heat = spy  # noqa: SLF001
+    s._residuals(_at(s, 6e-9))  # noqa: SLF001
+    assert len(seen) >= 2 and all(wc.limited for wc in seen)
+    setattr(g.walls["w2"], other, "any")
+    assert not any(wc.limited for wc in seen)
+
+
+@pytest.mark.parametrize("m", [6.2e-9, 3e-8])
+def test_a_radiating_and_a_plain_wall_on_a_creeping_stream(m: float) -> None:
+    """Never past all that surrounds it."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("a", m_dot=m, Tt=800.0, Y=_AIR))
+    g.add_node(PlenumNode("p"))
+    g.add_node(PressureBoundary("b", Pt=101325.0, Tt=300.0, Y=_AIR))
+    surface = ConvectiveSurface(area=0.157)
+    g.add_element(ChannelElement("d", "a", "p", length=1.0, diameter=0.05, surface=surface))
+    g.add_element(ChannelElement("o", "p", "b", length=0.5, diameter=0.01))
+    glow = CasingRadiation(
+        area_ratio=0.8, emissivity_wall=0.7, emissivity_casing=0.4, T_casing=1358.0
+    )
+    g.add_wall(_loss("w", "d", 1490.0))
+    g.add_wall(_loss("w2", "d", 290.0, radiation_a=glow))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert 290.0 < r["p.Tt"] < 1490.0
 
 
 def test_radiation_is_not_limited_by_the_stream() -> None:
@@ -152,3 +250,19 @@ def test_two_streams_one_along_a_wall() -> None:
         step[i] = 1e-3 * x[i]
         fd = (s._residuals(x + step) - s._residuals(x - step)) / (2.0 * step[i])  # noqa: SLF001
         assert np.abs(J[:, i] - fd).max() < 1e-3 * np.abs(fd).max()
+
+
+def test_what_arrives_late_next_to_no_flow_is_booked() -> None:
+    """Below 1e-12 kg/s the heat fades after all: what the gas did not take up
+    is reported, and the balance closes."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("a", m_dot=5e-13, Tt=300.0, Y=_AIR))
+    g.add_node(PlenumNode("p"))
+    g.add_node(PressureBoundary("b", Pt=101325.0, Tt=300.0, Y=_AIR))
+    wall = ConvectiveSurface(area=0.157)
+    g.add_element(ChannelElement("d", "a", "p", length=1.0, diameter=0.05, surface=wall))
+    g.add_element(ChannelElement("o", "p", "b", length=0.5, diameter=0.01))
+    g.add_wall(_loss("w", "d", 1500.0))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert abs(r["p.Q_withheld"]) > 0.1 * abs(r["w.Q"]) > 0.0
+    assert abs(r["__ledger__"]["energy_closure_rel"]) < 1e-9

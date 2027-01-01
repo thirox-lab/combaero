@@ -124,7 +124,18 @@ def test_its_root_is_the_fanno_flow(P_in: float) -> None:
 
 @pytest.mark.parametrize(
     ("D", "T_in", "T_hot", "drop"),
-    [(3e-3, 300.0, 1800.0, 60.0), (3e-3, 300.0, 1800.0, 2000.0), (1e-2, 1800.0, 400.0, 20.0)],
+    [
+        pytest.param(
+            3e-3,
+            300.0,
+            1800.0,
+            20.0,
+            marks=pytest.mark.xfail(strict=True, reason="next to no drop at the orifice (#1703)"),
+        ),
+        (3e-3, 300.0, 1800.0, 60.0),
+        (3e-3, 300.0, 1800.0, 2000.0),
+        (1e-2, 1800.0, 400.0, 20.0),
+    ],
 )
 def test_the_friction_of_a_heated_duct_follows_its_gas(
     D: float, T_in: float, T_hot: float, drop: float
