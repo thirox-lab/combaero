@@ -754,6 +754,27 @@ def test_the_rescues_come_before_the_starts_from_a_refused_root(
     assert log == [*plain, ("S", False, True), ("A", True, False)]
 
 
+def test_no_rescue_after_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _script(monkeypatch, {"o3": {"__success__": True, "__converged__": True}})
+    s = NetworkSolver(_network("mass", reference="o3")[0])
+    s.other_starts = OtherStarts()
+    assert s._solve_entry()["__reference_swap_solves__"] == 2
+    assert log == [("o1", False, False), ("o3", False, False)]
+
+
+def test_the_first_solves_limit_is_never_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some of it has passed before the first solve starts."""
+    limits = []
+
+    def solve(solver: NetworkSolver, kw: dict) -> tuple[dict, list]:
+        limits.append(kw["timeout"])
+        return {"__success__": False, "__converged__": False, "__message__": "stalled"}, []
+
+    monkeypatch.setattr(flow_splitter, "_attempt", solve)
+    NetworkSolver(_network("mass", reference="o1")[0])._solve_entry(timeout=0.0)
+    assert limits == [0.0]
+
+
 def test_without_time_one_solve_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
     """No limit is too small for the first, and none of the later stages starts
     after it."""

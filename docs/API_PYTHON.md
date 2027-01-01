@@ -3235,7 +3235,7 @@ turb = TurbineElement("turb", "burner", "turbine_exit", pressure_ratio=4.0, eta_
 #   given reference is solved after it if the guess's does not hold;
 # - after a root refused for pumps at metered outlets (or a stalled iterate
 #   showing them) the reference moves to the outlet whose node needs the most
-#   Pt there, and the network is solved again, cold; of splitters behind one
+#   Pt there, and the network is solved again the same way; of splitters behind one
 #   another the last moves first (#1689);
 # - after a stall, or a set the network itself refuses, the other outlets of
 #   each splitter get one solve each;
