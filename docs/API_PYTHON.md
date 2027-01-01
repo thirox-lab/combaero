@@ -2045,6 +2045,19 @@ bookkeeping keys. Five of them say what happened:
 | **Element** (`<eid>`) | `<eid>.m_dot` [kg/s], `P_in`, `P_out`, `Pt_in`, `Pt_out`, `T_in`, `T_out`, `Tt_in`, `Tt_out`, `dP`, `dPt`, `mach_in`, `mach_out`, `velocity`, `Re`, `sigma_norm`, plus element-specific keys (e.g. `Cd` / `Cd_*` / `mach_throat` on orifices and holes; `f`, `Nu`, `St`, `htc`, `T_aw`, `choked`, `M_in_duct`, `M_exit_duct` on channels). |
 | **`ThermalWall`** (`<wid>`) | `<wid>.Q` [W] (`> 0` flows side A → side B), **`<wid>.T_hot` [K] (always side A's / `element_a`'s wall surface temperature, equal to `<wid>.T_interface[0]`, regardless of which side is hotter)**, `<wid>.T_interface` (`list[float]` [K] from side A face through each layer interface to side B face), `<wid>.h_a`, `<wid>.h_b`, `<wid>.T_aw_a`, `<wid>.T_aw_b`, `<wid>.UA`, `<wid>.NTU`, `<wid>.effectiveness`, `<wid>.counterflow`, `<wid>.material_in_range`, `<wid>.kT_converged`, `<wid>.Q_to_boundary` (plus `<wid>.Q_loss` for a one-sided `HeatLoss` wall, and film/radiation keys when configured). |
 
+**Each element's own slopes (#1696).** `solver.element_rows(result)` gives, for a result of that solver, `{element id: [ElementRow, ...]}`, one per equation of the element:
+
+```python
+rows = solver.element_rows(result)
+row = rows["duct"][0]
+row.kind       # "p": a pressure balance [Pa]; "mdot": a flow [kg/s]
+row.slopes     # {"a.Pt": 1.0, "p.P": -1.02, "duct.m_dot": -5.1e4, "a.Tt": ..., "a.Y[0]": ...}
+row.others     # of those, what is neither the element's nor its nodes': no two-port then
+row.residual   # what is left of it at the solution
+```
+
+For small changes of the solution `sum(slope * change) = 0` in each row, with nothing of the network around the element: its answer to slow changes. The slopes are the solver's own, analytic, in SI units. A node whose gas is at rest has one pressure, named `.Pt` at a pressure boundary and `.P` elsewhere. A wall-heated duct's own exit temperature is written out in what it follows from, flows among them.
+
 Additional `combaero.network` exports: base classes `NetworkElement` and `TurbomachineElement`, `CombustionResult`, head-loss models `ConstantHeadLoss` and `LinearThetaHeadLoss`, and diagnostic schema helpers `DiagnosticSpec`, `spec_for`, `validate_diagnostics`, `ALL_KNOWN_FIELDS`.
 
 **Pressure floor (#1427).** A node's static pressure is the iterate's own down to `cb.P_FLOOR` (1 Pa), the floor below which the kernels answer for 1 Pa (#1431). A node state below it, a pressure boundary's included, is refused: in a solve a rejected probe, at the start an ERROR outcome naming the node. A seeded pressure starts at `P_FLOOR` at least; an `initial_guess` below it is refused. A `MassFlowBoundary` node is refused between 0 and 1 Pa too; at or below zero it is let through to the root and reported in `__P_nonpositive__` as above.

@@ -64,7 +64,7 @@ from .pressure_loss import (
 )
 from .schema import DiagnosticSpec, spec_for, validate_diagnostics, ALL_KNOWN_FIELDS
 from ._other_starts import OtherStarts
-from .solver import NetworkSolver, SolveOutcome
+from .solver import ElementRow, NetworkSolver, SolveOutcome
 
 __all__: list[str] = [
     "PlenumNode",
@@ -108,6 +108,7 @@ __all__: list[str] = [
     "combustion_from_phi",
     "mix_streams",
     "FlowNetwork",
+    "ElementRow",
     "NetworkSolver",
     "OtherStarts",
     "SolveOutcome",

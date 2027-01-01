@@ -52,6 +52,7 @@ from .components import (
     _is_closed_restriction,
     _state_total_m_dot,
     _WallSlopes,
+    declared_row_kinds,
     film_discharge_node,
     film_on_wall_side,
     film_sources,
@@ -387,6 +388,20 @@ class _WallReader:
 
 def _never() -> bool:
     return False
+
+
+class ElementRow(NamedTuple):
+    """One equation of an element at a solution (``NetworkSolver.element_rows``)."""
+
+    #: Its unit: "p" a pressure balance [Pa], "mdot" a flow [kg/s].
+    kind: str
+    #: What is left of it at the solution.
+    residual: float
+    #: Its slopes in SI units, by result key: ``<node>.Pt``, ``<node>.P``,
+    #: ``<node>.Tt``, ``<node>.Y[i]``, ``<element>.m_dot`` and other unknowns.
+    slopes: dict[str, float]
+    #: Those of ``slopes`` that belong neither to the element nor to its nodes.
+    others: tuple[str, ...]
 
 
 class SolveOutcome(StrEnum):
@@ -7430,8 +7445,42 @@ class NetworkSolver:
             st_node.P_side = extra["P_side"]  # type: ignore[attr-defined]
         return st_node
 
+    def element_rows(self, result: Mapping[str, Any]) -> dict[str, list[ElementRow]]:
+        """Every element's equations at a solution of this solver, with their
+        exact slopes by the quantities they read (#1696).
+
+        ``result``: what ``solve`` returned. For small changes of the solution
+        ``sum(slope * change) = 0`` in each row: an element's answer to slow
+        changes, with nothing of the network around it."""
+        unknowns = result.get("__unknown_names__")
+        if unknowns is None or list(unknowns) != list(self.unknown_names):
+            raise ValueError("element_rows: not a result of this solver's network")
+        x = np.array(result["__x_solution__"], dtype=float)
+        collect: dict[str, tuple[int, Any]] = {}
+        res, _ = self._residuals_and_jacobian(x, collect=collect)
+        out: dict[str, list[ElementRow]] = {}
+        for eid, (start, jac) in collect.items():
+            element = self.network.elements[eid]
+            ends = {eid, *element.all_source_nodes(), *element.all_sink_nodes()}
+            out[eid] = []
+            for k, kind in enumerate(declared_row_kinds(element)):
+                slopes = {n: float(d) for n, d in jac.get(k, {}).items() if d != 0.0}
+                out[eid].append(
+                    ElementRow(
+                        kind,
+                        float(res[start + k]),
+                        slopes,
+                        tuple(n for n in slopes if n.rsplit(".", 1)[0] not in ends),
+                    )
+                )
+        return out
+
     def _residuals_and_jacobian(
-        self, x: np.ndarray, *, compute_jacobian: bool = True
+        self,
+        x: np.ndarray,
+        *,
+        compute_jacobian: bool = True,
+        collect: dict[str, tuple[int, Any]] | None = None,
     ) -> tuple[np.ndarray, Any]:
         """
         Evaluates the global residual vector and its sparse Jacobian.
@@ -7443,6 +7492,9 @@ class NetworkSolver:
         evaluated, and _jacobian_at_last(x) assembles it if the root finder
         then asks for J at that same point, so asking costs no second
         evaluation.
+
+        ``collect``: filled with each element's first row and its slopes, by
+        the names of node states and unknowns (``element_rows``).
         """
         # Pure Pressure-Flow: Propagate states forward first. The relay
         # (state sensitivities) only for an immediate assembly; a deferred one
@@ -7647,6 +7699,8 @@ class NetworkSolver:
                     chamber_face = chamber_faces.pop(t_idx, None)
                     if chamber_face is not None:
                         self._chain_chamber_face(jac_dict, chamber_face)
+                    if collect is not None and where.startswith("element '"):
+                        collect[where[9:-1]] = (start, self._by_known_names(jac_dict, relay))
                     for eq_idx, var_derivs in jac_dict.items():
                         row = start + eq_idx
                         for unk_name, deriv in var_derivs.items():
@@ -7707,6 +7761,32 @@ class NetworkSolver:
             return self._offset(np.array(res, dtype=float)), assemble()
         self._deferred_jacobian = (x.copy(), assemble)
         return self._offset(np.array(res, dtype=float)), None
+
+    def _by_known_names(self, jac: Mapping[int, Any], relay: dict[str, Any]) -> dict[int, Any]:
+        """An element's slopes by what a result holds: its own heated exit's
+        temperature replaced by the unknowns it follows from, and where a node's
+        gas is at rest one pressure for its P and Pt: a boundary's Pt, else P.
+        (A station's Pt in a result is that of the stream passing it.)"""
+        one = {
+            f"{n}.{'P' if isinstance(node, PressureBoundary) else 'Pt'}": (
+                f"{n}.{'Pt' if isinstance(node, PressureBoundary) else 'P'}"
+            )
+            for n, node in self.network.nodes.items()
+            if node.state_at_rest and not isinstance(node, MassFlowBoundary)
+        }
+        out: dict[int, dict[str, float]] = {}
+        for k, row in jac.items():
+            named = out.setdefault(k, {})
+            for name, d in row.items():
+                own = name.rpartition(".")[0]
+                name = one.get(name, name)
+                if not own.startswith(RAYLEIGH_EXIT_PREFIX):
+                    named[name] = named.get(name, 0.0) + d
+                    continue
+                for i, by in relay.get(own, {}).items():
+                    key = self.unknown_names[i]
+                    named[key] = named.get(key, 0.0) + d * by.get("T", 0.0)
+        return out
 
     def _offset(self, res: np.ndarray) -> np.ndarray:
         """The residual less the Newton homotopy's offset (1 - lam) F(x0), if one
