@@ -324,7 +324,7 @@ def test_two_walls_on_each_row_of_a_creeping_array_are_the_one() -> None:
     """A gap's gas does not carry heat from wall to wall through a conductance
     that fades: with several walls too it takes up all of theirs (#1675)."""
 
-    def gas(halves: bool) -> list[float]:
+    def gas(halves: bool) -> dict[int, float]:
         g = _creeping_array()
         g.nodes["supply"].Pt = 1.0e5 + 200.0
         for i in range(1, 11):
@@ -338,9 +338,13 @@ def test_two_walls_on_each_row_of_a_creeping_array_are_the_one() -> None:
                 g.add_wall(half)
         r = NetworkSolver(g).solve(timeout=60.0)
         assert r["__success__"], r["__message__"]
-        return [r[f"ia__c{i}.Tt"] for i in range(1, 11)]
+        # Not the rows next to no flow at all (1e-12 kg/s): rounding sets how much
+        # of its heat such a one has.
+        return {i: r[f"ia__c{i}.Tt"] for i in range(1, 11) if abs(r[f"ia__x{i}.m_dot"]) > 1e-10}
 
-    assert gas(True) == pytest.approx(gas(False), abs=0.5)
+    whole, halves = gas(False), gas(True)
+    assert len(whole) >= 7 and min(whole) < 5  # some that hardly flow among them
+    assert halves == pytest.approx(whole, abs=0.5)
 
 
 def test_the_gap_gas_never_passes_the_hot_gas() -> None:
