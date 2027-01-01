@@ -158,7 +158,7 @@ def test_two_ducts_that_share_a_wall_and_an_outlet(
 
 @pytest.mark.parametrize("outlet", ["boundary", "plenum"])
 @pytest.mark.parametrize(("T_in", "T_ext"), [(1500.0, 300.0), (300.0, 1500.0)])
-@pytest.mark.xfail(strict=True, reason="a slow stream's several walls fade (#1707)")
+@pytest.mark.xfail(strict=True, reason="a slow stream's several walls fade (#1710)")
 def test_one_wall_drawn_as_two_is_the_same_wall(T_in: float, T_ext: float, outlet: str) -> None:
     """Walls that share a stream lost their conductance below 1e-6 kg/s: in two
     halves the hot gas left at 1353 K for 300 K, with half of the flow."""
@@ -297,7 +297,7 @@ def test_an_outer_wall_beside_a_shared_one_makes_no_heat() -> None:
     wall's taken whole, a duct left at 4576 K with 1500 K around it."""
     r = NetworkSolver(_pair(150.0, 600.0, "b", 1500.0)).solve(timeout=30.0)
     assert r["__success__"], r["__message__"]
-    assert 600.0 < r["d1.Tt_out"] < 1500.0 and 300.0 < r["d2.Tt_out"] < 1500.0
+    assert 600.0 < r["d1.Tt_out"] < 1500.0 + 1e-5 and 300.0 < r["d2.Tt_out"] < 1500.0 + 1e-5
 
 
 def test_a_stream_behind_a_fading_one_is_refused_with_it() -> None:

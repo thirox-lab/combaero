@@ -1952,8 +1952,9 @@ class ThermalWall:
     - Each side's h is its element's own (the channel correlation's
       perimeter-mean h, its ``Nu_multiplier`` included), applied to this
       patch: there is no face-by-face h.
-    - Along the wall the exchange is the two streams' epsilon-NTU integral
-      (below); parallel or counter flow follows from ``orientation`` and the
+    - Along the wall the exchange is that of the streams' own equations, all
+      their walls together (#1707; epsilon-NTU for a wall that shares no
+      stream); parallel or counter flow follows from ``orientation`` and the
       flow signs.
     - No heat flows ALONG the metal: walls of elements in series (a duct and
       the next one downstream) exchange heat only through the fluid. Their
@@ -2032,10 +2033,11 @@ class ThermalWall:
         combined conductance and driving temperature. All of it is booked to
         the two streams: side A's gives it up, side B's takes it.
 
-    The heat is the two streams' exchange, the epsilon-NTU integral along the
-    wall at each stream's inlet temperature (``wall_exchange_and_jacobian``):
-    bounded by C_min (T_hot,in - T_cold,in), and none into a stream that does
-    not flow. The linear U A dT it replaced is its small-NTU limit.
+    The heat is that of the streams' own equations along the wall, with all the
+    other walls they wash (``wall_set_exchange_and_jacobian``, #1707): no stream
+    leaves the temperatures around it, and none goes into one that does not
+    flow. For a wall that shares no stream it is epsilon-NTU, bounded by C_min
+    (T_hot,in - T_cold,in). The linear U A dT is its small-NTU limit.
     """
 
     id: str

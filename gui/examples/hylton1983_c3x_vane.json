@@ -132,7 +132,7 @@
         "id": "c2_SS0_h2_in",
         "label": "hole 2, share 0.33",
         "m_dot": 0.005813800917071058,
-        "Tt": 350.5171219786342,
+        "Tt": 350.5235352256566,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -204,7 +204,7 @@
         "id": "c1_SS1_h1_in",
         "label": "hole 1, share 1.00",
         "m_dot": 0.0167,
-        "Tt": 349.0720748896349,
+        "Tt": 349.0791005828648,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -276,7 +276,7 @@
         "id": "c3_SS2_h3_in",
         "label": "hole 3, share 0.59",
         "m_dot": 0.008783111747735856,
-        "Tt": 342.19713918446297,
+        "Tt": 342.20171588349365,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -348,7 +348,7 @@
         "id": "c4_SS3_h4_in",
         "label": "hole 4, share 0.53",
         "m_dot": 0.008685637213505367,
-        "Tt": 343.36320060779485,
+        "Tt": 343.36832567348347,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -420,7 +420,7 @@
         "id": "c5_SS4_h5_in",
         "label": "hole 5, share 0.51",
         "m_dot": 0.008987114259229302,
-        "Tt": 333.7376070435982,
+        "Tt": 333.7441361380379,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -492,7 +492,7 @@
         "id": "c6_SS5_h6_in",
         "label": "hole 6, share 0.51",
         "m_dot": 0.008473564872987631,
-        "Tt": 363.13961306014664,
+        "Tt": 363.14576575034897,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -564,7 +564,7 @@
         "id": "c7_SS6_h7_in",
         "label": "hole 7, share 0.51",
         "m_dot": 0.008208102464630645,
-        "Tt": 341.1158842868858,
+        "Tt": 341.1268738706349,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -636,7 +636,7 @@
         "id": "c8_SS7_h8_in",
         "label": "hole 8, share 0.50",
         "m_dot": 0.002771985237825221,
-        "Tt": 362.6009212557984,
+        "Tt": 362.6546429656679,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -708,7 +708,7 @@
         "id": "c9_SS8_h9_in",
         "label": "hole 9, share 0.49",
         "m_dot": 0.0017271317588859747,
-        "Tt": 385.03784005328527,
+        "Tt": 385.11953483142315,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -780,7 +780,7 @@
         "id": "c10_SS9_h10_in",
         "label": "hole 10, share 0.51",
         "m_dot": 0.0008706068214972006,
-        "Tt": 414.1607725273218,
+        "Tt": 414.33457321778604,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -852,7 +852,7 @@
         "id": "c2_PS0_h2_in",
         "label": "hole 2, share 0.67",
         "m_dot": 0.011586199082928942,
-        "Tt": 350.5171219786342,
+        "Tt": 350.5235352256566,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -924,7 +924,7 @@
         "id": "c3_PS1_h3_in",
         "label": "hole 3, share 0.41",
         "m_dot": 0.006016888252264144,
-        "Tt": 342.19713918446297,
+        "Tt": 342.20171588349365,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -996,7 +996,7 @@
         "id": "c4_PS2_h4_in",
         "label": "hole 4, share 0.47",
         "m_dot": 0.007814362786494632,
-        "Tt": 343.36320060779485,
+        "Tt": 343.36832567348347,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1068,7 +1068,7 @@
         "id": "c5_PS3_h5_in",
         "label": "hole 5, share 0.49",
         "m_dot": 0.0085128857407707,
-        "Tt": 333.7376070435982,
+        "Tt": 333.7441361380379,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1140,7 +1140,7 @@
         "id": "c6_PS4_h6_in",
         "label": "hole 6, share 0.49",
         "m_dot": 0.00802643512701237,
-        "Tt": 363.13961306014664,
+        "Tt": 363.14576575034897,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1212,7 +1212,7 @@
         "id": "c7_PS5_h7_in",
         "label": "hole 7, share 0.49",
         "m_dot": 0.007891897535369353,
-        "Tt": 341.1158842868858,
+        "Tt": 341.1268738706349,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1284,7 +1284,7 @@
         "id": "c8_PS6_h8_in",
         "label": "hole 8, share 0.50",
         "m_dot": 0.002728014762174779,
-        "Tt": 362.6009212557984,
+        "Tt": 362.6546429656679,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1356,7 +1356,7 @@
         "id": "c9_PS7_h9_in",
         "label": "hole 9, share 0.51",
         "m_dot": 0.0017628682411140253,
-        "Tt": 385.03784005328527,
+        "Tt": 385.11953483142315,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1428,7 +1428,7 @@
         "id": "c10_PS8_h10_in",
         "label": "hole 10, share 0.49",
         "m_dot": 0.0008393931785027993,
-        "Tt": 414.1607725273218,
+        "Tt": 414.33457321778604,
         "composition": {
           "source": "custom",
           "mode": "mass",
@@ -1535,7 +1535,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.9359,
+        "Nu_multiplier": 1.9358,
         "f_multiplier": 1.0
       }
     },
@@ -1612,7 +1612,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.09,
+        "Nu_multiplier": 1.0899,
         "f_multiplier": 1.0
       }
     },
@@ -1651,7 +1651,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 0.9949,
+        "Nu_multiplier": 0.9948,
         "f_multiplier": 1.0
       }
     },
@@ -1690,7 +1690,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.0739,
+        "Nu_multiplier": 1.0738,
         "f_multiplier": 1.0
       }
     },
@@ -1768,7 +1768,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.05,
+        "Nu_multiplier": 1.0498,
         "f_multiplier": 1.0
       }
     },
@@ -1807,7 +1807,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.0162,
+        "Nu_multiplier": 1.0158,
         "f_multiplier": 1.0
       }
     },
@@ -1846,7 +1846,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 0.8717,
+        "Nu_multiplier": 0.8712,
         "f_multiplier": 1.0
       }
     },
@@ -1885,7 +1885,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 0.7359,
+        "Nu_multiplier": 0.7353,
         "f_multiplier": 1.0
       }
     },
@@ -1963,7 +1963,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.709,
+        "Nu_multiplier": 1.7093,
         "f_multiplier": 1.0
       }
     },
@@ -2002,7 +2002,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.3165,
+        "Nu_multiplier": 1.3167,
         "f_multiplier": 1.0
       }
     },
@@ -2080,7 +2080,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.1391,
+        "Nu_multiplier": 1.1392,
         "f_multiplier": 1.0
       }
     },
@@ -2119,7 +2119,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.3567,
+        "Nu_multiplier": 1.3565,
         "f_multiplier": 1.0
       }
     },
@@ -2158,7 +2158,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 1.2718,
+        "Nu_multiplier": 1.2714,
         "f_multiplier": 1.0
       }
     },
@@ -2197,7 +2197,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 0.9613,
+        "Nu_multiplier": 0.9609,
         "f_multiplier": 1.0
       }
     },
@@ -2236,7 +2236,7 @@
         "roughness": 0.0,
         "friction_model": "haaland",
         "regime": "compressible",
-        "Nu_multiplier": 0.8286,
+        "Nu_multiplier": 0.8279,
         "f_multiplier": 1.0
       }
     },

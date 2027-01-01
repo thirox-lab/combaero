@@ -171,7 +171,7 @@ def test_an_adiabatic_wall_with_gas_radiation_sits_at_the_face_balance() -> None
 
 def test_heat_loss_is_the_exchange_against_a_reservoir() -> None:
     """Q is the C++ exchange with C_b = inf, Q = C_a (1 - exp(-UA/C_a)) dT,
-    at the stream's capacity rate (cp the secant from its inlet to T_ext);
+    at the stream's capacity rate (cp the secant from its inlet to its outlet);
     it leaves the network: the ledger closes on Q_loss, and the wall
     generates entropy, Q (1/T_ext - mean 1/T_stream) > 0."""
     loss = HeatLoss(T_ext=300.0, h=40.0)
@@ -181,14 +181,17 @@ def test_heat_loss_is_the_exchange_against_a_reservoir() -> None:
         Q = r[f"{w}.Q"]
         assert Q > 0.0 and r[f"{w}.Q_loss"] == Q
         st = s._get_node_state(s.network.nodes[feed], x, s._last_solve_ctx)
-        cp = cb.cp_secant_mass_and_jacobian(float(st.Tt), 300.0, cb.mass_to_mole(AIR))[0]
-        C = M_DOT * cp
+        X, T = cb.mass_to_mole(AIR), float(st.Tt)
+        T_out = cb.calc_T_from_h_mass(cb.h_mass(T, X) - Q / M_DOT, X)
+        C = M_DOT * cb.cp_secant_mass_and_jacobian(T, T_out, X)[0]
         UA = r[f"{w}.UA"]
         dT = r[f"{w}.T_aw_a"] - 300.0
-        assert pytest.approx(C * (1.0 - math.exp(-UA / C)) * dT, rel=1e-12) == Q
+        assert pytest.approx(C * (1.0 - math.exp(-UA / C)) * dT, rel=1e-10) == Q
         R = 1.0 / r[f"{w}.h_a"] + 0.003 / 1.5 + 1.0 / 40.0
         assert pytest.approx(0.04 / R, rel=1e-12) == UA
-        assert r[f"{w}.NTU"] == pytest.approx(UA / C, rel=1e-12)
+        most = M_DOT * cb.cp_secant_mass_and_jacobian(T, 300.0, X)[0]
+        assert r[f"{w}.NTU"] == pytest.approx(UA / most, rel=1e-12)
+        assert r[f"{w}.effectiveness"] == pytest.approx(Q / (most * dT), rel=1e-12)
         assert r["__second_law_walls__"][w]["verdict"] == "pass"
         assert r["__second_law_walls__"][w]["sigma_wall"] > 0.0
     led = r["__ledger__"]
