@@ -11191,12 +11191,16 @@ class NetworkSolver:
         # stagnant (none). In a driven net heating a stream past ~1e5 K makes
         # it flow less, until the fade, which takes up less heat the less it
         # flows, offers a second, spurious root (100 kW into 1 mg/s of air
-        # under a 10 kPa drive: 5.8e7 K, 10 kW withheld).
+        # under a 10 kPa drive: 5.8e7 K, 10 kW withheld). The heat a wall gives
+        # the stream into the node is not such a heat: it is at most what
+        # brings that stream to the other side's temperature, whatever little
+        # flows, and no root needs the fade. Rows of an array that stand nearly
+        # still are the network's own (#1675).
         _heat_faded: list[str] = []
         if success:
             assert ctx_check is not None
             for nid, node in self.network.nodes.items():
-                wall_q = ctx_check.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
+                wall_q = ctx_check.wall_Q_own.get(nid, 0.0)
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
