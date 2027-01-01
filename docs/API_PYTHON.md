@@ -1585,8 +1585,9 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   - Every wall of such a set reads the gas behind all the others: the rows of a
     liner on one hot duct depend on each other, and the solve takes 1.5 to 2
     times as long.
-  - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
-    wall to wall only in part, none at rest.
+  - A shared stream at rest hands on no heat from wall to wall: it fades below
+    1e-12 kg/s, or below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) where one of the
+    walls joined through streams radiates or has a film (#1675).
   - Several walls on one impingement plate split the gap's gas: those that heat it
     by what each can pass, those that cool it likewise.
   - A recuperator above some 5 NTU whose ducts have other walls too is as far off as
@@ -2387,7 +2388,7 @@ fluid. Three modes:
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
   wall heat aimed at a `WallNode`. Heat a `ThermalWall` gives a stream into the
   node is limited by that stream and reaches the node whole, unless a wall on that
-  stream radiates or has a film (#1675). One with the node itself as a side passes no more than the node takes up, so none is withheld there
+  stream, or joined to it through other streams' walls, radiates or has a film (#1675). One with the node itself as a side passes no more than the node takes up, so none is withheld there
   (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
   temperatures and its radiation are those of the heat passed. With none the
   wall is at the flowing side's own face balance, like an adiabatic one.

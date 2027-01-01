@@ -155,6 +155,35 @@ def test_two_ducts_that_share_a_wall_and_an_outlet(
         assert one[key] == pytest.approx(two[key], rel=1e-3)
 
 
+@pytest.mark.parametrize("outlet", ["boundary", "plenum"])
+@pytest.mark.parametrize(("T_in", "T_ext"), [(1500.0, 300.0), (300.0, 1500.0)])
+def test_one_wall_drawn_as_two_is_the_same_wall(T_in: float, T_ext: float, outlet: str) -> None:
+    """Walls that share a stream lost their conductance below 1e-6 kg/s: in two
+    halves the hot gas left at 1353 K for 300 K, with half of the flow."""
+
+    def built(parts: int) -> FlowNetwork:
+        g = FlowNetwork()
+        g.add_node(PressureBoundary("a", Pt=101355.0, Tt=T_in, Y=_AIR))
+        g.add_node(PressureBoundary("b", Pt=101325.0, Tt=300.0, Y=_AIR))
+        end = "b"
+        if outlet == "plenum":
+            end = "p"
+            g.add_node(PlenumNode("p"))
+            g.add_element(ChannelElement("o", "p", "b", length=0.1, diameter=0.002))
+        surface = ConvectiveSurface(area=1e-4)
+        g.add_element(ChannelElement("d", "a", end, length=1.0, diameter=0.002, surface=surface))
+        for i in range(parts):
+            g.add_wall(_loss(f"w{i}", "d", T_ext, contact_area=1e-4 / parts))
+        return g
+
+    whole, halves = (NetworkSolver(built(n)).solve(timeout=30.0) for n in (1, 2))
+    for r in (whole, halves):
+        assert r["__success__"], r["__message__"]
+    assert 1e-8 < whole["d.m_dot"] < 1e-6
+    assert halves["d.m_dot"] == pytest.approx(whole["d.m_dot"], rel=1e-5)
+    assert halves["d.Tt_out"] == pytest.approx(whole["d.Tt_out"], rel=1e-5)
+
+
 def test_a_ducts_own_gas_at_a_shared_outlet() -> None:
     """What it reports there (``Tt_out``) and what its friction reads: both at
     the far side's temperature."""

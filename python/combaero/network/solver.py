@@ -7,7 +7,7 @@ import time
 import traceback
 import warnings
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Literal, NamedTuple
@@ -225,7 +225,7 @@ class _WallHeat:
         if not math.isfinite(cap.C) or len(self.passes) != 1:
             return False
         walls = [ex.wall] if ex.shared is None else [e.wall for e in ex.shared[0].walls]
-        return not any(w.film or w.radiation_a or w.radiation_b for w in walls)
+        return _all_plain(walls)
 
     def alone(self) -> "_WallHeat":
         """This heat in the stream's own exit gas, before it meets the others of
@@ -235,6 +235,11 @@ class _WallHeat:
         ex = self.exchange
         other = ex.cap_b if self.to_a else ex.cap_a
         return _WallHeat(ex, self.to_a, (other,)) if len(self.passes) == 2 else self
+
+
+def _all_plain(walls: Iterable[Any]) -> bool:
+    """Whether none of the walls radiates or carries a film."""
+    return not any(w.film or w.radiation_a or w.radiation_b for w in walls)
 
 
 class _HeatLift(NamedTuple):
@@ -1450,6 +1455,7 @@ class NetworkSolver:
         self._wall_sets: dict[str, tuple[Any, ...]] = {}
         self._shared_streams: set[str] = set()
         self._shared_gaps: set[str] = set()
+        self._plain_streams: set[str] = set()
         # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
         self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
         # Elements whose residuals() / diagnostics() accept keyword eval_ctx.
@@ -4776,16 +4782,20 @@ class NetworkSolver:
     def _stream_fade(self, eid: str, x: np.ndarray) -> tuple[float, dict[int, float]]:
         """The part of its walls' conductance that a stream several of them
         share still carries from one to the other (#1627), with its slopes: 1
-        from MIXER_HEAT_MDOT_FLOOR up, below it as a node takes up its heat
-        (``_node_heat_share``). A stream at rest would conduct between its
-        walls by the h of whichever end its gas last came from: a step as the
-        flow turns round, and an outlet T0 from the difference of two heats."""
+        down to where the mixer takes up all of it (#1675), below that as a
+        node takes up its heat (``_node_heat_share``). A stream at rest would
+        conduct between its walls by the h of whichever end its gas last came
+        from: a step as the flow turns round, and an outlet T0 from the
+        difference of two heats."""
         i = next(iter(self._unknown_indices.get(eid, ())), None)
         m = math.inf if i is None else abs(float(x[i]))
-        if m >= cb.MIXER_HEAT_MDOT_FLOOR:
+        floor = cb.MIXER_HEAT_MDOT_FLOOR
+        scale = floor / _WHOLE_HEAT_MDOT if eid in self._plain_streams else 1.0
+        m *= scale
+        if m >= floor:
             return 1.0, {}
         phi, dphi = cb.mixer_heat_per_unit_flow(m)
-        return m * phi, {i: (phi + m * dphi) * (-1.0 if x[i] < 0.0 else 1.0)}
+        return m * phi, {i: (phi + m * dphi) * (-scale if x[i] < 0.0 else scale)}
 
     def _find_wall_sets(self) -> dict[str, tuple[Any, ...]]:
         """{wall: all walls that share a stream with it, directly or through
@@ -4808,6 +4818,9 @@ class NetworkSolver:
             sets.append(
                 (streams.union(*(q[0] for q in joined)), [w for q in joined for w in q[1]] + [wall])
             )
+        self._plain_streams = {
+            eid for streams, members in sets if _all_plain(members) for eid in streams
+        }
         return {w.id: tuple(members) for _, members in sets if len(members) > 1 for w in members}
 
     @staticmethod
