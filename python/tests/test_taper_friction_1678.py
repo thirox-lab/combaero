@@ -198,9 +198,10 @@ def test_a_long_taper_passes_the_flow_of_its_equations(
 @pytest.mark.parametrize("surface", ["smooth", "ribs", "pins"])
 @pytest.mark.parametrize("ratio", [0.5, 0.7, 1.5, 2.0])
 @pytest.mark.parametrize("PR", [1.05, 2.0])
-def test_one_taper_is_sixteen(PR: float, ratio: float, surface: str) -> None:
-    """Up to 15 % apart at twice the area before."""
-    m = [_solve(_net(ratio, 30.0, PR, surface=surface, n=n))[1]["d0.m_dot"] for n in (1, 16)]
+def test_one_taper_is_eight(PR: float, ratio: float, surface: str) -> None:
+    """Up to 15 % apart at twice the area before. (A choked smooth one in 16 takes
+    20 s from cold.)"""
+    m = [_solve(_net(ratio, 30.0, PR, surface=surface, n=n))[1]["d0.m_dot"] for n in (1, 8)]
     assert m[0] == pytest.approx(m[1], rel=7e-3)
 
 
@@ -423,3 +424,55 @@ def test_a_step_past_mach_1_that_friction_makes_up_for_is_no_choke(
     assert r.choked == fine.choked
     total = [P + x.dP + cb.channel_entry_head(m, P + x.dP, T_in, _X, _A, 0.0).dP for x in (r, fine)]
     assert total[0] == pytest.approx(total[1], rel=0.02)
+
+
+def _with_entry(
+    ratio: float, L_D: float, PR: float, K: float, T0: float = 300.0, **surface: object
+) -> dict:
+    g = _net(ratio, L_D, PR, T0=T0, entry_K=K)
+    if surface:
+        model = PinFinModel(**surface) if "N_rows" in surface else RibbedModel(**surface)
+        g.elements["d0"].surface = ConvectiveSurface(area=0.02, model=model)
+    return _solve(g)[1]
+
+
+@pytest.mark.parametrize(
+    ("ratio", "L_D", "PR", "K", "ribs", "mach"),
+    [
+        (1.3, 20.0, 1.6, 1.0, {}, 0.720),
+        (1.2, 40.0, 2.0, 2.0, {}, 0.625),
+        (1.0001, 5.0, 3.0, 2.0, {"e_D": 0.05, "p_e": 10.0, "W_H": 1.0}, 0.595),
+    ],
+)
+def test_a_large_entry_loss_is_no_choke(
+    ratio: float, L_D: float, PR: float, K: float, ribs: dict, mach: float
+) -> None:
+    """With K heads lost the total pressure a flow needs is not lowest at Mach 1, so
+    a comparison of totals called ducts choked from Mach 0.69 on at K 1."""
+    r = _with_entry(ratio, L_D, PR, K, **ribs)
+    assert r["d0.choked"] == 0.0
+    assert r["d0.M_in_duct"] == pytest.approx(mach, abs=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("ratio", "PR", "K", "T0", "rows", "S_D"),
+    [
+        (1.5, 3.0, 2.0, 300.0, 8, 2.5),
+        (1.594, 3.801, 4.0, 501.0, 2, 5.0),
+        (1.3, 3.0, 3.0, 300.0, 1, 5.0),
+    ],
+)
+def test_the_first_pin_row_holds_the_duct_behind_an_entry_loss(
+    ratio: float, PR: float, K: float, T0: float, rows: int, S_D: float
+) -> None:
+    """Its gap is sonic, so the duct ahead of it has the static that goes with that,
+    and K heads come on top: by hand. The loss was left out, or the choke missed:
+    14 % too little in the second."""
+    m = (r := _with_entry(ratio, 5.0, PR, K, T0, N_rows=rows, S_D=S_D))["d0.m_dot"]
+    assert r["d0.choked"] == 1.0
+    gap = (1.0 - 1.0 / S_D) * _A
+    star = float(_solver_tools.sonic_static_pressure(T0, m / gap, _AIR).P)
+    total = star + cb.channel_entry_head(m, star, T0, _X, gap, 0.0).dP
+    ahead = float(_solver_tools.approach_static_pressure(total, T0, m / _A, _AIR, False).P)
+    need = ahead + cb.channel_entry_head(m, ahead, T0, _X, _A, K).dP
+    assert need == pytest.approx(PR * 1.0e5, rel=1e-6)

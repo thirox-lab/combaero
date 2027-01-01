@@ -3514,75 +3514,15 @@ class _ChokedExit:
                 self.extra[name] = self.extra.get(name, 0.0) + w * float(d)
 
 
-class _Throat:
-    """A duct's end as its throat, a widening one's inlet in the row
-    (``_inlet_throat``) and either in the report (``_sonic_end``): the pressure
-    ``P`` it has there, its static or its total from rest (``total``), and the
-    least its flow needs, the sonic one, k |m|. Both with partials by unknown
-    (``own``: the flow's). ``gap``: the section between the pins there, where it
-    is what chokes (#1661). ``K``: heads lost ahead of it, of a total from rest."""
-
-    def __init__(
-        self,
-        P: float,
-        dP: dict[str, float],
-        m: float,
-        A: float,
-        gas: NetworkMixtureState,
-        src: str,
-        own: str,
-        total: bool,
-        gap: float | None = None,
-        K: float = 0.0,
-    ) -> None:
-        T0, at = float(gas.Tt), A if gap is None else gap
-        son = _solver_tools.sonic_static_pressure(T0, abs(m) / at, gas.Y)
-        least, by_T = float(son.P), float(son.dP_dTt)
-        by_Y = [float(d) for d in son.dP_dY]
-
-        def add(d_dP: float, d_dT: float, d_dY: list[float]) -> None:
-            nonlocal by_T, by_Y
-            by_T = d_dP * by_T + d_dT
-            by_Y = [d_dP * a + float(b) for a, b in zip(by_Y, d_dY, strict=True)]
-
-        if gap is not None:  # the static in the duct ahead of it, by its Pt*
-            head = cb.channel_entry_head(abs(m), least, T0, gas.X, gap, 0.0)
-            add(1.0 + head.d_dP, head.d_dT, head.d_dY)  # dPt/dP = 0 there
-            duct = _solver_tools.approach_static_pressure(
-                least + head.dP, T0, abs(m) / A, gas.Y, False
-            )
-            add(float(duct.dP_dPt), float(duct.dP_dTt), duct.dP_dY)
-            least = float(duct.P)
-        #: The duct's own static there, at the choke.
-        self.static = least
-        if total:
-            head = cb.channel_entry_head(abs(m), least, T0, gas.X, A, K)
-            add(1.0 + head.d_dP, head.d_dT, head.d_dY)
-            least += head.dP
-        self.m, self.P, self.dP, self.least, self.own = m, P, dP, least, own
-        by_gas = {f"{src}.Tt": by_T}
-        by_gas |= {f"{src}.Y[{i}]": d for i, d in enumerate(by_Y) if d != 0.0}
-        self.by_gas = by_gas
-
-    @property
-    def margin(self) -> float:
-        """What the inlet has over the least pressure [Pa]; < 0: past choke."""
-        return self.P - self.least
-
-    @property
-    def choked(self) -> bool:
-        """At Mach 1, for the report: to what a converged flow leaves of a
-        pressure (3e-6), a Mach number above 0.9999."""
-        return self.margin <= 1e-4 * self.least
-
-    def pressure_row(self) -> tuple[float, dict[str, float]]:
-        """(residual [Pa], partials) that hold the inlet at its choke."""
-        w = 1.0 if self.m > 0.0 else -1.0
-        row = {k: w * d for k, d in self.dP.items()}
-        for k, d in self.by_gas.items():
-            row[k] = row.get(k, 0.0) - w * d
-        row[self.own] = row.get(self.own, 0.0) - self.least / abs(self.m)
-        return w * self.margin, row
+def _at_mach_1(P: float, m: float, A: float, gas: NetworkMixtureState, total: bool) -> bool:
+    """Whether a duct's end with the static ``P``, or with that total pressure
+    (``total``), is at its choke in the report: to what a converged flow leaves of
+    a pressure (3e-6), a Mach number above 0.9999."""
+    T0 = float(gas.Tt)
+    least = float(_solver_tools.sonic_static_pressure(T0, abs(m) / A, gas.Y).P)
+    if total:
+        least += cb.channel_entry_head(abs(m), least, T0, gas.X, A, 0.0).dP
+    return P - least <= 1e-4 * least
 
 
 class _FeedHead:
@@ -3756,12 +3696,12 @@ class _PinThroat:
     total pressure at which the gap is at Mach 1, its gas at T0 ``at_row`` of the
     way through the duct. Else ``dP`` 0, no term. The last row is the one that
     chokes in a straight or a contracting duct, every row before it has more
-    pressure; in a widening one the first (``_inlet_throat``). In a cooled one
+    pressure; in a widening one the first. In a cooled one
     it can be any: a gap passes as 1 / sqrt(T0), and the hotter rows ahead can
     need more than the friction between gives them, 11 % of the flow at two rows
     from 1500 K with only the last one held (review of #1672)."""
 
-    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra")
+    __slots__ = ("dP", "d_dm_a", "d_dm_b", "d_dP", "d_dT", "d_dY", "extra", "at_row")
 
     def __init__(
         self,
@@ -3777,6 +3717,7 @@ class _PinThroat:
         self.d_dP = self.d_dT = 0.0
         self.d_dY: dict[int, float] = {}
         self.extra: dict[str, float] = {}
+        self.at_row = at_row
         if m == 0.0:  # no sonic static to evaluate a head at
             return
         state, src = gas.state, gas.src
@@ -3841,10 +3782,14 @@ def _surface_friction_terms(
         span = (start / rows, end / rows)
         part = f_mult * (end - start) / rows
         add(_FrictionRise(wall, part, m, P, dP, gas, span, cells), "friction")
-        if cooled or end == rows:
+        # A widening duct's first row has the narrowest gap. Held here, ahead of
+        # what feeds the duct, it has an entry loss on top at its own static.
+        first = start == 0 and wall.area_in < wall.area_out
+        if cooled or end == rows or first:
             # Its gap in its own section: by the outlet's in every row a cooled
             # contraction to a half passed 20 % too little (review of #1672).
-            section = wall.area((end - 1) / (rows - 1) if rows > 1 else 1.0)
+            x_row = 0.0 if first else (end - 1) / (rows - 1) if rows > 1 else 1.0
+            section = wall.area(x_row)
             at = wall.area(span[0])  # of the duct, where P is
             throat = _PinThroat(m, P, dP, gas, at, law.blockage * section, span[0])
             if throat.dP != 0.0:
@@ -15726,7 +15671,7 @@ class CrossflowSegmentElement(ChannelElement):
         """The station this segment would have to enter faster than sound: its
         static there is below the sonic one of its flow in its section (#1650).
         A duct has no such inlet: one that delivers to a station may be choked,
-        one that widens after it holds P* there (``_inlet_throat``)."""
+        one that widens after it holds P* there (``_FrictionRise``)."""
         m = float(state_in.m_dot)
         end, nid, node, area = (
             ("from", self.from_node, state_in, self.area_from) if m > 0.0
@@ -15739,40 +15684,6 @@ class CrossflowSegmentElement(ChannelElement):
         P = float(node.P) + (0.0 if face is None else w * face[0].dP)
         son = _solver_tools.sonic_static_pressure(float(node.Tt), abs(m) / area, node.Y)
         return [nid] if float(son.P) * (1.0 - SONIC_INLET_RTOL) > P else []
-
-    def _inlet_throat(
-        self,
-        state_in: NetworkMixtureState,
-        state_out: NetworkMixtureState,
-        terms: list[tuple],
-    ) -> "_Throat | None":
-        """The limit of a duct that widens along its flow: its inlet is a
-        throat (#1650). Behind a choked one the gas goes on faster than sound
-        and a shock takes what pressure is left over, so the flow is the
-        throat's and the row no longer sees the far end. For the report, and for
-        the row where it is the first pins' gap: the march holds the duct's own
-        inlet. None where the duct does not widen, or has no flow."""
-        m = float(state_in.m_dot)
-        fwd = m > 0.0
-        end, nid, node, A, A_far = (
-            ("from", self.from_node, state_in, self.area_from, self.area_to) if fwd
-            else ("to", self.to_node, state_out, self.area_to, self.area_from)
-        )  # fmt: skip
-        if m == 0.0 or not A_far > A or self._is_bare():
-            return None
-        P, dP = float(node.Pt), {f"{nid}.Pt": 1.0}
-        if self._station_end(end):  # the duct's own static at the station
-            w = -1.0 if fwd else 1.0
-            for t in terms:
-                if t[5] == end:
-                    P += w * t[0].dP
-                    for key, v in self._term_partials(t).items():
-                        dP[key] = dP.get(key, 0.0) + w * v
-        at_rest = not self._station_end(end)
-        gap = self._pin_gap()  # the first row's, the narrowest in a widening duct
-        gap = None if gap is None else gap * A
-        K = self.entry_K if fwd and self.entry_K is not None else 0.0
-        return _Throat(P, dP, m, A, node, nid, f"{self.id}.m_dot", total=at_rest, gap=gap, K=K)
 
     def _pin_gap(self) -> float | None:
         """The share of the duct's section between its pins, None without."""
@@ -16097,11 +16008,6 @@ class CrossflowSegmentElement(ChannelElement):
                 row[key] = row.get(key, 0.0) - d
             for key, d in r.extra.items():
                 row[key] = row.get(key, 0.0) - d
-        if self._pin_gap() is not None:  # the march holds the duct's own inlet
-            throat = self._inlet_throat(state_in, state_out, terms)
-            w = 1.0 if float(state_in.m_dot) > 0.0 else -1.0
-            if throat is not None and throat.margin < w * res[0]:
-                res[0], jac[0] = throat.pressure_row()
         return res, jac
 
     def _term_partials(self, term: tuple) -> dict[str, float]:
@@ -16250,12 +16156,10 @@ class CrossflowSegmentElement(ChannelElement):
         A_in, A_out = (self.area_from, self.area_to)[:: 1 if m >= 0.0 else -1]
         P, _ = self._delivering_static(state_in, state_out, terms)
         M_out = self._duct_mach(self._delivered(state_in, state_out, eval_ctx), P, m, A_out)
-        inlet = self._inlet_throat(state_in, state_out, terms)
-        if inlet is not None and inlet.choked:  # the row holds the throat instead
-            if self._pin_gap() is None:
-                return 1.0, M_out
-            return self._duct_mach(gas, inlet.static, m, A_in), M_out
         P += w * sum(t[0].dP for t in terms if t[5] in ("friction", "pins"))
+        # A widening duct's inlet, held at Mach 1 by its march.
+        if A_in < A_out and self._pin_gap() is None and _at_mach_1(P, m, A_in, gas, False):
+            return 1.0, M_out
         return self._duct_mach(gas, P, m, A_in), M_out
 
     def _sonic_end(
@@ -16271,9 +16175,13 @@ class CrossflowSegmentElement(ChannelElement):
         if m == 0.0 or self._is_bare():
             return None
         feeds, delivers = ("from", "to") if m > 0.0 else ("to", "from")
-        inlet = self._inlet_throat(state_in, state_out, terms)
-        if inlet is not None and inlet.choked:
-            return feeds
+        A_in, A_out = (self.area_from, self.area_to)[:: 1 if m > 0.0 else -1]
+        if A_in < A_out:
+            if self._pin_gap() is not None:
+                if any(t[5] == "pins" and t[0].at_row == 0.0 for t in terms):
+                    return feeds
+            elif self._surface_duct_machs(state_in, state_out, terms, eval_ctx)[0] == 1.0:
+                return feeds
         (nid, node, obj, A), (src, gas) = (
             (self.to_node, state_out, getattr(self, "_downstream_node", None), self.area_to),
             (self.from_node, copy.copy(state_in)),
@@ -16286,8 +16194,7 @@ class CrossflowSegmentElement(ChannelElement):
         P = float(node.Pt) if moving else float(node.P)
         if not moving:
             P += sum((1.0 if m > 0.0 else -1.0) * t[0].dP for t in terms if t[5] == delivers)
-        outlet = _Throat(P, {}, m, A, gas, src, f"{self.id}.m_dot", total=moving)
-        return delivers if outlet.choked else None
+        return delivers if _at_mach_1(P, m, A, gas, moving) else None
 
 
 class ImpingementCrossflowElement(CrossflowSegmentElement):

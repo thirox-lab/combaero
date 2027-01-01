@@ -235,7 +235,7 @@ FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector
 // is then held, and the friction of a cell counts only by what it has over what
 // the section and the heat took too much. So the inlet's total pressure is the
 // throat's own, and the pressure needed is continuous in the flow and rises with
-// it on both sides of the choke.
+// it on both sides of the choke (but for ducts cooled beyond the analogy).
 struct MarchRise {
   double dP = 0.0;         // P_in - P_out, both static [Pa]
   double dP_section = 0.0; // the part of it the changing section takes [Pa]
@@ -254,7 +254,8 @@ struct MarchRise {
 //   heated,  max of 120  0.15    0.044   0.012   0.003
 //   cooled,  max of 118  0.16    0.058   0.015   0.004
 // Second order, no plateau: 8 is where the largest is a tenth of a percent, at
-// 1 ms a call. Sonic inside, cooled at or past the analogy (1 of 119 in it), it is
+// 1 ms a call. Near the analogy a few are worse, 5 of 130 by more than 0.5 %, the
+// worst by 1.6 %: friction and cooling almost balance there. Sonic inside, cooled at or past the analogy (1 of 119 in it), it is
 // first order: up to 3 % at 8, and the inlet's static then 17 to 19 % off.
 // Tapers of area 0.5 to 2 (#1678), against one-dimensional flow integrated on its
 // own: 300 random ones of L/D 2 to 80, median 0.03 %, largest 0.64 % at 8 steps.
