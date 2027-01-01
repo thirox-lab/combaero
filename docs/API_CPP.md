@@ -1942,17 +1942,19 @@ StationHalfDrop channel_entry_head(double m, double P, double Tt,
 struct FrictionRise { double dP, d_dm, d_dP, d_dT, d_dphi; std::vector<double> d_dY; };
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi);
-// The same with wall heat in the momentum (#1665): stagnation temperature linear
-// from Tt_in to Tt_out, phi[k] the whole duct's phi with the friction factor at
-// duct_heat_station(k, phi.size() - 1) of the way, the outlet (1) first (#1652).
-// DUCT_HEAT_CELLS (8) + 1 stations are what the ducts use. choked: sonic ahead of
-// the outlet (cooled ducts only).
-struct HeatedRise { double dP, d_dm, d_dP, d_dT_in, d_dT_out;
-                    std::vector<double> d_dphi, d_dY; bool choked; };
-double duct_heat_station(int k, int cells);
-HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area,
-                            const std::vector<double>& phi);
+// The same with wall heat in the momentum (#1665) and a changing section (#1678):
+// stagnation temperature and section linear from the inlet's to the outlet's,
+// phi[k] the whole duct's phi with the friction factor and the section at
+// duct_march_station(k, phi.size() - 1) of the way, the outlet (1) first (#1652).
+// DUCT_MARCH_CELLS (8) + 1 stations are what the ducts use. dP_section: the part
+// of dP the section takes. choked: sonic ahead of the outlet (a cooled duct) or
+// at the inlet of a widening one.
+struct MarchRise { double dP, dP_section, d_dm, d_dP, d_dT_in, d_dT_out;
+                   std::vector<double> d_dphi, d_dY; bool choked; };
+double duct_march_station(int k, int cells);
+MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
+                          const std::vector<double>& X, double area_in, double area_out,
+                          const std::vector<double>& phi);
 
 // Supply-side crossflow ratio of a duct-fed hole (McGreehan-Schotsch U1/Vi):
 // U1 = (m_a + m_b)/(2 rho A) at the station, Vi = isentropic velocity from

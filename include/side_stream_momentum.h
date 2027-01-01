@@ -206,54 +206,70 @@ struct FrictionRise {
 FrictionRise duct_friction_rise(double m, double P, double Tt, const std::vector<double>& X,
                                 double area, double phi);
 
-// The same duct with wall heat in its momentum (#1665): stagnation temperature
-// Tt_in where the gas enters and Tt_out where it leaves, linear between them as
-// the smooth duct's kernel has it (fanno_rayleigh_channel_flow).
-// d(P + G^2 / rho) = -(f / 2D) G^2 / rho dx from the outlet's static P back:
-// friction at one Tt (duct_friction_rise) at phi.size() stations, heat between
-// two of them as a jump at constant impulse (chamber_merge_face_state). phi[k]:
-// the whole duct's phi with the friction factor of the gas at station k,
-// duct_heat_station(k, phi.size() - 1) of the way, 1 (the outlet) at k = 0 and 0
+// The same duct with wall heat in its momentum (#1665) and a section that
+// changes along it (#1678): stagnation temperature Tt_in and section area_in
+// where the gas enters, Tt_out and area_out where it leaves, both linear between
+// as the smooth duct's kernel has the temperature (fanno_rayleigh_channel_flow).
+// From the outlet's static P back, at each of phi.size() stations the friction
+// there, at one Tt and section (duct_friction_rise), and between two of them the
+// heat as a jump at constant impulse (chamber_merge_face_state), with half the
+// change of section, at constant total pressure, on either side of it. phi[k]:
+// the whole duct's phi with the friction factor and the section at station k,
+// duct_march_station(k, phi.size() - 1) of the way, 1 (the outlet) at k = 0 and 0
 // at the last. From its two ends' alone, linear between, the friction of 300
 // ducts heated or cooled between 280 and 1800 K was up to 11 % off, where Re
 // passes the transition; station by station 0.4 % (#1652).
-// Tt_in == Tt_out is duct_friction_rise at their mean.
+// Tt_in == Tt_out in one section is duct_friction_rise at their mean.
 //
 // A heated flow is fastest at the outlet. A cooled one can be sonic ahead of it,
 // where cooling slows the gas more than friction speeds it up; further up it has
-// no subsonic state. The static is then held at the sonic one, the pressure left
+// no subsonic state. Where a cell's friction does not make up for what its heat
+// took too much, the static is held at the sonic one, the pressure left
 // over is lost there, and ``choked`` says so. It takes more heat than a wall of
 // that friction gives (Reynolds analogy): 1 of 120 random cooled ducts within it.
-struct HeatedRise {
+//
+// Along a widening duct the section counts less and less against the friction
+// (1 / A against 1 / D), so the Mach number falls first and rises later: it can be
+// sonic at either end, never between, unless it is cooled. Where the inlet is the
+// faster end, a march from a lower pressure comes to Mach 1 before it. The static
+// is then held, and the friction of a cell counts only by what it has over what
+// the section and the heat took too much. So the inlet's total pressure is the
+// throat's own, and the pressure needed is continuous in the flow and rises with
+// it on both sides of the choke (but for ducts cooled beyond the analogy).
+struct MarchRise {
   double dP = 0.0;         // P_in - P_out, both static [Pa]
+  double dP_section = 0.0; // the part of it the changing section takes [Pa]
   double d_dm = 0.0;       // [Pa/(kg/s)]
   double d_dP = 0.0;       // d/d(P_out) [-]
   double d_dT_in = 0.0;    // [Pa/K]
   double d_dT_out = 0.0;   // [Pa/K]
   std::vector<double> d_dphi;  // by phi[k] [m^3/kg]
   std::vector<double> d_dY;  // [Pa per unit mass fraction]
-  bool choked = false;     // ahead of the outlet
+  bool choked = false;     // ahead of the outlet, or at a widening duct's inlet
 };
 
 // Error of the flow against 200 steps, in %, by steps; random ducts of f L / 2D
 // 0.1 to 50 at pressure ratios 1.02 to 8, heat within the Reynolds analogy:
 //   steps              4       8       16      32
 //   heated,  max of 120  0.15    0.044   0.012   0.003
-//   cooled,  max of 120  0.55    0.11    0.024   0.005
+//   cooled,  max of 118  0.16    0.058   0.015   0.004
 // Second order, no plateau: 8 is where the largest is a tenth of a percent, at
-// 1 ms a call. Sonic inside, cooled at or past the analogy, it is first order and
-// low: 2 to 3 % at 8, and the inlet's static then 17 to 19 % off.
-constexpr int DUCT_HEAT_CELLS = 8;
+// 1 ms a call. Near the analogy a few are worse, 5 of 130 by more than 0.5 %, the
+// worst by 1.6 %: friction and cooling almost balance there. Sonic inside, cooled at or past the analogy (1 of 119 in it), it is
+// first order: up to 3 % at 8, and the inlet's static then 17 to 19 % off.
+// Tapers of area 0.5 to 2 (#1678), against one-dimensional flow integrated on its
+// own: 300 random ones of L/D 2 to 80, median 0.03 %, largest 0.64 % at 8 steps.
+constexpr int DUCT_MARCH_CELLS = 8;
 
 // Station k of cells + 1, 1 at the outlet (k = 0) to 0 at the inlet. Fine at both
 // ends, r^2 (3 - 2 r) of the way back at r = k / cells: next to Mach 1 the static
 // leaves P* as the root of the distance, and that is at the outlet of a heated
 // duct and can be at the inlet of a cooled one.
-double duct_heat_station(int k, int cells);
+double duct_march_station(int k, int cells);
 
-HeatedRise duct_heated_rise(double m, double P, double Tt_in, double Tt_out,
-                            const std::vector<double>& X, double area,
-                            const std::vector<double>& phi);
+MarchRise duct_march_rise(double m, double P, double Tt_in, double Tt_out,
+                          const std::vector<double>& X, double area_in, double area_out,
+                          const std::vector<double>& phi);
 
 // ---------------------------------------------------------------
 // Merge chamber: main inlet + side streams -> one outlet (#471)

@@ -983,26 +983,30 @@ PYBIND11_MODULE(_core, m) {
         "brings no axial momentum (#1184). m_leaving = max(m_a - m_b, 0) +\n"
         "min(m_in, m_out): give the sums of the side flows that enter and that\n"
         "leave where a station has both (#1609).");
-  m.attr("DUCT_HEAT_CELLS") = combaero::DUCT_HEAT_CELLS;
-  py::class_<combaero::HeatedRise>(m, "HeatedRise")
-      .def_readonly("dP", &combaero::HeatedRise::dP)
-      .def_readonly("d_dm", &combaero::HeatedRise::d_dm)
-      .def_readonly("d_dP", &combaero::HeatedRise::d_dP)
-      .def_readonly("d_dT_in", &combaero::HeatedRise::d_dT_in)
-      .def_readonly("d_dT_out", &combaero::HeatedRise::d_dT_out)
-      .def_readonly("d_dphi", &combaero::HeatedRise::d_dphi)
-      .def_readonly("d_dY", &combaero::HeatedRise::d_dY)
-      .def_readonly("choked", &combaero::HeatedRise::choked);
-  m.def("duct_heat_station", &combaero::duct_heat_station, py::arg("k"), py::arg("cells"),
-        "Where duct_heated_rise reads its phi[k]: from the inlet 0 to the outlet 1,\n"
+  m.attr("DUCT_MARCH_CELLS") = combaero::DUCT_MARCH_CELLS;
+  py::class_<combaero::MarchRise>(m, "MarchRise")
+      .def_readonly("dP", &combaero::MarchRise::dP)
+      .def_readonly("dP_section", &combaero::MarchRise::dP_section)
+      .def_readonly("d_dm", &combaero::MarchRise::d_dm)
+      .def_readonly("d_dP", &combaero::MarchRise::d_dP)
+      .def_readonly("d_dT_in", &combaero::MarchRise::d_dT_in)
+      .def_readonly("d_dT_out", &combaero::MarchRise::d_dT_out)
+      .def_readonly("d_dphi", &combaero::MarchRise::d_dphi)
+      .def_readonly("d_dY", &combaero::MarchRise::d_dY)
+      .def_readonly("choked", &combaero::MarchRise::choked);
+  m.def("duct_march_station", &combaero::duct_march_station, py::arg("k"), py::arg("cells"),
+        "Where duct_march_rise reads its phi[k]: from the inlet 0 to the outlet 1,\n"
         "1 at k = 0 (#1652).");
-  m.def("duct_heated_rise", &combaero::duct_heated_rise, py::arg("m"), py::arg("P"),
-        py::arg("Tt_in"), py::arg("Tt_out"), py::arg("X"), py::arg("area"), py::arg("phi"),
-        "duct_friction_rise with wall heat in the momentum (#1665): stagnation\n"
-        "temperature linear from Tt_in to Tt_out, marched from the outlet's static\n"
-        "P back to the inlet. phi[k]: the whole duct's phi with the friction factor\n"
-        "at duct_heat_station(k, len(phi) - 1), the outlet first. choked: sonic ahead of the\n"
-        "outlet, where a cooled flow is fastest; the static is held there.");
+  m.def("duct_march_rise", &combaero::duct_march_rise, py::arg("m"), py::arg("P"),
+        py::arg("Tt_in"), py::arg("Tt_out"), py::arg("X"), py::arg("area_in"),
+        py::arg("area_out"), py::arg("phi"),
+        "duct_friction_rise with wall heat in the momentum (#1665) and a section that\n"
+        "changes (#1678): stagnation temperature and section linear from Tt_in and\n"
+        "area_in to Tt_out and area_out, marched from the outlet's static P back to the\n"
+        "inlet. phi[k]: the whole duct's phi with the friction factor and the section at\n"
+        "duct_march_station(k, len(phi) - 1), the outlet first. dP_section: the part of\n"
+        "dP the section takes. choked: sonic ahead of the outlet, a cooled flow, or at\n"
+        "the inlet of a widening duct; the static is held there.");
   py::class_<combaero::StationImpulseFlow>(m, "StationImpulseFlow")
       .def_readonly("m", &combaero::StationImpulseFlow::m)
       .def_readonly("d_dm_a", &combaero::StationImpulseFlow::d_dm_a)

@@ -1000,6 +1000,31 @@ TEST(DuctFrictionRise, SlowFlowIsFrictionAlone) {
   EXPECT_THROW(combaero::duct_friction_rise(1e-4, 1e5, 300.0, X, 5e-4, -phi), std::invalid_argument);
 }
 
+// A changing section alone is the isentropic nozzle, and a widening one that
+// cannot pass the flow subsonic needs its throat's sonic pressure (#1678).
+TEST(DuctMarchRise, ASectionAloneIsTheNozzle) {
+  const std::vector<double> X = air();
+  const std::vector<double> none(combaero::DUCT_MARCH_CELLS + 1, 0.0);
+  const double Tt = 400.0;
+  const double A_in = 5e-4;
+  const double A_out = 8e-4;
+  const auto total = [&](double m, double P, double A) {
+    return P + combaero::channel_entry_head(m, P, Tt, X, A, 0.0).dP;
+  };
+  const double m = 0.08;
+  const auto r = combaero::duct_march_rise(m, 1e5, Tt, Tt, X, A_in, A_out, none);
+  EXPECT_FALSE(r.choked);
+  EXPECT_LT(r.dP, 0.0);
+  EXPECT_NEAR(r.dP_section, r.dP, 1e-9);
+  EXPECT_NEAR(total(m, 1e5 + r.dP, A_in), total(m, 1e5, A_out), 1e-4);
+  const double fast = 0.2;
+  const auto held = combaero::duct_march_rise(fast, 1e5, Tt, Tt, X, A_in, A_out, none);
+  EXPECT_TRUE(held.choked);
+  EXPECT_NEAR(1e5 + held.dP, combaero::sonic_static_state(Tt, fast / A_in, X).P, 1e-6);
+  EXPECT_THROW(combaero::duct_march_rise(m, 1e5, Tt, Tt, X, 0.0, A_out, none),
+               std::invalid_argument);
+}
+
 TEST(DuctFrictionRise, SlopesMatchCentralDifferences) {
   const auto Y = combaero::mole_to_mass(air());
   const double A = 5e-4;
