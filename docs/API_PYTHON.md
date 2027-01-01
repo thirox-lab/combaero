@@ -4758,7 +4758,11 @@ jet turns round.
     0.97 (Gj/Gc)^0.534 injecting, 0.80 (Gj/Gc)^0.47 for a reversed jet,
     resolved explicitly in q and capped (C1 over +/-10%) at the hole's own
     Cd. Below Gc/Gj ~1.5 at Cd 0.79 the hole's own Cd holds: Florschuetz's
-    arrays (Gc/Gj <= 0.77) are bit-identical. Cross-source for any plate.
+    arrays (Gc/Gj <= 0.77) are bit-identical. Cross-source for any plate. In a
+    gap one hole diameter high its Cd is 14 to 19 % above CR-3630's own hole
+    tests (Gj/Gc 0.13 to 0.8), at 2 and 3 diameters 4 %; the flow at a given
+    pressure is off by about twice that (#1677, with a CFD check in
+    [IMPINGEMENT_GAP_CFD_1677](archive/IMPINGEMENT_GAP_CFD_1677.md)).
   - `'florschuetz_metzger_su_1982'`: CR-3630 Table 4.1 / Eq. 4.2, the
     authors' own law for B(5,4,1-3), B(5,8,1) and (inferred) B(10,x,1);
     refused for other plates. The law behind Table D.1's Gj, so the one to

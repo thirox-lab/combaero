@@ -71,6 +71,8 @@ ALLOWLIST: dict[str, frozenset[str]] = {
     "validation/cooling/plots/": IMAGE_SUFFIXES,
     # README banner
     ".github/assets/": IMAGE_SUFFIXES,
+    # results we computed, in design records
+    "docs/archive/figures/": IMAGE_SUFFIXES,
     # GUI artwork
     "gui/frontend/public/": IMAGE_SUFFIXES,
     "gui/frontend/src/assets/": IMAGE_SUFFIXES,
