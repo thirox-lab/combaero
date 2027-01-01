@@ -2387,8 +2387,8 @@ fluid. Three modes:
   reaches it; what it withholds is reported as `{node}.Q_withheld` [W], as is
   wall heat aimed at a `WallNode`. Heat a `ThermalWall` gives a stream into the
   node is limited by that stream and reaches the node whole (#1675), unless the
-  stream has several walls or is joined through walls to one that radiates or has
-  a film. One with the node itself as a side passes no more than the node takes up, so none is withheld there
+  stream has several walls (but for the gas of an impingement gap) or is joined
+  through walls to one that radiates or has a film. One with the node itself as a side passes no more than the node takes up, so none is withheld there
   (#1644): the other side keeps the rest, and `{wall}.Q`, the wall's
   temperatures and its radiation are those of the heat passed. With none the
   wall is at the flowing side's own face balance, like an adiabatic one.

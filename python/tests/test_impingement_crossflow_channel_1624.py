@@ -11,6 +11,7 @@ rig solved as a network is test_impingement_d2_validation.py.
 
 from __future__ import annotations
 
+import copy
 import csv
 import itertools
 from collections import defaultdict
@@ -317,6 +318,29 @@ def test_a_narrow_heated_array_solves_with_the_gaps_own_friction(drive: float) -
     for i in creeping:
         assert r[f"ia__c{i}.Tt"] == pytest.approx(r["w__r1.T_aw_a"], abs=0.5)
     assert sum(r[f"ia__c{i}.Q_withheld"] for i in range(1, 11)) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_two_walls_on_each_row_of_a_creeping_array_are_the_one() -> None:
+    """A gap's gas does not carry heat from wall to wall through a conductance
+    that fades: with several walls too it takes up all of theirs (#1675)."""
+
+    def gas(halves: bool) -> list[float]:
+        g = _creeping_array()
+        g.nodes["supply"].Pt = 1.0e5 + 200.0
+        for i in range(1, 11):
+            g.elements[f"ia__x{i}"].surface.f_multiplier = 1.0
+        for wid, wall in list(g.walls.items()) if halves else ():
+            del g.walls[wid]
+            area = min(g.elements[e].surface.area for e in wall.endpoints)
+            for part in "ab":
+                half = copy.copy(wall)
+                half.id, half.contact_area = wid + part, area / 2.0
+                g.add_wall(half)
+        r = NetworkSolver(g).solve(timeout=60.0)
+        assert r["__success__"], r["__message__"]
+        return [r[f"ia__c{i}.Tt"] for i in range(1, 11)]
+
+    assert gas(True) == pytest.approx(gas(False), abs=0.5)
 
 
 def test_the_gap_gas_never_passes_the_hot_gas() -> None:
