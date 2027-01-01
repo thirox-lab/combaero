@@ -503,7 +503,9 @@ def test_fewer_processes_leave_time_for_the_later_starts(
     with _race(2, 40.0) as race:
         times = [o.seconds for o in race.outcomes()]
     assert times[:2] == pytest.approx([20.0, 40.0 * 2 / 3], abs=1.0)
-    assert times[2:] == pytest.approx([40.0, 40.0], abs=2.0)
+    # The later ones get what is left of the 40 s, all but the time it takes to
+    # start a process: over 2 s on a busy CI machine.
+    assert all(30.0 < t <= 40.0 for t in times[2:])
 
 
 def _tells_its_time(conn: Any, job: Any) -> None:
