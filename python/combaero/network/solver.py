@@ -21,6 +21,7 @@ from combaero import _solver_tools
 
 from . import _impossible_request, _other_starts
 from ._eval_context import Arrival, EvalContext, NodeDerived, _DerivedStateReturn, _PassState
+from ._gas_mixing import GasMixing, MixedGas
 from ._lagged_loop import FALLBACK_TT, LaggedLoop, is_gas_Tt
 from ._other_starts import OtherStarts
 from ._solution_curve import SolutionCurve
@@ -135,6 +136,8 @@ class _WallSide:
     target: str
     state: NetworkMixtureState
     ch: Any
+    #: The gas its ``ch`` is of, where that is not just what flows in (#1712).
+    mixed: MixedGas | None = None
 
 
 class _ReadAhead(NamedTuple):
@@ -146,26 +149,32 @@ class _ReadAhead(NamedTuple):
 
 
 class _WallSet:
-    """Walls that share streams (#1627): each one's exchange as if alone, and
-    the heat of all together (C++ ``wall_set_exchange_and_jacobian``) with the
-    ``inputs`` it came from and a side of each stream."""
+    """Walls that share streams (#1627): each one's exchange as read, at its
+    streams' inlets, and as it settles with all of them, and the heat of all
+    together (C++ ``wall_set_exchange_and_jacobian``) with the ``inputs`` it came
+    from and a side of each stream."""
 
     def __init__(
         self,
         walls: list["_WallExchange"],
+        settled: list["_WallExchange"],
         heat: Any,
         inputs: tuple[list[Any], list[Any]],
-        streams: list["_WallSide"],
+        streams: dict[str, "_WallSide"],
+        dUA_dT: np.ndarray | None,
     ) -> None:
         self.walls = walls
+        self.settled = settled
         self.heat = heat
         self.inputs = inputs
         self.streams = streams
-        #: The heat's slopes by the walls' inputs and the streams' capacity
-        #: rates, a row per wall, and those in the unknowns, once the relay has
-        #: asked for them.
-        self.by_inputs: np.ndarray | None = None
-        self.chained: np.ndarray | None = None
+        #: [wall, stream]: the slopes of UA by the streams' mean temperatures its
+        #: h and layers are taken at (#1712); None where they are at the inlets.
+        self.dUA_dT = dUA_dT
+        #: The slopes in the unknowns, a row per wall's heat and per heat a stream
+        #: takes up, once the relay has asked for them.
+        self.by_wall: np.ndarray | None = None
+        self.by_stream: np.ndarray | None = None
 
 
 @dataclass
@@ -188,9 +197,25 @@ class _WallExchange:
     #: (``_stream_fade``).
     fade: float = 1.0
     dfade: dict[int, float] = field(default_factory=dict)
-    #: The slopes of UA, the drive, the capacity rates and the share in the
-    #: unknowns: chained once per reading, for all walls of the set.
-    inputs: np.ndarray | None = None
+
+    @property
+    def effectiveness(self) -> float:
+        """Q / (C_min dT) at the inlets; 0 between two reservoirs. Beside other
+        walls that is no measure: their heat passes through this one too, also with
+        no dT at its inlets (82 and -82 at 1 K). There it is the wall's own, if
+        alone."""
+        assert self.shared is not None
+        joined = self.shared[0]
+        C, most = sorted((self.cap_a.C, self.cap_b.C))
+        dT = float(self.result.drive)
+        if not math.isfinite(C) or C <= 0.0:
+            return 0.0
+        if len(joined.walls) == 1 and dT != 0.0:
+            return float(self.result.Q) / (C * dT)
+        if joined.dUA_dT is None:
+            return float(self.result.effectiveness)
+        own = cb.effectiveness_counterflow if self.counterflow else cb.effectiveness_parallelflow
+        return float(own(float(self.result.UA) / C, C / most))
 
 
 @dataclass
@@ -217,34 +242,20 @@ class _WallHeat:
 
     @property
     def limited(self) -> bool:
-        """Whether that stream limits this heat to what brings it to the other
-        side's temperature, so that it goes to nothing with its flow, and takes
-        up all of it. Not where
-        - it is a node's own side, which has no such limit, or both sides go
-          into this node: that gives the node nothing;
-        - a wall of the set radiates or has a film: those drive with other
-          temperatures than the two gases', and could take a stream past any of
-          them, and with it what the stream's other walls drive with;
-        - several walls share the stream: what it carries from one to the other
-          fades next to rest (``NetworkSolver._stream_fade``), and its own heat
-          with it. Taken whole it would hang on which way the gas last went."""
+        """Whether what takes this heat up limits it to what brings it to the
+        other side's temperature, so that it goes to nothing with its flow, and
+        all of it is taken up. So it is for the gas of a gap; for a node's own
+        side it is not, but where the other side's stream goes into that node too
+        and brings back what this one gives. Not where a wall of the set radiates
+        or has a film: those drive with other temperatures than the two gases',
+        and could take a stream past any of them, and with it what the stream's
+        other walls drive with."""
         ex = self.exchange
-        side, cap = (ex.a, ex.cap_a) if self.to_a or ex.b is None else (ex.b, ex.cap_b)
-        if not math.isfinite(cap.C) or len(self.passes) != 1:
-            return False
         assert ex.shared is not None  # every wall is read with its set
-        walls = [e.wall for e in ex.shared[0].walls]
-        if any(w.film or w.radiation_a or w.radiation_b for w in walls):
+        if ex.shared[0].dUA_dT is None:
             return False
-        of_a_gap = getattr(side.obj, "wall_gas_node", None) is not None
-        return of_a_gap or sum(side.eid in w.endpoints for w in walls) == 1
-
-    @property
-    def partly(self) -> bool:
-        """Whether a stream of the set next to rest holds some of it back."""
-        shared = self.exchange.shared
-        assert shared is not None
-        return any(e.fade != 1.0 for e in shared[0].walls)
+        cap = ex.cap_a if self.to_a or ex.b is None else ex.cap_b
+        return math.isfinite(cap.C) or len(self.passes) == 2
 
     def alone(self) -> "_WallHeat":
         """This heat in the stream's own exit gas, before it meets the others of
@@ -254,6 +265,48 @@ class _WallHeat:
         ex = self.exchange
         other = ex.cap_b if self.to_a else ex.cap_a
         return _WallHeat(ex, self.to_a, (other,)) if len(self.passes) == 2 else self
+
+    def relay(self, solver: "NetworkSolver", held: bool, *at: Any) -> dict[int, float]:
+        """Its slopes by the unknowns."""
+        ex = self.exchange
+        assert ex.shared is not None
+        shared, i = ex.shared
+        solver._chain_set(shared, held, *at)
+        assert shared.by_wall is not None
+        sign = -1.0 if self.to_a else 1.0
+        row = sign * math.prod(q.share for q in self.passes) * shared.by_wall[i]
+        out = {k: float(row[k]) for k in np.flatnonzero(row).tolist()}
+        for cap in self.passes:
+            rest = math.prod(q.share for q in self.passes if q is not cap)
+            for k, d in cap.dshare.items():
+                out[k] = out.get(k, 0.0) + sign * rest * ex.result.Q * d
+        return out
+
+
+@dataclass
+class _StreamHeat:
+    """What a stream along walls takes up of all their heat, into the node it
+    flows to: from its own rise, without the rounding of their difference."""
+
+    shared: _WallSet
+    index: int
+    element: str
+    #: The stream limits it; so the node takes up all of it.
+    limited = True
+    passes = ()
+
+    @property
+    def Q(self) -> float:
+        return float(self.shared.heat.heat[self.index])
+
+    def alone(self) -> "_StreamHeat":
+        return self
+
+    def relay(self, solver: "NetworkSolver", held: bool, *at: Any) -> dict[int, float]:
+        solver._chain_set(self.shared, held, *at)
+        assert self.shared.by_stream is not None
+        row = self.shared.by_stream[self.index]
+        return {k: float(row[k]) for k in np.flatnonzero(row).tolist()}
 
 
 class _HeatLift(NamedTuple):
@@ -289,6 +342,7 @@ class _WallReader:
         self._sides: dict[str, _ReadAhead] = {}
         self._alone: dict[str, _ReadAhead] = {}
         self._sets: dict[tuple[str, ...], _WallSet] = {}
+        self._gases: dict[str, MixedGas | None] = {}
 
     def node(self, nid: str) -> NetworkMixtureState:
         s, node = self._solver, self._solver.network.nodes[nid]
@@ -386,7 +440,7 @@ class _WallReader:
             )  # fmt: skip
         ex = _WallExchange(wall, a, b, cap_a, cap_b, counterflow, result)
         for side in (a, b):
-            if side is not None and side.eid in s._shared_streams:
+            if side is not None and side.eid in s._fading_streams:
                 f, df = s._stream_fade(side.eid, self._x)
                 ex.dfade = {
                     j: ex.fade * df.get(j, 0.0) + f * ex.dfade.get(j, 0.0)
@@ -407,48 +461,163 @@ class _WallReader:
         if known is None:
             read = [self._read_once(self._alone, w, self._read_alone) for w in members]
             walls = [ex for ex in read if ex is not None]
-            known = self._sets[key] = _WallSet(walls, *self._share(walls))
-        for i, alone in enumerate(known.walls):
+            known = self._sets[key] = self._settle(walls)
+        for i, (alone, settled) in enumerate(zip(known.walls, known.settled, strict=True)):
             if alone.wall is wall:
-                result = copy.copy(alone.result)
+                result = copy.copy(settled.result)
                 result.Q = known.heat.Q[i]
-                # Q / (C_min dT). Beside other walls that is no measure: their
-                # heat passes through this one too, also with no dT at its inlets
-                # (82 and -82 at 1 K). There it stays the wall's own, if alone.
-                most = min(alone.cap_a.C, alone.cap_b.C) * float(result.drive)
-                if len(known.walls) == 1 and most != 0.0 and math.isfinite(most):
-                    result.effectiveness = result.Q / most
-                return replace(alone, result=result, shared=(known, i))
+                return replace(settled, result=result, shared=(known, i))
         return None
 
-    def _share(self, walls: list[_WallExchange]) -> tuple[Any, ...]:
+    def set_of(self, wall: Any) -> _WallSet:
+        """The set of a wall ``exchange`` has read."""
+        return self._sets[tuple(w.id for w in self._solver._wall_sets[wall.id])]
+
+    def _settle(self, walls: list[_WallExchange]) -> _WallSet:
         """The heat of walls that share streams (C++
-        ``wall_set_exchange_and_jacobian``), and what gives its slopes: the
-        inputs, and a side of each stream. A node side is a reservoir, however
-        many walls it has."""
-        sides = {side.eid: side for ex in walls for side in (ex.a, ex.b) if side is not None}
+        ``wall_set_exchange_and_jacobian``). A node side is a reservoir, however
+        many walls it has.
+
+        h and k(T) of the layers are taken at the mean temperature of each stream
+        along its walls, which comes with the heat (#1712): a Newton iteration on
+        those means. At the inlets', h was right only where the gas enters, and of
+        a gas at rest that is a matter of which end it last came from. Walls that
+        radiate or have a film, and all joined with them, stay at the inlets."""
         solver = self._solver
-        shared = {eid: i for i, eid in enumerate(e for e in sides if e in solver._wall_streams)}
-        gaps = {eid: i for i, eid in enumerate(e for e in sides if e in solver._wall_gaps)}
-        ends = [(ex.a.eid, None if ex.b is None else ex.b.eid) for ex in walls]
-        inputs = (
-            [
+        sides = {side.eid: side for ex in walls for side in (ex.a, ex.b) if side is not None}
+        streams = {e: side for e, side in sides.items() if e in solver._wall_streams}
+        number = {e: i for i, e in enumerate(streams)}
+        gaps = {e: i for i, e in enumerate(e for e in sides if e in solver._wall_gaps)}
+        gases = [
+            _solver_tools.SharedStream(
+                abs(float(st.m_dot)), float(st.Tt), list(cb.mass_to_mole(list(st.Y)))
+            )
+            for st in (side.state for side in streams.values())
+        ]
+
+        def heat(at: list[_WallExchange], slopes: bool) -> tuple[Any, tuple[list, list]]:
+            inputs = [
                 _solver_tools.WallOnStreams(
-                    *(shared.get(eid, -1) for eid in pair), ex.fade * float(ex.result.UA),
+                    *(number.get(eid, -1) for eid in pair), ex.fade * float(now.result.UA),
                     ex.cap_a.C, ex.cap_b.C, float(ex.result.drive), ex.counterflow,
                     ex.cap_a.share * ex.cap_b.share, *(gaps.get(eid, -1) for eid in pair),
                 )
-                for ex, pair in zip(walls, ends, strict=True)
-            ],
-            [
-                _solver_tools.SharedStream(
-                    abs(float(st.m_dot)), float(st.Tt), list(cb.mass_to_mole(list(st.Y)))
+                for ex, now in zip(walls, at, strict=True)
+                for pair in [(ex.a.eid, None if ex.b is None else ex.b.eid)]
+            ]  # fmt: skip
+            res = _solver_tools.wall_set_exchange_and_jacobian(inputs, gases, slopes=slopes)
+            return res, (inputs, gases)
+
+        if not solver._all_plain([ex.wall for ex in walls]):
+            res, inputs = heat(walls, False)
+            return _WallSet(walls, walls, res, inputs, streams, None)
+
+        # No gas passes what drives the heat around it: T_aw, which its own total
+        # temperature is ahead of by its recovery.
+        around = [float(side.ch.T_aw) for side in sides.values()]
+        around += [float(ex.wall.heat_loss.T_ext) for ex in walls if ex.b is None]
+        ahead = np.array([float(s.state.Tt) - float(s.ch.T_aw) for s in streams.values()])
+        low, high = min(around) + ahead, max(around) + ahead
+        # From the last pass of this evaluation, or the inlets. J, the inverse of the
+        # slopes of T - T_mean(T), is kept and brought up to date by what each step
+        # turned out to do (Broyden). The first step, and one after any that led away,
+        # goes to T_mean(T) itself: far off, where h grows with T as fast as the heat
+        # does, the slopes point the wrong way.
+        key = tuple(ex.wall.id for ex in walls)
+        T, J = self._ctx.wall_means.get(key, (None, None))
+        plain = T is None
+        if T is None:
+            T = np.array([float(side.state.Tt) for side in streams.values()])
+        T = np.clip(T, low, high)
+        before: tuple[np.ndarray, np.ndarray] | None = None
+        last, scale = math.inf, max(around)
+        for _ in range(_MEAN_STEPS):
+            at, dUA_dT = self._at_means(walls, streams, number, T)
+            res, inputs = heat(at, J is None and not plain)
+            off = T - np.asarray(res.T_mean)
+            size = float(np.abs(off).max(initial=0.0))
+            if size <= _MEAN_TOL * scale or last <= size <= _MEAN_OFF * scale:
+                break
+            if plain or size >= last:
+                step, J, before, plain = off, None, None, False
+            else:
+                if J is None:
+                    by_UA = np.asarray(res.dT_mean.dUA).reshape(T.size, len(walls))
+                    J = np.linalg.inv(np.eye(T.size) - by_UA @ dUA_dT)
+                elif before is not None:
+                    dT, moved = T - before[0], J @ (off - before[1])
+                    if (along := float(dT @ moved)) != 0.0:
+                        J = J + np.outer(dT - moved, dT @ J) / along
+                before = T, off
+                step = J @ off
+            last = size
+            T = np.clip(T - step, low, high)
+        else:
+            if size > _MEAN_OFF * scale:
+                raise ArithmeticError(
+                    f"walls {', '.join(key)}: the mean temperatures of their gases do not "
+                    f"settle ({size:.1e} K off after {_MEAN_STEPS} steps)"
                 )
-                for st in (sides[eid].state for eid in shared)
-            ],
-        )  # fmt: skip
-        heat = _solver_tools.wall_set_exchange_and_jacobian(*inputs, slopes=False)
-        return heat, inputs, [sides[eid] for eid in shared]
+        self._ctx.wall_means[key] = (T, J)
+        return _WallSet(walls, at, res, inputs, streams, dUA_dT)
+
+    def _mixed(self, eid: str) -> MixedGas | None:
+        """The gas in a duct next to rest, once per pass."""
+        if eid not in self._gases:
+            mixing = self._solver._mixing()
+            self._gases[eid] = mixing.in_duct(eid, self._x, lambda n: self.node(n).Y)
+        return self._gases[eid]
+
+    def _at_means(
+        self,
+        walls: list[_WallExchange],
+        streams: dict[str, _WallSide],
+        number: dict[str, int],
+        T: np.ndarray,
+    ) -> tuple[list[_WallExchange], np.ndarray]:
+        """The walls with their streams' gas at the temperatures ``T``, and the
+        slopes of their UA by those."""
+        s = self._solver
+        ch: dict[str, Any] = {}
+        mixed: dict[str, MixedGas | None] = {}
+        for eid, side in streams.items():
+            gas = copy.copy(side.state)
+            gas.Tt = float(T[number[eid]])
+            mixed[eid] = m = self._mixed(eid)
+            if m is not None:
+                gas = NetworkMixtureState(
+                    gas.P, gas.Pt, Tt=gas.Tt, m_dot=gas.m_dot, Y=m.Y.tolist(),
+                    incompressible=gas.incompressible,
+                )  # fmt: skip
+            wall = next(ex.wall for ex in walls if eid in ex.wall.endpoints)
+            ch[eid] = s._wall_side_htc(
+                wall, side.obj, gas, self._x, self._pass is not None,
+                ctx=self._ctx, pass_state=self._pass,
+            )  # fmt: skip
+        dUA_dT = np.zeros((len(walls), T.size))
+        out = []
+        for w, ex in enumerate(walls):
+            a, b = (
+                side
+                if side is None or side.eid not in ch
+                else replace(side, ch=ch[side.eid], mixed=mixed[side.eid])
+                for side in (ex.a, ex.b)
+            )
+            area = a.obj.surface.area
+            if b is None:
+                res = ex.wall.heat_loss_coupling(a.ch.h, a.ch.T_aw, area)
+            else:
+                res = ex.wall.compute_coupling(
+                    a.ch.h, a.ch.T_aw, area, b.ch.h, b.ch.T_aw, b.obj.surface.area
+                )
+            d = res.dUA
+            for side, d_h, d_T in ((a, d.h_a, d.T_aw_a), (b, d.h_b, d.T_aw_b)):
+                if side is not None and side.eid in ch:
+                    by_T = d_h * float(side.ch.dh_dT) + d_T * float(side.ch.dT_aw_dT)
+                    dUA_dT[w, number[side.eid]] += by_T
+            res.drive = ex.result.drive
+            out.append(replace(ex, a=a, b=b, result=res))
+        return out, dUA_dT
 
 
 def _never() -> bool:
@@ -964,6 +1133,18 @@ _HEAT_FADE_TOL = 1e-6
 # 2e-8 at 1e-12; flows, evaluations and time are the same from 1e-8 to 1e-15.
 # Below 1e-12 the partials of a mix of several streams are 0 (kMixerNoFlowBand).
 _WHOLE_HEAT_MDOT = 1e-12
+# The mean temperatures of a set's streams are settled to this part of its hottest
+# gas. Outlets of 40 random networks of ducts against 1e-14, and evaluations of a
+# set: 1e-2 K and 2.8 at 1e-4, 2e-4 K and 3.5 at 1e-6, 1e-6 K and 4.1 at 1e-8, 1e-8 K
+# and 4.6 at 1e-10, 2e-10 K and 5.1 at 1e-12, with no difference in time. The steps
+# are a safety bound.
+_MEAN_TOL = 1e-12
+_MEAN_STEPS = 30
+# Nor nearer than this where a step no longer helps: gases that all but rest share a
+# temperature that comes out to some 1e-9 of it. Further off after all steps, the
+# point is refused: its heat would be that of no state. 3,000 random sets of 2 to 5
+# ducts at 1e-9 to 0.03 kg/s take 9 steps at most and refuse none.
+_MEAN_OFF = 1e-8
 # An element whose ends' Pt agree to this share has no drive (_gas_at_rest,
 # #1637). Loops at rest agree to 8e-13 or better (orifices of 1 mm to 20 cm, 2
 # and 30 bar, 350 nudged starts); the drives of a real flow through 1 um holes
@@ -1478,7 +1659,8 @@ class NetworkSolver:
         self._wall_coupled_nodes: set[str] = set()
         self._wall_sets: dict[str, tuple[Any, ...]] = {}
         self._wall_streams: set[str] = set()
-        self._shared_streams: set[str] = set()
+        self._gas_mixing: GasMixing | None = None
+        self._fading_streams: set[str] = set()
         self._wall_gaps: set[str] = set()
         # Cached (accepts_extra_Q, accepts_target_Q) per node for compute_derived_state.
         self._derived_state_kwargs: dict[str, tuple[bool, bool]] = {}
@@ -4817,6 +4999,11 @@ class NetworkSolver:
         phi, dphi = cb.mixer_heat_per_unit_flow(m)
         return m * phi, {i: (phi + m * dphi) * (-1.0 if x[i] < 0.0 else 1.0)}
 
+    @staticmethod
+    def _all_plain(walls: list[Any]) -> bool:
+        """Whether none of the walls radiates or carries a film."""
+        return not any(w.film or w.radiation_a or w.radiation_b for w in walls)
+
     def _find_wall_sets(self) -> dict[str, tuple[Any, ...]]:
         """{wall: all walls that share a stream with it, directly or through
         others, itself among them} (#1627), of all that pass heat. A stream is an
@@ -4827,7 +5014,7 @@ class NetworkSolver:
         washes = Counter(eid for w in walls for eid in w.endpoints if eid in self.network.elements)
         self._wall_gaps = {e for e in washes if self.network.elements[e].wall_gas_node is not None}
         self._wall_streams = set(washes) - self._wall_gaps
-        self._shared_streams = {e for e in self._wall_streams if washes[e] > 1}
+        self._gas_mixing = None
         sets: list[tuple[set[str], list[Any]]] = []
         for wall in walls:
             streams = {eid for eid in wall.endpoints if eid in self.network.elements}
@@ -4836,7 +5023,20 @@ class NetworkSolver:
             sets.append(
                 (streams.union(*(q[0] for q in joined)), [w for q in joined for w in q[1]] + [wall])
             )
+        #: Those several walls share whose heat fades next to rest (_stream_fade).
+        self._fading_streams = {
+            e
+            for streams, members in sets
+            if not self._all_plain(members)
+            for e in streams & self._wall_streams
+            if washes[e] > 1
+        }
         return {w.id: tuple(members) for _, members in sets for w in members}
+
+    def _mixing(self) -> GasMixing:
+        if self._gas_mixing is None:
+            self._gas_mixing = GasMixing(self.network, self._unknown_indices)
+        return self._gas_mixing
 
     @staticmethod
     def _mixer_heat(walls: list[_WallHeat], streams: list[Any]) -> tuple[float, _HeatLift]:
@@ -4872,7 +5072,8 @@ class NetworkSolver:
         """The heat of every wall whose stream goes into *nid*. Stores each
         coupling in ``ctx.wall_results`` and the summed heat in
         ``ctx.wall_Q[nid]`` for ``compute_derived_state`` and ``_film_unmix``."""
-        out: list[_WallHeat] = []
+        out: list[_WallHeat | _StreamHeat] = []
+        seen: set[str] = set()
         for wall in self.network.walls.values():
             if wall.adiabatic:
                 continue  # it passes no heat (#970)
@@ -4891,17 +5092,25 @@ class NetworkSolver:
             # duct's own exit gas and momentum have their part (#672).
             both = (ex.cap_a, ex.cap_b)
             one = len(targets) == 2 and targets[0] == targets[1]
-            for to_a, target in zip((True, False), targets, strict=False):
-                if target == nid:
-                    passes = both if one else (ex.cap_b if to_a else ex.cap_a,)
-                    out.append(_WallHeat(ex, to_a, passes))
+            shared = walls.set_of(wall)
+            for to_a, end in zip((True, False), ends, strict=False):
+                if end[3] != nid:
+                    continue
+                if shared.dUA_dT is not None and end[0] in shared.streams:
+                    # A stream's walls together, once.
+                    if end[0] not in seen:
+                        seen.add(end[0])
+                        index = list(shared.streams).index(end[0])
+                        out.append(_StreamHeat(shared, index, end[0]))
+                    continue
+                passes = both if one else (ex.cap_b if to_a else ex.cap_a,)
+                out.append(_WallHeat(ex, to_a, passes))
 
         # Record accumulated wall Q in the per-evaluation context
         if nid in self._wall_coupled_nodes:
             ctx.wall_Q[nid] = sum(c.Q for c in out)
             ctx.wall_Q_own[nid] = sum(c.Q for c in out if c.element == nid and len(c.passes) == 1)
             ctx.wall_Q_whole[nid] = sum(c.Q for c in out if c.limited)
-            ctx.wall_Q_partly[nid] = sum(c.Q for c in out if c.limited and c.partly)
             ctx.wall_Q_late[nid] = 0.0
         return out
 
@@ -4931,7 +5140,7 @@ class NetworkSolver:
         ch_a, tgt_a = a.ch, a.target
         A_a = a.obj.surface.area
         hl = wall.heat_loss
-        share = 1.0
+        share, effectiveness = 1.0, 0.0
         if hl is None:
             res: Any = wall.adiabatic_coupling(ch_a.h, ch_a.T_aw, A_a, self._gas_a(wall, a.state))
             C_a = math.inf
@@ -4939,6 +5148,7 @@ class NetworkSolver:
             ex = walls.exchange(wall)
             assert ex is not None
             res, C_a, share = ex.result, ex.cap_a.C, ex.cap_a.share
+            ch_a, effectiveness = ex.a.ch, ex.effectiveness
         ctx.wall_results[wid] = res
         h_b, T_b = (float(hl.h), float(hl.T_ext)) if hl else (0.0, 0.0)
         passed = wall.with_heat_share(res, share, "b", h_b, T_b, (A_a, A_a))
@@ -4948,7 +5158,7 @@ class NetworkSolver:
         sol_dict[f"{wid}.T_hot"] = passed.T_hot
         sol_dict[f"{wid}.UA"] = float(res.UA)
         sol_dict[f"{wid}.NTU"] = float(res.UA) / C_a if 0.0 < C_a < math.inf else 0.0
-        sol_dict[f"{wid}.effectiveness"] = share * float(res.effectiveness)
+        sol_dict[f"{wid}.effectiveness"] = share * effectiveness
         sol_dict[f"{wid}.counterflow"] = 0.0
         # Side A's heat on a node that cannot take it, as for two streams.
         q_to_boundary = 0.0
@@ -5316,6 +5526,7 @@ class NetworkSolver:
                 continue
             into = targets.setdefault(wall.id, [])
             of = reads.setdefault(wall.id, set())
+            at_means = self._all_plain(list(self._wall_sets.get(wall.id, ())))
             for eid in wall.endpoints:
                 obj = self.network.elements.get(eid) or self.network.nodes.get(eid)
                 if obj is None:
@@ -5323,6 +5534,8 @@ class NetworkSolver:
                 feed, target = self._flow_ends(obj, x)
                 into.append(target)
                 of.add(feed)
+                if at_means and eid in self._wall_streams:
+                    of |= self._mixing().reads(eid, x)
                 if getattr(obj, "wall_gas_node", None) is not None:
                     arriving = {src for *_, src in self._flows_arriving(target, x)}
                     gap[wall.id] = gap.get(wall.id, set()) | arriving
@@ -5937,51 +6150,54 @@ class NetworkSolver:
             held = bool(pass_state is not None and pass_state.held)
             at = (x, relay, up, ctx, pass_state)
             for w in wall_contributions:
-                ex = w.exchange
-                f = dTt_mix_dQ * (-1.0 if w.to_a else 1.0)
-                f *= lift.factor if w.limited else 1.0
-                for cap in w.passes:
-                    rest = math.prod(q.share for q in w.passes if q is not cap)
-                    self._relay_uptake(out, f * rest * ex.result.Q, cap)
-                f *= math.prod(q.share for q in w.passes)
-                assert ex.shared is not None  # every wall is read with its set
-                dQ = self._shared_heat_slopes(*ex.shared, held, *at)
-                for idx in np.flatnonzero(dQ).tolist():
+                f = dTt_mix_dQ * (lift.factor if w.limited else 1.0)
+                for idx, d in w.relay(self, held, *at).items():
                     nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
-                    nr["T"] += f * dQ[idx]
+                    nr["T"] += f * d
 
-    def _shared_heat_slopes(self, shared: _WallSet, i: int, held: bool, *at: Any) -> np.ndarray:
-        """The slopes of wall i's heat in the unknowns, through what every wall
-        of its set reads (#1627). Each wall's inputs are chained once per
-        reading, and the set's once: a liner's rows all move each other."""
-        if shared.chained is None:
-            for ex in shared.walls:
-                if ex.inputs is None:
-                    ex.inputs = self._wall_input_slopes(ex, held, *at)
-            h = _solver_tools.wall_set_exchange_and_jacobian(*shared.inputs)
-            by_C: list[dict] = [{} for _ in shared.streams]
-            for k, (row, side) in enumerate(zip(by_C, shared.streams, strict=True)):
-                cap = self._stream_capacity(side, shared.inputs[1][k], h.T_out[k], h.dC_dT_in[k])
-                self._relay_capacity(row, 1.0, cap, at[1], at[2])
-            n, walls = 5, len(shared.walls)
-            width = max(
-                *(ex.inputs.shape[1] for ex in shared.walls),
-                1 + max((idx for row in by_C for idx in row), default=0),
+    def _chain_set(self, shared: _WallSet, held: bool, *at: Any) -> None:
+        """The slopes of a set's heats in the unknowns, through what every wall of
+        it reads (#1627): once per reading, a liner's rows all move each other."""
+        if shared.by_wall is not None:
+            return
+        n, m = len(shared.walls), len(shared.streams)
+        rows: list[dict] = []
+        for ex, now in zip(shared.walls, shared.settled, strict=True):
+            rows += self._wall_input_slopes(ex, now, shared, held, *at)
+        h = _solver_tools.wall_set_exchange_and_jacobian(*shared.inputs)
+        inlets: list[dict[int, float]] = []
+        relay, up = at[1], at[2]
+        for k, side in enumerate(shared.streams.values()):
+            cap = self._stream_capacity(side, shared.inputs[1][k], h.T_out[k], h.dC_dT_in[k])
+            rows.append({})
+            self._relay_capacity(rows[-1], 1.0, cap, relay, up)
+            feed = up(side.feed) if side.feed in relay else {}
+            inlets.append({idx: float(q["T"]) for idx, q in feed.items()})
+        width = 1 + max((idx for row in [*rows, *inlets] for idx in row), default=0)
+        by_input = np.zeros((5 * n + m, width))
+        for k, row in enumerate(rows):
+            for idx, v in row.items():
+                by_input[k, idx] = v["T"]
+
+        def of(d: Any, count: int) -> np.ndarray:
+            # A set between nodes alone has no stream: no rows then.
+            walls = np.reshape([d.dUA, d.ddT, d.dC_a, d.dC_b, d.dshare], (5, count, n))
+            return np.hstack(
+                [walls.transpose(1, 2, 0).reshape(count, 5 * n), np.reshape(d.dC, (count, m))]
             )
-            shared.chained = np.zeros((n * walls + len(by_C), width))
-            for k, ex in enumerate(shared.walls):
-                shared.chained[n * k : n * (k + 1), : ex.inputs.shape[1]] = ex.inputs
-            for k, row in enumerate(by_C):
+
+        if shared.dUA_dT is not None and m:
+            # The means move with the inlets and all inputs, and UA with them:
+            # dT = dT_in + M (inputs + dUA_dT dT).
+            dT_in = np.zeros((m, width))
+            for k, row in enumerate(inlets):
                 for idx, v in row.items():
-                    shared.chained[n * walls + k, idx] = v["T"]
-            by = np.array([h.dQ_dUA, h.dQ_ddT, h.dQ_dC_a, h.dQ_dC_b, h.dQ_dshare])
-            shared.by_inputs = np.hstack(
-                [
-                    by.transpose(1, 2, 0).reshape(walls, -1),
-                    np.asarray(h.dQ_dC).reshape(walls, len(by_C)),
-                ]
-            )
-        return shared.by_inputs[i] @ shared.chained
+                    dT_in[k, idx] = v
+            M = of(h.dT_mean, m)
+            J = np.eye(m) - M[:, 0 : 5 * n : 5] @ shared.dUA_dT
+            by_input[0 : 5 * n : 5] += shared.dUA_dT @ np.linalg.solve(J, M @ by_input + dT_in)
+        shared.by_wall = of(h.dQ, n) @ by_input
+        shared.by_stream = of(h.dheat, m) @ by_input
 
     def _stream_capacity(
         self, side: _WallSide, gas: Any, T_out: float, dC_dT_in: float
@@ -5999,12 +6215,24 @@ class NetworkSolver:
             sign=sign,
         )
 
-    def _wall_input_slopes(self, ex: _WallExchange, held: bool, *at: Any) -> np.ndarray:
-        """The slopes of a wall's UA, drive, capacity rates and share (rows) in
-        the unknowns (columns)."""
+    def _wall_input_slopes(
+        self, ex: _WallExchange, now: _WallExchange, shared: _WallSet, held: bool, *at: Any
+    ) -> list[dict]:
+        """The slopes of a wall's UA, drive, capacity rates and share in the
+        unknowns. Of UA at its streams' mean temperatures as they are, where it is
+        taken at those: their own slopes come with the set's."""
         none = _WallSlopes(0.0, 0.0, 0.0, 0.0)
         out: list[dict] = [{} for _ in range(5)]
-        self._relay_wall(out[0], ex.fade, ex, ex.result.dUA, 0.0, 0.0, held, *at)
+        dUA = now.result.dUA
+        if shared.dUA_dT is not None:
+            at_mean = {}
+            for name, side in (("a", now.a), ("b", now.b)):
+                if side is not None and side.eid in shared.streams:
+                    ch = copy.copy(side.ch)
+                    ch.dh_dT = ch.dT_aw_dT = 0.0
+                    at_mean[name] = replace(side, ch=ch)
+            now = replace(now, **at_mean)
+        self._relay_wall(out[0], ex.fade, now, dUA, 0.0, 0.0, held, *at)
         for idx, d in ex.dfade.items():
             out[0].setdefault(idx, {"T": 0.0})["T"] += float(ex.result.UA) * d
         self._relay_wall(out[1], 1.0, ex, ex.result.d_drive, 0.0, 0.0, held, *at)
@@ -6012,11 +6240,7 @@ class NetworkSolver:
         self._relay_wall(out[3], 1.0, ex, none, 0.0, 1.0, held, *at)
         self._relay_uptake(out[4], ex.cap_b.share, ex.cap_a)
         self._relay_uptake(out[4], ex.cap_a.share, ex.cap_b)
-        slopes = np.zeros((5, 1 + max((k for d in out for k in d), default=0)))
-        for row, d in zip(slopes, out, strict=True):
-            for idx, v in d.items():
-                row[idx] = v["T"]
-        return slopes
+        return out
 
     def _relay_wall(
         self,
@@ -6119,8 +6343,17 @@ class NetworkSolver:
             for idx, sens_up in ups.items():
                 nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                 nr["T"] += factor_T * sens_up["T"]
-                if factor_Y is not None:
+                if factor_Y is not None and side.mixed is None:
                     nr["T"] += f * float(np.dot(factor_Y, sens_up["Y"]))
+        if side.mixed is not None:
+            by_Y = self._wall_side_dQ_dY(dh, dT_aw, ch)
+            if by_Y is not None:
+                moved = side.mixed.slopes(
+                    lambda n: {k: q["Y"] for k, q in up(n).items()} if n in relay else {}
+                )
+                for idx, dY in moved.items():
+                    nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
+                    nr["T"] += f * float(np.dot(by_Y, dY))
 
         # Mass-flow coupling (direct)
         for idx, dm in self._htc_flow_columns(side.eid, ctx, pass_state):
@@ -11351,7 +11584,6 @@ class NetworkSolver:
             for nid, node in self.network.nodes.items():
                 wall_q = ctx_check.wall_Q.get(nid, 0.0) if nid in self._wall_coupled_nodes else 0.0
                 wall_q -= ctx_check.wall_Q_whole.get(nid, 0.0)
-                wall_q += ctx_check.wall_Q_partly.get(nid, 0.0)
                 q_given = _applied_heat(node, extra_Q=wall_q, target_Q=ctx_check.target_Q)
                 if q_given == 0.0:
                     continue
@@ -11791,7 +12023,7 @@ class NetworkSolver:
                 sol_dict[f"{wid}.NTU"] = (
                     float(wall_res.UA) / C_min if 0.0 < C_min < math.inf else 0.0
                 )
-                sol_dict[f"{wid}.effectiveness"] = passed.share * float(wall_res.effectiveness)
+                sol_dict[f"{wid}.effectiveness"] = passed.share * ex.effectiveness
                 sol_dict[f"{wid}.counterflow"] = float(counterflow)
 
                 # Heat injected into a node that cannot take it -- a pressure

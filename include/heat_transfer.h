@@ -754,23 +754,23 @@ WallCouplingResult wall_exchange_and_jacobian(
 // and those that cool likewise: a wall that passes nothing takes nothing.
 
 // Most transfer units of a stream in a set of several walls, all of its walls
-// together. Beyond, next to no flow, the others' heat is followed along its slope
-// in C from there: what that leaves out falls with the limit, while the slopes
-// lose its size of the 1e16 a double holds. (A stream's only wall has the heat the
-// stream takes up, at any C.) Worst of 400 random sets, against 1e10: heats and
-// outlets 1e-2 (1e7), 2e-4 (1e8), 1e-5 (1e9), 5e-8 (1e11); slopes of a gas at rest
-// 6e-5, 9e-6, 8e-6, 8e-5. Not to be relied on where several gases beyond the limit
-// exchange heat among themselves: their heat is no straight line in C there, and
-// can be off by a quarter and more, and their outlets with it. In a network the
-// conductance of a stream between several walls fades long before
-// (MIXER_HEAT_MDOT_FLOOR).
-constexpr double kWallSetMaxNtu = 1e9;
+// together, for the heats: 400 random sets with gases next to rest no longer
+// change from 1e11 on (3e-2 of the largest heat at 1e9).
+constexpr double kWallSetMaxNtu = 1e13;
+// And for their slopes, which no longer change next to rest, while rounding takes
+// its size of the 1e16 a double holds. Slopes by the C of a gas at rest, worst of
+// 300 random sets against 1e10: 6e-5 (1e7), 9e-6 (1e8), 8e-6 (1e9), 8e-5 (1e11).
+constexpr double kWallSetSlopeNtu = 1e9;
 // The outlets and their cp settle each other, to this part of C: the heats are at
 // rounding from 1e-11 down. Each pass leaves a tenth to a fifth for air, more for
 // steam or methane over a wide range (31 passes at most in 1,200 random sets of
 // 200 to 3500 K). A rise below some 3 K has a cp no better than this to settle.
 constexpr double kWallSetCpTol = 1e-11;
 constexpr int kWallSetCpPasses = 60;
+// Or to where a pass below this no longer brings them closer: gases that all but
+// rest exchange so much more than they carry that their common temperature has a
+// rounding of 1e-9 (every pass was used, 0.6 ms for three of them).
+constexpr double kWallSetCpNoise = 1e-6;
 
 struct WallOnStreams {
   int stream_a = -1;  // the streams this wall shares with others in the set, by
@@ -794,20 +794,25 @@ struct SharedStream {
   double cp = 0.0;        // [J/(kg*K)], that one's
 };
 
+// Slopes of a set's results, a row each, by wall j's UA, C_a and C_b [W/K], dT
+// [K] and share, and by the capacity rate m cp(T_in, T_out) [W/K] of shared stream
+// s, by whatever moves it but the rise.
+struct WallSetSlopes {
+  std::vector<std::vector<double>> dUA, dC_a, dC_b, ddT, dshare, dC;
+};
+
 struct WallSetResult {
   std::vector<double> Q;  // per wall [W], positive A->B
-  // [i][j]: dQ_i by wall j's UA [K], C_a and C_b [K], dT [W/K], share [W]
-  std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
-  // By shared stream: its outlet [K], and dC/dT_in [W/K^2] of its capacity rate
-  // m cp(T_in, T_out) at a fixed rise; [i][s]: dQ_i by that capacity rate, by
-  // whatever moves it but the rise [K].
-  std::vector<double> T_out, dC_dT_in;
-  std::vector<std::vector<double>> dQ_dC;
+  // Per shared stream: its outlet and its mean along the walls [K], and the heat it
+  // takes up [W]: that of its walls, without the rounding of their difference.
+  std::vector<double> T_out, T_mean, heat;
+  std::vector<double> dC_dT_in;  // of its capacity rate at a fixed rise [W/K^2]
+  WallSetSlopes dQ, dT_mean, dheat;  // T_mean's at a fixed T_in
 };
 
 WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &walls,
                                              const std::vector<SharedStream> &streams,
-                                             bool slopes = true);  // else Q and T_out alone
+                                             bool slopes = true);  // else without the slopes
 
 // The total derivatives of a k(T) wall's conductive resistance R_wall =
 // sum_i r_i (r_i = t_i/k_i) at the fixed point r_i = g_i(T_i(r, p),

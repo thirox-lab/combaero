@@ -191,7 +191,8 @@ def test_the_wall_downstream_sees_the_liners_film() -> None:
     # sum_g w_g T_c,g = eta T_coolant_film, by its definition.
     assert r["w.T_aw_a"] == pytest.approx(T_ref - eta * (T_ref - T_c), rel=1e-12)
     assert 600.0 < T_c < 800.0
-    assert r["w.T_aw_b"] == pytest.approx(bare["w.T_aw_b"], rel=1e-6)
+    # The bare wall's gas is its mean along the wall (#1712).
+    assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]
 
 
 def test_the_jacobian_reaches_every_panels_flow_and_supply_temperature() -> None:

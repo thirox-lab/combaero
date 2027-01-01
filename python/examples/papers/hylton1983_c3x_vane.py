@@ -28,7 +28,9 @@ What is built
     - Coolant side: the hole's share of its flow and perimeter (f = L / L_hole
       of the segment), as a ChannelElement of the same velocity and Dh
       (diameter D sqrt(f), Dh = D). The inlet temperature is set so that the
-      midspan temperature is the report's average hole temperature.
+      midspan temperature is the report's average hole temperature. The wall
+      temperatures are averages along the span, so at that temperature
+      (#1712), as the measured ones are.
     - Wall: a ThermalWall of ss310 (Gen3 CSP, #881), as thick as the mean
       distance from the segment to the hole's perimeter, with its two faces
       (#887): the segment's area L x span on the gas side and the hole's share
@@ -160,25 +162,25 @@ FUEL_T = 300.0  # [K]
 # Gas-side Nu multipliers fitted to run 158's measured Tw (``--tune``
 # regenerates them; test_paper_examples pins that they still reproduce it).
 TUNED = {
-    "PS0_h2": 1.9904,
-    "PS1_h3": 1.7093,
-    "PS2_h4": 1.3167,
-    "PS3_h5": 1.3577,
-    "PS4_h6": 1.1392,
-    "PS5_h7": 1.3565,
-    "PS6_h8": 1.2714,
-    "PS7_h9": 0.9609,
-    "PS8_h10": 0.8279,
-    "SS0_h2": 1.9358,
-    "SS1_h1": 0.7743,
-    "SS2_h3": 1.0899,
-    "SS3_h4": 0.9948,
-    "SS4_h5": 1.0738,
-    "SS5_h6": 0.9723,
-    "SS6_h7": 1.0498,
-    "SS7_h8": 1.0158,
-    "SS8_h9": 0.8712,
-    "SS9_h10": 0.7353,
+    "PS0_h2": 1.9253,
+    "PS1_h3": 1.6599,
+    "PS2_h4": 1.2761,
+    "PS3_h5": 1.3134,
+    "PS4_h6": 1.0964,
+    "PS5_h7": 1.3033,
+    "PS6_h8": 1.1645,
+    "PS7_h9": 0.8645,
+    "PS8_h10": 0.6891,
+    "SS0_h2": 1.8731,
+    "SS1_h1": 0.7495,
+    "SS2_h3": 1.0591,
+    "SS3_h4": 0.9642,
+    "SS4_h5": 1.0387,
+    "SS5_h6": 0.9361,
+    "SS6_h7": 1.0088,
+    "SS7_h8": 0.9311,
+    "SS8_h9": 0.7839,
+    "SS9_h10": 0.6119,
 }
 
 
@@ -616,7 +618,7 @@ def gui_document(run: int = TUNE_RUN, multipliers: dict[str, float] | None = Non
             "where_to_look": (
                 "Solve, then select a wall edge: T_hot is the gas-side wall temperature, equal "
                 "to the measured Tw of that segment (the tuning target). The gas channels' "
-                "Nu_multiplier is the fitted tuner (0.7-1.1 mid-chord suction side, about 1.9-2.0 "
+                "Nu_multiplier is the fitted tuner (0.6-1.1 on the suction side, about 1.9 "
                 "at the leading edge, where a channel correlation has no stagnation flow). Each wall "
                 "has its two faces: the segment's area on the gas side, the hole's share of its "
                 "perimeter on the coolant side."
@@ -624,9 +626,9 @@ def gui_document(run: int = TUNE_RUN, multipliers: dict[str, float] | None = Non
             "label": "tuned",
             "label_note": (
                 f"Tuned to run 158 ({s['n']} Nu multipliers for {s['n']} measured Tw; none left "
-                "over). Untuned, the smooth-channel network misses run 158 by MAE 24 K (bias -14 K, "
-                "worst -73 K at the leading edge): cross-source. Run 149 (Tu 6.5% vs 8.3%) with "
-                "these multipliers: MAE 10 K, bias +9 K. The report's h is inferred by its own FE "
+                "over). Untuned, the smooth-channel network misses run 158 by MAE 25 K (bias -8 K, "
+                "worst -69 K at the leading edge): cross-source. Run 149 (Tu 6.5% vs 8.3%) with "
+                "these multipliers: MAE 11 K, bias +11 K. The report's h is inferred by its own FE "
                 "model, not measured, and is not a target."
             ),
             "script": "python/examples/papers/hylton1983_c3x_vane.py",

@@ -370,17 +370,15 @@ def test_the_slopes_meet_finite_differences(name: str, monkeypatch: pytest.Monke
         assert scaled_error(J, fd_jacobian(s, z), z).max() < 1e-6
         assert _worst_T_slope(s, z) < 1e-6
 
-    # Without the neighbours' part they are wrong: the check can see it.
-    chained = NetworkSolver._shared_heat_slopes
+    # Without what moves the first wall of a set they are wrong: the check can see it.
+    chained = NetworkSolver._wall_input_slopes
 
-    def own(self: NetworkSolver, shared: object, i: int, *a: object) -> np.ndarray:
-        chained(self, shared, i, *a)
-        by = np.zeros_like(shared.by_inputs[i])
-        by[5 * i : 5 * i + 5] = shared.by_inputs[i][5 * i : 5 * i + 5]
-        return by @ shared.chained
+    def others(self: NetworkSolver, ex: object, now: object, shared: object, *a: object) -> list:
+        rows = chained(self, ex, now, shared, *a)
+        return [{} for _ in rows] if ex is shared.walls[0] else rows
 
-    monkeypatch.setattr(NetworkSolver, "_shared_heat_slopes", own)
-    assert _worst_T_slope(s, x) > 1e-4
+    monkeypatch.setattr(NetworkSolver, "_wall_input_slopes", others)
+    assert _worst_T_slope(s, x) > 1e-5
 
 
 def test_a_wall_that_fades_leaves_the_other_alone() -> None:
@@ -440,8 +438,9 @@ def test_a_wall_that_passes_no_heat_takes_nothing_from_its_neighbour(T_c: float)
 
 def test_a_neighbours_flow_turns_round_without_a_step() -> None:
     """Duct c, 300 K at one end and 1500 K at the other, runs through zero:
-    its wall's UA steps there. What it draws does not. Shares by conductance
-    stepped the outlet by 115 K, and pressures between had no solution."""
+    what it draws does not step there. Shares by conductance stepped the outlet by
+    115 K, and pressures between had no solution. Nor does its wall's UA, which did
+    while h was the inlet's (#1712)."""
     g = _pair(1e-3, 300.0)
     g.add_node(PressureBoundary("warm", Pt=1.0e5, Tt=1500.0, Y=_AIR))
     g.add_element(ChannelElement("c_back", "warm", "c_mix", length=0.1, diameter=0.02))
@@ -459,7 +458,7 @@ def test_a_neighbours_flow_turns_round_without_a_step() -> None:
         return float(ctx.nodes["b_mix"].Tt), float(ctx.wall_results["w"].UA)
 
     (up, UA_up), (down, UA_down) = outlet(1e-11), outlet(-1e-11)
-    assert abs(UA_up / UA_down - 1.0) > 0.2  # the case is a real test
+    assert UA_up == pytest.approx(UA_down, rel=1e-6)
     assert up == pytest.approx(down, abs=1e-4)
     # At rest the relay has the slope of the flow that starts (it had none).
     x = x0.copy()
@@ -601,10 +600,11 @@ def test_a_shared_stream_turns_round_without_a_step() -> None:
         s._propagate_states(x, with_relay=False, ctx=ctx)
         return [float(ctx.nodes[n].Tt) for n in ("a_mix", "c_mix")]
 
-    assert outlets(1e-13) == pytest.approx(outlets(-1e-13), abs=1e-3)
-    assert outlets(0.0) == pytest.approx(outlets(1e-13), abs=1e-3)
-    # and it does carry heat as soon as it flows
-    assert outlets(2e-6)[1] > outlets(0.0)[1] + 5.0
+    for q in (1e-13, 1e-11, 1e-9):
+        assert outlets(q) == pytest.approx(outlets(-q), abs=1e-2)
+        assert outlets(0.0) == pytest.approx(outlets(q), abs=1e-2)
+    # At rest it carries heat too, from the hot duct to the cold one (#1710).
+    assert outlets(0.0)[1] > 305.0
 
 
 @pytest.mark.parametrize("flow", [3e-7, -6e-7, 1e-4])
@@ -646,7 +646,7 @@ def test_a_node_side_is_a_reservoir_however_many_walls_it_has() -> None:
     capacity to the set, and the heat not a number."""
     s, r = _solve(_to_a_chamber())
     assert set(s._wall_sets) == {"wa", "wb", "ab"}
-    assert s._shared_streams == {"a", "b"}
+    assert set(s._wall_streams) == {"a", "b"}
     assert 500.0 < r["a_mix.Tt"] < 1500.0
     assert r["wa.Q"] < 0.0
 

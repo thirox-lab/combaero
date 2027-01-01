@@ -2264,7 +2264,8 @@ WallCouplingResult wall_exchange_and_jacobian(
     double R_fouling, bool counterflow);
 
 // Walls that share streams (#1627, #1707): all their heat from the streams' own
-// equations along the walls, exact at constant UA and cp. wall_streams.h has the
+// equations along the walls, exact at constant UA and cp. h and k(T) of the walls
+// are the caller's; the solver takes them at T_mean (#1712). wall_streams.h has the
 // equations and the method, heat_transfer.h the limits.
 struct WallOnStreams {
     int stream_a, stream_b;  // shared streams by number from 0; -1: not shared
@@ -2281,12 +2282,16 @@ struct SharedStream {        // cp the secant between its inlet and its own outl
     std::vector<double> X;   // [mol/mol]; empty: a fluid of constant cp
     double cp;               // [J/(kg*K)], that one's
 };
+struct WallSetSlopes {       // [i][j]: result i by wall j's input
+    std::vector<std::vector<double>> dUA, dC_a, dC_b, ddT, dshare;
+    std::vector<std::vector<double>> dC;     // [i][s]: by stream s's capacity rate
+};
 struct WallSetResult {
     std::vector<double> Q;   // per wall [W], positive A->B
-    // [i][j]: wall i's Q by wall j's input
-    std::vector<std::vector<double>> dQ_dUA, dQ_dC_a, dQ_dC_b, dQ_ddT, dQ_dshare;
-    std::vector<double> T_out, dC_dT_in;     // per shared stream [K], [W/K^2]
-    std::vector<std::vector<double>> dQ_dC;  // [i][s]: by stream s's capacity rate
+    // per shared stream: outlet and mean along the walls [K], heat taken up [W]
+    std::vector<double> T_out, T_mean, heat;
+    std::vector<double> dC_dT_in;            // per shared stream [W/K^2]
+    WallSetSlopes dQ, dT_mean, dheat;        // T_mean's at a fixed T_in
 };
 WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams>& walls,
                                              const std::vector<SharedStream>& streams,

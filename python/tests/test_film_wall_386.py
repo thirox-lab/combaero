@@ -244,9 +244,10 @@ def test_the_film_lowers_only_the_covered_sides_driving_temperature(holes: dict)
     eta, T_c, T_aw = r["w.eta_film"], r["w.T_coolant_film"], r["w.T_aw_unfilmed"]
     assert 0.0 < eta < 1.0
     assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - T_c), rel=1e-12)
-    # Nothing else on either side moves: same h, same backside, less heat.
-    assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=1e-3)
-    assert r["w.T_aw_b"] == pytest.approx(bare["w.T_aw_b"], rel=1e-6)
+    # Less heat; nothing else moves but where the gas is read, of a wall with a
+    # film at its inlet and of a bare one at its mean along the wall (#1712).
+    assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=0.02)
+    assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]
     assert r["w.Q"] < bare["w.Q"]
     assert "w.eta_film" not in bare
 
