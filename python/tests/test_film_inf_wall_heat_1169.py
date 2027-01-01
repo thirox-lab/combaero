@@ -234,8 +234,17 @@ def test_the_jacobian_reaches_the_wall_heat_in_the_undiluted_gas() -> None:
     s = _fresh()
     unmix = s._film_unmix
 
-    def no_wall_relay(nid, pid, stream_info, _walls, *rest):  # noqa: ANN001, ANN202
-        return unmix(nid, pid, stream_info, [], *rest)
+    relay_mix = s._relay_mix
+
+    def no_wall_relay(*args):  # noqa: ANN002, ANN202
+        def without_walls(out, nid, streams, mix, _walls, *rest):  # noqa: ANN001, ANN202
+            return relay_mix(out, nid, streams, mix, [], *rest)
+
+        s._relay_mix = without_walls
+        try:
+            return unmix(*args)
+        finally:
+            s._relay_mix = relay_mix
 
     s._film_unmix = no_wall_relay
     assert _jac_err(s, xp) > 10.0 * JAC_TOL

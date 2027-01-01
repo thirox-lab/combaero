@@ -368,9 +368,9 @@ def test_a_heated_loop_through_a_boundary_without_supply_is_refused() -> None:
 
 @pytest.mark.parametrize("m_dot", [1e-8, 5e-7, 2e-6])
 def test_a_walled_outlet_at_a_tiny_set_flow_is_accepted(m_dot: float) -> None:
-    """Below 1 mg/s a node takes up part of its heat only, and a root that
-    does is refused where the fade could have made it. The one flow into this
-    outlet is given: the root is the network's, what is withheld reported."""
+    """Below 1 mg/s a node takes up part of a heat it is given, and a root that
+    does is refused where the fade could have made it. What a wall gives the
+    stream it takes up whole (#1675)."""
     g = FlowNetwork()
     g.add_node(PressureBoundary("a", Pt=2e5, Tt=500.0, Y=_AIR))
     g.add_node(MassFlowBoundary("S", m_dot=m_dot, Tt=300.0, Y=_AIR))
@@ -380,4 +380,4 @@ def test_a_walled_outlet_at_a_tiny_set_flow_is_accepted(m_dot: float) -> None:
     g.add_wall(ThermalWall("w", "e", None, side_b=loss, layers=[WallLayer(0.002, 20.0)]))
     _, r = _solve(g)
     assert r["e.m_dot"] == pytest.approx(m_dot, rel=1e-6)
-    assert (r["S.Q_withheld"] != 0.0) == (m_dot < 1e-6)
+    assert r["S.Q_withheld"] == 0.0

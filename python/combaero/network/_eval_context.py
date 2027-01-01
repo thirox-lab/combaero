@@ -96,6 +96,11 @@ class EvalContext:
     #: through an element's stream: what it does not take up no side loses
     #: (#1644).
     wall_Q_own: dict[str, float] = field(default_factory=dict)
+    #: The part of ``wall_Q`` a stream into the node was given by a wall it
+    #: limits itself: the node takes up all of it (#1675).
+    wall_Q_whole: dict[str, float] = field(default_factory=dict)
+    #: What of ``wall_Q_whole`` it did not, next to no flow at all.
+    wall_Q_late: dict[str, float] = field(default_factory=dict)
     target_Q: dict[str, float] = field(default_factory=dict)
     wall_results: dict[str, Any] = field(default_factory=dict)
     #: A FuelBoundary's flow at this x, exp of its ln m_dot unknown (#1460).

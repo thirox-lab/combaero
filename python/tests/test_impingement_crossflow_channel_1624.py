@@ -301,28 +301,22 @@ def _creeping_array() -> FlowNetwork:
     return g
 
 
-@pytest.mark.parametrize(
-    ("drive", "flow", "heat"), [(100.0, 5.4562e-5, 51.05), (1000.0, 3.76939e-4, 207.14)]
-)
-def test_a_narrow_heated_array_solves_with_the_gaps_own_friction(
-    drive: float, flow: float, heat: float
-) -> None:
+@pytest.mark.parametrize("drive", [100.0, 1000.0])
+def test_a_narrow_heated_array_solves_with_the_gaps_own_friction(drive: float) -> None:
     """The array below with all of its friction: its first rows stand nearly
-    still, below MIXER_HEAT_MDOT_FLOOR, and it was refused for that (#1675).
-    ``flow`` and ``heat``: with that floor at 1e-10 kg/s. The node of a row
-    takes up part of its wall's heat; what it does not is reported."""
+    still, below MIXER_HEAT_MDOT_FLOOR, and it was refused for that (#1675). They
+    take up all of their wall's heat and come to the hot gas's temperature."""
     g = _creeping_array()
     g.nodes["supply"].Pt = 1.0e5 + drive
     for i in range(1, 11):
         g.elements[f"ia__x{i}"].surface.f_multiplier = 1.0
     r = NetworkSolver(g).solve(timeout=60.0)
     assert r["__success__"], r["__message__"]
-    assert r["ia__p1.m_dot"] < cb.MIXER_HEAT_MDOT_FLOOR
-    assert r["ia__x10.m_dot"] == pytest.approx(flow, rel=5e-4)
-    total = sum(r[f"w__r{i}.Q"] for i in range(1, 11))
-    withheld = sum(r[f"ia__c{i}.Q_withheld"] for i in range(1, 11))
-    assert withheld > 0.0
-    assert total - withheld == pytest.approx(heat, rel=2e-3)
+    creeping = [i for i in range(1, 11) if 1e-11 < r[f"ia__x{i}.m_dot"] < 1e-6]
+    assert creeping
+    for i in creeping:
+        assert r[f"ia__c{i}.Tt"] == pytest.approx(r["w__r1.T_aw_a"], abs=0.5)
+    assert sum(r[f"ia__c{i}.Q_withheld"] for i in range(1, 11)) == pytest.approx(0.0, abs=1e-5)
 
 
 def test_the_gap_gas_never_passes_the_hot_gas() -> None:
@@ -748,7 +742,7 @@ def test_surroundings_heat_the_gap_to_their_own_temperature_at_most() -> None:
     r = NetworkSolver(g).solve(timeout=60.0)
     assert r["__converged__"], r["__message__"]
     gas = [r[f"ia__c{i}.Tt"] for i in range(1, 9)]
-    assert 1000.0 < max(gas) < 1200.0
+    assert 1000.0 < max(gas) < 1200.0 + 1e-9  # its first rows come to it
 
 
 def test_slopes_where_the_gas_limits_the_heat_on_both_sides() -> None:
