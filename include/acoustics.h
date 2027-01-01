@@ -298,12 +298,16 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
 // Returns: Complex impedance Z/(rho*c) (normalized) [-]
 //
 // References:
-//   - Bourquard & Noiray (2019): Resistance with flow
 //   - Rogers & Marble (1956): Bias flow resistance
-//   - Howe (1979): Grazing flow effects
+//   - Grazing flow, R = M / (2 sigma): named after Howe (1979) and Bourquard &
+//     Noiray (2019) so far; neither is held, and the form is not checked against them
 //
 // Valid: M_bias < 0.3, M_grazing < 0.3, porosity = 0.05-0.3
-// Accuracy: +/-20-30% (flow-acoustic interaction is complex)
+// Accuracy of the grazing part, cross-source (NASA CR-3177, holes of 0.9 to 7 mm
+// under a 7.6 mm boundary layer, no bias flow): too high, by 34 % in the median for
+// single holes and 63 % for groups, 90 % at most. It leaves out the
+// boundary layer, in whose slow part a small hole sits (#1702). The sum with the bias
+// part is not checked.
 std::complex<double> orifice_impedance_with_flow(
     double freq,
     double u_bias,

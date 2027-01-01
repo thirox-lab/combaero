@@ -1,0 +1,59 @@
+# Extraction: Hersh & Walker (1979), holes with flow past them (NASA CR-3177)
+
+**Status: ACCURACY, cross-source, scored by
+`validation/acoustics/hersh1979_grazing.py` (#1702).** The data are in
+`validation/acoustics/data/hersh1979/`: `grazing_flow.csv` (1,860 points) and
+`resonators.csv` (41 resonators). The report is not in git.
+
+## Source, pinned
+
+> Hersh, A. S. and Walker, B. (1979). Effect of grazing flow on the acoustic
+> impedance of Helmholtz resonators consisting of single and clustered
+> orifices. NASA CR-3177 (NAS3-19745).
+> Register: `validation/sources.yaml`, id `NASA-CR-3177`.
+
+## What was measured
+
+Resonators in the wall of a wind tunnel: one hole (0.91 to 7.11 mm, "single"),
+a group of 4 to 64 holes of the same open area as one of 7.11 mm ("group"), one
+hole of 1.78 mm in walls of 0.5 to 15.9 mm ("thick"). Each was driven by sound of
+70 to 145 dB at its resonance, with air at 0 to 80 m/s along the wall and none
+through the hole. Resistance and reactance are of the hole's area, over rho c; the
+reactance includes the cavity's.
+
+- **The `cd` column is the report's acoustic coefficient,** from two microphones.
+  It is not a steady discharge coefficient and must not be scored as one.
+- **The boundary layer was measured once:** 7.62 mm at 85.65 m/s. No data vary it.
+- **Open area 0.2 to 5 %.** `orifice_impedance_with_flow` is stated for 5 to 30 %.
+  The comparison is one hole's resistance, without what holes do to each other.
+
+## How it was read
+
+From the scan's text layer, 190 rows by eye, then every row against the page
+images in a second, independent reading; every printed line is accounted for. The
+authors' Eqs. 34, 39 and 40 give `cd` times |Z| within 2 % for 14 single holes.
+
+`trust` keeps what was noticed: `sure` 1,796 rows; `misfit` 41, whose columns
+disagree with each other although the scan is legible, probably misprints, left as
+printed; `blank` 13; `cut` 10, speed printed without decimals. Scored are `sure`
+and `cut`. **The scan lacks report pages 62 and 63:** single 14 is missing and
+single 15 starts late.
+
+## What it says
+
+Counted are points where the flow sets the resistance and not the sound
+(`MOST_SOUND`). Per resonator the median of calculated over measured:
+
+| | within 30 % | median |
+|---|---|---|
+| M / 2 (combaero), 15 single holes | 3 | 1.34 |
+| M / 2, 20 groups | 3 | 1.63 |
+| M / 2, 6 thick walls | 3 | 1.34 |
+| Eq. 54, the authors' fit, single | 13 | 1.04 |
+| Eq. 54, groups | 18 | 1.16 |
+| Eq. 54, thick | 6 | 1.03 |
+
+M / 2 is too high for nearly all, and more so the smaller the hole: a small hole
+sits in the slow part of the boundary layer. Eq. 54,
+`R / (rho c) = M / (1.87 + 0.17 delta / d)`, has that thickness delta in it. It is a
+fit to the single holes, so its score there is fidelity, no test of it elsewhere.
