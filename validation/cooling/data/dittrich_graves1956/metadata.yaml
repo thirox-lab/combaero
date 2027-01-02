@@ -1,0 +1,1620 @@
+# Dittrich and Graves (1956), NACA TN 3663: circular holes in a FLAT wall with
+# flow parallel to it in a duct, discharging into still air. Figures 6(a),
+# (e), (f), (g), (j), (k), issue #807. Digitised 2027-01-02, confirmed by the
+# user the same day on overlays. All `scores: null`: cross-source ACCURACY data (same laboratory
+# as Rohde, another study), never fidelity.
+#
+# WHAT IS PLOTTED.
+#  x = flow parameter (P_d - p_j)/(P_d - p_d), duct TOTAL to jet static over
+#    duct total to duct static (pp. 8, 12): Rohde's velocity head ratio.
+#  C = w_h/w_th, measured over theoretical flow, w_th = rho_j V_j A_h with V_j
+#    and rho_j isentropic from duct total P_d, T_d to jet static p_j (p. 6):
+#    Rohde's Cd. Fig. 6 does NOT plot C but C_p = C/(C/C_p): C divided by the
+#    pressure-ratio factor of Fig. 5, a curve from the 0.75 in, 0.040 in hole
+#    without crossflow, 1.00 at p_d/p_j 1 (p. 8). Its own y_axis name,
+#    Cd_corrected_pr1, keeps it from being read as an uncorrected Cd. The
+#    authors apply the one curve to all geometries and say it fits (a), (b)
+#    and (g) poorly (p. 9). The pressure ratio of each point is not printed.
+#  V = nominal duct velocity. The V 0 mark is an extrapolation by the authors
+#    (pp. 8-9), not a run: kind correlation.
+#
+# RIG (pp. 4-6). 4 in wide duct; square-edged holes flush with the wall; 0.125
+# in holes: five in a row across the duct, 1/2 in apart; 0.75 and 1.50 in: one
+# hole. Duct static pressure 1910 psf, air about 75 F, static drop 1-470 psf.
+# P_d, p_d measured 1 in upstream of the hole (1.50 in hole: further
+# upstream). No Reynolds number and no uncertainty is stated.
+#   panel  d, in   t, in   t/d     duct height  A_h/A_d  boundary layer
+#   (a)    0.125   0.040   0.32    1.98 in      0.008    0.04 in (bled)
+#   (e)    0.75    0.040   0.053   2.23         0.050    0.10
+#   (f)    0.75    0.125   0.167   2.23         0.050    0.10
+#   (g)    0.75    0.500   0.667   2.23         0.050    0.10
+#   (j)    1.50    0.040   0.027   0.74         0.597    0.12
+#   (k)    1.50    0.040   0.027   2.23         0.198    0.18
+# (e), (f), (g) differ in wall thickness ONLY. Panel (g) has no V 300 series.
+# hole_to_duct_area is computed from d, the number of holes and 4 in x height.
+#
+# NOT DIGITISED: Figs. 10 and 12, faired curves of Fig. 6 compared; they add
+# no data. Fig. 10's text says thickness lowers C_p below x about 15 and
+# raises it above: (e) and (g) here cross between x 10 and 14.
+#
+# COLUMNS. flag: sure; merged (touches another symbol); doubtful. px, py:
+# pixels of the native 300 dpi scan, (a), (e), (f), (g) after turning the page
+# 90 deg clockwise. Near the origin symbols pile up: fig6e_ and
+# fig6f_unassigned.csv keep the centres whose class cannot be read; not listed below.
+# CALIBRATION as in rohde1969: all grid lines traced, quadratic map. Mean
+# residual per line:
+#   fig6a           x 0.22 % rms, 0.60 % worst (21 lines); y 0.0003 rms, 0.0007 worst (15 lines)
+#   fig6e           x 0.17 % rms, 0.34 % worst (21 lines); y 0.0003 rms, 0.0007 worst (13 lines)
+#   fig6f           x 0.24 % rms, 0.55 % worst (22 lines); y 0.0003 rms, 0.0007 worst (13 lines)
+#   fig6g           x 0.23 % rms, 0.45 % worst (28 lines); y 0.0003 rms, 0.0007 worst (15 lines)
+#   fig6j           x 0.13 % rms, 0.27 % worst (11 lines); y 0.0004 rms, 0.0008 worst (13 lines)
+#   fig6k           x 0.19 % rms, 0.38 % worst (19 lines); y 0.0004 rms, 0.0009 worst (13 lines)
+# *_xticks, *_yticks, *_corners hold the lines and are not listed below.
+#
+# CROSS-CHECK. Rohde 1969 Fig. 8 reprints the 150 ft/s runs: its t/d 0.67
+# circles agree with (g) to 3 % in x and -0.003 to +0.010 in Cd up to x 6, and
+# are +0.023 at x 9.5 and 14, as an uncorrected C should be; its t/d 0.03
+# diamonds agree with (k) to 2 % and 0.010 (five marks, x 1.4 to 5.7).
+
+paper:
+  name: dittrich_graves1956
+  citation: >-
+    Dittrich, R.T. and Graves, C.C. (1956). "Discharge Coefficients for
+    Combustor-Liner Air-Entry Holes. I - Circular Holes with Parallel Flow."
+    NACA TN 3663, Lewis Flight Propulsion Laboratory.
+  secondary: false
+
+files:
+  - path: fig6a_v0_circles.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 0 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation. It lies beyond the axis break, on
+      its own scale; the abscissa is read from that scale's two or three
+      grid lines.
+
+  - path: fig6a_v40_down_triangles.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 40 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 14
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      14 marks: 12 sure, 2 merged, 0 doubtful (flag column).
+
+  - path: fig6a_v70_squares.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 70 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 13
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      13 marks: 12 sure, 1 merged, 0 doubtful (flag column).
+
+  - path: fig6a_v150_diamonds.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 150 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 8 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig6a_v300_triangles.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 300 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 300
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 7 sure, 2 merged, 0 doubtful (flag column).
+
+  - path: fig6a_v500_right_triangles.csv
+    after: null
+    page: 22
+    item: "Figure 6(a), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.125 in, t 0.04 in, duct velocity 500 ft/s"
+    figure: "6a"
+    panel: a
+    geometry:
+      L_over_d: 0.32
+      orifice_d_in: 0.125
+      wall_t_in: 0.04
+      duct_height_in: 1.98
+      duct_width_in: 4.0
+      n_holes: 5
+      hole_to_duct_area: 0.0077
+      duct_static_psf: 1910
+      boundary_layer_in: 0.04
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      7 marks: 4 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig6e_v0_circles.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 0 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation. It lies beyond the axis break, on
+      its own scale; the abscissa is read from that scale's two or three
+      grid lines.
+
+  - path: fig6e_v40_down_triangles.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 40 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 13
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      13 marks: 9 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig6e_v70_squares.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 70 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 11 sure, 1 merged, 0 doubtful (flag column).
+
+  - path: fig6e_v150_diamonds.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 150 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 6 sure, 6 merged, 0 doubtful (flag column).
+
+  - path: fig6e_v300_triangles.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 300 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 300
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 6 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig6e_v500_right_triangles.csv
+    after: null
+    page: 26
+    item: "Figure 6(e), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.04 in, duct velocity 500 ft/s"
+    figure: "6e"
+    panel: e
+    geometry:
+      L_over_d: 0.0533
+      orifice_d_in: 0.75
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300]
+      x_limits: [1, 300]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 8
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      8 marks: 3 sure, 4 merged, 1 doubtful (flag column). The mark at Cd
+      0.002-0.005 is half hidden, doubtful.
+
+  - path: fig6f_v0_circles.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 0 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation. It lies beyond the axis break, on
+      its own scale; the abscissa is read from that scale's two or three
+      grid lines.
+
+  - path: fig6f_v40_down_triangles.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 40 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 400]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 11 sure, 1 merged, 0 doubtful (flag column).
+
+  - path: fig6f_v70_squares.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 70 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 400]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 9 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig6f_v150_diamonds.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 150 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 400]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 8 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig6f_v300_triangles.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 300 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 300
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 400]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 3 sure, 7 merged, 0 doubtful (flag column).
+
+  - path: fig6f_v500_right_triangles.csv
+    after: null
+    page: 27
+    item: "Figure 6(f), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.125 in, duct velocity 500 ft/s"
+    figure: "6f"
+    panel: f
+    geometry:
+      L_over_d: 0.1667
+      orifice_d_in: 0.75
+      wall_t_in: 0.125
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400]
+      x_limits: [1, 400]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      7 marks: 3 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig6g_v0_circles.csv
+    after: null
+    page: 28
+    item: "Figure 6(g), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.5 in, duct velocity 0 ft/s"
+    figure: "6g"
+    panel: g
+    geometry:
+      L_over_d: 0.6667
+      orifice_d_in: 0.75
+      wall_t_in: 0.5
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400, 600, 800, 1000]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation.
+
+  - path: fig6g_v40_down_triangles.csv
+    after: null
+    page: 28
+    item: "Figure 6(g), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.5 in, duct velocity 40 ft/s"
+    figure: "6g"
+    panel: g
+    geometry:
+      L_over_d: 0.6667
+      orifice_d_in: 0.75
+      wall_t_in: 0.5
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400, 600, 800, 1000]
+      x_limits: [1, 1000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 9 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig6g_v70_squares.csv
+    after: null
+    page: 28
+    item: "Figure 6(g), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.5 in, duct velocity 70 ft/s"
+    figure: "6g"
+    panel: g
+    geometry:
+      L_over_d: 0.6667
+      orifice_d_in: 0.75
+      wall_t_in: 0.5
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400, 600, 800, 1000]
+      x_limits: [1, 1000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 10 sure, 2 merged, 0 doubtful (flag column).
+
+  - path: fig6g_v150_diamonds.csv
+    after: null
+    page: 28
+    item: "Figure 6(g), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.5 in, duct velocity 150 ft/s"
+    figure: "6g"
+    panel: g
+    geometry:
+      L_over_d: 0.6667
+      orifice_d_in: 0.75
+      wall_t_in: 0.5
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400, 600, 800, 1000]
+      x_limits: [1, 1000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 11
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      11 marks: 6 sure, 5 merged, 0 doubtful (flag column).
+
+  - path: fig6g_v500_right_triangles.csv
+    after: null
+    page: 28
+    item: "Figure 6(g), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 0.75 in, t 0.5 in, duct velocity 500 ft/s"
+    figure: "6g"
+    panel: g
+    geometry:
+      L_over_d: 0.6667
+      orifice_d_in: 0.75
+      wall_t_in: 0.5
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.0495
+      duct_static_psf: 1910
+      boundary_layer_in: 0.1
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 300, 400, 600, 800, 1000]
+      x_limits: [1, 1000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+      y_limits: [0.0, 0.7]
+      y_multiplier: 1.0
+      expected_points: 11
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      11 marks: 2 sure, 8 merged, 1 doubtful (flag column).
+
+  - path: fig6j_v0_circles.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 0 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation.
+
+  - path: fig6j_v40_down_triangles.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 40 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 20]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 6
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      6 marks: 6 sure, 0 merged, 0 doubtful (flag column). x above 1 at Cd
+      near 0 is real: the jet static pressure read below the duct static
+      pressure with no net flow (p. 9).
+
+  - path: fig6j_v70_squares.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 70 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 20]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 6
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      6 marks: 3 sure, 3 merged, 0 doubtful (flag column). x above 1 at Cd
+      near 0 is real: the jet static pressure read below the duct static
+      pressure with no net flow (p. 9).
+
+  - path: fig6j_v150_diamonds.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 150 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 20]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 11
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      11 marks: 8 sure, 3 merged, 0 doubtful (flag column). x above 1 at Cd
+      near 0 is real: the jet static pressure read below the duct static
+      pressure with no net flow (p. 9).
+
+  - path: fig6j_v300_triangles.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 300 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 300
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 20]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      12 marks: 9 sure, 3 merged, 0 doubtful (flag column). x above 1 at Cd
+      near 0 is real: the jet static pressure read below the duct static
+      pressure with no net flow (p. 9).
+
+  - path: fig6j_v500_right_triangles.csv
+    after: null
+    page: 31
+    item: "Figure 6(j), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 500 ft/s"
+    figure: "6j"
+    panel: j
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 0.74
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.597
+      duct_static_psf: 1910
+      boundary_layer_in: 0.12
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20]
+      x_limits: [1, 20]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      10 marks: 6 sure, 4 merged, 0 doubtful (flag column). x above 1 at Cd
+      near 0 is real: the jet static pressure read below the duct static
+      pressure with no net flow (p. 9).
+
+  - path: fig6k_v0_circles.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), circles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 0 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: correlation
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 6000]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 1
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      1 marks: 1 sure, 0 merged, 0 doubtful (flag column). Not a
+      measurement: the authors extrapolated Fig. 2's faired curve to a
+      pressure ratio of 1 and set the abscissa from a continuity relation
+      (pp. 8-9), hence kind: correlation.
+
+  - path: fig6k_v40_down_triangles.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), down triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 40 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 40
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 8 sure, 1 merged, 0 doubtful (flag column).
+
+  - path: fig6k_v70_squares.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), squares"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 70 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 70
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 11
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      11 marks: 8 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig6k_v150_diamonds.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), diamonds"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 150 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 150
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 4 sure, 6 merged, 0 doubtful (flag column).
+
+  - path: fig6k_v300_triangles.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 300 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 300
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      9 marks: 3 sure, 6 merged, 0 doubtful (flag column).
+
+  - path: fig6k_v500_right_triangles.csv
+    after: null
+    page: 32
+    item: "Figure 6(k), right triangles"
+    series: "Corrected discharge coefficient C_p vs flow parameter, d 1.5 in, t 0.04 in, duct velocity 500 ft/s"
+    figure: "6k"
+    panel: k
+    geometry:
+      L_over_d: 0.0267
+      orifice_d_in: 1.5
+      wall_t_in: 0.04
+      duct_height_in: 2.23
+      duct_width_in: 4.0
+      n_holes: 1
+      hole_to_duct_area: 0.1981
+      duct_static_psf: 1910
+      boundary_layer_in: 0.18
+      duct_velocity_ft_s: 500
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd_corrected_pr1
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+      y_limits: [0.0, 0.6]
+      y_multiplier: 1.0
+      expected_points: 8
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      8 marks: 3 sure, 5 merged, 0 doubtful (flag column).

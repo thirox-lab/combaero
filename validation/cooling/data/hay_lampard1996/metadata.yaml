@@ -1,0 +1,109 @@
+# Hay and Lampard (1996), ASME 96-GT-492, Figure 4: normal cooling holes with
+# an INLET crossflow. SECONDARY source: the figure reprints Benmansour (MPhil
+# thesis, Nottingham, 1983; "1981" in the legend), Byerley (DPhil thesis,
+# Oxford, 1989) and Rohde (1969). Issue #807. Digitised 2027-01-02, confirmed
+# by the user the same day on overlays. All `scores: null`, cross-source accuracy only.
+#
+# x = (p_c+ - p_inf)/(p_c+ - p_c), coolant TOTAL to exit static over coolant
+# total to coolant static: Rohde's velocity head ratio. The paper does not
+# define Cd for this figure, nor give L/d, d, duct Mach number or Re of the two
+# theses' holes (p. 5: the parameter works "for orifices with L/d > 2", said
+# of Rohde). Nothing is filled in here. The line in the figure is a
+# potential-flow analysis, not data, and is not digitised.
+#
+# ROHDE'S SQUARES are a check only: fig4_rohde_check.csv, not listed below. 31
+# marks; they are model 5 (t/d 2.00), and nearer to Rohde's Fig. 13(c) than to
+# Fig. 7(c): 12 within 3 px of a mark there, rms 1.7 % in x and 0.002 in Cd;
+# the others are 3-8 px away (to 6 % in x, 0.010 in Cd), one has no partner (6.79,
+# 0.751). So positions read off Fig. 4 carry the review's own redrawing error
+# of a few per cent in x; treat the two theses' marks the same way.
+#
+# COLUMNS. flag: sure; merged (overlaps another symbol); doubtful. px, py:
+# pixels of the native 200 dpi bitmap (symbols 14 px, x 224 px per decade).
+# Triangles are read at mid-height, as their centroid would lie 0.0035 lower.
+# CALIBRATION: all grid lines traced, quadratic map. Mean residual per line:
+#   hl fig4         x 0.22 % rms, 0.46 % worst (19 lines); y 0.0010 rms, 0.0024 worst (11 lines)
+
+paper:
+  name: hay_lampard1996
+  citation: >-
+    Hay, N. and Lampard, D. (1996). "Discharge Coefficient of Turbine Cooling
+    Holes: A Review." ASME 96-GT-492.
+  secondary: true
+
+files:
+  - path: fig4_benmansour_triangles.csv
+    after: "Benmansour (1983), MPhil thesis, University of Nottingham (legend: 1981)"
+    page: 4
+    item: "Figure 4, triangles, Benmansour"
+    series: "Cd vs velocity head ratio, normal hole with inlet crossflow"
+    figure: "4"
+    panel: single
+    geometry:
+      hole_angle_deg: 90.0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 10, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+      y_limits: [0.0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 21
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      21 marks: 2 sure, 17 merged, 2 doubtful (flag column). The paper
+      prints no L/d, hole diameter, duct Mach number or definition of Cd for
+      this series (p. 5 says only that the parameter works for L/d > 2), so
+      none is recorded. Ordinate read at the middle of the triangle's height
+      (a plotting program's marker), 0.0035 above its centroid. Two marks
+      lie under other symbols, doubtful.
+
+  - path: fig4_byerley_circles.csv
+    after: "Byerley (1989), DPhil thesis, University of Oxford"
+    page: 4
+    item: "Figure 4, circles, Byerley"
+    series: "Cd vs velocity head ratio, normal hole with inlet crossflow"
+    figure: "4"
+    panel: single
+    geometry:
+      hole_angle_deg: 90.0
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 10, 100]
+      x_limits: [1, 100]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+      y_limits: [0.0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 14
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      14 marks: 2 sure, 12 merged, 0 doubtful (flag column). The paper
+      prints no L/d, hole diameter, duct Mach number or definition of Cd for
+      this series (p. 5 says only that the parameter works for L/d > 2), so
+      none is recorded.

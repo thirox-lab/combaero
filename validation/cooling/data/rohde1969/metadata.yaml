@@ -179,3 +179,1723 @@ files:
       8). At r/d = 0.488 the corner-radius term is past its knee, so this
       series sits near the nozzle limit: skew-removed maximum 0.9362 against
       Rohde's stated "as high as 0.94".
+
+# ===========================================================================
+# Figures 5 and 7(a)-(e): Cd against velocity head ratio for six wall
+# thicknesses (t/d 0.51 to 4.00) and five duct Mach numbers, issue #807.
+# Digitised 2027-01-02, confirmed by the user the same day on overlays. All `scores: null`.
+#
+# AXES. x = (P_T - p_j)/(P_T - p_d): duct TOTAL to jet static over duct total
+# to duct static (p. 10). Cd = W_o/(rho_j V_j A_o), V_j and rho_j isentropic
+# from the duct TOTAL pressure to p_j, V_j limited to sonic (p. 9). Same
+# quantities as Fig. 10's `velocity_head_ratio` above. The x_axis here is
+# named VHR_total_static only so that orifice_runner does not take these
+# unscored series; rename when a set is chosen.
+#
+# RIG (pp. 4-8, Table I). Main duct: round tube D 0.25 in, entrance X/D 14
+# (model 5 also 2); sharp, reamed and lapped orifices; d accurate to
+# +-0.0005 in (p. 6).
+#   model  t/d    d, in    t, in    description
+#     1    0.51   0.1277   0.065    steel
+#     2    1.02    .0635    .065    steel
+#     3    1.05    .0630    .066    split brass
+#     4    1.60    .0601    .096    split brass
+#     5    2.00    .0630    .126    split brass, X/D 2 or 14
+#     6    2.83    .0660    .187    steel
+#     7    4.00    .0618    .247    brass
+#     8    1.06    .0615    .065    brass, rectangular duct
+#     9    1.01    .0665    .067    brass, alpha 45 deg
+#    10    1.49    .0639    .095    steel, EDM orifices (average dimensions)
+#    11     .52    .1260    .065    steel, EDM orifices (average dimensions)
+#    12    1.00    .0590    .059    brass, two orifices in tandem
+# p_d about 40 psia in most tests; p_j from p_d down to atmospheric, beyond
+# critical (p. 8). Duct Mach 0 to 0.65 overall, set points 0 to 0.55. Ambient
+# air here. NO Reynolds number and NO uncertainty of Cd or pressure is stated.
+# P_T was never measured: it is calculated from p_d, T_T and the flow (p. 8).
+#
+# DUCT STATIC PRESSURE. Fig. 5 (model 1) plots each run twice: OPEN symbols
+# use p_d calculated from an upstream tap with friction, SOLID symbols p_d
+# measured opposite the orifice, which the orifice flow disturbs. For the
+# models of Fig. 7 the correction "was insignificant and was not employed"
+# (p. 11): Fig. 7 uses the MEASURED p_d. So Fig. 5's solid series is the
+# like-for-like one, its open series the corrected one.
+#
+# LEGEND OF FIGS. 7(a), (b), (c): DIAMOND AND TRIANGLE ARE SWAPPED. They print
+# diamond M 0.13/0.14/0.13 and triangle 0.24/0.25/0.24; Figs. 5, 7(d), 7(e)
+# print it the other way round. The data follow the latter:
+#  (1) Figs. 13(b), 13(c) replot the same marks (10 of 10 diamonds of model 3,
+#      11 of 13 triangles of model 5) with the other Mach number;
+#  (2) at p_d 40 psia and atmospheric p_j the largest possible x is 16.5 at
+#      M 0.24 and 54 at M 0.13 (isentropic); diamonds end at 11-17, triangles
+#      at 45-52;
+#  (3) Fig. 8 (M 0.13-0.14 only) has every t/d curve running to x 40 and more.
+# geometry.duct_mach is the corrected value, duct_mach_printed the legend's.
+# Confirmed by the user 2027-01-02.
+#
+# DASHED LEADERS (Figs. 5, 7(b), 7(e)). A symbol drawn aside is joined by a
+# dashed line to the place where it would hide another mark. x, y are that
+# place, x_drawn, y_drawn the symbol. Evidence: Fig. 13(d) replots model 7's
+# M 0.25 run with two of the marks AT the leaders' ends. Where the leader ends on
+# another mark that mark's centre is used, so the datum is good to about half
+# a symbol (2 % in x, 0.015 in Cd): flag `merged`, never `sure`.
+#
+# COLUMNS. flag: sure (clear), merged (touches or overlaps another symbol,
+# class and centre still seen), doubtful (class or place uncertain). px, py:
+# pixels of the native 300 dpi bitmap. x is the area centroid of the symbol,
+# found by fitting the legend's outline.
+#
+# CALIBRATION. Every printed grid line is traced and a quadratic map fitted
+# to all of them (rotation, shear, paper stretch). Nothing is left to deskew:
+# unlike fig10 the values are CORRECTED. Mean residual per line:
+#   fig5_td0p51     x 0.14 % rms, 0.25 % worst (16 lines); y 0.0011 rms, 0.0017 worst (11 lines)
+#   fig7a_td1p05    x 0.26 % rms, 0.70 % worst (31 lines); y 0.0013 rms, 0.0029 worst (11 lines)
+#   fig7b_td1p60    x 0.28 % rms, 0.70 % worst (31 lines); y 0.0008 rms, 0.0016 worst (11 lines)
+#   fig7c_td2p00    x 0.34 % rms, 0.72 % worst (31 lines); y 0.0013 rms, 0.0025 worst (11 lines)
+#   fig7d_td2p83    x 0.24 % rms, 0.56 % worst (31 lines); y 0.0011 rms, 0.0018 worst (11 lines)
+#   fig7e_td4p00    x 0.34 % rms, 0.82 % worst (31 lines); y 0.0010 rms, 0.0025 worst (11 lines)
+# Files *_xticks, *_yticks, *_corners hold the lines; not listed below.
+#
+# REPEATED RUNS. Figs. 12, 13(b)-(d) replot several of these runs: agreement
+# is 0.5-1.5 % rms in x and 0.002-0.005 in Cd, which is the real accuracy of
+# one mark (drafting included). Figures 12 and 13 are not committed.
+
+  - path: fig5_td0p51_calc_pd_m0p07_0p14_circles.csv
+    after: null
+    page: 11
+    item: "Figure 5, open circles, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.07-0.14, duct static pressure calculated from the upstream tap"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.07
+      duct_mach_max: 0.14
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      7 marks: 3 sure, 4 merged, 0 doubtful (flag column). 1 drawn aside
+      with a dashed leader: x, y are the leader's end, x_drawn, y_drawn the
+      drawn symbol.
+
+  - path: fig5_td0p51_calc_pd_m0p07_squares.csv
+    after: null
+    page: 11
+    item: "Figure 5, open squares, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.07, duct static pressure calculated from the upstream tap"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 3 sure, 6 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_calc_pd_m0p25_0p27_diamonds.csv
+    after: null
+    page: 11
+    item: "Figure 5, open diamonds, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.25-0.27, duct static pressure calculated from the upstream tap"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.25
+      duct_mach_max: 0.27
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      7 marks: 4 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_calc_pd_m0p13_triangles.csv
+    after: null
+    page: 11
+    item: "Figure 5, open triangles, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.13, duct static pressure calculated from the upstream tap"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      7 marks: 4 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_calc_pd_m0p50_half_ovals.csv
+    after: null
+    page: 11
+    item: "Figure 5, open half ovals, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.50, duct static pressure calculated from the upstream tap"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.5
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 5 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_meas_pd_m0p07_0p14_circles.csv
+    after: null
+    page: 11
+    item: "Figure 5, solid circles, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.07-0.14, duct static pressure measured opposite the orifice"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.07
+      duct_mach_max: 0.14
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 3
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      3 marks: 0 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_meas_pd_m0p07_squares.csv
+    after: null
+    page: 11
+    item: "Figure 5, solid squares, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.07, duct static pressure measured opposite the orifice"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 4
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      4 marks: 0 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_meas_pd_m0p25_0p27_diamonds.csv
+    after: null
+    page: 11
+    item: "Figure 5, solid diamonds, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.25-0.27, duct static pressure measured opposite the orifice"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.25
+      duct_mach_max: 0.27
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 4
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      4 marks: 0 sure, 4 merged, 0 doubtful (flag column). 1 drawn aside
+      with a dashed leader: x, y are the leader's end, x_drawn, y_drawn the
+      drawn symbol.
+
+  - path: fig5_td0p51_meas_pd_m0p13_triangles.csv
+    after: null
+    page: 11
+    item: "Figure 5, solid triangles, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.13, duct static pressure measured opposite the orifice"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 2
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      2 marks: 0 sure, 2 merged, 0 doubtful (flag column).
+
+  - path: fig5_td0p51_meas_pd_m0p50_half_ovals.csv
+    after: null
+    page: 11
+    item: "Figure 5, solid half ovals, model 1"
+    series: "Cd vs velocity head ratio, t/d 0.51, duct Mach 0.50, duct static pressure measured opposite the orifice"
+    figure: "5"
+    panel: single
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 0.51
+      orifice_d_in: 0.1277
+      wall_t_in: 0.065
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.5
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60]
+      x_limits: [1, 60]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 5 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig7a_td1p05_m0p01_0p03_circles.csv
+    after: null
+    page: 13
+    item: "Figure 7a, open circles, model 3"
+    series: "Cd vs velocity head ratio, t/d 1.05, duct Mach 0.01-0.03"
+    figure: "7a"
+    panel: a
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.05
+      orifice_d_in: 0.063
+      wall_t_in: 0.066
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.01
+      duct_mach_max: 0.03
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      7 marks: 4 sure, 3 merged, 0 doubtful (flag column). All the supply
+      flow passes through the orifice (p. 13 text); the duct Mach number
+      varies from point to point.
+
+  - path: fig7a_td1p05_m0p07_squares.csv
+    after: null
+    page: 13
+    item: "Figure 7a, open squares, model 3"
+    series: "Cd vs velocity head ratio, t/d 1.05, duct Mach 0.07"
+    figure: "7a"
+    panel: a
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.05
+      orifice_d_in: 0.063
+      wall_t_in: 0.066
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 14
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      14 marks: 10 sure, 4 merged, 0 doubtful (flag column). Same run in
+      Fig. 13(b): 7 of 7 marks agree, rms 0.5 % in x and 0.0035 in Cd; in
+      Fig. 12: 13 of 13, rms 0.8 % and 0.0020.
+
+  - path: fig7a_td1p05_m0p24_diamonds.csv
+    after: null
+    page: 13
+    item: "Figure 7a, open diamonds, model 3"
+    series: "Cd vs velocity head ratio, t/d 1.05, duct Mach 0.24"
+    figure: "7a"
+    panel: a
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.05
+      orifice_d_in: 0.063
+      wall_t_in: 0.066
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.24
+      duct_mach_printed: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 6 sure, 4 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.13; it is M 0.24 (header
+      note), so the class is provisional. Same run in Fig. 13(b), there
+      labelled M 0.24: 10 of 10 marks agree, rms 0.8 % in x and 0.0030 in
+      Cd.
+
+  - path: fig7a_td1p05_m0p13_triangles.csv
+    after: null
+    page: 13
+    item: "Figure 7a, open triangles, model 3"
+    series: "Cd vs velocity head ratio, t/d 1.05, duct Mach 0.13"
+    figure: "7a"
+    panel: a
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.05
+      orifice_d_in: 0.063
+      wall_t_in: 0.066
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.13
+      duct_mach_printed: 0.24
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 18
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      18 marks: 7 sure, 11 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.24; it is M 0.13 (header
+      note), so the class is provisional.
+
+  - path: fig7a_td1p05_m0p51_half_ovals.csv
+    after: null
+    page: 13
+    item: "Figure 7a, open half ovals, model 3"
+    series: "Cd vs velocity head ratio, t/d 1.05, duct Mach 0.51"
+    figure: "7a"
+    panel: a
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.05
+      orifice_d_in: 0.063
+      wall_t_in: 0.066
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.51
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 20
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      20 marks: 9 sure, 11 merged, 0 doubtful (flag column).
+
+  - path: fig7b_td1p60_m0p01_0p03_circles.csv
+    after: null
+    page: 13
+    item: "Figure 7b, open circles, model 4"
+    series: "Cd vs velocity head ratio, t/d 1.60, duct Mach 0.01-0.03"
+    figure: "7b"
+    panel: b
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.6
+      orifice_d_in: 0.0601
+      wall_t_in: 0.096
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.01
+      duct_mach_max: 0.03
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 8
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      8 marks: 3 sure, 5 merged, 0 doubtful (flag column). All the supply
+      flow passes through the orifice (p. 13 text); the duct Mach number
+      varies from point to point.
+
+  - path: fig7b_td1p60_m0p07_squares.csv
+    after: null
+    page: 13
+    item: "Figure 7b, open squares, model 4"
+    series: "Cd vs velocity head ratio, t/d 1.60, duct Mach 0.07"
+    figure: "7b"
+    panel: b
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.6
+      orifice_d_in: 0.0601
+      wall_t_in: 0.096
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 14
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      14 marks: 11 sure, 3 merged, 0 doubtful (flag column). 1 drawn aside
+      with a dashed leader: x, y are the leader's end, x_drawn, y_drawn the
+      drawn symbol.
+
+  - path: fig7b_td1p60_m0p25_diamonds.csv
+    after: null
+    page: 13
+    item: "Figure 7b, open diamonds, model 4"
+    series: "Cd vs velocity head ratio, t/d 1.60, duct Mach 0.25"
+    figure: "7b"
+    panel: b
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.6
+      orifice_d_in: 0.0601
+      wall_t_in: 0.096
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.25
+      duct_mach_printed: 0.14
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 3 sure, 6 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.14; it is M 0.25 (header
+      note), so the class is provisional.
+
+  - path: fig7b_td1p60_m0p14_triangles.csv
+    after: null
+    page: 13
+    item: "Figure 7b, open triangles, model 4"
+    series: "Cd vs velocity head ratio, t/d 1.60, duct Mach 0.14"
+    figure: "7b"
+    panel: b
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.6
+      orifice_d_in: 0.0601
+      wall_t_in: 0.096
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.14
+      duct_mach_printed: 0.25
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 13
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      13 marks: 5 sure, 8 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.25; it is M 0.14 (header
+      note), so the class is provisional.
+
+  - path: fig7b_td1p60_m0p50_half_ovals.csv
+    after: null
+    page: 13
+    item: "Figure 7b, open half ovals, model 4"
+    series: "Cd vs velocity head ratio, t/d 1.60, duct Mach 0.50"
+    figure: "7b"
+    panel: b
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 1.6
+      orifice_d_in: 0.0601
+      wall_t_in: 0.096
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.5
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 7
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      7 marks: 5 sure, 2 merged, 0 doubtful (flag column).
+
+  - path: fig7c_td2p00_m0p00_0p03_circles.csv
+    after: null
+    page: 14
+    item: "Figure 7c, open circles, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.00-0.03"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.0
+      duct_mach_max: 0.03
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      9 marks: 2 sure, 7 merged, 0 doubtful (flag column). All the supply
+      flow passes through the orifice (p. 13 text); the duct Mach number
+      varies from point to point.
+
+  - path: fig7c_td2p00_m0p07_squares.csv
+    after: null
+    page: 14
+    item: "Figure 7c, open squares, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.07"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 13
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      13 marks: 7 sure, 5 merged, 1 doubtful (flag column). Same run in Fig.
+      13(c): 9 of 10 marks agree, rms about 0.6 % in x and 0.003 in Cd. The
+      mark at x 3.07 is almost wholly under other symbols (left and bottom
+      edges only), doubtful; Fig. 13(c) shows one at 3.08, 0.588.
+
+  - path: fig7c_td2p00_m0p24_diamonds.csv
+    after: null
+    page: 14
+    item: "Figure 7c, open diamonds, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.24"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.24
+      duct_mach_printed: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 1 sure, 9 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.13; it is M 0.24 (header
+      note), so the class is provisional.
+
+  - path: fig7c_td2p00_m0p13_triangles.csv
+    after: null
+    page: 14
+    item: "Figure 7c, open triangles, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.13"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.13
+      duct_mach_printed: 0.24
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 14
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      14 marks: 4 sure, 9 merged, 1 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.24; it is M 0.13 (header
+      note), so the class is provisional. Same run in Fig. 13(c), there
+      labelled M 0.13: 11 of 13 marks agree, rms about 1.1 % in x and 0.004
+      in Cd; Fig. 13(c) has one more near x 41.8 with no counterpart here.
+      The mark at x 50.4 lies under a solid square, so open or solid cannot
+      be seen; Fig. 13(c), which has no X/D 2 data, shows it, so it is filed
+      here, doubtful.
+
+  - path: fig7c_td2p00_m0p56_half_ovals.csv
+    after: null
+    page: 14
+    item: "Figure 7c, open half ovals, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.56"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.56
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 2 sure, 10 merged, 0 doubtful (flag column). Same run in
+      Fig. 13(c): 7 marks, rms 1.8 % in x and 0.008 in Cd.
+
+  - path: fig7c_td2p00_xd2_m0p07_squares.csv
+    after: null
+    page: 14
+    item: "Figure 7c, solid squares, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.07, duct entrance X/D = 2"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 2
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 6
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      6 marks: 2 sure, 3 merged, 1 doubtful (flag column). The mark at x
+      3.04 sits in a black cluster; solid square is the best reading of its
+      outline, doubtful.
+
+  - path: fig7c_td2p00_xd2_m0p24_diamonds.csv
+    after: null
+    page: 14
+    item: "Figure 7c, solid diamonds, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.24, duct entrance X/D = 2"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 2
+      duct_mach: 0.24
+      duct_mach_printed: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 5
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      5 marks: 0 sure, 5 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.13; it is M 0.24 (header
+      note), so the class is provisional.
+
+  - path: fig7c_td2p00_xd2_m0p13_triangles.csv
+    after: null
+    page: 14
+    item: "Figure 7c, solid triangles, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.13, duct entrance X/D = 2"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 2
+      duct_mach: 0.13
+      duct_mach_printed: 0.24
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 6
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      6 marks: 1 sure, 5 merged, 0 doubtful (flag column). PRINTED LEGEND
+      SWAPPED: the legend gives this symbol M 0.24; it is M 0.13 (header
+      note), so the class is provisional.
+
+  - path: fig7c_td2p00_xd2_m0p56_half_ovals.csv
+    after: null
+    page: 14
+    item: "Figure 7c, solid half ovals, model 5"
+    series: "Cd vs velocity head ratio, t/d 2.00, duct Mach 0.56, duct entrance X/D = 2"
+    figure: "7c"
+    panel: c
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.0
+      orifice_d_in: 0.063
+      wall_t_in: 0.126
+      duct_D_in: 0.25
+      entrance_X_over_D: 2
+      duct_mach: 0.56
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 4
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      4 marks: 0 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig7d_td2p83_m0p02_0p03_circles.csv
+    after: null
+    page: 14
+    item: "Figure 7d, open circles, model 6"
+    series: "Cd vs velocity head ratio, t/d 2.83, duct Mach 0.02-0.03"
+    figure: "7d"
+    panel: d
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.83
+      orifice_d_in: 0.066
+      wall_t_in: 0.187
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.02
+      duct_mach_max: 0.03
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 4
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      4 marks: 2 sure, 2 merged, 0 doubtful (flag column). All the supply
+      flow passes through the orifice (p. 13 text); the duct Mach number
+      varies from point to point.
+
+  - path: fig7d_td2p83_m0p06_squares.csv
+    after: null
+    page: 14
+    item: "Figure 7d, open squares, model 6"
+    series: "Cd vs velocity head ratio, t/d 2.83, duct Mach 0.06"
+    figure: "7d"
+    panel: d
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.83
+      orifice_d_in: 0.066
+      wall_t_in: 0.187
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.06
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 7 sure, 3 merged, 0 doubtful (flag column).
+
+  - path: fig7d_td2p83_m0p23_diamonds.csv
+    after: null
+    page: 14
+    item: "Figure 7d, open diamonds, model 6"
+    series: "Cd vs velocity head ratio, t/d 2.83, duct Mach 0.23"
+    figure: "7d"
+    panel: d
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.83
+      orifice_d_in: 0.066
+      wall_t_in: 0.187
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.23
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 11
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      11 marks: 6 sure, 5 merged, 0 doubtful (flag column).
+
+  - path: fig7d_td2p83_m0p13_triangles.csv
+    after: null
+    page: 14
+    item: "Figure 7d, open triangles, model 6"
+    series: "Cd vs velocity head ratio, t/d 2.83, duct Mach 0.13"
+    figure: "7d"
+    panel: d
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.83
+      orifice_d_in: 0.066
+      wall_t_in: 0.187
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.13
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      10 marks: 6 sure, 4 merged, 0 doubtful (flag column).
+
+  - path: fig7d_td2p83_m0p45_half_ovals.csv
+    after: null
+    page: 14
+    item: "Figure 7d, open half ovals, model 6"
+    series: "Cd vs velocity head ratio, t/d 2.83, duct Mach 0.45"
+    figure: "7d"
+    panel: d
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 2.83
+      orifice_d_in: 0.066
+      wall_t_in: 0.187
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.45
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 3 sure, 9 merged, 0 doubtful (flag column).
+
+  - path: fig7e_td4p00_m0p01_0p03_circles.csv
+    after: null
+    page: 14
+    item: "Figure 7e, open circles, model 7"
+    series: "Cd vs velocity head ratio, t/d 4.00, duct Mach 0.01-0.03"
+    figure: "7e"
+    panel: e
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 4.0
+      orifice_d_in: 0.0618
+      wall_t_in: 0.247
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach_min: 0.01
+      duct_mach_max: 0.03
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 10
+      monotonic: null
+      printed_curve: null
+      slope_unreliable: true
+    cross_check: >-
+      10 marks: 4 sure, 6 merged, 0 doubtful (flag column). All the supply
+      flow passes through the orifice (p. 13 text); the duct Mach number
+      varies from point to point.
+
+  - path: fig7e_td4p00_m0p07_squares.csv
+    after: null
+    page: 14
+    item: "Figure 7e, open squares, model 7"
+    series: "Cd vs velocity head ratio, t/d 4.00, duct Mach 0.07"
+    figure: "7e"
+    panel: e
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 4.0
+      orifice_d_in: 0.0618
+      wall_t_in: 0.247
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.07
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 18
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      18 marks: 15 sure, 3 merged, 0 doubtful (flag column). Same run in
+      Fig. 13(d): 13 of 14 marks agree, rms 1.5 % in x and 0.0039 in Cd.
+
+  - path: fig7e_td4p00_m0p25_diamonds.csv
+    after: null
+    page: 14
+    item: "Figure 7e, open diamonds, model 7"
+    series: "Cd vs velocity head ratio, t/d 4.00, duct Mach 0.25"
+    figure: "7e"
+    panel: e
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 4.0
+      orifice_d_in: 0.0618
+      wall_t_in: 0.247
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.25
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 2 sure, 6 merged, 1 doubtful (flag column). 4 drawn aside
+      with a dashed leader: x, y are the leader's end, x_drawn, y_drawn the
+      drawn symbol. Fig. 13(d) plots two of the displaced marks at their
+      leaders' ends (1.37, 0.361; 2.27, 0.534) and draws a third again with
+      a leader (to about 5.03, 0.700), which shows that the leader's end is
+      the datum. The one at x 5.08 points between two squares and is placed
+      14 px beyond the leader's tip, doubtful.
+
+  - path: fig7e_td4p00_m0p14_triangles.csv
+    after: null
+    page: 14
+    item: "Figure 7e, open triangles, model 7"
+    series: "Cd vs velocity head ratio, t/d 4.00, duct Mach 0.14"
+    figure: "7e"
+    panel: e
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 4.0
+      orifice_d_in: 0.0618
+      wall_t_in: 0.247
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.14
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 12
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      12 marks: 5 sure, 7 merged, 0 doubtful (flag column). Same run in Fig.
+      13(d): 8 of 8 marks agree, rms 1.0 % in x and 0.0054 in Cd.
+
+  - path: fig7e_td4p00_m0p55_half_ovals.csv
+    after: null
+    page: 14
+    item: "Figure 7e, open half ovals, model 7"
+    series: "Cd vs velocity head ratio, t/d 4.00, duct Mach 0.55"
+    figure: "7e"
+    panel: e
+    geometry:
+      r_over_d: 0.0
+      L_over_d: 4.0
+      orifice_d_in: 0.0618
+      wall_t_in: 0.247
+      duct_D_in: 0.25
+      entrance_X_over_D: 14
+      duct_mach: 0.55
+    alpha_deg: null
+    x_axis: VHR_total_static
+    x_scale: 1.0
+    y_axis: Cd
+    scores: null
+    kind: measured
+    extraction: figure-digitised
+    confidence: band
+    class_confidence: confirmed
+    uncertainty: null
+    verification:
+      x_axis_type: log
+      x_ticks: [1, 2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000]
+      x_limits: [1, 1020]
+      x_multiplier: 1.0
+      y_axis_type: linear
+      y_ticks: [0, 0.2, 0.4, 0.6, 0.8, 1.0]
+      y_limits: [0, 1.0]
+      y_multiplier: 1.0
+      expected_points: 9
+      monotonic: null
+      printed_curve: null
+    cross_check: >-
+      9 marks: 4 sure, 5 merged, 0 doubtful (flag column). 2 drawn aside
+      with a dashed leader: x, y are the leader's end, x_drawn, y_drawn the
+      drawn symbol.

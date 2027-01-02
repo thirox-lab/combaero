@@ -37,12 +37,16 @@ Nothing was changed for it, and no CFD value became a constant.
 | 1 | 1.5 | 0.233 | | 0.356 |
 | | 3.0 | 0.455 | 0.435 (t/d 1.06) | 0.601 |
 | | still air | 0.726 | 0.78 at K 41, still rising | 0.767 |
-| 3 | 1.5 | 0.308 | | 0.384 |
-| | 3.0 | 0.565 | | 0.634 |
-| | still air | 0.784 | | 0.798 |
+| 3 | 1.5 | 0.308 | 0.372 to 0.380 (t/d 2.83) | 0.384 |
+| | 3.0 | 0.565 | 0.588 to 0.606 (t/d 2.83) | 0.634 |
+| | still air | 0.784 | 0.83 to 0.86 (t/d 2.83) | 0.798 |
 
-Measured: Kaddah (1964), Table 11, converted to this Cd; Rohde et al. (1969), NASA TN D-5467, Fig. 10. **Nothing
-is measured for t/d 3.**
+Measured: Kaddah (1964), Table 11, converted to this Cd; Rohde et al. (1969), NASA TN D-5467, Fig. 10 and, for t/d
+2.83, Fig. 7(d) at duct Mach 0.06 to 0.23.
+
+**Corrected 2027-01-02 (#807).** This record said that nothing is measured for t/d 3. Rohde's Fig. 7 has t/d 1.05 to
+4.00; it was held and not read for this check. At t/d 3 it is the law that fits where the stream is strong, and the
+CFD that is off: at K 1.5 the law is 2 % high and the CFD 18 % low, at K 3 the law 6 % high and the CFD 5 % low.
 
 **The thick wall is measured further than the CFD goes.** The law against Rohde's whole curve, t/d 1.06, one hole of
 1.56 mm, duct at Mach 0.14:
@@ -76,7 +80,8 @@ From 1.24 to 1.11 the measured Cd falls by 5 to 7 %, the computed one by 1 %.
 
 ## How far to trust it
 
-- **With a stream the CFD is within 6 % of all three rigs.** Cases on a grid 1.5 times finer each way (K 5.6 on the
+- **With a stream the CFD is within 6 % of all three rigs up to t/d 1, and at t/d 3 and K 3.** At t/d 3 and K 1.5 it
+  is 18 % low (see the correction above): its jet does not come back to the wall as the measured one does. Cases on a grid 1.5 times finer each way (K 5.6 on the
   thin plate, K 3 at t/d 1, both leans at 1.24) move by 0.4 % at most.
 - **In still air it reads 8 % below Kaddah's table** and at least 7 % below Rohde. Kaddah's own figure of those points
   lies 0.03 to 0.07 below his table, about on the CFD. So ratios to the still-air Cd are uncertain by that much;
@@ -93,8 +98,8 @@ From 1.24 to 1.11 the measured Cd falls by 5 to 7 %, the computed one by 1 %.
 
 ## What may follow
 
-- **#807:** the crossflow term needs the wall's thickness. Rohde's t/d 0.51 and 1.06 and Kaddah's thin plates are
-  held; the CFD adds t/d 3, where the law is 12 % (K 3) and 25 % (K 1.5) above it.
+- **#807:** the crossflow term needs the wall's thickness. Rohde's six thicknesses from t/d 0.51 to 4.00
+  and Kaddah's thin plates are held. The error is largest near t/d 1 and small from t/d 2.83 on.
 - **#813:** jets into a liner through walls of one hole diameter and more bring none of the annulus' velocity.
 - **#1124:** the sign of the lean matters more than the wall's thickness. Gritsch, Schulz and Wittig (2001, J. Turbomach.
   123, 781) measured orientation and inclination; not held.
