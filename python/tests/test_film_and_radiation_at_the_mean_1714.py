@@ -160,13 +160,15 @@ def test_a_wall_in_one_piece_is_nearly_that_in_many(wall: dict, most: float) -> 
 
 @pytest.mark.parametrize("into", ["h0", "hout"])
 def test_a_film_is_that_integrated_along_the_wall(into: str) -> None:
-    """Gas and coolant move by what the wall takes: small steps along it with the
-    surfaces' results at the temperatures there. At the inlets it was 6 K off."""
+    """Small steps along the wall with the surfaces' h at the temperatures there. The
+    film is that on an adiabatic wall, (1 - eta) 1500 K + eta 600 K at the inlet, and
+    moves by all that the gas does. At the inlets it was 6 K off, with the coolant held
+    5 K."""
     g = _walled(coolant=4e-4, film="film", into=into)
     s, r = _solved(g)
     ex = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx).exchange(g.walls["w0"])  # noqa: SLF001
     reader = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx)  # noqa: SLF001
-    X, n = cb.mass_to_mole(_AIR), 200
+    X, n, eta = cb.mass_to_mole(_AIR), 200, r["w0.eta_film"]
     T_in = np.array([float(side.state.Tt) for side in (ex.a, ex.b)])
     m = np.array([abs(float(side.state.m_dot)) for side in (ex.a, ex.b)])
 
@@ -176,8 +178,10 @@ def test_a_film_is_that_integrated_along_the_wall(into: str) -> None:
             gas = copy(side.state)
             gas.Tt = float(here)
             bare = reader._bare(side.obj, gas)  # noqa: SLF001
-            ch = reader._under_film(g.walls["w0"], side.obj, bare, gas, float(here - start))  # noqa: SLF001
-            at.append((ch.h, ch.T_aw, side.obj.surface.area))
+            T_aw = float(bare.T_aw)
+            if side is ex.a:
+                T_aw = (1.0 - eta) * 1500.0 + eta * 600.0 + float(here - start)
+            at.append((bare.h, T_aw, side.obj.surface.area))
         Q = g.walls["w0"].compute_coupling(*at[0], *at[1]).Q
         return np.array([-Q, Q]) / (m * [cb.cp_mass(float(t), X) for t in T])
 
@@ -471,7 +475,9 @@ def test_the_film_reported_is_the_one_that_acts() -> None:
     for m in (3e-6, 5e-7, 1e-7):
         r = _solved(_walled(m=m, coolant=0.1 * m, film="film"))[1]
         eta = r["w0.eta_film"]
-        T_aw = (1.0 - eta) * r["w0.T_aw_unfilmed"] + eta * r["w0.T_coolant_film"]
+        cool = r["w0.T_coolant_film"] + r["w0.film_gas_rise"]
+        T_aw = (1.0 - eta) * r["w0.T_aw_unfilmed"] + eta * cool
+        assert r["w0.T_coolant_film"] == pytest.approx(600.0, abs=1e-9)
         assert r["w0.T_aw_a"] == pytest.approx(T_aw, rel=1e-12)
 
 

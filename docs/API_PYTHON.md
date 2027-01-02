@@ -1598,13 +1598,16 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   walls (#1712),** which comes with the heat: the two are solved together. In a duct
   that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
   its two ends have mixed by diffusion, and h is that mixture's. The radiation
-  and the film's effectiveness are taken at the means too (#1714); the gas ahead of a film and its coolant
-  change along the wall by as much as the duct's gas does: the energy equation is
-  linear, so what the walls' heat does to the stream adds to the film. The plate's side of
+  is taken at the means too (#1714). The gas ahead of a film and its coolant change
+  along the wall by as much as the duct's gas does: the energy equation is linear, so
+  what the walls' heat does to the stream adds to the film. The plate's side of
   an impingement plate's wall keeps the state of the jets.
 - **Model limit, films:** a film beside a wall with many transfer units can take its
   gas past all temperatures around it, by up to what the film puts on top of the gas:
-  nothing in the correlations says when the film is used up.
+  nothing in the correlations says when the film is used up. Below 0 K the solve is
+  refused. And a filmed wall in pieces is another film: each piece takes the gas that
+  reaches it for the gas ahead of the holes, and the coolant as supplied. Give a strong
+  film one wall.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
   change much along it, above all a long tube (L/D over some 100) in which hot gas
   cools into turbulence: cooler gas is more turbulent there and cools faster, so up to
@@ -1890,7 +1893,9 @@ net.add_wall(ThermalWall(
   `film_density_ratio` the flow-weighted means.
 - **By default only the driving temperature changes.** The covered side's
   T_aw becomes `T_aw - eta_bar (T_aw - T_coolant)`; its h, stream capacity
-  and heat booking stay the duct's. A slot can also carry its own h
+  and heat booking stay the duct's. eta_bar is that of the gas as it enters. Along
+  the wall gas and coolant both move by `{wall}.film_gas_rise` [K], what the walls'
+  heat does to the duct's gas up to its mean (#1714). A slot can also carry its own h
   (above). `eta_bar` is `cb.film_span_average_*` over the
   wall's span: the hole type's kernel per row, Sellers over the rows.
 - **Blowing ratio** is the metering mass flux over the duct's gas mass flux;
@@ -1901,8 +1906,8 @@ net.add_wall(ThermalWall(
   analytically.
 - **Reported:** `{wall}.eta_film`, `{wall}.film_blowing_ratio`,
   `{wall}.film_density_ratio`, `{wall}.film_extrapolated` (the kernel's
-  envelope), `{wall}.T_coolant_film`, `{wall}.T_aw_unfilmed` (the T_aw the
-  film is read against), `{wall}.film_gas_undiluted` (1 when that is the
+  envelope), `{wall}.T_coolant_film` (as supplied), `{wall}.T_aw_unfilmed` (the T_aw the
+  film is read against, at the gas's mean), `{wall}.film_gas_rise`, `{wall}.film_gas_undiluted` (1 when that is the
   undiluted gas), and on every wall `{wall}.T_aw_a` / `{wall}.T_aw_b`.
 - **Not scored as a coupled wall.** Each kernel is checked on its own
   author's data; no source we hold measures a heated wall downstream of a

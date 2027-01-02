@@ -127,8 +127,9 @@ def test_a_wall_downstream_can_take_the_liners_film() -> None:
     r = result._edge_results["w"]
     assert 0.0 < r["eta_film"] < 1.0
     assert r["film_gas_undiluted"] == 1.0
+    cool = r["T_coolant_film"] + r["film_gas_rise"]
     assert r["T_aw_a"] == pytest.approx(
-        r["T_aw_unfilmed"] - r["eta_film"] * (r["T_aw_unfilmed"] - r["T_coolant_film"])
+        r["T_aw_unfilmed"] - r["eta_film"] * (r["T_aw_unfilmed"] - cool)
     )
 
 

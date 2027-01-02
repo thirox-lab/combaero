@@ -244,7 +244,9 @@ def test_the_film_lowers_only_the_covered_sides_driving_temperature(holes: dict)
     _, r = _solve(_net(holes=holes))
     eta, T_c, T_aw = r["w.eta_film"], r["w.T_coolant_film"], r["w.T_aw_unfilmed"]
     assert 0.0 < eta < 1.0
-    assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - T_c), rel=1e-12)
+    assert T_c == 700.0
+    cool = T_c + r["w.film_gas_rise"]  # with the gas, by what the wall takes (#1714)
+    assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - cool), rel=1e-12)
     # Less heat; nothing else moves but the gases' means, at which h is read (#1712).
     assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=0.02)
     assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]
@@ -262,6 +264,7 @@ def test_an_adiabatic_wall_keeps_its_own_film(film: bool) -> None:
     assert ("ad.eta_film" in r) is film and ("w.eta_film" in r) is not film
     if film:
         gas, cool, eta = (r[f"ad.{k}"] for k in ("T_aw_unfilmed", "T_coolant_film", "eta_film"))
+        cool += r["ad.film_gas_rise"]
         assert r["ad.T_hot"] == pytest.approx(gas - eta * (gas - cool), rel=1e-12)
         assert r["ad.T_hot"] < r["w.T_aw_a"] - 100.0
     else:
@@ -274,7 +277,8 @@ def test_a_fully_effective_film_puts_the_wall_at_the_coolant_temperature() -> No
     holes = dict(SHAPED, breakout_width=SHAPED["lateral_pitch"])
     _, r = _solve(_net(holes=holes, span=(0.0, 0.0), n_rows=1))
     assert r["w.eta_film"] == pytest.approx(1.0, rel=1e-14)
-    assert r["w.T_aw_a"] == pytest.approx(r["w.T_coolant_film"], rel=1e-12)
+    assert r["w.T_coolant_film"] == 700.0
+    assert r["w.T_aw_a"] == pytest.approx(700.0 + r["w.film_gas_rise"], rel=1e-12)
 
 
 def test_the_film_decays_along_the_wall() -> None:
@@ -425,7 +429,8 @@ def test_an_effusion_panel_covers_the_wall_downstream_with_its_film() -> None:
     )
     assert r["w.eta_film"] == pytest.approx(ref.eta, rel=1e-12)
     T_aw = r["w.T_aw_unfilmed"]
-    assert r["w.T_aw_a"] == pytest.approx(T_aw - ref.eta * (T_aw - r["w.T_coolant_film"]))
+    cool = r["w.T_coolant_film"] + r["w.film_gas_rise"]
+    assert r["w.T_aw_a"] == pytest.approx(T_aw - ref.eta * (T_aw - cool))
     # The film is read against the gas before the panel's coolant mixed in
     # (#694), so it cools the wall below THAT gas. At this blowing ratio
     # (M ~ 3.4, jets lifted off) eta ~ 0.016 is below the coolant's mixed-in
@@ -475,13 +480,12 @@ def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
     assert r["w.T_aw_unfilmed"] == pytest.approx(own + 1500.0 - T_mix, rel=1e-12)
     T_c = r["w.T_coolant_film"]
     # DR takes the undiluted gas at its STATIC T where the jets meet it: the
-    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c. Along the
-    # wall it cools as the mixed gas does.
+    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c: the gas as it
+    # enters, though it cools along the wall.
     state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     G = abs(r["__element_diag__"]["hot"]["m_dot"]) / g.elements["hot"].area
-    T_gs = float(cb.duct_htc_static_state(1500.0 + rise, state.Pt, G, state.X).T)
-    # The coolant meets it as it comes from the holes; along the wall it cools too.
-    assert T_c == pytest.approx(700.0 + rise, abs=1e-9)
+    T_gs = float(cb.duct_htc_static_state(1500.0, state.Pt, G, state.X).T)
+    assert T_c == 700.0 and r["w.film_gas_rise"] == rise
     assert r["w.film_density_ratio"] == pytest.approx(T_gs / 700.0, rel=1e-9)
     assert r["w.film_density_ratio"] < 1500.0 / 700.0
 

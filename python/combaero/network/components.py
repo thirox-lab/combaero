@@ -10727,8 +10727,9 @@ class _FilmedHtc(_ForwardsToResult):
 
     ``rise``: how much warmer the side's gas is than at the inlet by its walls' heat.
     T_ref and every T_c move by as much (#1714): the energy equation is linear, so the
-    film on an adiabatic wall and what the walls' heat does to the stream add up. Held,
-    a strong film let the gas pass all temperatures around it.
+    film on an adiabatic wall and what the walls' heat does to the stream add up. eta
+    and w_g are those at the inlet. With the coolant held a strong film let the gas pass
+    all temperatures around it.
     """
 
     __slots__ = (
@@ -10762,7 +10763,6 @@ class _FilmedHtc(_ForwardsToResult):
         fade: tuple[float, float] = (1.0, 0.0),
     ) -> None:
         self._r = r
-        T_cool, T_c = T_c, [T + rise for T in T_c]
         # With the undiluted gas, T_ref no longer moves with the side's own
         # (mixed) T: its d/dT_mix of 1 is taken off and goes to T_inf.
         undiluted = T_shift is not None
@@ -10771,19 +10771,19 @@ class _FilmedHtc(_ForwardsToResult):
         w = [float(v) for v in groups.weight]
         n = len(w)
         k = 1.0 - eta
-        self.T_aw = T_ref * k + sum(w[g] * T_c[g] for g in range(n))
+        self.T_aw = T_ref * k + sum(w[g] * (T_c[g] + rise) for g in range(n))
         # dT_aw / d(M_h), d(DR_h) at fixed T_ref and T_c.
         a_M = [
-            -T_ref * float(groups.deta_dM[h])
+            (rise - T_ref) * float(groups.deta_dM[h])
             + sum(T_c[g] * float(groups.d_weight_dM[g][h]) for g in range(n))
             for h in range(n)
         ]
         a_P = [
-            -T_ref * float(groups.deta_dP[h])
+            (rise - T_ref) * float(groups.deta_dP[h])
             + sum(T_c[g] * float(groups.d_weight_dP[g][h]) for g in range(n))
             for h in range(n)
         ]
-        # The gas temperature in DR: the side's own T, or T_inf when undiluted,
+        # The gas temperature in DR: the side's own T at the inlet, or T_inf when undiluted,
         # through its static T at G_gas, which also moves with Pt and the flow.
         a_DR = sum(a_P[h] * DR[h] for h in range(n))
         dlnTs_dT, dlnTs_dPt, dlnTs_dm = dlnTs
@@ -10798,15 +10798,17 @@ class _FilmedHtc(_ForwardsToResult):
         self.dT_aw_dP = k * float(getattr(r, "dT_aw_dP", 0.0))
         self.dT_aw_dPt = k * float(getattr(r, "dT_aw_dPt", 0.0)) + a_DR * dlnTs_dPt
         self.dT_aw_dfilm_mdot = [a_M[h] * M[h] / m_c[h] for h in range(n)]
-        self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_cool[h] for h in range(n)]
-        self.dT_aw_drise = self.dT_aw_dT_inf + sum(w)
+        self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_c[h] for h in range(n)]
+        # By the rise, past what a gas warmer at the inlet already moves.
+        self.dT_aw_drise = k * float(r.dT_aw_dT) + eta - self.dT_aw_dT
         self.film = film
         self._k = k
         part, dpart = fade
         if part == 1.0:
             return
         rest = 1.0 - part
-        # Reported as what acts: T_aw = (1 - eta) T_aw_unfilmed + eta T_coolant_film.
+        # Reported as what acts:
+        # T_aw = (1 - eta) T_aw_unfilmed + eta (T_coolant_film + film_gas_rise).
         film["eta_film"] = part * eta
         film["T_aw_unfilmed"] = (part * k * T_ref + rest * float(r.T_aw)) / (1.0 - part * eta)
         on_top = self.T_aw - float(r.T_aw)
@@ -10928,14 +10930,16 @@ def film_on_wall_side(
     G_gas = mg / area
     M = [m / src.hole_area / G_gas for m, src in zip(m_c, sources, strict=True)]
     T_c = [float(st.Tt) for st, _ in coolant]
+    # The film is set where its jets meet the gas: that is the gas as it enters.
+    T_in = float(gas_state.Tt) - rise
     if gas_inf is None:
-        T_g = float(gas_state.Tt)
+        T_g = T_in
         X_g = list(gas_state.X)
         T_shift = None
     else:
-        T_g = float(gas_inf[0]) + rise
+        T_g = float(gas_inf[0])
         X_g = list(cb.mass_to_mole(list(gas_inf[1])))
-        T_shift = T_g - float(gas_state.Tt)
+        T_shift = T_g - T_in
     W_g = float(cb.mwmix(X_g))
     # DR is rho_c / rho_g where the jets meet the gas: the gas moves at G_gas,
     # so rho_g is at its STATIC T, the duct closure's at (T_g, Pt, G_gas)
@@ -10960,16 +10964,15 @@ def film_on_wall_side(
         "film_blowing_ratio": sum(m * v for m, v in zip(m_c, M, strict=True)) / m_tot,
         "film_density_ratio": sum(m * v for m, v in zip(m_c, DR, strict=True)) / m_tot,
         "film_extrapolated": float(bool(f.extrapolated)),
-        # The coolant temperature the film carries: sum w_g T_c,g / eta, moved with
-        # the gas along the wall.
-        "T_coolant_film": rise
-        + (
+        # The coolant temperature the film carries, as supplied: sum w_g T_c,g / eta.
+        "T_coolant_film": (
             sum(float(wg) * Tc for wg, Tc in zip(f.weight, T_c, strict=True)) / eta
             if eta > 0.0
             else sum(m * Tc for m, Tc in zip(m_c, T_c, strict=True)) / m_tot
         ),
         "T_aw_unfilmed": float(r.T_aw) + (T_shift or 0.0),
         "film_gas_undiluted": float(T_shift is not None),
+        "film_gas_rise": rise,
     }
     filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift, rise, fade)
     side_htc = getattr(provider, "film_side_htc", None)
