@@ -953,6 +953,7 @@ PYBIND11_MODULE(_core, m) {
   m.attr("STATION_KAPPA_BLEED_BASSETT") = combaero::STATION_KAPPA_BLEED_BASSETT;
   m.attr("WALL_HTC_KNEE") = combaero::WALL_HTC_KNEE;
   m.attr("P_FLOOR") = combaero::thermo::P_FLOOR;
+  m.attr("T_FLOOR") = combaero::thermo::T_FLOOR;
   m.attr("MIXER_HEAT_MDOT_FLOOR") = combaero::solver::kMixerHeatMdotFloor;
   m.def("mixer_heat_per_unit_flow", &combaero::solver::mixer_heat_per_unit_flow,
         py::arg("mdot_tot"),

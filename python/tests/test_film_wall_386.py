@@ -31,6 +31,7 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
+from combaero.network.solver import _WallReader
 
 # Over 20 s on one worker: runs in CI's parallel slow job (see
 # validation-tests.yml), still before every merge.
@@ -455,13 +456,12 @@ def test_a_panel_without_its_length_cannot_cover_a_wall() -> None:
 # --- the undiluted gas the film is read against (#694) ---------------------
 
 
-def _own_T_aw(s: NetworkSolver, g: FlowNetwork, r: dict) -> tuple[float, float]:
-    """The covered duct's own T_aw at the solution (the mixed gas), and its
-    feed node's mixed T."""
+def _own_T_aw(s: NetworkSolver, g: FlowNetwork, r: dict) -> tuple[float, float, float]:
+    """The covered duct's own T_aw at its gas's mean temperature along the wall
+    (#1714), that gas's rise up to there, and its feed node's mixed T."""
     x = np.array(r["__x_solution__"])
-    state = s._get_node_state(g.nodes["g"], x, s._last_solve_ctx)
-    state.m_dot = r["__element_diag__"]["hot"]["m_dot"]
-    return float(g.elements["hot"].htc_and_T(state).T_aw), float(state.Tt)
+    hot = _WallReader(s, x, s._last_solve_ctx).exchange(g.walls["w"]).a
+    return float(g.elements["hot"].htc_and_T(hot.gas).T_aw), hot.rise, float(hot.state.Tt)
 
 
 def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
@@ -469,16 +469,18 @@ def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
     T_aw is shifted from the mixed gas to it, and DR takes it."""
     g = _net()
     s, r = _solve(g)
-    own, T_mix = _own_T_aw(s, g, r)
+    own, rise, T_mix = _own_T_aw(s, g, r)
+    assert rise < -1.0
     assert r["w.film_gas_undiluted"] == 1.0
     assert T_mix < 1500.0 - 10.0
     assert r["w.T_aw_unfilmed"] == pytest.approx(own + 1500.0 - T_mix, rel=1e-12)
     T_c = r["w.T_coolant_film"]
     # DR takes the undiluted gas at its STATIC T where the jets meet it: the
-    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c.
+    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c. Along the
+    # wall it cools as the mixed gas does.
     state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     G = abs(r["__element_diag__"]["hot"]["m_dot"]) / g.elements["hot"].area
-    T_gs = float(cb.duct_htc_static_state(1500.0, state.Pt, G, state.X).T)
+    T_gs = float(cb.duct_htc_static_state(1500.0 + rise, state.Pt, G, state.X).T)
     assert r["w.film_density_ratio"] == pytest.approx(T_gs / T_c, rel=1e-9)
     assert r["w.film_density_ratio"] < 1500.0 / T_c
 
@@ -488,7 +490,7 @@ def test_a_side_not_fed_by_the_discharge_node_reads_its_own_state() -> None:
     gas does not hold their coolant, and the film reads its own state."""
     g = _net(discharge="hp")
     s, r = _solve(g)
-    own, _ = _own_T_aw(s, g, r)
+    own, *_ = _own_T_aw(s, g, r)
     assert r["w.film_gas_undiluted"] == 0.0
     assert r["w.T_aw_unfilmed"] == pytest.approx(own, rel=1e-12)
 

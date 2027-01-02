@@ -39,6 +39,7 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
+from combaero.network.solver import _WallReader
 
 # Over 20 s on one worker: runs in CI's parallel slow job (see
 # validation-tests.yml), still before every merge.
@@ -445,20 +446,22 @@ def test_book_liner_as_a_network() -> None:
             ),
         )
     )
-    _, r = _solve(n)
+    s, r = _solve(n)
     Tw1, Tw2 = r["w.T_interface"]
     assert Tw1 == pytest.approx(1632.9, abs=1.0)
     assert Tw2 == pytest.approx(1596.6, abs=1.0)
     # The reported surfaces are the local balance at the network's own h,
-    # T_aw and the stream's Tt (the fed MassFlowBoundary's 2280 K) and P.
-    R1 = cb.liner_gas_radiation(TG, Tw1, r["w.eps_g_a"], EPS_W).R1
-    R2 = cb.liner_casing_radiation(Tw2, T3, EPS_W, EPS_C, AREA_RATIO)[0]
+    # T_aw and the streams' mean Tt along it (#1714; fed 2280 K) and P.
+    ex = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx).exchange(n.walls["w"])
+    assert 0.1 < TG - ex.a.gas.Tt < 5.0
+    R1 = cb.liner_gas_radiation(ex.a.gas.Tt, Tw1, r["w.eps_g_a"], EPS_W).R1
+    R2 = cb.liner_casing_radiation(Tw2, ex.b.gas.Tt, EPS_W, EPS_C, AREA_RATIO)[0]
     q_wall = (Tw1 - Tw2) / R_METAL
     assert r["w.h_a"] * (r["w.T_aw_a"] - Tw1) + R1 == pytest.approx(q_wall, rel=1e-9)
     assert r["w.h_b"] * (Tw2 - r["w.T_aw_b"]) + R2 == pytest.approx(q_wall, rel=1e-6)
-    # Q itself is the streams' epsilon-NTU exchange on those conductances:
-    # 0.05 % below the inlet-state balance at this segment's NTU.
-    assert r["w.Q"] / A == pytest.approx(q_wall, rel=1e-3)
+    # Q itself is the streams' epsilon-NTU exchange on those conductances: it was
+    # 0.05 % below the balance at the inlets.
+    assert r["w.Q"] / A == pytest.approx(q_wall, rel=1e-4)
 
 
 if __name__ == "__main__":  # pragma: no cover

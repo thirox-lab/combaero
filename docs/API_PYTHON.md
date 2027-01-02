@@ -1585,9 +1585,9 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   - Every wall of such a set reads the gas behind all the others: the rows of a
     liner on one hot duct depend on each other.
   - Gas at rest between walls hands on heat from wall to wall too (#1710). So does
-    one that flows either way: nothing steps where the flow turns round. Only in a
-    set with a wall that radiates or carries a film does a stream below
-    `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hand it on in part, and none at rest.
+    one that flows either way: nothing steps where the flow turns round. Below
+    `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) a film on such a stream fades, and a given
+    `T_gas` or `T_casing` goes over into the gas's own temperature (#1714).
   - Several walls on one impingement plate split the gap's gas: those that heat it
     by what each can pass, those that cool it likewise.
   - A wall between two ducts that end in one node, also a single one, is part of
@@ -1597,9 +1597,13 @@ NTU ~ 1 and drove a stalled stream below 0 K.
 - **h and the layers' k(T) are taken at each stream's mean temperature along its
   walls (#1712),** which comes with the heat: the two are solved together. In a duct
   that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
-  its two ends have mixed by diffusion, and h is that mixture's. Walls that radiate or
-  carry a film, and those joined with them through streams, keep the state at the
-  inlets, and the plate's side of an impingement plate's wall that of the jets.
+  its two ends have mixed by diffusion, and h is that mixture's. The radiation
+  and the film's effectiveness are taken at the means too (#1714); the gas ahead of the film cools along the wall
+  as the duct's does, its coolant stays at the supply's temperature. The plate's side of
+  an impingement plate's wall keeps the state of the jets.
+- **Model limit, films:** a film on gas that hardly flows (from some 5 transfer units
+  and below some 3e-5 kg/s in 300 random networks) can take that gas past all
+  temperatures around it: nothing in the correlations says when the film is used up.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
   change much along it, above all a long tube (L/D over some 100) in which hot gas
   cools into turbulence: cooler gas is more turbulent there and cools faster, so up to
@@ -1609,9 +1613,9 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   at 3 and 0.5 % at 10, up to 3.3 %.
 - **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are
   averages along the wall, so that `Q = UA (T_aw_a - T_aw_b)`; the wall's hot end is
-  hotter than that. For walls that radiate or carry a film they hold at the inlets,
-  on an impingement plate's side at the jets' temperature. An element's own `htc` and
-  `T_aw` stay those at its inlet.
+  hotter than that. With radiation `Q / A` is `h_a (T_aw_a - T_hot) + q_rad_a`, all
+  averages. On an impingement plate's side they hold at the jets' temperature. An
+  element's own `htc` and `T_aw` stay those at its inlet.
   Further `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
   (`Q / (C_min dT)`, of the wall alone where it shares a stream),
   `{wall}.counterflow` (1.0 or 0.0).
@@ -1722,19 +1726,22 @@ Ballal print it (Ch. 8):
   into the face, with `eps_g = 1 - exp[-290 P L (q l_b)^0.5 Tg^-1.5]` (P in
   kPa). `Tg` is the side's stream Tt, `P` its static pressure and `q` its
   fuel/air ratio from its elements (`cb.elemental_fuel_air_ratio`), unless
-  `T_gas`, `pressure` or `fuel_air_ratio` is given.
+  `T_gas`, `pressure` or `fuel_air_ratio` is given. A given `T_gas` holds where the
+  gas enters and keeps its ratio to the gas's temperature along the wall (#1714).
   `emissivity_model="bordbar2021"` (opt-in, #1071) takes `eps_g` from the
   Bordbar et al. (2021) WSGG instead (`cb.gas_emissivity_bordbar2021_mixture`,
   the side's x_H2O and x_CO2), non-luminous; it refuses `fuel_air_ratio` and
   a `luminosity` other than 1.
 - `CasingRadiation`: `R2 = sigma eps_w eps_c / (eps_c + eps_w (1 - eps_c)
   A_w/A_c) (Tw^4 - Tc^4)` out of the face, to a casing at the side's stream
-  Tt (the book's T3) unless `T_casing` is given. The heat goes into that
+  Tt (the book's T3) unless `T_casing` is given (at the inlet, as `T_gas`). The
+  heat goes into that
   side's stream: in steady state a casing that loses nothing outward hands
   what it absorbs to the annulus air.
 - Each face's radiation adds to its convection in the local wall balance,
   `h (T_aw - T_s) + R1 = conduction = h (T_s - T_aw) + R2`, solved for the
-  two surface temperatures at the streams' inlet states. It is then folded
+  two surface temperatures at the streams' mean temperatures along the wall
+  (#1714; at their inlets before). It is then folded
   into each side's conductance and driving temperature, `H = h + h_r`,
   `T* = (h T_aw + h_r T_src) / H` (`h_r` is the radiation written exactly as
   a conductance), and the streams' epsilon-NTU exchange runs on those.

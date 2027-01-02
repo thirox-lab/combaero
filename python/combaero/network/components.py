@@ -1178,6 +1178,19 @@ class _ForwardsToResult:
         return getattr(self._r, name)
 
 
+class _HeldGasHtc(_ForwardsToResult):
+    """A surface result by what moves it but the temperature of its gas, which a
+    wall's mean gives (#1712). The gas a film is defined against (#694) is ahead of
+    that mean by as much as at the inlet: by the inlet's temperature it falls."""
+
+    __slots__ = ("_r", "dh_dT", "dT_aw_dT")
+
+    def __init__(self, r: Any) -> None:
+        self._r = r
+        self.dh_dT = 0.0
+        self.dT_aw_dT = -float(getattr(r, "dT_aw_dT_inf", 0.0))
+
+
 def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
     """(dh/dY, dT_aw/dY) a surface result gives. One it leaves empty beside the
     other is zero (#1631)."""
@@ -1482,9 +1495,9 @@ class WallLayer:
 
 
 class _WallSlopes(NamedTuple):
-    """What a wall's heat, its conductance UA or its drive moves with: the
-    sides' h and T_aw, and for a radiating face its stream's Tt, P and
-    composition."""
+    """What a wall's heat, its UA or the temperature a side drives with moves with:
+    the sides' h and T_aw, and for a radiating face its stream's Tt, P and
+    composition, and the inlet temperature and flow a given source goes by."""
 
     h_a: float
     T_aw_a: float
@@ -1493,9 +1506,26 @@ class _WallSlopes(NamedTuple):
     Tt_a: float = 0.0
     P_a: float = 0.0
     Y_a: list[float] | None = None
+    T_in_a: float = 0.0
+    m_a: float = 0.0
     Tt_b: float = 0.0
     P_b: float = 0.0
     Y_b: list[float] | None = None
+    T_in_b: float = 0.0
+    m_b: float = 0.0
+
+
+class WallGas(NamedTuple):
+    """The stream a face's radiation reads: its Tt [K], static P [Pa] and Y, and for a
+    source whose temperature is given the stream's Tt at the inlet, where that holds,
+    and the part of it that acts at the stream's flow, with its slope by that."""
+
+    Tt: float
+    P: float
+    Y: list[float]
+    T_in: float | None = None
+    fade: float = 1.0
+    dfade: float = 0.0
 
 
 class _WallCoupling:
@@ -1521,7 +1551,7 @@ class _WallCoupling:
     def __init__(
         self,
         res: Any,
-        drive: float,
+        ends: tuple[float, float],
         dQ_dh_b_factor: float = 1.0,
         dR_wall: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
         *,
@@ -1537,10 +1567,10 @@ class _WallCoupling:
         self.dQ_dT_aw_b = res.dQ_dT_aw_b + g * dR_wall[1]
         self.dQ_dh_a = res.dQ_dh_a + g * dR_wall[2]
         self.dQ_dh_b = (res.dQ_dh_b + g * dR_wall[3]) * dQ_dh_b_factor
-        #: The drive and UA with their slopes: what the walls that share a
-        #: stream with this one read of it (#1627).
-        self.drive = drive
-        self.d_drive = _WallSlopes(0.0, 1.0, 0.0, -1.0)
+        #: The temperatures its two sides drive the heat with, and UA, with their
+        #: slopes: what the walls that share a stream with this one read of it (#1627).
+        self.ends = ends
+        self.d_ends = (_WallSlopes(0.0, 1.0, 0.0, 0.0), _WallSlopes(0.0, 0.0, 0.0, 1.0))
         self.dUA = _WallSlopes(
             h_a=res.dUA_dh_a + res.dUA_dR_wall * dR_wall[2],
             T_aw_a=res.dUA_dR_wall * dR_wall[0],
@@ -1590,7 +1620,8 @@ class GasRadiation:
         Luminosity factor L (1: non-luminous, Eq. 8.9). For a liquid fuel,
         ``cb.luminosity_factor_hydrogen(H)[0]`` = 336/H^2 (Eq. 8.15).
     T_gas : float | None
-        Mean gas temperature [K]; None (default): the side's stream Tt.
+        Mean gas temperature [K] where the stream enters, along the wall at a
+        constant ratio to the stream's Tt (#1714); None (default): that Tt.
     fuel_air_ratio : float | None
         q [-]; None (default): the side's composition, by its elements
         (``cb.elemental_fuel_air_ratio``).
@@ -1666,7 +1697,8 @@ class CasingRadiation:
     emissivity_casing : float
         eps_c (Lefebvre's example: 0.4, aluminium casing).
     T_casing : float | None
-        Casing temperature [K]; None (default): the side's stream Tt, as the
+        Casing temperature [K] where the stream enters, along the wall at a
+        constant ratio to the stream's Tt (#1714); None (default): that Tt, as the
         book takes T3.
     """
 
@@ -1688,17 +1720,37 @@ class CasingRadiation:
 @dataclass
 class _RadiationFace:
     """One face's radiation, ready for cb's wall_radiation_sides: kind, the
-    source temperature, the coefficient k (in side A's area units), and
-    their partials in the side's stream (Tt, P, Y)."""
+    source temperature, the coefficient k (in side A's area units), and their
+    partials: the source's in the stream's Tt, its Tt at the inlet and its flow, k's
+    in the source temperature, P and Y."""
 
     kind: int = 0
     T_src: float = 0.0
     k: float = 0.0
-    dTsrc_dTt: float = 0.0
-    dk_dTt: float = 0.0
+    dk_dT_src: float = 0.0
+    dT_src: tuple[float, float, float] = (0.0, 0.0, 0.0)
     dk_dP: float = 0.0
     dk_dY: Any = None
     eps_g: float = math.nan
+
+
+def _source_temperature(
+    given: float | None, gas: "tuple[float, float, Any] | WallGas | None"
+) -> tuple[float, tuple[float, float, float]]:
+    """(the temperature a face's source radiates at, its slopes by the stream's Tt,
+    that at its inlet and its flow): the stream's own, or the ``given`` one.
+
+    That holds where the gas enters and keeps its ratio to the temperature of the gas,
+    which supplies its heat (#1714): held all along, it took gas that hardly flows
+    thousands of kelvin past all around it. In gas next to rest, which has no inlet, it is the gas's own."""
+    if given is None:
+        return float(gas[0]), (1.0, 0.0, 0.0)
+    if not isinstance(gas, WallGas) or gas.T_in is None:
+        return float(given), (0.0, 0.0, 0.0)
+    over = float(given) / gas.T_in - 1.0
+    ratio = 1.0 + gas.fade * over
+    by_inlet = -gas.Tt * gas.fade * float(given) / gas.T_in**2
+    return gas.Tt * ratio, (ratio, by_inlet, gas.Tt * over * gas.dfade)
 
 
 def _radiation_face(
@@ -1706,8 +1758,8 @@ def _radiation_face(
     gas: "tuple[float, float, Any] | None",
     scale: float,
 ) -> _RadiationFace:
-    """A face's radiation spec at its stream state ``gas`` = (Tt, P, Y);
-    ``scale`` = this face's area over side A's (per-side areas, #887)."""
+    """A face's radiation spec at its stream state ``gas`` = (Tt, P, Y), or
+    ``WallGas``; ``scale`` = this face's area over side A's (per-side areas, #887)."""
     if spec is None:
         return _RadiationFace()
     needs_gas = (
@@ -1722,14 +1774,15 @@ def _radiation_face(
     )
     if needs_gas and gas is None:
         raise ValueError("ThermalWall radiation: the face's stream state is needed")
+    Tt, P, Y = gas[:3] if gas is not None else (math.nan, math.nan, None)
+    T_src, dT_src = _source_temperature(
+        spec.T_gas if isinstance(spec, GasRadiation) else spec.T_casing, gas
+    )
     if isinstance(spec, GasRadiation):
-        Tt, P, Y = gas if gas is not None else (math.nan, math.nan, None)
-        T_g = float(spec.T_gas) if spec.T_gas is not None else float(Tt)
         P_g = float(spec.pressure) if spec.pressure is not None else float(P)
         c = 0.5 * cb.STEFAN_BOLTZMANN * (1.0 + spec.emissivity_wall) * scale
-        from_stream = spec.T_gas is None
         if spec.emissivity_model == "bordbar2021":
-            w = cb.gas_emissivity_bordbar2021_mixture(T_g, P_g, list(Y), spec.beam_length)
+            w = cb.gas_emissivity_bordbar2021_mixture(T_src, P_g, list(Y), spec.beam_length)
             eps, deps_dT, deps_dP = w.eps, w.deps_dT, w.deps_dP
             dk_dY = [c * float(v) for v in w.deps_dY]
         else:
@@ -1737,28 +1790,27 @@ def _radiation_face(
                 q, dq_dY = float(spec.fuel_air_ratio), None
             else:
                 q, dq_dY = cb.elemental_fuel_air_ratio(list(Y))
-            e = cb.gas_emissivity_luminous(T_g, P_g, q, spec.beam_length, spec.luminosity)
+            e = cb.gas_emissivity_luminous(T_src, P_g, q, spec.beam_length, spec.luminosity)
             eps, deps_dT, deps_dP = e.eps, e.deps_dT, e.deps_dP
             dk_dY = None if dq_dY is None else [c * e.deps_dq * float(v) for v in dq_dY]
         return _RadiationFace(
             kind=1,
-            T_src=T_g,
+            T_src=T_src,
             k=c * eps,
-            dTsrc_dTt=1.0 if from_stream else 0.0,
-            dk_dTt=c * deps_dT if from_stream else 0.0,
+            dk_dT_src=c * deps_dT,
+            dT_src=dT_src,
             dk_dP=c * deps_dP if spec.pressure is None else 0.0,
             dk_dY=dk_dY,
             eps_g=float(eps),
         )
-    T_c = float(spec.T_casing) if spec.T_casing is not None else float(gas[0])
     F = cb.liner_casing_exchange_factor(
         spec.emissivity_wall, spec.emissivity_casing, spec.area_ratio
     )
     return _RadiationFace(
         kind=2,
-        T_src=T_c,
+        T_src=T_src,
         k=F * scale,
-        dTsrc_dTt=1.0 if spec.T_casing is None else 0.0,
+        dT_src=dT_src,
     )
 
 
@@ -2501,7 +2553,7 @@ class ThermalWall:
         )
         return _WallCoupling(
             res,
-            float(T_aw_a) - float(T_aw_b),
+            (float(T_aw_a), float(T_aw_b)),
             dQ_dh_b_factor=r_b if per_side else 1.0,
             dR_wall=kT or (0.0, 0.0, 0.0, 0.0),
             profile=prof,
@@ -2663,11 +2715,13 @@ class ThermalWall:
                 d_dp[j] = sum(d_ds[i] * ds[i] for i in range(4)) + d_dR * dR_dp[j]
 
             def stream_partials(face: _RadiationFace, j_src: int, j_k: int) -> tuple:
-                d_src, d_k = d_dp[j_src], d_dp[j_k]
+                d_k = d_dp[j_k]
                 dY = None
                 if face.dk_dY is not None:
                     dY = [d_k * v for v in face.dk_dY]
-                return d_src * face.dTsrc_dTt + d_k * face.dk_dTt, d_k * face.dk_dP, dY
+                by_src = d_dp[j_src] + d_k * face.dk_dT_src
+                by_Tt, by_T_in, by_m = (by_src * v for v in face.dT_src)
+                return by_Tt, d_k * face.dk_dP, dY, by_T_in, by_m
 
             return _WallSlopes(
                 # The profile saw h at the WALL_HTC_KNEE floor: flat below it.
@@ -2704,8 +2758,8 @@ class ThermalWall:
             effectiveness=res.effectiveness,
             dQ_dR_wall=res.dQ_dR_wall,
             dUA=dUA,
-            drive=float(rad.T_a) - float(rad.T_b),
-            d_drive=chain([0.0, 1.0, 0.0, -1.0], 0.0),
+            ends=(float(rad.T_a), float(rad.T_b)),
+            d_ends=(chain([0.0, 1.0, 0.0, 0.0], 0.0), chain([0.0, 0.0, 0.0, 1.0], 0.0)),
             dQ_dh_a=dQ.h_a,
             dQ_dT_aw_a=dQ.T_aw_a,
             dQ_dh_b=dQ.h_b,
@@ -10703,6 +10757,7 @@ class _FilmedHtc(_ForwardsToResult):
         dlnTs: tuple[float, float, float],
         film: dict[str, float],
         T_shift: float | None = None,
+        fade: tuple[float, float] = (1.0, 0.0),
     ) -> None:
         self._r = r
         # With the undiluted gas, T_ref no longer moves with the side's own
@@ -10743,6 +10798,18 @@ class _FilmedHtc(_ForwardsToResult):
         self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_c[h] for h in range(n)]
         self.film = film
         self._k = k
+        part, dpart = fade
+        if part == 1.0:
+            return
+        rest = 1.0 - part
+        on_top = self.T_aw - float(r.T_aw)
+        for name in ("T_aw", "dT_aw_dT", "dT_aw_dmdot", "dT_aw_dP", "dT_aw_dPt"):
+            setattr(self, name, part * getattr(self, name) + rest * getattr(r, name, 0.0))
+        self.dT_aw_dmdot += dpart * on_top
+        self.dT_aw_dT_inf *= part
+        self.dT_aw_dfilm_mdot = [part * v for v in self.dT_aw_dfilm_mdot]
+        self.dT_aw_dT_coolant = [part * v for v in self.dT_aw_dT_coolant]
+        self._k = part * k + rest
 
     @property
     def dT_aw_dY(self) -> list[float]:
@@ -10819,6 +10886,8 @@ def film_on_wall_side(
     x_start: float,
     x_end: float,
     gas_inf: tuple[float, list[float]] | None = None,
+    rise: float = 0.0,
+    fade: tuple[float, float] = (1.0, 0.0),
 ) -> Any:
     """A wall side's surface result ``r`` under ``provider``'s film (#386).
 
@@ -10851,7 +10920,7 @@ def film_on_wall_side(
         X_g = list(gas_state.X)
         T_shift = None
     else:
-        T_g = float(gas_inf[0])
+        T_g = float(gas_inf[0]) + rise
         X_g = list(cb.mass_to_mole(list(gas_inf[1])))
         T_shift = T_g - float(gas_state.Tt)
     W_g = float(cb.mwmix(X_g))
@@ -10887,7 +10956,7 @@ def film_on_wall_side(
         "T_aw_unfilmed": float(r.T_aw) + (T_shift or 0.0),
         "film_gas_undiluted": float(T_shift is not None),
     }
-    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift)
+    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift, fade)
     side_htc = getattr(provider, "film_side_htc", None)
     if side_htc is None or len(sources) != 1:
         return filmed
