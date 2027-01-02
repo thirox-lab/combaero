@@ -1593,9 +1593,9 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   - Every wall of such a set reads the gas behind all the others: the rows of a
     liner on one hot duct depend on each other.
   - Gas at rest between walls hands on heat from wall to wall too (#1710). So does
-    one that flows either way: nothing steps where the flow turns round. Only in a
-    set with a wall that radiates or carries a film does a stream below
-    `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hand it on in part, and none at rest.
+    one that flows either way: nothing steps where the flow turns round. Below
+    `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) a film on such a stream fades, and a given
+    `T_gas` or `T_casing` goes over into the gas's own temperature (#1714).
   - Several walls on one impingement plate split the gap's gas: those that heat it
     by what each can pass, those that cool it likewise.
   - A wall between two ducts that end in one node, also a single one, is part of
@@ -1605,9 +1605,17 @@ NTU ~ 1 and drove a stalled stream below 0 K.
 - **h and the layers' k(T) are taken at each stream's mean temperature along its
   walls (#1712),** which comes with the heat: the two are solved together. In a duct
   that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
-  its two ends have mixed by diffusion, and h is that mixture's. Walls that radiate or
-  carry a film, and those joined with them through streams, keep the state at the
-  inlets, and the plate's side of an impingement plate's wall that of the jets.
+  its two ends have mixed by diffusion, and h is that mixture's. The radiation
+  is taken at the means too (#1714). The gas ahead of a film and its coolant change
+  along the wall by as much as the duct's gas does: the energy equation is linear, so
+  what the walls' heat does to the stream adds to the film. The plate's side of
+  an impingement plate's wall keeps the state of the jets.
+- **Model limit, films:** a film beside a wall with many transfer units can take its
+  gas past all temperatures around it, by up to what the film puts on top of the gas:
+  nothing in the correlations says when the film is used up. Below 0 K the solve is
+  refused. And a filmed wall in pieces is another film: each piece takes the gas that
+  reaches it for the gas ahead of the holes, and the coolant as supplied. Give a strong
+  film one wall.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
   change much along it, above all a long tube (L/D over some 100) in which hot gas
   cools into turbulence: cooler gas is more turbulent there and cools faster, so up to
@@ -1617,9 +1625,10 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   at 3 and 0.5 % at 10, up to 3.3 %.
 - **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are
   averages along the wall, so that `Q = UA (T_aw_a - T_aw_b)`; the wall's hot end is
-  hotter than that. For walls that radiate or carry a film they hold at the inlets,
-  on an impingement plate's side at the jets' temperature. An element's own `htc` and
-  `T_aw` stay those at its inlet.
+  hotter than that. With radiation `Q / A` is `h_a (T_aw_a - T_hot) + q_rad_a`, all
+  averages. On an impingement plate's side they hold at the jets' temperature, and
+  beside a given `T_gas` or `T_casing` at the inlets. An
+  element's own `htc` and `T_aw` stay those at its inlet.
   Further `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
   (`Q / (C_min dT)`, of the wall alone where it shares a stream),
   `{wall}.counterflow` (1.0 or 0.0).
@@ -1730,7 +1739,9 @@ Ballal print it (Ch. 8):
   into the face, with `eps_g = 1 - exp[-290 P L (q l_b)^0.5 Tg^-1.5]` (P in
   kPa). `Tg` is the side's stream Tt, `P` its static pressure and `q` its
   fuel/air ratio from its elements (`cb.elemental_fuel_air_ratio`), unless
-  `T_gas`, `pressure` or `fuel_air_ratio` is given.
+  `T_gas`, `pressure` or `fuel_air_ratio` is given. A wall with a given `T_gas` or
+  `T_casing` keeps the state at its gases' inlets, and gas beside it can leave past
+  all temperatures around it (#1705).
   `emissivity_model="bordbar2021"` (opt-in, #1071) takes `eps_g` from the
   Bordbar et al. (2021) WSGG instead (`cb.gas_emissivity_bordbar2021_mixture`,
   the side's x_H2O and x_CO2), non-luminous; it refuses `fuel_air_ratio` and
@@ -1742,7 +1753,8 @@ Ballal print it (Ch. 8):
   what it absorbs to the annulus air.
 - Each face's radiation adds to its convection in the local wall balance,
   `h (T_aw - T_s) + R1 = conduction = h (T_s - T_aw) + R2`, solved for the
-  two surface temperatures at the streams' inlet states. It is then folded
+  two surface temperatures at the streams' mean temperatures along the wall
+  (#1714; at their inlets before). It is then folded
   into each side's conductance and driving temperature, `H = h + h_r`,
   `T* = (h T_aw + h_r T_src) / H` (`h_r` is the radiation written exactly as
   a conductance), and the streams' epsilon-NTU exchange runs on those.
@@ -1889,7 +1901,9 @@ net.add_wall(ThermalWall(
   `film_density_ratio` the flow-weighted means.
 - **By default only the driving temperature changes.** The covered side's
   T_aw becomes `T_aw - eta_bar (T_aw - T_coolant)`; its h, stream capacity
-  and heat booking stay the duct's. A slot can also carry its own h
+  and heat booking stay the duct's. eta_bar is that of the gas as it enters. Along
+  the wall gas and coolant both move by `{wall}.film_gas_rise` [K], what the walls'
+  heat does to the duct's gas up to its mean (#1714). A slot can also carry its own h
   (above). `eta_bar` is `cb.film_span_average_*` over the
   wall's span: the hole type's kernel per row, Sellers over the rows.
 - **Blowing ratio** is the metering mass flux over the duct's gas mass flux;
@@ -1900,8 +1914,8 @@ net.add_wall(ThermalWall(
   analytically.
 - **Reported:** `{wall}.eta_film`, `{wall}.film_blowing_ratio`,
   `{wall}.film_density_ratio`, `{wall}.film_extrapolated` (the kernel's
-  envelope), `{wall}.T_coolant_film`, `{wall}.T_aw_unfilmed` (the T_aw the
-  film is read against), `{wall}.film_gas_undiluted` (1 when that is the
+  envelope), `{wall}.T_coolant_film` (as supplied), `{wall}.T_aw_unfilmed` (the T_aw the
+  film is read against, at the gas's mean), `{wall}.film_gas_rise`, `{wall}.film_gas_undiluted` (1 when that is the
   undiluted gas), and on every wall `{wall}.T_aw_a` / `{wall}.T_aw_b`.
 - **Not scored as a coupled wall.** Each kernel is checked on its own
   author's data; no source we hold measures a heated wall downstream of a

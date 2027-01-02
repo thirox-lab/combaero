@@ -163,7 +163,7 @@ def _search(mean: Callable[[float], float], known: float | None = None) -> float
 
     def look(T: np.ndarray) -> object:
         off = T - np.array([mean(float(T[0]))])
-        return solver_module._AtMeans(T, off, [], np.zeros((1, 1)), None, ([], []))  # noqa: SLF001
+        return solver_module._AtMeans(T, off, [], np.zeros((1, 1)), None, ([], []), {})  # noqa: SLF001
 
     def inverse(p: object) -> np.ndarray:
         t = float(p.T[0])

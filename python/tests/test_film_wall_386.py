@@ -31,6 +31,7 @@ from combaero.network import (
     ThermalWall,
     WallLayer,
 )
+from combaero.network.solver import _WallReader
 
 # Over 20 s on one worker: runs in CI's parallel slow job (see
 # validation-tests.yml), still before every merge.
@@ -243,9 +244,10 @@ def test_the_film_lowers_only_the_covered_sides_driving_temperature(holes: dict)
     _, r = _solve(_net(holes=holes))
     eta, T_c, T_aw = r["w.eta_film"], r["w.T_coolant_film"], r["w.T_aw_unfilmed"]
     assert 0.0 < eta < 1.0
-    assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - T_c), rel=1e-12)
-    # Less heat; nothing else moves but where the gas is read, of a wall with a
-    # film at its inlet and of a bare one at its mean along the wall (#1712).
+    assert T_c == 700.0
+    cool = T_c + r["w.film_gas_rise"]  # with the gas, by what the wall takes (#1714)
+    assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - cool), rel=1e-12)
+    # Less heat; nothing else moves but the gases' means, at which h is read (#1712).
     assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=0.02)
     assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]
     assert r["w.Q"] < bare["w.Q"]
@@ -262,6 +264,7 @@ def test_an_adiabatic_wall_keeps_its_own_film(film: bool) -> None:
     assert ("ad.eta_film" in r) is film and ("w.eta_film" in r) is not film
     if film:
         gas, cool, eta = (r[f"ad.{k}"] for k in ("T_aw_unfilmed", "T_coolant_film", "eta_film"))
+        cool += r["ad.film_gas_rise"]
         assert r["ad.T_hot"] == pytest.approx(gas - eta * (gas - cool), rel=1e-12)
         assert r["ad.T_hot"] < r["w.T_aw_a"] - 100.0
     else:
@@ -274,7 +277,8 @@ def test_a_fully_effective_film_puts_the_wall_at_the_coolant_temperature() -> No
     holes = dict(SHAPED, breakout_width=SHAPED["lateral_pitch"])
     _, r = _solve(_net(holes=holes, span=(0.0, 0.0), n_rows=1))
     assert r["w.eta_film"] == pytest.approx(1.0, rel=1e-14)
-    assert r["w.T_aw_a"] == pytest.approx(r["w.T_coolant_film"], rel=1e-12)
+    assert r["w.T_coolant_film"] == 700.0
+    assert r["w.T_aw_a"] == pytest.approx(700.0 + r["w.film_gas_rise"], rel=1e-12)
 
 
 def test_the_film_decays_along_the_wall() -> None:
@@ -425,7 +429,8 @@ def test_an_effusion_panel_covers_the_wall_downstream_with_its_film() -> None:
     )
     assert r["w.eta_film"] == pytest.approx(ref.eta, rel=1e-12)
     T_aw = r["w.T_aw_unfilmed"]
-    assert r["w.T_aw_a"] == pytest.approx(T_aw - ref.eta * (T_aw - r["w.T_coolant_film"]))
+    cool = r["w.T_coolant_film"] + r["w.film_gas_rise"]
+    assert r["w.T_aw_a"] == pytest.approx(T_aw - ref.eta * (T_aw - cool))
     # The film is read against the gas before the panel's coolant mixed in
     # (#694), so it cools the wall below THAT gas. At this blowing ratio
     # (M ~ 3.4, jets lifted off) eta ~ 0.016 is below the coolant's mixed-in
@@ -455,13 +460,12 @@ def test_a_panel_without_its_length_cannot_cover_a_wall() -> None:
 # --- the undiluted gas the film is read against (#694) ---------------------
 
 
-def _own_T_aw(s: NetworkSolver, g: FlowNetwork, r: dict) -> tuple[float, float]:
-    """The covered duct's own T_aw at the solution (the mixed gas), and its
-    feed node's mixed T."""
+def _own_T_aw(s: NetworkSolver, g: FlowNetwork, r: dict) -> tuple[float, float, float]:
+    """The covered duct's own T_aw at its gas's mean temperature along the wall
+    (#1714), that gas's rise up to there, and its feed node's mixed T."""
     x = np.array(r["__x_solution__"])
-    state = s._get_node_state(g.nodes["g"], x, s._last_solve_ctx)
-    state.m_dot = r["__element_diag__"]["hot"]["m_dot"]
-    return float(g.elements["hot"].htc_and_T(state).T_aw), float(state.Tt)
+    hot = _WallReader(s, x, s._last_solve_ctx).exchange(g.walls["w"]).a
+    return float(g.elements["hot"].htc_and_T(hot.gas).T_aw), hot.rise, float(hot.state.Tt)
 
 
 def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
@@ -469,18 +473,21 @@ def test_the_film_reads_the_gas_before_its_coolant_mixed_in() -> None:
     T_aw is shifted from the mixed gas to it, and DR takes it."""
     g = _net()
     s, r = _solve(g)
-    own, T_mix = _own_T_aw(s, g, r)
+    own, rise, T_mix = _own_T_aw(s, g, r)
+    assert rise < -1.0
     assert r["w.film_gas_undiluted"] == 1.0
     assert T_mix < 1500.0 - 10.0
     assert r["w.T_aw_unfilmed"] == pytest.approx(own + 1500.0 - T_mix, rel=1e-12)
     T_c = r["w.T_coolant_film"]
     # DR takes the undiluted gas at its STATIC T where the jets meet it: the
-    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c.
+    # duct closure at (T_inf, Pt, G_gas) (#782 audit), below T_inf / T_c: the gas as it
+    # enters, though it cools along the wall.
     state = s._get_node_state(g.nodes["g"], np.array(r["__x_solution__"]), s._last_solve_ctx)
     G = abs(r["__element_diag__"]["hot"]["m_dot"]) / g.elements["hot"].area
     T_gs = float(cb.duct_htc_static_state(1500.0, state.Pt, G, state.X).T)
-    assert r["w.film_density_ratio"] == pytest.approx(T_gs / T_c, rel=1e-9)
-    assert r["w.film_density_ratio"] < 1500.0 / T_c
+    assert T_c == 700.0 and r["w.film_gas_rise"] == rise
+    assert r["w.film_density_ratio"] == pytest.approx(T_gs / 700.0, rel=1e-9)
+    assert r["w.film_density_ratio"] < 1500.0 / 700.0
 
 
 def test_a_side_not_fed_by_the_discharge_node_reads_its_own_state() -> None:
@@ -488,7 +495,7 @@ def test_a_side_not_fed_by_the_discharge_node_reads_its_own_state() -> None:
     gas does not hold their coolant, and the film reads its own state."""
     g = _net(discharge="hp")
     s, r = _solve(g)
-    own, _ = _own_T_aw(s, g, r)
+    own, *_ = _own_T_aw(s, g, r)
     assert r["w.film_gas_undiluted"] == 0.0
     assert r["w.T_aw_unfilmed"] == pytest.approx(own, rel=1e-12)
 

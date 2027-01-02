@@ -1178,6 +1178,25 @@ class _ForwardsToResult:
         return getattr(self._r, name)
 
 
+class _HeldGasHtc(_ForwardsToResult):
+    """A surface result by what moves it but its gas's mean along the wall (#1712).
+
+    Its gas is ``part`` of the way from the inlet's temperature to that mean, and
+    ``moved`` warmer by the flow. A film's own gas and coolant are ahead of it by as much
+    as at the inlet: by the inlet's temperature they fall."""
+
+    __slots__ = ("_r", "dh_dT", "dT_aw_dT", "dh_dmdot", "dT_aw_dmdot")
+
+    def __init__(self, r: Any, part: float, moved: float) -> None:
+        self._r = r
+        by_film = float(getattr(r, "dT_aw_drise", 0.0))
+        rest = 1.0 - part
+        self.dh_dT = rest * float(r.dh_dT)
+        self.dT_aw_dT = rest * float(r.dT_aw_dT) - part * by_film
+        self.dh_dmdot = float(r.dh_dmdot) + moved * float(r.dh_dT)
+        self.dT_aw_dmdot = float(r.dT_aw_dmdot) + moved * (float(r.dT_aw_dT) + by_film)
+
+
 def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
     """(dh/dY, dT_aw/dY) a surface result gives. One it leaves empty beside the
     other is zero (#1631)."""
@@ -1482,9 +1501,9 @@ class WallLayer:
 
 
 class _WallSlopes(NamedTuple):
-    """What a wall's heat, its conductance UA or its drive moves with: the
-    sides' h and T_aw, and for a radiating face its stream's Tt, P and
-    composition."""
+    """What a wall's heat, its UA or the temperature a side drives with moves with:
+    the sides' h and T_aw, and for a radiating face its stream's Tt, P and
+    composition, and the flow a given source fades by."""
 
     h_a: float
     T_aw_a: float
@@ -1493,9 +1512,22 @@ class _WallSlopes(NamedTuple):
     Tt_a: float = 0.0
     P_a: float = 0.0
     Y_a: list[float] | None = None
+    m_a: float = 0.0
     Tt_b: float = 0.0
     P_b: float = 0.0
     Y_b: list[float] | None = None
+    m_b: float = 0.0
+
+
+class WallGas(NamedTuple):
+    """The stream a face's radiation reads: its Tt [K], static P [Pa] and Y, and the
+    part of a source's given temperature that acts at its flow, with its slope."""
+
+    Tt: float
+    P: float
+    Y: list[float]
+    fade: float = 1.0
+    dfade: float = 0.0
 
 
 class _WallCoupling:
@@ -1521,7 +1553,7 @@ class _WallCoupling:
     def __init__(
         self,
         res: Any,
-        drive: float,
+        ends: tuple[float, float],
         dQ_dh_b_factor: float = 1.0,
         dR_wall: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
         *,
@@ -1537,10 +1569,10 @@ class _WallCoupling:
         self.dQ_dT_aw_b = res.dQ_dT_aw_b + g * dR_wall[1]
         self.dQ_dh_a = res.dQ_dh_a + g * dR_wall[2]
         self.dQ_dh_b = (res.dQ_dh_b + g * dR_wall[3]) * dQ_dh_b_factor
-        #: The drive and UA with their slopes: what the walls that share a
-        #: stream with this one read of it (#1627).
-        self.drive = drive
-        self.d_drive = _WallSlopes(0.0, 1.0, 0.0, -1.0)
+        #: The temperatures its two sides drive the heat with, and UA, with their
+        #: slopes: what the walls that share a stream with this one read of it (#1627).
+        self.ends = ends
+        self.d_ends = (_WallSlopes(0.0, 1.0, 0.0, 0.0), _WallSlopes(0.0, 0.0, 0.0, 1.0))
         self.dUA = _WallSlopes(
             h_a=res.dUA_dh_a + res.dUA_dR_wall * dR_wall[2],
             T_aw_a=res.dUA_dR_wall * dR_wall[0],
@@ -1688,17 +1720,32 @@ class CasingRadiation:
 @dataclass
 class _RadiationFace:
     """One face's radiation, ready for cb's wall_radiation_sides: kind, the
-    source temperature, the coefficient k (in side A's area units), and
-    their partials in the side's stream (Tt, P, Y)."""
+    source temperature, the coefficient k (in side A's area units), and their
+    partials: the source's in the stream's Tt and its flow, k's in the source
+    temperature, P and Y."""
 
     kind: int = 0
     T_src: float = 0.0
     k: float = 0.0
-    dTsrc_dTt: float = 0.0
-    dk_dTt: float = 0.0
+    dk_dT_src: float = 0.0
+    dT_src: tuple[float, float] = (0.0, 0.0)
     dk_dP: float = 0.0
     dk_dY: Any = None
     eps_g: float = math.nan
+
+
+def _source_temperature(
+    given: float | None, gas: "tuple[float, float, Any] | WallGas | None"
+) -> tuple[float, tuple[float, float]]:
+    """(the temperature a face's source radiates at, its slopes by the stream's Tt and
+    its flow): the stream's own, or the ``given`` one, which in gas next to rest goes
+    over into the gas's own (#1714)."""
+    if given is None:
+        return float(gas[0]), (1.0, 0.0)
+    if not isinstance(gas, WallGas) or gas.fade == 1.0:
+        return float(given), (0.0, 0.0)
+    ahead = float(given) - gas.Tt
+    return gas.Tt + gas.fade * ahead, (1.0 - gas.fade, gas.dfade * ahead)
 
 
 def _radiation_face(
@@ -1706,8 +1753,8 @@ def _radiation_face(
     gas: "tuple[float, float, Any] | None",
     scale: float,
 ) -> _RadiationFace:
-    """A face's radiation spec at its stream state ``gas`` = (Tt, P, Y);
-    ``scale`` = this face's area over side A's (per-side areas, #887)."""
+    """A face's radiation spec at its stream state ``gas`` = (Tt, P, Y), or
+    ``WallGas``; ``scale`` = this face's area over side A's (per-side areas, #887)."""
     if spec is None:
         return _RadiationFace()
     needs_gas = (
@@ -1722,14 +1769,15 @@ def _radiation_face(
     )
     if needs_gas and gas is None:
         raise ValueError("ThermalWall radiation: the face's stream state is needed")
+    Tt, P, Y = gas[:3] if gas is not None else (math.nan, math.nan, None)
+    T_src, dT_src = _source_temperature(
+        spec.T_gas if isinstance(spec, GasRadiation) else spec.T_casing, gas
+    )
     if isinstance(spec, GasRadiation):
-        Tt, P, Y = gas if gas is not None else (math.nan, math.nan, None)
-        T_g = float(spec.T_gas) if spec.T_gas is not None else float(Tt)
         P_g = float(spec.pressure) if spec.pressure is not None else float(P)
         c = 0.5 * cb.STEFAN_BOLTZMANN * (1.0 + spec.emissivity_wall) * scale
-        from_stream = spec.T_gas is None
         if spec.emissivity_model == "bordbar2021":
-            w = cb.gas_emissivity_bordbar2021_mixture(T_g, P_g, list(Y), spec.beam_length)
+            w = cb.gas_emissivity_bordbar2021_mixture(T_src, P_g, list(Y), spec.beam_length)
             eps, deps_dT, deps_dP = w.eps, w.deps_dT, w.deps_dP
             dk_dY = [c * float(v) for v in w.deps_dY]
         else:
@@ -1737,28 +1785,27 @@ def _radiation_face(
                 q, dq_dY = float(spec.fuel_air_ratio), None
             else:
                 q, dq_dY = cb.elemental_fuel_air_ratio(list(Y))
-            e = cb.gas_emissivity_luminous(T_g, P_g, q, spec.beam_length, spec.luminosity)
+            e = cb.gas_emissivity_luminous(T_src, P_g, q, spec.beam_length, spec.luminosity)
             eps, deps_dT, deps_dP = e.eps, e.deps_dT, e.deps_dP
             dk_dY = None if dq_dY is None else [c * e.deps_dq * float(v) for v in dq_dY]
         return _RadiationFace(
             kind=1,
-            T_src=T_g,
+            T_src=T_src,
             k=c * eps,
-            dTsrc_dTt=1.0 if from_stream else 0.0,
-            dk_dTt=c * deps_dT if from_stream else 0.0,
+            dk_dT_src=c * deps_dT,
+            dT_src=dT_src,
             dk_dP=c * deps_dP if spec.pressure is None else 0.0,
             dk_dY=dk_dY,
             eps_g=float(eps),
         )
-    T_c = float(spec.T_casing) if spec.T_casing is not None else float(gas[0])
     F = cb.liner_casing_exchange_factor(
         spec.emissivity_wall, spec.emissivity_casing, spec.area_ratio
     )
     return _RadiationFace(
         kind=2,
-        T_src=T_c,
+        T_src=T_src,
         k=F * scale,
-        dTsrc_dTt=1.0 if spec.T_casing is None else 0.0,
+        dT_src=dT_src,
     )
 
 
@@ -2501,7 +2548,7 @@ class ThermalWall:
         )
         return _WallCoupling(
             res,
-            float(T_aw_a) - float(T_aw_b),
+            (float(T_aw_a), float(T_aw_b)),
             dQ_dh_b_factor=r_b if per_side else 1.0,
             dR_wall=kT or (0.0, 0.0, 0.0, 0.0),
             profile=prof,
@@ -2663,11 +2710,13 @@ class ThermalWall:
                 d_dp[j] = sum(d_ds[i] * ds[i] for i in range(4)) + d_dR * dR_dp[j]
 
             def stream_partials(face: _RadiationFace, j_src: int, j_k: int) -> tuple:
-                d_src, d_k = d_dp[j_src], d_dp[j_k]
+                d_k = d_dp[j_k]
                 dY = None
                 if face.dk_dY is not None:
                     dY = [d_k * v for v in face.dk_dY]
-                return d_src * face.dTsrc_dTt + d_k * face.dk_dTt, d_k * face.dk_dP, dY
+                by_src = d_dp[j_src] + d_k * face.dk_dT_src
+                by_Tt, by_m = (by_src * v for v in face.dT_src)
+                return by_Tt, d_k * face.dk_dP, dY, by_m
 
             return _WallSlopes(
                 # The profile saw h at the WALL_HTC_KNEE floor: flat below it.
@@ -2704,8 +2753,8 @@ class ThermalWall:
             effectiveness=res.effectiveness,
             dQ_dR_wall=res.dQ_dR_wall,
             dUA=dUA,
-            drive=float(rad.T_a) - float(rad.T_b),
-            d_drive=chain([0.0, 1.0, 0.0, -1.0], 0.0),
+            ends=(float(rad.T_a), float(rad.T_b)),
+            d_ends=(chain([0.0, 1.0, 0.0, 0.0], 0.0), chain([0.0, 0.0, 0.0, 1.0], 0.0)),
             dQ_dh_a=dQ.h_a,
             dQ_dT_aw_a=dQ.T_aw_a,
             dQ_dh_b=dQ.h_b,
@@ -10675,6 +10724,12 @@ class _FilmedHtc(_ForwardsToResult):
     back as the lists ``dT_aw_dfilm_mdot`` and ``dT_aw_dT_coolant``, and the
     undiluted gas temperature as ``dT_aw_dT_inf``, for the solver to relay.
     h and the rest are the side's.
+
+    ``rise``: how much warmer the side's gas is than at the inlet by its walls' heat.
+    T_ref and every T_c move by as much (#1714): the energy equation is linear, so the
+    film on an adiabatic wall and what the walls' heat does to the stream add up. eta
+    and w_g are those at the inlet. With the coolant held a strong film let the gas pass
+    all temperatures around it.
     """
 
     __slots__ = (
@@ -10687,6 +10742,7 @@ class _FilmedHtc(_ForwardsToResult):
         "dT_aw_dfilm_mdot",
         "dT_aw_dT_coolant",
         "dT_aw_dT_inf",
+        "dT_aw_drise",
         "film",
         "_k",
     )
@@ -10703,6 +10759,8 @@ class _FilmedHtc(_ForwardsToResult):
         dlnTs: tuple[float, float, float],
         film: dict[str, float],
         T_shift: float | None = None,
+        rise: float = 0.0,
+        fade: tuple[float, float] = (1.0, 0.0),
     ) -> None:
         self._r = r
         # With the undiluted gas, T_ref no longer moves with the side's own
@@ -10713,19 +10771,19 @@ class _FilmedHtc(_ForwardsToResult):
         w = [float(v) for v in groups.weight]
         n = len(w)
         k = 1.0 - eta
-        self.T_aw = T_ref * k + sum(w[g] * T_c[g] for g in range(n))
+        self.T_aw = T_ref * k + sum(w[g] * (T_c[g] + rise) for g in range(n))
         # dT_aw / d(M_h), d(DR_h) at fixed T_ref and T_c.
         a_M = [
-            -T_ref * float(groups.deta_dM[h])
+            (rise - T_ref) * float(groups.deta_dM[h])
             + sum(T_c[g] * float(groups.d_weight_dM[g][h]) for g in range(n))
             for h in range(n)
         ]
         a_P = [
-            -T_ref * float(groups.deta_dP[h])
+            (rise - T_ref) * float(groups.deta_dP[h])
             + sum(T_c[g] * float(groups.d_weight_dP[g][h]) for g in range(n))
             for h in range(n)
         ]
-        # The gas temperature in DR: the side's own T, or T_inf when undiluted,
+        # The gas temperature in DR: the side's own T at the inlet, or T_inf when undiluted,
         # through its static T at G_gas, which also moves with Pt and the flow.
         a_DR = sum(a_P[h] * DR[h] for h in range(n))
         dlnTs_dT, dlnTs_dPt, dlnTs_dm = dlnTs
@@ -10741,8 +10799,27 @@ class _FilmedHtc(_ForwardsToResult):
         self.dT_aw_dPt = k * float(getattr(r, "dT_aw_dPt", 0.0)) + a_DR * dlnTs_dPt
         self.dT_aw_dfilm_mdot = [a_M[h] * M[h] / m_c[h] for h in range(n)]
         self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_c[h] for h in range(n)]
+        # By the rise, past what a gas warmer at the inlet already moves.
+        self.dT_aw_drise = k * float(r.dT_aw_dT) + eta - self.dT_aw_dT
         self.film = film
         self._k = k
+        part, dpart = fade
+        if part == 1.0:
+            return
+        rest = 1.0 - part
+        # Reported as what acts:
+        # T_aw = (1 - eta) T_aw_unfilmed + eta (T_coolant_film + film_gas_rise).
+        film["eta_film"] = part * eta
+        film["T_aw_unfilmed"] = (part * k * T_ref + rest * float(r.T_aw)) / (1.0 - part * eta)
+        on_top = self.T_aw - float(r.T_aw)
+        for name in ("T_aw", "dT_aw_dT", "dT_aw_dmdot", "dT_aw_dP", "dT_aw_dPt"):
+            setattr(self, name, part * getattr(self, name) + rest * getattr(r, name, 0.0))
+        self.dT_aw_dmdot += dpart * on_top
+        self.dT_aw_dT_inf *= part
+        self.dT_aw_drise *= part
+        self.dT_aw_dfilm_mdot = [part * v for v in self.dT_aw_dfilm_mdot]
+        self.dT_aw_dT_coolant = [part * v for v in self.dT_aw_dT_coolant]
+        self._k = part * k + rest
 
     @property
     def dT_aw_dY(self) -> list[float]:
@@ -10765,7 +10842,8 @@ class _FilmSideHtc(_ForwardsToResult):
     source's flow and coolant temperature come back as ``dh_dfilm_mdot`` and
     ``dh_dT_coolant`` for the solver to relay, as the film's T_aw does. The
     slot fluid's composition is not chained (as the density ratio's is not).
-    T_aw and the rest are the filmed side's."""
+    T_aw and the rest are the filmed side's. ``fade``: the part of the film that acts
+    at the gas's flow, and its slope (#1714)."""
 
     __slots__ = (
         "_r",
@@ -10780,18 +10858,22 @@ class _FilmSideHtc(_ForwardsToResult):
     )
 
     def __init__(
-        self, r: Any, res: Any, M: float, m_c: float, m_gas: float, hole_area: float
-    ) -> None:
+        self, r: Any, res: Any, M: float, m_c: float, m_gas: float, hole_area: float,
+        fade: tuple[float, float] = (1.0, 0.0),
+    ) -> None:  # fmt: skip
         self._r = r
-        kd = float(res.dh_dh_duct)
+        part, dpart = fade
+        kd = 1.0 - part * (1.0 - float(res.dh_dh_duct))
         self._kd = kd
-        self.h = float(res.h)
+        on_top = float(res.h) - float(r.h)
+        self.h = float(res.h) if part == 1.0 else float(r.h) + part * on_top
         self.dh_dT = kd * float(r.dh_dT)
-        self.dh_dmdot = kd * float(r.dh_dmdot) - float(res.dh_dM) * M / m_gas
+        by_M = part * float(res.dh_dM) * M
+        self.dh_dmdot = kd * float(r.dh_dmdot) - by_M / m_gas + dpart * on_top
         self.dh_dP = kd * float(getattr(r, "dh_dP", 0.0))
         self.dh_dPt = kd * float(getattr(r, "dh_dPt", 0.0))
-        self.dh_dfilm_mdot = [float(res.dh_dG_s) / hole_area + float(res.dh_dM) * M / m_c]
-        self.dh_dT_coolant = [float(res.dh_dT_s)]
+        self.dh_dfilm_mdot = [part * float(res.dh_dG_s) / hole_area + by_M / m_c]
+        self.dh_dT_coolant = [part * float(res.dh_dT_s)]
 
     @property
     def dh_dY(self) -> list[float]:
@@ -10819,6 +10901,8 @@ def film_on_wall_side(
     x_start: float,
     x_end: float,
     gas_inf: tuple[float, list[float]] | None = None,
+    rise: float = 0.0,
+    fade: tuple[float, float] = (1.0, 0.0),
 ) -> Any:
     """A wall side's surface result ``r`` under ``provider``'s film (#386).
 
@@ -10846,14 +10930,16 @@ def film_on_wall_side(
     G_gas = mg / area
     M = [m / src.hole_area / G_gas for m, src in zip(m_c, sources, strict=True)]
     T_c = [float(st.Tt) for st, _ in coolant]
+    # The film is set where its jets meet the gas: that is the gas as it enters.
+    T_in = float(gas_state.Tt) - rise
     if gas_inf is None:
-        T_g = float(gas_state.Tt)
+        T_g = T_in
         X_g = list(gas_state.X)
         T_shift = None
     else:
         T_g = float(gas_inf[0])
         X_g = list(cb.mass_to_mole(list(gas_inf[1])))
-        T_shift = T_g - float(gas_state.Tt)
+        T_shift = T_g - T_in
     W_g = float(cb.mwmix(X_g))
     # DR is rho_c / rho_g where the jets meet the gas: the gas moves at G_gas,
     # so rho_g is at its STATIC T, the duct closure's at (T_g, Pt, G_gas)
@@ -10878,7 +10964,7 @@ def film_on_wall_side(
         "film_blowing_ratio": sum(m * v for m, v in zip(m_c, M, strict=True)) / m_tot,
         "film_density_ratio": sum(m * v for m, v in zip(m_c, DR, strict=True)) / m_tot,
         "film_extrapolated": float(bool(f.extrapolated)),
-        # The coolant temperature the film carries: sum w_g T_c,g / eta.
+        # The coolant temperature the film carries, as supplied: sum w_g T_c,g / eta.
         "T_coolant_film": (
             sum(float(wg) * Tc for wg, Tc in zip(f.weight, T_c, strict=True)) / eta
             if eta > 0.0
@@ -10886,8 +10972,9 @@ def film_on_wall_side(
         ),
         "T_aw_unfilmed": float(r.T_aw) + (T_shift or 0.0),
         "film_gas_undiluted": float(T_shift is not None),
+        "film_gas_rise": rise,
     }
-    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift)
+    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift, rise, fade)
     side_htc = getattr(provider, "film_side_htc", None)
     if side_htc is None or len(sources) != 1:
         return filmed
@@ -10916,7 +11003,9 @@ def film_on_wall_side(
             "film_h_M_in_box": float(bool(res.M_in_box)),
         }
     )
-    return _FilmSideHtc(filmed, res, M[0], m_c[0], mg, sources[0].hole_area)
+    side = _FilmSideHtc(filmed, res, M[0], m_c[0], mg, sources[0].hole_area, fade)
+    film["film_h"] = side.h
+    return side
 
 
 @dataclass

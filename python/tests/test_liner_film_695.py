@@ -188,8 +188,10 @@ def test_the_wall_downstream_sees_the_liners_film() -> None:
     eta, T_c, T_ref = r["w.eta_film"], r["w.T_coolant_film"], r["w.T_aw_unfilmed"]
     assert 0.0 < eta < 1.0
     assert r["w.film_gas_undiluted"] == 1.0
-    # sum_g w_g T_c,g = eta T_coolant_film, by its definition.
-    assert r["w.T_aw_a"] == pytest.approx(T_ref - eta * (T_ref - T_c), rel=1e-12)
+    # sum_g w_g T_c,g = eta T_coolant_film, by its definition, and the coolant's share of
+    # what the wall takes (#1714).
+    cool = T_c + r["w.film_gas_rise"]
+    assert r["w.T_aw_a"] == pytest.approx(T_ref - eta * (T_ref - cool), rel=1e-12)
     assert 600.0 < T_c < 800.0
     # The bare wall's gas is its mean along the wall (#1712).
     assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]

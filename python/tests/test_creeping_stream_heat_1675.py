@@ -201,8 +201,7 @@ def test_a_ducts_own_gas_at_a_shared_outlet() -> None:
 
 @pytest.mark.parametrize("glows", [False, True])
 def test_which_walls_heat_is_limited_by_its_stream(glows: bool) -> None:
-    """Not that of a stream joined through walls to one that radiates or has a
-    film: it warms or cools the gas that drives the plain one. With one heat whole
+    """All of them, also with a wall that radiates beside (#1714): with one heat whole
     and the other fading gas came to 1721 K with 1490 K around."""
     g = _pair(100.0, 800.0, "b", None)
     g.add_wall(_loss("w2", "d2", 290.0))
@@ -223,14 +222,7 @@ def test_which_walls_heat_is_limited_by_its_stream(glows: bool) -> None:
     )
     of = {e: [wc for wc in seen if wc.element == e] for e in ("d1", "d2")}
     assert of["d1"] and of["d2"]
-    assert all(wc.limited is not glows for wcs in of.values() for wc in wcs)
-    for other in ("radiation_a", "radiation_b", "film"):
-        setattr(g.walls["w2"], other, None)
-    assert s._all_plain(list(g.walls.values()))  # noqa: SLF001
-    for other in ("radiation_a", "radiation_b", "film"):
-        setattr(g.walls["w2"], other, "any")
-        assert not s._all_plain(list(g.walls.values()))  # noqa: SLF001
-        setattr(g.walls["w2"], other, None)
+    assert all(wc.limited for wcs in of.values() for wc in wcs)
 
 
 @pytest.mark.parametrize("m", [6.2e-9, 3e-8])
@@ -252,9 +244,9 @@ def test_a_radiating_and_a_plain_wall_on_a_creeping_stream(m: float) -> None:
     assert 290.0 < r["p.Tt"] < 1490.0
 
 
-def test_radiation_is_not_limited_by_the_stream() -> None:
-    """It drives with a temperature of its own: that heat still fades, and a
-    solution inside the fade is refused, not given at some thousand kelvin."""
+def test_radiation_is_limited_by_the_stream_too() -> None:
+    """Its heat faded, and the solution inside the fade was refused (#1714). A given
+    casing is that of gas that flows: next to rest it fades into the gas's own."""
     g = _net(400.0, None)
     hot = CasingRadiation(
         area_ratio=0.8, emissivity_wall=0.7, emissivity_casing=0.4, T_casing=1500.0
@@ -268,7 +260,8 @@ def test_radiation_is_not_limited_by_the_stream() -> None:
     g.nodes["a"].Pt = 101375.0
     r = NetworkSolver(g).solve(timeout=30.0)
     assert r["fine.m_dot"] < cb.MIXER_HEAT_MDOT_FLOOR
-    assert r["__heat_faded__"] == ["p"] and not r["__success__"]
+    assert r["__success__"], r["__message__"]
+    assert 390.0 < r["p.Tt"] < 400.0 and r["p.Q_withheld"] == 0.0
 
 
 def test_two_streams_one_along_a_wall() -> None:

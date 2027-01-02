@@ -89,8 +89,9 @@ def test_the_wall_edge_comes_back_with_the_film_it_saw() -> None:
     assert filmed.success, filmed.message
     r = filmed._edge_results["w"]
     assert 0.0 < r["eta_film"] < 1.0
+    cool = r["T_coolant_film"] + r["film_gas_rise"]
     assert r["T_aw_a"] == pytest.approx(
-        r["T_aw_unfilmed"] - r["eta_film"] * (r["T_aw_unfilmed"] - r["T_coolant_film"])
+        r["T_aw_unfilmed"] - r["eta_film"] * (r["T_aw_unfilmed"] - cool)
     )
     assert r["Q"] < bare._edge_results["w"]["Q"]
     assert "eta_film" not in bare._edge_results["w"]

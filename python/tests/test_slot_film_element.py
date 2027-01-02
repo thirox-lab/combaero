@@ -191,8 +191,9 @@ def test_the_wall_sees_the_slot_film_at_the_slots_blowing_ratio() -> None:
     expected = cb.slot_film_span_average_marek_tacina_1975(0.0, 0.06 / S, M, 0.14).eta
     assert 0.0 < r["w.eta_film"] < 1.0
     assert r["w.eta_film"] == pytest.approx(expected, rel=1e-9)
+    cool = r["w.T_coolant_film"] + r["w.film_gas_rise"]
     assert r["w.T_aw_a"] == pytest.approx(
-        r["w.T_aw_unfilmed"] - r["w.eta_film"] * (r["w.T_aw_unfilmed"] - r["w.T_coolant_film"]),
+        r["w.T_aw_unfilmed"] - r["w.eta_film"] * (r["w.T_aw_unfilmed"] - cool),
         rel=1e-12,
     )
 
