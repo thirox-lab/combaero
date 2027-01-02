@@ -1182,19 +1182,19 @@ class _HeldGasHtc(_ForwardsToResult):
     """A surface result by what moves it but its gas's mean along the wall (#1712).
 
     Its gas is ``part`` of the way from the inlet's temperature to that mean, and
-    ``moved`` warmer by the flow. The gas a film is defined against (#694) is ahead of it
-    by as much as at the inlet: by the inlet's temperature it falls."""
+    ``moved`` warmer by the flow. A film's own gas and coolant are ahead of it by as much
+    as at the inlet: by the inlet's temperature they fall."""
 
     __slots__ = ("_r", "dh_dT", "dT_aw_dT", "dh_dmdot", "dT_aw_dmdot")
 
     def __init__(self, r: Any, part: float, moved: float) -> None:
         self._r = r
-        by_inf = float(getattr(r, "dT_aw_dT_inf", 0.0))
+        by_film = float(getattr(r, "dT_aw_drise", 0.0))
         rest = 1.0 - part
         self.dh_dT = rest * float(r.dh_dT)
-        self.dT_aw_dT = rest * float(r.dT_aw_dT) - part * by_inf
+        self.dT_aw_dT = rest * float(r.dT_aw_dT) - part * by_film
         self.dh_dmdot = float(r.dh_dmdot) + moved * float(r.dh_dT)
-        self.dT_aw_dmdot = float(r.dT_aw_dmdot) + moved * (float(r.dT_aw_dT) + by_inf)
+        self.dT_aw_dmdot = float(r.dT_aw_dmdot) + moved * (float(r.dT_aw_dT) + by_film)
 
 
 def _composition_partials(r: Any) -> tuple[list[float], list[float]]:
@@ -10724,6 +10724,11 @@ class _FilmedHtc(_ForwardsToResult):
     back as the lists ``dT_aw_dfilm_mdot`` and ``dT_aw_dT_coolant``, and the
     undiluted gas temperature as ``dT_aw_dT_inf``, for the solver to relay.
     h and the rest are the side's.
+
+    ``rise``: how much warmer the side's gas is than at the inlet by its walls' heat.
+    T_ref and every T_c move by as much (#1714): the energy equation is linear, so the
+    film on an adiabatic wall and what the walls' heat does to the stream add up. Held,
+    a strong film let the gas pass all temperatures around it.
     """
 
     __slots__ = (
@@ -10736,6 +10741,7 @@ class _FilmedHtc(_ForwardsToResult):
         "dT_aw_dfilm_mdot",
         "dT_aw_dT_coolant",
         "dT_aw_dT_inf",
+        "dT_aw_drise",
         "film",
         "_k",
     )
@@ -10752,9 +10758,11 @@ class _FilmedHtc(_ForwardsToResult):
         dlnTs: tuple[float, float, float],
         film: dict[str, float],
         T_shift: float | None = None,
+        rise: float = 0.0,
         fade: tuple[float, float] = (1.0, 0.0),
     ) -> None:
         self._r = r
+        T_cool, T_c = T_c, [T + rise for T in T_c]
         # With the undiluted gas, T_ref no longer moves with the side's own
         # (mixed) T: its d/dT_mix of 1 is taken off and goes to T_inf.
         undiluted = T_shift is not None
@@ -10790,7 +10798,8 @@ class _FilmedHtc(_ForwardsToResult):
         self.dT_aw_dP = k * float(getattr(r, "dT_aw_dP", 0.0))
         self.dT_aw_dPt = k * float(getattr(r, "dT_aw_dPt", 0.0)) + a_DR * dlnTs_dPt
         self.dT_aw_dfilm_mdot = [a_M[h] * M[h] / m_c[h] for h in range(n)]
-        self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_c[h] for h in range(n)]
+        self.dT_aw_dT_coolant = [w[h] - a_P[h] * DR[h] / T_cool[h] for h in range(n)]
+        self.dT_aw_drise = self.dT_aw_dT_inf + sum(w)
         self.film = film
         self._k = k
         part, dpart = fade
@@ -10805,6 +10814,7 @@ class _FilmedHtc(_ForwardsToResult):
             setattr(self, name, part * getattr(self, name) + rest * getattr(r, name, 0.0))
         self.dT_aw_dmdot += dpart * on_top
         self.dT_aw_dT_inf *= part
+        self.dT_aw_drise *= part
         self.dT_aw_dfilm_mdot = [part * v for v in self.dT_aw_dfilm_mdot]
         self.dT_aw_dT_coolant = [part * v for v in self.dT_aw_dT_coolant]
         self._k = part * k + rest
@@ -10950,8 +10960,10 @@ def film_on_wall_side(
         "film_blowing_ratio": sum(m * v for m, v in zip(m_c, M, strict=True)) / m_tot,
         "film_density_ratio": sum(m * v for m, v in zip(m_c, DR, strict=True)) / m_tot,
         "film_extrapolated": float(bool(f.extrapolated)),
-        # The coolant temperature the film carries: sum w_g T_c,g / eta.
-        "T_coolant_film": (
+        # The coolant temperature the film carries: sum w_g T_c,g / eta, moved with
+        # the gas along the wall.
+        "T_coolant_film": rise
+        + (
             sum(float(wg) * Tc for wg, Tc in zip(f.weight, T_c, strict=True)) / eta
             if eta > 0.0
             else sum(m * Tc for m, Tc in zip(m_c, T_c, strict=True)) / m_tot
@@ -10959,7 +10971,7 @@ def film_on_wall_side(
         "T_aw_unfilmed": float(r.T_aw) + (T_shift or 0.0),
         "film_gas_undiluted": float(T_shift is not None),
     }
-    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift, fade)
+    filmed = _FilmedHtc(r, f, M, DR, T_c, m_c, mg, dlnTs, film, T_shift, rise, fade)
     side_htc = getattr(provider, "film_side_htc", None)
     if side_htc is None or len(sources) != 1:
         return filmed

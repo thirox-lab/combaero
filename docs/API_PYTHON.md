@@ -1598,12 +1598,13 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   walls (#1712),** which comes with the heat: the two are solved together. In a duct
   that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
   its two ends have mixed by diffusion, and h is that mixture's. The radiation
-  and the film's effectiveness are taken at the means too (#1714); the gas ahead of the film cools along the wall
-  as the duct's does, its coolant stays at the supply's temperature. The plate's side of
+  and the film's effectiveness are taken at the means too (#1714); the gas ahead of a film and its coolant
+  change along the wall by as much as the duct's gas does: the energy equation is
+  linear, so what the walls' heat does to the stream adds to the film. The plate's side of
   an impingement plate's wall keeps the state of the jets.
-- **Model limit, films:** a film on gas that hardly flows (from some 5 transfer units
-  and below some 3e-5 kg/s in 300 random networks) can take that gas past all
-  temperatures around it: nothing in the correlations says when the film is used up.
+- **Model limit, films:** a film beside a wall with many transfer units can take its
+  gas past all temperatures around it, by up to what the film puts on top of the gas:
+  nothing in the correlations says when the film is used up.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
   change much along it, above all a long tube (L/D over some 100) in which hot gas
   cools into turbulence: cooler gas is more turbulent there and cools faster, so up to

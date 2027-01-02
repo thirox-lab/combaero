@@ -6,6 +6,7 @@ and gas that hardly flows handed on only part of their heat.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
 from typing import Any
 
@@ -139,24 +140,73 @@ def test_a_film_that_fades_leaves_the_bare_wall() -> None:
         np.abs(_outlets(_walled(coolant=m, film="film")) - _outlets(_walled(coolant=m))).max()
         for m in (1e-4, 1e-5, 1e-6)
     ]
-    assert 0.5 < off[0] < 2.0
+    assert 0.5 < off[0] < 3.0
     assert off[1] < 0.1 * off[0] and off[2] < 0.01
 
 
 @pytest.mark.parametrize(
     ("wall", "most"),
-    [({"radiation_a": GLOW}, 2.0), ({"radiation_b": CASING}, 2.0), ({"film": "film"}, 1.0)],
+    [({"radiation_a": GLOW}, 2.0), ({"radiation_b": CASING}, 2.0)],
 )
 def test_a_wall_in_one_piece_is_nearly_that_in_many(wall: dict, most: float) -> None:
-    """Over 1100 K, and a quarter of it with each halving; at the inlets 8, 29 and 12 K
-    off, and half of it."""
-    # The coolant goes elsewhere: the first piece alone reads the gas ahead of it (#694).
-    coolant = 4e-4 if "film" in wall else None
-    wall = wall | {"into": "hout"}
-    exact = _outlets(_walled(24, coolant, **wall), 24)
-    off = [np.abs(_outlets(_walled(n, coolant, **wall), n) - exact).max() for n in (1, 4)]
+    """Over 1100 K, and a quarter of it with each halving; at the inlets 8 and 29 K
+    off, and half of it. A film in pieces is another film: every piece has the gas that
+    reaches it for the gas ahead of the holes."""
+    exact = _outlets(_walled(24, **wall), 24)
+    off = [np.abs(_outlets(_walled(n, **wall), n) - exact).max() for n in (1, 4)]
     assert off[0] < most
     assert off[1] < 0.15 * off[0]
+
+
+@pytest.mark.parametrize("into", ["h0", "hout"])
+def test_a_film_is_that_integrated_along_the_wall(into: str) -> None:
+    """Gas and coolant move by what the wall takes: small steps along it with the
+    surfaces' results at the temperatures there. At the inlets it was 6 K off."""
+    g = _walled(coolant=4e-4, film="film", into=into)
+    s, r = _solved(g)
+    ex = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx).exchange(g.walls["w0"])  # noqa: SLF001
+    reader = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx)  # noqa: SLF001
+    X, n = cb.mass_to_mole(_AIR), 200
+    T_in = np.array([float(side.state.Tt) for side in (ex.a, ex.b)])
+    m = np.array([abs(float(side.state.m_dot)) for side in (ex.a, ex.b)])
+
+    def slope(T: np.ndarray) -> np.ndarray:
+        at = []
+        for side, here, start in zip((ex.a, ex.b), T, T_in, strict=True):
+            gas = copy(side.state)
+            gas.Tt = float(here)
+            bare = reader._bare(side.obj, gas)  # noqa: SLF001
+            ch = reader._under_film(g.walls["w0"], side.obj, bare, gas, float(here - start))  # noqa: SLF001
+            at.append((ch.h, ch.T_aw, side.obj.surface.area))
+        Q = g.walls["w0"].compute_coupling(*at[0], *at[1]).Q
+        return np.array([-Q, Q]) / (m * [cb.cp_mass(float(t), X) for t in T])
+
+    T = T_in
+    for _ in range(n):
+        half = T + slope(T) * 0.5 / n
+        T = T + slope(half) / n
+    assert np.array([r["h_0.Tt_out"], r["c_0.Tt_out"]]) == pytest.approx(T, abs=1.0)
+
+
+@pytest.mark.parametrize("cold", [5.0, 30.0])
+def test_a_strong_film_keeps_the_gas_within_what_is_around_it(cold: float) -> None:
+    """Short behind a slot, many transfer units: with the coolant held at its own
+    temperature along the wall the gas fell below the cold air, and below 0 K."""
+    g = _walled(m=1e-2)
+    g.nodes["cin"].m_dot = cold * 1e-2
+    g.add_node(MassFlowBoundary("cool", m_dot=5e-3, Tt=700.0, Y=_AIR))
+    g.add_node(PlenumNode("supply"))
+    g.add_element(ChannelElement("pipe", "cool", "supply", length=0.1, diameter=0.02))
+    slot = {"slot_height": 2e-3, "span": 0.09, "lip_thickness": 1e-3}
+    g.add_element(SlotFilmElement("slot", "supply", "hout", **slot))
+    for name, D in (("c_0", 0.1), ("c_in", 0.2), ("c_t", 0.2)):
+        g.elements[name].diameter = D
+    for e in "hc":
+        g.elements[f"{e}_0"].surface.area = 2.0
+    g.walls["w0"].film, g.walls["w0"].film_end = "slot", 0.02
+    r = _solved(g)[1]
+    assert r["w0.eta_film"] > 0.9 and r["w0.NTU"] > 3.0
+    assert 400.0 < r["h_0.Tt_out"] < 1500.0
 
 
 def test_what_is_reported_is_the_walls_average() -> None:
@@ -384,6 +434,38 @@ def test_a_slot_films_own_h_fades_as_the_film_does(model: str) -> None:
     assert heat(1e-5) != pytest.approx(rest, rel=1e-2)
 
 
+@pytest.mark.parametrize("blowing", [1.04, 3.9])
+@pytest.mark.parametrize("m", [3e-3, 6e-7, 2e-7])
+def test_the_slopes_of_a_slot_films_own_h(m: float, blowing: float) -> None:
+    """At a blowing ratio of 1.04 the duct's h takes over from the film's."""
+    half = 0.5 * m * blowing * (2e-3 * 0.09) / (np.pi / 4.0 * 0.03**2)
+    g = _walled(m=m)
+    g.add_node(MassFlowBoundary("cool", m_dot=half, Tt=600.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("cooler", m_dot=half, Tt=450.0, Y=_AIR))
+    g.add_node(PlenumNode("supply"))
+    for name in ("cool", "cooler"):
+        pipe = {"length": 0.1, "diameter": 0.02}
+        g.add_element(ChannelElement(f"p_{name}", name, "supply", **pipe))
+    slot = {"slot_height": 2e-3, "span": 0.09, "lip_thickness": 1e-3, "film_htc": "seban1960"}
+    g.add_element(SlotFilmElement("slot", "supply", "hout", **slot))
+    g.walls["w0"].film, g.walls["w0"].film_end = "slot", 0.1
+    # Heat that passes through the gas: what h is counts also where that all but rests.
+    g.add_wall(ThermalWall("loss", "h_0", None, side_b=HeatLoss(T_ext=900.0, h=900.0)))
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0())  # noqa: SLF001
+    flows = {"h_in": m, "h_0": m, "h_t": m, "p_cool": half, "p_cooler": half}
+    for name, v in (flows | {"slot": 2.0 * half}).items():
+        x[s.unknown_names.index(f"{name}.m_dot")] = v
+    assert _worst_T_slope(s, x) < 1e-6
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+    side = _WallReader(s, x, ctx).exchange(g.walls["w0"]).a
+    film = side.ch.film
+    assert film["film_h"] == side.ch.h
+    part = (film["film_h"] - film["film_h_duct"]) / (film["film_h_film"] - film["film_h_duct"])
+    assert 0.0 < part <= (0.5 if m < 1e-6 else 1.0)
+
+
 def test_the_film_reported_is_the_one_that_acts() -> None:
     """Also where it fades: its parts give the T_aw reported."""
     for m in (3e-6, 5e-7, 1e-7):
@@ -403,6 +485,26 @@ def test_an_adiabatic_wall_reads_its_gas_where_the_others_do() -> None:
     assert r["i.T_hot"] < 1490.0
 
 
+def test_an_adiabatic_walls_report_does_not_hang_on_the_order_of_walls() -> None:
+    """Beside a wall at the mean and one with a given flame, at the inlets."""
+    got = []
+    for first in ("plain", "flame"):
+        g = _walled()
+        plain = g.walls.pop("w0")
+        flame = ThermalWall(
+            "f", "h_0", None, side_b=HeatLoss(T_ext=700.0, h=90.0), radiation_a=FLAME
+        )
+        for wall in (plain, flame) if first == "plain" else (flame, plain):
+            g.add_wall(wall)
+        g.add_wall(ThermalWall("bare", "h_0", None, side_b="adiabatic"))
+        g.add_wall(ThermalWall("lit", "h_0", None, side_b="adiabatic", radiation_a=FLAME))
+        r = _solved(g)[1]
+        assert r["bare.T_hot"] == pytest.approx(r["w0.T_aw_a"], abs=1e-6)
+        assert r["lit.T_aw_a"] == pytest.approx(r["f.T_aw_a"], abs=1e-6)
+        got.append((r["bare.T_hot"], r["lit.T_hot"]))
+    assert got[0] == pytest.approx(got[1], abs=1e-6)
+
+
 def test_a_look_at_gas_colder_than_its_properties_go() -> None:
     """The search for the means may step below 0 K, where no radiation is defined."""
     g = _walled(radiation_a=GLOW)
@@ -410,6 +512,6 @@ def test_a_look_at_gas_colder_than_its_properties_go() -> None:
     reader = _WallReader(s, np.array(r["__x_solution__"]), s._last_solve_ctx)  # noqa: SLF001
     walls = [reader._read_alone(g.walls["w0"])]  # noqa: SLF001
     streams = {"h_0": walls[0].a, "c_0": walls[0].b}
-    at, by_T = reader._at_means(walls, streams, {"h_0": 0, "c_0": 1}, np.array([-50.0, 500.0]))  # noqa: SLF001
+    at, by_T, _ = reader._at_means(walls, streams, {"h_0": 0, "c_0": 1}, np.array([-50.0, 500.0]))  # noqa: SLF001
     assert at[0].a.gas.Tt == cb.T_FLOOR
     assert not by_T[:, 0].any() and by_T[:, 1].any()

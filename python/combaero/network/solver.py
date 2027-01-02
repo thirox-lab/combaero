@@ -178,6 +178,7 @@ class _WallSet:
         inputs: tuple[list[Any], list[Any]],
         streams: dict[str, "_WallSide"],
         by_T: np.ndarray,
+        gases: dict[str, Any],
     ) -> None:
         self.walls = walls
         self.settled = settled
@@ -187,6 +188,8 @@ class _WallSet:
         #: [5 wall + input, stream]: the slopes of each wall's inputs (UA, drive, C_a,
         #: C_b, share) by the streams' mean temperatures they are taken at (#1712).
         self.by_T = by_T
+        #: Each stream's gas at its mean temperature (``_WallReader._at_means``).
+        self.gases = gases
         #: The slopes in the unknowns, a row per wall's heat and per heat a stream
         #: takes up, once the relay has asked for them.
         self.by_wall: np.ndarray | None = None
@@ -476,16 +479,14 @@ class _WallReader:
         return None
 
     def along(self, side: _WallSide, adiabatic: Any) -> _WallSide:
-        """The side of an ``adiabatic`` wall, at the mean temperature of its stream
-        where other walls heat or cool that."""
+        """The side of an ``adiabatic`` wall, in its stream's gas as the other walls
+        that stream washes read it."""
         for wall in self._solver.network.walls.values():
             if wall.adiabatic or side.eid not in wall.endpoints:
                 continue
             ex = self.exchange(wall)
-            if ex is None or side.eid not in ex.shared[0].streams:
-                return side
-            at = next(s for s in (ex.a, ex.b) if s is not None and s.eid == side.eid)
-            return replace(at, ch=self._under_film(adiabatic, at.obj, at.bare, at.gas, at.rise))
+            if ex is not None:
+                return self._side_at_mean(adiabatic, side, ex.shared[0].gases)
         return side
 
     def set_of(self, wall: Any) -> _WallSet:
@@ -538,9 +539,9 @@ class _WallReader:
             bounds = min(around) + ahead, max(around) + ahead
 
         def look(T: np.ndarray) -> _AtMeans:
-            at, by_T = self._at_means(walls, streams, number, T)
+            at, by_T, gases = self._at_means(walls, streams, number, T)
             res, inputs = heat(at, False)
-            return _AtMeans(T, T - np.asarray(res.T_mean), at, by_T, res, inputs)
+            return _AtMeans(T, T - np.asarray(res.T_mean), at, by_T, res, inputs, gases)
 
         def inverse_slopes(p: _AtMeans) -> np.ndarray:
             by_input = _by_inputs(heat(p.at, True)[0].dT_mean, p.T.size, len(walls))
@@ -555,7 +556,7 @@ class _WallReader:
                 f"walls {', '.join(key)}: the mean temperatures of their gases do not settle"
             )
         self._ctx.wall_means[key] = (found.T, J)
-        return _WallSet(walls, found.at, found.res, found.inputs, streams, found.by_T)
+        return _WallSet(walls, found.at, found.res, found.inputs, streams, found.by_T, found.gases)
 
     def _mixed(self, eid: str) -> MixedGas | None:
         """The gas in a duct next to rest, once per pass."""
@@ -570,9 +571,10 @@ class _WallReader:
         streams: dict[str, _WallSide],
         number: dict[str, int],
         T: np.ndarray,
-    ) -> tuple[list[_WallExchange], np.ndarray]:
+    ) -> tuple[list[_WallExchange], np.ndarray, dict[str, Any]]:
         """The walls with their streams' gas at the temperatures ``T``, no colder than
-        its properties go, and the slopes of their inputs by ``T``."""
+        its properties go, the slopes of their inputs by ``T``, and those gases: what
+        they are, where they mix, and the surfaces' results in them."""
         gases: dict[str, tuple[NetworkMixtureState, MixedGas | None, Any]] = {}
         for (eid, side), at in zip(streams.items(), T.tolist(), strict=True):
             gas = copy.copy(side.state)
@@ -585,24 +587,10 @@ class _WallReader:
                 )  # fmt: skip
             gases[eid] = gas, m, self._bare(side.obj, gas)
 
-        def at_mean(wall: Any, side: _WallSide | None) -> _WallSide | None:
-            if side is None or side.eid not in gases:
-                return side
-            gas, m, bare = gases[side.eid]
-            part, dpart = 1.0, 0.0
-            if _has_given_source(wall):
-                fade, dfade = self._solver._stream_fade(side.obj, side.state)
-                part, dpart = 1.0 - fade, -dfade
-                gas = copy.copy(gas)
-                gas.Tt = float(side.state.Tt) + part * (gas.Tt - float(side.state.Tt))
-                bare = self._bare(side.obj, gas) if part or m is not None else side.bare
-            ch = self._under_film(wall, side.obj, bare, gas, gas.Tt - float(side.state.Tt))
-            return replace(side, bare=bare, ch=ch, gas=gas, mixed=m, part=part, dpart=dpart)
-
         by_T = np.zeros((_INPUTS * len(walls), T.size))
         out = []
         for w, ex in enumerate(walls):
-            a, b = at_mean(ex.wall, ex.a), at_mean(ex.wall, ex.b)
+            a, b = (self._side_at_mean(ex.wall, side, gases) for side in (ex.a, ex.b))
             assert a is not None
             now = replace(ex, a=a, b=b, result=self._coupling(ex.wall, a, b))
             rows = by_T[_INPUTS * w : _INPUTS * (w + 1)]
@@ -628,7 +616,24 @@ class _WallReader:
                 rows[2, k] += now.cap_a.dT_aw * ends[0] + now.cap_a.dT_aw_other * ends[1]
                 rows[3, k] += now.cap_b.dT_aw * ends[1] + now.cap_b.dT_aw_other * ends[0]
             out.append(now)
-        return out, by_T
+        return out, by_T, gases
+
+    def _side_at_mean(
+        self, wall: Any, side: _WallSide | None, gases: dict[str, Any]
+    ) -> _WallSide | None:
+        """The wall's side in its stream's gas at the mean."""
+        if side is None or side.eid not in gases:
+            return side
+        gas, m, bare = gases[side.eid]
+        part, dpart = 1.0, 0.0
+        if _has_given_source(wall):
+            fade, dfade = self._solver._stream_fade(side.obj, side.state)
+            part, dpart = 1.0 - fade, -dfade
+            gas = copy.copy(gas)
+            gas.Tt = float(side.state.Tt) + part * (gas.Tt - float(side.state.Tt))
+            bare = self._bare(side.obj, gas) if part or m is not None else side.bare
+        ch = self._under_film(wall, side.obj, bare, gas, gas.Tt - float(side.state.Tt))
+        return replace(side, bare=bare, ch=ch, gas=gas, mixed=m, part=part, dpart=dpart)
 
     def _coupling(self, wall: Any, a: _WallSide, b: _WallSide | None) -> Any:
         """The wall between its sides' gases as they are."""
@@ -679,10 +684,10 @@ def _has_given_source(wall: Any) -> bool:
 
 def _by_gas(d: Any, side: str, at: _WallSide) -> float:
     """The slope of a wall's quantity with the slopes ``d`` (``_WallSlopes``) by the
-    temperature of the gas on one side: through h, T_aw, the gas a film is defined
-    against, and radiation."""
+    temperature of the gas on one side: through h, T_aw, a film's own gas and coolant,
+    and radiation."""
     d_h, d_T, d_gas = (getattr(d, f"{q}_{side}") for q in ("h", "T_aw", "Tt"))
-    by_T_aw = float(at.ch.dT_aw_dT) + float(getattr(at.ch, "dT_aw_dT_inf", 0.0))
+    by_T_aw = float(at.ch.dT_aw_dT) + float(getattr(at.ch, "dT_aw_drise", 0.0))
     return d_h * float(at.ch.dh_dT) + d_T * by_T_aw + d_gas
 
 
@@ -702,6 +707,7 @@ class _AtMeans(NamedTuple):
     by_T: np.ndarray
     res: Any
     inputs: tuple[list, list]
+    gases: dict[str, Any]
 
     @property
     def size(self) -> float:
@@ -7455,8 +7461,8 @@ class NetworkSolver:
         pass_state: _PassState | None = None,
     ) -> Any:
         """A wall side's surface result ``bare`` under the wall's film (#386), its
-        ``gas`` warmer than at the inlet by ``rise``: so is the undiluted gas the film
-        is defined against (#694).
+        ``gas`` warmer than at the inlet by ``rise``: so are the undiluted gas the film
+        is defined against (#694) and its coolant.
 
         The film reads each source's flow and its supply node's temperature;
         ``lagged`` reads those nodes as the propagation does (a back-edge gives
