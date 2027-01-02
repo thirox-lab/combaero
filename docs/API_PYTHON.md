@@ -1358,6 +1358,9 @@ sol = cb.orifice_flow_thermo(T=300.0, P=2e5, X=air, P_back=1e5, A=1e-4, Cd=0.65)
 Z = cb.orifice_impedance_with_flow(freq=500.0, u_bias=2.0, u_grazing=10.0, d_orifice=1e-3,
                                    l_orifice=1e-3, porosity=0.05, Cd=0.7, rho=1.2, c=340.0)
 ```
+The resistance by flow past the holes, `u_grazing / (2 c porosity)`, is too high: against NASA
+CR-3177 (cross-source, `validation/acoustics/`) by 34 % in the median for single holes of 0.9 to
+7 mm and by 63 % for groups, as it leaves out the boundary layer they sit in (#1702).
 
 ### Pressure and Flow Calculations
 ```python

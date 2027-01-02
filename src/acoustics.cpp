@@ -732,7 +732,7 @@ std::complex<double> orifice_impedance_with_flow(
     // R_bias = M_b / (sigma * Cd^2)
     double R_bias = M_bias / (porosity * Cd * Cd);
 
-    // Grazing flow resistance (Howe 1979, Bourquard & Noiray 2019)
+    // Grazing flow resistance; its source and accuracy: see the header (#1702)
     // R_grazing = M_g / (2*sigma)
     double R_grazing = M_grazing / (2.0 * porosity);
 
