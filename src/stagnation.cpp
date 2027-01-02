@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -466,8 +467,29 @@ SonicStaticState sonic_static_state(double Tt, double G,
   return out;
 }
 
-DuctStaticState duct_static_state(double Tt, double Pt, double G,
-                                  const std::vector<double> &X) {
+namespace {
+// The critical pressure ratio of a duct's gas, or none where its flux is far from
+// choking: where a static at kSlowPressureRatio of Pt would pass more. No static
+// passes more than the sonic one, so what chokes is never taken for slow, and the
+// limit decides on the time only. Finding the ratio takes several times as long as
+// all the rest of the state, which then does not need it.
+std::optional<double> sonic_ratio_if_near(double Tt, double Pt, double G,
+                                          const std::vector<double> &X) {
+  // 0.7: up to Mach 0.7 in air. 0.9 ends at 0.4 and 0.99 below 0.2; below 0.6,
+  // where gases choke, the flux falls again and so does the reach.
+  constexpr double kSlowPressureRatio = 0.7;
+  Tt = Tt > thermo::T_FLOOR ? Tt : thermo::T_FLOOR;
+  Pt = Pt > thermo::P_FLOOR ? Pt : thermo::P_FLOOR;
+  const double lnPtP = chamber_static_state(Tt, kSlowPressureRatio * Pt, std::abs(G), X).lnPtP;
+  if (lnPtP + std::log(kSlowPressureRatio) <= 0.0) {
+    return std::nullopt;
+  }
+  return critical_pressure_ratio(Tt, Pt, X);
+}
+
+// duct_static_state with the ``sonic_ratio`` of sonic_ratio_if_near.
+DuctStaticState duct_state(double Tt, double Pt, double G, const std::vector<double> &X,
+                           std::optional<double> sonic_ratio) {
   // An unphysical iterate is evaluated at the floors, finite; the partials
   // in a floored argument are then zero.
   const bool T0_floored = !(Tt > thermo::T_FLOOR);
@@ -489,10 +511,10 @@ DuctStaticState duct_static_state(double Tt, double Pt, double G,
   };
   DuctStaticState out{};
   ChamberStaticState cs{};
-  const double P_star = critical_pressure_ratio(Tt, Pt, X) * Pt;
+  const double P_star = sonic_ratio.value_or(0.5) * Pt;
   double u_lo = std::log(P_star / Pt);
   double u_hi = 0.0;
-  if (eval(u_lo, cs) > 0.0) {
+  if (sonic_ratio && eval(u_lo, cs) > 0.0) {
     // Beyond choke: the sonic state, independent of G. T* from the energy
     // balance at M = 1 (sonic_static_state, Newton to 1e-13 Tt) and P* on
     // the isentrope through (Tt, Pt), ln(Pt / P*) = (s(Tt) - s(T*)) / R --
@@ -593,6 +615,12 @@ DuctStaticState duct_static_state(double Tt, double Pt, double G,
   }
   return out;
 }
+}  // namespace
+
+DuctStaticState duct_static_state(double Tt, double Pt, double G,
+                                  const std::vector<double> &X) {
+  return duct_state(Tt, Pt, G, X, sonic_ratio_if_near(Tt, Pt, G, X));
+}
 
 namespace {
 
@@ -646,12 +674,16 @@ DuctStaticState duct_htc_static_state(double Tt, double Pt, double G,
   if (!(Tt > thermo::T_FLOOR) || !(Pt > thermo::P_FLOOR)) {
     return duct_static_state(Tt, Pt, G, X);
   }
-  const double Gs = mass_flux_isentropic(Tt, Pt, critical_pressure_ratio(Tt, Pt, X) * Pt, X);
+  const std::optional<double> sonic_ratio = sonic_ratio_if_near(Tt, Pt, G, X);
+  if (!sonic_ratio) {
+    return duct_state(Tt, Pt, G, X, sonic_ratio);
+  }
+  const double Gs = mass_flux_isentropic(Tt, Pt, *sonic_ratio * Pt, X);
   const double w = kDuctHtcSonicMargin;
   const double a = 1.0 - 2.0 * w;
   const double g = G / Gs;
   if (g <= a) {
-    return duct_static_state(Tt, Pt, G, X);
+    return duct_state(Tt, Pt, G, X, sonic_ratio);
   }
   // g_eff = g - (g - a)^2 / (4 w) on [a, 1]: value and slope meet g at a and
   // the cap 1 - w (slope 0) at 1.
@@ -661,7 +693,7 @@ DuctStaticState duct_htc_static_state(double Tt, double Pt, double G,
     ge = g - (g - a) * (g - a) / (4.0 * w);
     dge = 1.0 - (g - a) / (2.0 * w);
   }
-  DuctStaticState s = duct_static_state(Tt, Pt, ge * Gs, X);
+  DuctStaticState s = duct_state(Tt, Pt, ge * Gs, X, sonic_ratio);
   // G_eff = Gs(Tt, Pt) ge(G / Gs): d/dG = dge, d/dGs = ge - g dge.
   const double dGs_dT0 = sonic_flux_and_slopes(Tt, Pt, X, false).dG_dTt;
   const double dGs_dP0 = Gs / Pt;
