@@ -1596,16 +1596,19 @@ NTU ~ 1 and drove a stalled stream below 0 K.
     wall shared its streams.
 - **h and the layers' k(T) are taken at each stream's mean temperature along its
   walls (#1712),** which comes with the heat: the two are solved together. In a duct
-  that hardly flows (below some 1e-6 kg/s) the gases at its two ends have mixed by
-  diffusion, and h is that mixture's. Walls that radiate or carry a film, and those
-  joined with them through streams, keep the state at the inlets.
+  that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
+  its two ends have mixed by diffusion, and h is that mixture's. Walls that radiate or
+  carry a film, and those joined with them through streams, keep the state at the
+  inlets, and the plate's side of an impingement plate's wall that of the jets.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
   change much along it: with h at the mean the outlets of several walls on one air
   stream are off by 0.1 % of the temperature span on average at 1 NTU a wall, 0.3 %
   at 3 and 0.5 % at 10, up to 3.3 %.
 - **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are
   averages along the wall, so that `Q = UA (T_aw_a - T_aw_b)`; the wall's hot end is
-  hotter than that. For walls that radiate or carry a film they hold at the inlets.
+  hotter than that. For walls that radiate or carry a film they hold at the inlets,
+  on an impingement plate's side at the jets' temperature. An element's own `htc` and
+  `T_aw` stay those at its inlet.
   Further `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
   (`Q / (C_min dT)`, of the wall alone where it shares a stream),
   `{wall}.counterflow` (1.0 or 0.0).

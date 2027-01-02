@@ -723,6 +723,41 @@ TEST(WallSet, GasesNextToRestAmongThemselves) {
   EXPECT_NEAR(r.Q[1], -C_far * drop, 1e-3 * C_far * 100.0);
 }
 
+// Gases that all but rest and see only each other come to one temperature, by the
+// ratio of what they carry alone. It had a rounding of 11 K at 1e-16 kg/s, and was
+// without bound at 1e-18.
+TEST(WallSet, AClosedGroupAtRestHasOneTemperature) {
+  const std::vector<double> T = {300.0, 1500.0, 700.0, 1100.0};
+  const std::vector<double> part = {1.0, 3.0, 0.2, 5.0};
+  for (const bool counter : {false, true}) {
+    for (const double flow : {1e-12, 1e-14, 1e-16, 1e-18, 1e-22}) {
+      std::vector<WallOnStreams> walls(3);
+      std::vector<SharedStream> gases(4);
+      double heat = 0.0;
+      double carried = 0.0;
+      for (std::size_t i = 0; i < 4; ++i) {
+        gases[i] = {flow * part[i], T[i], {}, 1000.0};
+        heat += part[i] * T[i];
+        carried += part[i];
+      }
+      for (std::size_t j = 0; j < 3; ++j) {
+        walls[j].stream_a = static_cast<int>(j);
+        walls[j].stream_b = static_cast<int>(j) + 1;
+        walls[j].UA = 0.3 * static_cast<double>(j + 1);
+        walls[j].dT = T[j] - T[j + 1];
+        walls[j].counterflow = counter && j == 1;
+      }
+      const auto r = wall_set_exchange_and_jacobian(walls, gases);
+      double sum = 0.0;
+      for (std::size_t i = 0; i < 4; ++i) {
+        sum += r.heat[i];
+        EXPECT_NEAR(r.T_mean[i], counter ? r.T_mean[0] : heat / carried, 2e-2) << flow;
+      }
+      EXPECT_NEAR(sum, 0.0, 1e-8 * flow * 1000.0 * heat) << flow;
+    }
+  }
+}
+
 // Each stream's mean along its walls, and the heat it takes up, against its own
 // equation: C rise = sum UA (T_far - T_mean), T_far fixed or the other's mean. In
 // closed form for a lone wall, from the slices beside one that passes nothing, and

@@ -23,18 +23,18 @@ import combaero as cb
 
 from .components import MassFlowBoundary, MomentumChamberNode, PlenumNode, PressureBoundary
 
-# Density times diffusivity [kg/(m s)]. Molecules alone: 5e-5, air's viscosity at
-# 700 K over a Schmidt number of 0.7; gases hundreds of kelvin apart are stirred far
-# faster by their own weight. And the solver settles flows to some 5e-9 kg/s: the
-# gas must not change over less. Of 40 random meshes of air, steam, CO2 and methane
-# at rest between walls, those with an outlet over 1 K apart from four nudged
-# starts, and the worst: 4 (7.8 K) at 1.5e-5, 3 (2.6 K) at 5e-5, none (0.20 K) at
-# 5e-4, none (0.31 K) at 5e-3, none (0.08 K) at 5e-2.
-RHO_D = 2e-3
+# Density times diffusivity [kg/(m s)]: air's viscosity at 700 K over a Schmidt number
+# of 0.7.
+RHO_D = 5e-5
+# Flow that mixes them besides [kg/s]: the gas must not change over less than the
+# solver settles flows to, some 5e-9 kg/s. Of 40 random meshes of air, steam, CO2 and
+# methane at rest between walls, those with an outlet over 1 K apart from four nudged
+# starts, and the worst: 3 (2.6 K) without it, none (0.40 K) at 2e-8, none (0.07 K) at
+# 1e-7, (0.34 K) at 2e-7, (0.05 K) at 4e-7, (0.39 K) at 2e-6, (0.03 K) at 2e-5.
+SETTLED_FLOW = 2e-7
 # Flow over diffusion of a duct from which on it brings its upstream gas alone: the
-# other's weight is 4e-18 of it there. What other ducts at rest still give the node
-# is dropped with it: outlets beside ducts at rest between methane and CO2 step by
-# 6 mK there.
+# other's weight is 4e-18 of it there, 4e-3 at 8 and 1e-9 at 24. What other ducts at
+# rest still give the node is dropped with it, a step of some mK at 40.
 MOST_PE = 40.0
 
 
@@ -79,24 +79,34 @@ def _own_gas(boundary: Any) -> np.ndarray:
 class GasMixing:
     """The ducts of a network, for what gas is in those next to rest."""
 
-    def __init__(self, network: Any, unknown_indices: dict[str, list[int]]) -> None:
+    def __init__(self, network: Any, flows: dict[str, int]) -> None:
+        """``flows``: the flow unknown of each element with one inlet and one outlet.
+        Nodes at any other, a tee or a chamber, keep the gas of the steady flow."""
         self._nodes = network.nodes
+        self._at_junctions = {
+            n
+            for eid, el in network.elements.items()
+            if eid not in flows
+            for n in el.all_source_nodes() + el.all_sink_nodes()
+        }
         self._ducts: dict[str, _Link] = {}
         self._at: dict[str, list[_Link]] = {}
-        for eid, el in network.elements.items():
-            a, b = str(getattr(el, "from_node", "")), str(getattr(el, "to_node", ""))
-            own = unknown_indices.get(eid, [])
-            if a not in self._nodes or b not in self._nodes or a == b or not own:
+        for eid, index in flows.items():
+            el = network.elements[eid]
+            a, b = el.from_node, el.to_node
+            if a == b:
                 continue
             area = float(getattr(el, "area", None) or 1e-4)
             length = float(getattr(el, "length", None) or math.sqrt(area))
-            link = _Link(a, b, own[0], RHO_D * area / length)
+            link = _Link(a, b, index, RHO_D * area / length + SETTLED_FLOW)
             self._ducts[eid] = link
             self._at.setdefault(a, []).append(link)
             self._at.setdefault(b, []).append(link)
 
     def _mixes(self, node: str, x: np.ndarray) -> bool:
         """Whether gas reaches the node by diffusion. Not one with a gas of its own."""
+        if node in self._at_junctions:
+            return False
         if type(self._nodes[node]) not in (PlenumNode, MomentumChamberNode, MassFlowBoundary):
             return False
         return any(abs(float(x[k.flow])) < MOST_PE * k.g for k in self._at[node])

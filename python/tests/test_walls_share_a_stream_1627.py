@@ -600,9 +600,9 @@ def test_a_shared_stream_turns_round_without_a_step() -> None:
         s._propagate_states(x, with_relay=False, ctx=ctx)
         return [float(ctx.nodes[n].Tt) for n in ("a_mix", "c_mix")]
 
-    for q in (1e-13, 1e-11, 1e-9):
-        assert outlets(q) == pytest.approx(outlets(-q), abs=1e-2)
-        assert outlets(0.0) == pytest.approx(outlets(q), abs=1e-2)
+    for q, tol in ((1e-13, 1e-3), (1e-11, 1e-3), (1e-9, 1e-2)):
+        assert outlets(q) == pytest.approx(outlets(-q), abs=tol)
+        assert outlets(0.0) == pytest.approx(outlets(q), abs=tol)
     # At rest it carries heat too, from the hot duct to the cold one (#1710).
     assert outlets(0.0)[1] > 305.0
 

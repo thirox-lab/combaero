@@ -15,10 +15,15 @@ from combaero.network import (
     ChannelElement,
     ConvectiveSurface,
     FlowNetwork,
+    HeatLoss,
     MassFlowBoundary,
+    MomentumChamberNode,
+    MultiPortChamberElement,
+    NetworkMixtureState,
     NetworkSolver,
     PlenumNode,
     PressureBoundary,
+    TeeJunctionElement,
     ThermalWall,
     WallLayer,
     _gas_mixing,
@@ -220,7 +225,7 @@ def test_gases_at_rest_mix(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_gases_that_mix_hold_over_what_the_solver_settles(monkeypatch: pytest.MonkeyPatch) -> None:
     """Flows come out to some 5e-9 kg/s: the gas must not change over less. By
-    molecules alone it does (RHO_D 5e-5: 2 % of the heat)."""
+    molecules alone it does."""
 
     def change() -> float:
         s = NetworkSolver(_two_gases())
@@ -233,7 +238,7 @@ def test_gases_that_mix_hold_over_what_the_solver_settles(monkeypatch: pytest.Mo
         return max(abs(heat(m) / heat(0.0) - 1.0) for m in (-5e-9, 5e-9))
 
     assert change() < 2e-3
-    monkeypatch.setattr(_gas_mixing, "RHO_D", 5e-5)
+    monkeypatch.setattr(_gas_mixing, "SETTLED_FLOW", 0.0)
     assert change() > 1e-2
 
 
@@ -288,3 +293,59 @@ def test_the_gas_of_a_dead_end_is_what_reaches_it() -> None:
     got = s._mixing().in_duct("d", x, lambda n: _pure("CH4"))  # noqa: SLF001
     assert got is not None
     assert pytest.approx(np.asarray(_AIR), abs=1e-12) == got.Y
+
+
+@pytest.mark.parametrize("kind", ["chamber", "tee"])
+def test_the_gas_behind_a_junction_is_what_it_joins(kind: str) -> None:
+    """1 part air and 4 parts methane, slowly: taken for a duct with one inlet, a
+    chamber gave the wall behind it the wrong gas, h 1.6 instead of 8."""
+    g = FlowNetwork()
+    for n, m, Y in (("ai", 3e-6, _AIR), ("bi", 1.2e-5, _pure("CH4"))):
+        g.add_node(MassFlowBoundary(n, m_dot=m, Tt=600.0, Y=Y))
+    g.add_node(PressureBoundary("o", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    for n in "abc":
+        g.add_node(MomentumChamberNode(n) if kind == "chamber" else PlenumNode(n))
+    if kind == "chamber":
+        g.add_element(
+            MultiPortChamberElement(
+                "j",
+                inlet_nodes=["a", "b"],
+                outlet_nodes=["c"],
+                inlet_angles_deg=[0.0, 90.0],
+                outlet_angles_deg=[0.0],
+                flow_direction="merge",
+            )
+        )
+    else:
+        at = {"common_node": "c", "straight_node": "a", "branch_node": "b"}
+        g.add_element(TeeJunctionElement("j", **at, theta=1.57, tee_type="merging"))
+    for e, a, b, area in (("da", "ai", "a", None), ("db", "bi", "b", None), ("d", "c", "o", 0.03)):
+        _duct(g, e, a, b, 0.1, area)
+    g.add_wall(ThermalWall("w", "d", None, side_b=HeatLoss(T_ext=1200.0, h=1e3)))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    Y = (0.2 * np.asarray(_AIR) + 0.8 * np.asarray(_pure("CH4"))).tolist()
+    gas = NetworkMixtureState(1.0e5, 1.0e5, Tt=r["w.T_aw_a"], m_dot=1.5e-5, Y=Y)
+    assert r["w.h_a"] == pytest.approx(g.elements["d"].htc_and_T(gas).h, rel=2e-3)
+
+
+def test_gases_mix_up_to_where_it_no_longer_matters() -> None:
+    """Past MOST_PE a duct's far gas is left out: next to none of it is left there."""
+    g = FlowNetwork()
+    g.add_node(PressureBoundary("l", Pt=1.0e5, Tt=300.0, Y=_pure("CH4")))
+    g.add_node(PressureBoundary("r", Pt=1.0e5, Tt=300.0, Y=_pure("CO2")))
+    _duct(g, "d", "l", "r", 0.004, 0.005)
+    s = NetworkSolver(g)
+    x = np.zeros(len(s._build_x0()))  # noqa: SLF001
+    mixing = s._mixing()  # noqa: SLF001
+    i = s.unknown_names.index("d.m_dot")
+    most = _gas_mixing.MOST_PE * mixing._ducts["d"].g  # noqa: SLF001
+
+    def far(m: float) -> float | None:
+        x[i] = m
+        got = mixing.in_duct("d", x, lambda n: _AIR)
+        return None if got is None else float(got.Y[cb.species_index_from_name("CO2")])
+
+    assert far(0.0) == pytest.approx(0.5, abs=1e-12)
+    assert far(1.000001 * most) is None
+    assert 0.0 < far(0.999999 * most) < 1e-8

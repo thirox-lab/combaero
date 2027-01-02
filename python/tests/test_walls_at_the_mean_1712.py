@@ -6,6 +6,8 @@ a gas at rest a matter of which end it last came from.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -15,11 +17,13 @@ from combaero.network import (
     ChannelElement,
     ConvectiveSurface,
     FlowNetwork,
+    HeatLoss,
     MassFlowBoundary,
     NetworkMixtureState,
     NetworkSolver,
     PlenumNode,
     PressureBoundary,
+    RibbedModel,
     ThermalWall,
     WallLayer,
 )
@@ -53,7 +57,7 @@ def _side_by_side(pieces: int, third: bool = False) -> tuple[np.ndarray, dict]:
 
 @pytest.mark.parametrize("third", [False, True])
 def test_a_wall_in_one_piece_is_nearly_that_in_many(third: bool) -> None:
-    """1.9 K and 2.4 K off over 1200 K, where h at the inlets left 12 and 10, and a
+    """1.8 K and 2.4 K off over 1200 K, where h at the inlets left 12 and 10, and a
     quarter of it with each halving, where it was half."""
     exact = _side_by_side(24, third)[0]
     off = [np.abs(_side_by_side(n, third)[0] - exact).max() for n in (1, 2, 4)]
@@ -93,8 +97,8 @@ def test_what_is_reported_is_the_walls_average() -> None:
 @pytest.mark.parametrize("m", [1e-5, 3e-5, 1e-4])
 def test_cold_gas_that_creeps_past_a_hot_one(m: float) -> None:
     """Cold at the inlet and hot all along: its h is some five times the inlet's. The
-    slopes of the means point the wrong way there, and following them it kept the
-    inlet's h without a word."""
+    slopes of the means point the wrong way there. Following them to the bound and no
+    further it kept the inlet's h without a word."""
     g = FlowNetwork()
     for e, flow, T in (("h", 0.1, 1950.0), ("c", m, 260.0)):
         g.add_node(MassFlowBoundary(f"{e}0", m_dot=flow, Tt=T, Y=_AIR))
@@ -108,6 +112,88 @@ def test_cold_gas_that_creeps_past_a_hot_one(m: float) -> None:
     gas = NetworkMixtureState(2e5, 2e5, Tt=r["w.T_aw_b"], m_dot=m, Y=_AIR)
     assert r["w.T_aw_b"] > 900.0
     assert r["w.h_b"] == pytest.approx(duct.htc_and_T(gas).h, rel=1e-6)
+
+
+@pytest.mark.parametrize("m", [0.98e-3, 1.0e-3, 1.02e-3])
+def test_a_duct_heated_through_transition(m: float) -> None:
+    """h falls so fast with the gas's temperature that full steps towards the mean go
+    to and fro, 200 K apart: an ordinary duct with one wall was refused."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("a", m_dot=m, Tt=300.0, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=2e5, Tt=300.0, Y=_AIR))
+    size = {"length": 0.62, "diameter": 0.0135, "surface": ConvectiveSurface(area=0.0561)}
+    g.add_element(ChannelElement("d", "a", "b", **size))
+    g.add_wall(ThermalWall("w", "d", None, side_b=HeatLoss(T_ext=1631.0, h=622.0)))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    gas = NetworkMixtureState(2e5, r["a.Pt"], Tt=r["w.T_aw_a"], m_dot=m, Y=_AIR)
+    assert r["w.h_a"] == pytest.approx(g.elements["d"].htc_and_T(gas).h, rel=1e-3)
+    # An adiabatic wall on the same duct reads the same gas.
+    g.add_wall(ThermalWall("i", "d", None, side_b="adiabatic"))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["i.T_hot"] == pytest.approx(r["w.T_aw_a"], abs=1e-9)
+
+
+@pytest.mark.parametrize("ducts", [3, 5])
+def test_ducts_at_rest_side_by_side_solve(ducts: int) -> None:
+    """Between boundaries at one pressure, with walls between neighbours only: their
+    common temperature comes out to a rounding, and a converged solve was lost to it
+    in the report."""
+    for seed in range(6):
+        g = FlowNetwork()
+        for i in range(ducts):
+            T = (1500.0, 300.0)[i % 2]
+            g.add_node(PressureBoundary(f"a{i}", Pt=1e5, Tt=T, Y=_AIR))
+            g.add_node(PressureBoundary(f"b{i}", Pt=1e5, Tt=700.0, Y=_AIR))
+            surface = ConvectiveSurface(area=0.02 * (1 + i), model=RibbedModel())
+            size = {"length": 0.5, "diameter": 0.01 + 0.005 * i, "surface": surface}
+            g.add_element(ChannelElement(f"d{i}", f"a{i}", f"b{i}", **size))
+        for i in range(1, ducts):
+            g.add_wall(ThermalWall(f"w{i}", f"d{i - 1}", f"d{i}", layers=[WallLayer(1e-3, 20.0)]))
+        s = NetworkSolver(g)
+        x = np.array(s._build_x0())  # noqa: SLF001
+        x *= 1.0 + 1e-3 * np.random.default_rng(seed).normal(size=x.size)
+        r = s.solve(x0=x, timeout=30.0)
+        assert r["__success__"], r["__message__"]
+
+
+def _search(mean: Callable[[float], float], start: float) -> tuple[float | None, int]:
+    """``_settle_means`` for one gas between 300 and 1500 K whose mean temperature is
+    ``mean`` of the one its h is taken at, and how often it looked."""
+    looked = []
+
+    def look(T: np.ndarray) -> object:
+        looked.append(float(T[0]))
+        off = T - np.array([mean(float(T[0]))])
+        return solver_module._AtMeans(T, off, [], np.zeros((1, 1)), None, ([], []))  # noqa: SLF001
+
+    def inverse(p: object) -> np.ndarray:
+        t = float(p.T[0])
+        return np.array([[1.0 / (1.0 - (mean(t + 1e-3) - mean(t - 1e-3)) / 2e-3)]])
+
+    at = np.array([300.0]), np.array([1500.0])
+    got = solver_module._settle_means(look, inverse, at, np.array([start]), None, True, 1500.0)[0]  # noqa: SLF001
+    return None if got is None else float(got.T[0]), len(looked)
+
+
+def test_the_search_for_the_means() -> None:
+    def creeping(T: float) -> float:  # its slope is 2 at 300 K
+        return 1400.0 - 800.0 * np.exp(-(T - 300.0) / 400.0)
+
+    T, n = _search(creeping, 300.0)
+    assert T is not None and T > 1000.0 and n < 15
+
+    def falling(T: float) -> float:  # steeply, through transition
+        return 900.0 - 400.0 * np.tanh((T - 850.0) / 60.0)
+
+    T, n = _search(falling, 300.0)
+    assert pytest.approx(falling(T), abs=1e-6) == T and n < 20
+
+    def rough(size: float) -> Callable[[float], float]:  # no step gets below it
+        return lambda T: 900.0 + size * np.sin(1e7 * T)
+
+    assert _search(rough(5e-3), 300.0)[0] == pytest.approx(900.0, abs=2e-2)
+    assert _search(rough(10.0), 300.0)[0] is None
 
 
 def test_means_that_do_not_settle_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
