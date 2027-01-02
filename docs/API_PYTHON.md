@@ -1614,7 +1614,8 @@ NTU ~ 1 and drove a stalled stream below 0 K.
 - **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are
   averages along the wall, so that `Q = UA (T_aw_a - T_aw_b)`; the wall's hot end is
   hotter than that. With radiation `Q / A` is `h_a (T_aw_a - T_hot) + q_rad_a`, all
-  averages. On an impingement plate's side they hold at the jets' temperature. An
+  averages. On an impingement plate's side they hold at the jets' temperature, and
+  beside a given `T_gas` or `T_casing` at the inlets. An
   element's own `htc` and `T_aw` stay those at its inlet.
   Further `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
   (`Q / (C_min dT)`, of the wall alone where it shares a stream),
@@ -1726,16 +1727,16 @@ Ballal print it (Ch. 8):
   into the face, with `eps_g = 1 - exp[-290 P L (q l_b)^0.5 Tg^-1.5]` (P in
   kPa). `Tg` is the side's stream Tt, `P` its static pressure and `q` its
   fuel/air ratio from its elements (`cb.elemental_fuel_air_ratio`), unless
-  `T_gas`, `pressure` or `fuel_air_ratio` is given. A given `T_gas` holds where the
-  gas enters and keeps its ratio to the gas's temperature along the wall (#1714).
+  `T_gas`, `pressure` or `fuel_air_ratio` is given. A wall with a given `T_gas` or
+  `T_casing` keeps the state at its gases' inlets, and gas beside it can leave past
+  all temperatures around it (#1705).
   `emissivity_model="bordbar2021"` (opt-in, #1071) takes `eps_g` from the
   Bordbar et al. (2021) WSGG instead (`cb.gas_emissivity_bordbar2021_mixture`,
   the side's x_H2O and x_CO2), non-luminous; it refuses `fuel_air_ratio` and
   a `luminosity` other than 1.
 - `CasingRadiation`: `R2 = sigma eps_w eps_c / (eps_c + eps_w (1 - eps_c)
   A_w/A_c) (Tw^4 - Tc^4)` out of the face, to a casing at the side's stream
-  Tt (the book's T3) unless `T_casing` is given (at the inlet, as `T_gas`). The
-  heat goes into that
+  Tt (the book's T3) unless `T_casing` is given. The heat goes into that
   side's stream: in steady state a casing that loses nothing outward hands
   what it absorbs to the annulus air.
 - Each face's radiation adds to its convection in the local wall balance,

@@ -6,6 +6,7 @@ and gas that hardly flows handed on only part of their heat.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -26,6 +27,7 @@ from combaero.network import (
     NetworkSolver,
     PlenumNode,
     PressureBoundary,
+    SlotFilmElement,
     ThermalWall,
     WallLayer,
 )
@@ -251,7 +253,9 @@ def _bridge(T_l: float = 300.0, T_r: float = 1100.0, **wall: Any) -> FlowNetwork
     for k, T in (("h", 1500.0), ("c", 300.0)):
         g.add_node(MassFlowBoundary(f"{k}i", m_dot=1e-3, Tt=T, Y=_AIR))
         g.add_node(PressureBoundary(f"{k}o", Pt=1.0e5, Tt=300.0, Y=_AIR))
-        duct(k, f"{k}i", f"{k}o", 0.03, 0.02)
+        g.add_node(PlenumNode(f"{k}e"))
+        duct(k, f"{k}i", f"{k}e", 0.03, 0.02)
+        duct(f"{k}t", f"{k}e", f"{k}o", 0.03)
     for side, T in (("l", T_l), ("r", T_r)):
         g.add_node(PressureBoundary(f"s{side}", Pt=1.02e5, Tt=T, Y=_AIR))
         g.add_node(PlenumNode(side))
@@ -268,7 +272,7 @@ def _bridge(T_l: float = 300.0, T_r: float = 1100.0, **wall: Any) -> FlowNetwork
 def _heat_across(g: FlowNetwork, m: float) -> float:
     s = NetworkSolver(g)
     x = np.array(s._build_x0())  # noqa: SLF001
-    for name, v in (("h", 1e-3), ("c", 1e-3), ("b", m)):
+    for name, v in (("h", 1e-3), ("ht", 1e-3), ("c", 1e-3), ("ct", 1e-3), ("b", m)):
         x[s.unknown_names.index(f"{name}.m_dot")] = v
     ctx = EvalContext()
     s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
@@ -304,11 +308,89 @@ def test_the_heat_through_gas_at_rest_does_not_depend_on_the_first_guess() -> No
     assert np.ptp(got, axis=0).max() < 0.02
 
 
-def test_a_source_of_given_temperature_keeps_its_ratio_to_the_gas() -> None:
-    """A flame said to be at 1900 K in gas that all but stands still beside a cold wall:
-    it cools with the gas that feeds it. Held at 1900 K it took the gas below 0 K."""
-    r = _solved(_walled(m=1e-5, radiation_a=FLAME))[1]
-    assert 250.0 < r["h_0.Tt_out"] < 410.0
+@pytest.mark.parametrize("T_casing", [450.0, 1000.0, 1400.0])
+def test_a_casing_has_the_temperature_it_is_given(T_casing: float) -> None:
+    """Moved with the gas along the wall, 1000 K was 1287 K, and the heat ran the other
+    way. Such a wall keeps the gases' inlets (#1705)."""
+    spec = replace(COLD_CASING, T_casing=T_casing)
+    r = _solved(_walled(radiation_b=spec))[1]
+    R2 = cb.liner_casing_radiation(r["w0.T_surface_b"], T_casing, 0.7, 0.5, 0.8)[0]
+    assert r["w0.q_rad_b"] == pytest.approx(R2, rel=1e-9)
+    assert r["w0.T_aw_b"] == pytest.approx(400.0, abs=1.0)
+
+
+@pytest.mark.parametrize("m", [1e-5, 1e-4])
+def test_gas_that_hardly_flows_past_a_given_flame_solves(m: float) -> None:
+    """With the flame at 1900 K all along at the means the gas fell below 0 K."""
+    _solved(_walled(m=m, radiation_a=FLAME))
+
+
+@pytest.mark.parametrize("spec", ["bordbar2021", "lefebvre"])
+def test_the_slopes_where_gases_that_radiate_mix(spec: str) -> None:
+    """A duct all but at rest between air and steam: the emissivity is the mixture's,
+    and moves with what reaches it from either end."""
+    steam = cb.mole_to_mass(cb.species.pure_species("H2O"))
+    glow = GasRadiation(beam_length=0.1, emissivity_model=spec)
+    g = _bridge(900.0, 1100.0, radiation_b=glow)
+    for name in ("sr", "or"):
+        g.nodes[name].Y = 0.7 * np.asarray(_AIR) + 0.3 * np.asarray(steam)
+    # Air beside it: what lies at that end is a matter of the flows.
+    g.add_node(MassFlowBoundary("air", m_dot=1e-3, Tt=1000.0, Y=_AIR))
+    g.add_element(ChannelElement("j", "air", "r", length=0.1, diameter=0.02))
+    s = NetworkSolver(g)
+    x = np.array(s._build_x0())  # noqa: SLF001
+    flows = dict.fromkeys(("h", "ht", "c", "ct", "il", "el", "ir", "j"), 1e-3)
+    for name, m in (flows | {"er": 2e-3, "b": 1e-8}).items():
+        x[s.unknown_names.index(f"{name}.m_dot")] = m
+    assert _worst_T_slope(s, x) < 1e-6
+
+
+@pytest.mark.parametrize("model", ["seban1960", "ballal_lefebvre1973"])
+def test_a_slot_films_own_h_fades_as_the_film_does(model: str) -> None:
+    """It held to the last bit of flow, and was gone at none."""
+
+    def heat(m: float) -> float:
+        g = _walled()
+        g.add_node(MassFlowBoundary("cool", m_dot=1e-3, Tt=600.0, Y=_AIR))
+        g.add_node(PlenumNode("supply"))
+        g.add_element(ChannelElement("pipe", "cool", "supply", length=0.1, diameter=0.02))
+        g.add_element(
+            SlotFilmElement(
+                "slot",
+                "supply",
+                "hout",
+                slot_height=2e-3,
+                span=0.09,
+                lip_thickness=1e-3,
+                film_htc=model,
+            )
+        )
+        g.walls["w0"].film = "slot"
+        g.walls["w0"].film_end = 0.6
+        g.add_wall(ThermalWall("loss", "h_0", None, side_b=HeatLoss(T_ext=900.0, h=900.0)))
+        s = NetworkSolver(g)
+        x = np.array(s._build_x0())  # noqa: SLF001
+        for name in ("h_in", "h_0", "h_t"):
+            x[s.unknown_names.index(f"{name}.m_dot")] = m
+        for name in ("pipe", "slot"):
+            x[s.unknown_names.index(f"{name}.m_dot")] = 1e-3
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+        return float(ctx.wall_results["w0"].Q)
+
+    rest = heat(0.0)
+    assert abs(rest) > 1.0
+    assert heat(1e-12) == pytest.approx(rest, rel=1e-6)
+    assert heat(1e-5) != pytest.approx(rest, rel=1e-2)
+
+
+def test_the_film_reported_is_the_one_that_acts() -> None:
+    """Also where it fades: its parts give the T_aw reported."""
+    for m in (3e-6, 5e-7, 1e-7):
+        r = _solved(_walled(m=m, coolant=0.1 * m, film="film"))[1]
+        eta = r["w0.eta_film"]
+        T_aw = (1.0 - eta) * r["w0.T_aw_unfilmed"] + eta * r["w0.T_coolant_film"]
+        assert r["w0.T_aw_a"] == pytest.approx(T_aw, rel=1e-12)
 
 
 def test_an_adiabatic_wall_reads_its_gas_where_the_others_do() -> None:

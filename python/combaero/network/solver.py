@@ -145,6 +145,10 @@ class _WallSide:
     gas: NetworkMixtureState
     #: That gas where it is not just what flows in.
     mixed: MixedGas | None = None
+    #: How far its temperature is from the inlet's to the mean, and the slope of that
+    #: by the flow.
+    part: float = 0.0
+    dpart: float = 0.0
 
     @property
     def rise(self) -> float:
@@ -585,9 +589,15 @@ class _WallReader:
             if side is None or side.eid not in gases:
                 return side
             gas, m, bare = gases[side.eid]
-            rise = gas.Tt - float(side.state.Tt)
-            ch = self._under_film(wall, side.obj, bare, gas, rise)
-            return replace(side, bare=bare, ch=ch, gas=gas, mixed=m)
+            part, dpart = 1.0, 0.0
+            if _has_given_source(wall):
+                fade, dfade = self._solver._stream_fade(side.obj, side.state)
+                part, dpart = 1.0 - fade, -dfade
+                gas = copy.copy(gas)
+                gas.Tt = float(side.state.Tt) + part * (gas.Tt - float(side.state.Tt))
+                bare = self._bare(side.obj, gas) if part or m is not None else side.bare
+            ch = self._under_film(wall, side.obj, bare, gas, gas.Tt - float(side.state.Tt))
+            return replace(side, bare=bare, ch=ch, gas=gas, mixed=m, part=part, dpart=dpart)
 
         by_T = np.zeros((_INPUTS * len(walls), T.size))
         out = []
@@ -607,11 +617,11 @@ class _WallReader:
                 k = None if side is None else number.get(side.eid)
                 if k is None or T[k] < cb.T_FLOOR:
                     continue
-                rows[0, k] += _by_gas(now.result.dUA, name, side)
+                rows[0, k] += side.part * _by_gas(now.result.dUA, name, side)
                 if plain:
                     continue
                 ends = [
-                    _by_gas(d, name, side) - (own == name) * float(side.bare.dT_aw_dT)
+                    side.part * (_by_gas(d, name, side) - (own == name) * float(side.bare.dT_aw_dT))
                     for own, d in zip("ab", d_ends, strict=True)
                 ]
                 rows[1, k] += ends[0] - ends[1]
@@ -652,6 +662,19 @@ _INPUTS = 5
 def _is_plain(wall: Any) -> bool:
     """Whether it neither radiates nor carries a film."""
     return wall.film is None and wall.radiation_a is None and wall.radiation_b is None
+
+
+def _has_given_source(wall: Any) -> bool:
+    """Whether it radiates with something whose temperature is given. It stays at its
+    gases' inlets, but for gas next to rest, which has none: what such a source does to
+    gas that cools or warms along it is open (#1705). Held all along at the means it
+    took gas that hardly flows below 0 K; moved with the gas it was another source than
+    the one given."""
+    return any(
+        getattr(face, given, None) is not None
+        for face in (wall.radiation_a, wall.radiation_b)
+        for given in ("T_gas", "T_casing")
+    )
 
 
 def _by_gas(d: Any, side: str, at: _WallSide) -> float:
@@ -4960,9 +4983,9 @@ class NetworkSolver:
         out = {}
         for name, side in (("gas_a", a), ("gas_b", b)):
             if side is not None:
-                gas, T_in = side.gas, float(side.state.Tt)
+                gas = side.gas
                 fade = self._stream_fade(side.obj, side.state)
-                out[name] = WallGas(float(gas.Tt), float(gas.P), list(gas.Y), T_in, *fade)
+                out[name] = WallGas(float(gas.Tt), float(gas.P), list(gas.Y), *fade)
         return out
 
     def _flows_arriving(self, nid: str, x: np.ndarray) -> list[tuple[float, int, float, str]]:
@@ -6370,23 +6393,30 @@ class NetworkSolver:
         """The slopes of a wall's UA, drive, capacity rates and share in the unknowns,
         at its streams' mean temperatures as they are: their own come with the
         set's."""
-        streams = shared.streams
         none = _WallSlopes(0.0, 0.0, 0.0, 0.0)
         a_T, b_T = none._replace(T_aw_a=1.0), none._replace(T_aw_b=1.0)
         out: list[dict] = [{} for _ in range(_INPUTS)]
         res = now.result
 
-        def at_mean(side: _WallSide | None, *of: str) -> _WallSide | None:
-            if side is None or side.eid not in streams:
+        def at_mean(side: _WallSide | None) -> _WallSide | None:
+            if side is None or side.eid not in shared.streams:
                 return side
-            return replace(side, **{name: _HeldGasHtc(getattr(side, name)) for name in of})
+            by = side.part, side.dpart * (side.rise / side.part if side.part else 0.0)
+            return replace(side, ch=_HeldGasHtc(side.ch, *by), bare=_HeldGasHtc(side.bare, *by))
 
         def without(d: _WallSlopes) -> _WallSlopes:
             """Those but by the temperature of a gas at its mean."""
-            a, b = (q is not None and q.eid in streams for q in (now.a, now.b))
-            return d._replace(Tt_a=0.0 if a else d.Tt_a, Tt_b=0.0 if b else d.Tt_b)
+            for name, side in (("a", now.a), ("b", now.b)):
+                if side is None or side.eid not in shared.streams:
+                    continue
+                by_T, by_m = getattr(d, f"Tt_{name}"), getattr(d, f"m_{name}")
+                moved = side.dpart * (side.rise / side.part if side.part else 0.0)
+                d = d._replace(
+                    **{f"Tt_{name}": (1.0 - side.part) * by_T, f"m_{name}": by_m + moved * by_T}
+                )
+            return d
 
-        mean = replace(now, a=at_mean(now.a, "ch", "bare"), b=at_mean(now.b, "ch", "bare"))
+        mean = replace(now, a=at_mean(now.a), b=at_mean(now.b))
         self._relay_wall(out[0], 1.0, mean, without(res.dUA), held, *at)
         if _is_plain(ex.wall):
             self._relay_wall(out[1], 1.0, ex, a_T._replace(T_aw_b=-1.0), held, *at)
@@ -6442,9 +6472,9 @@ class NetworkSolver:
         if held:
             slopes = slopes._replace(h_a=0.0, h_b=0.0)
         at = (x, relay, up, ctx, pass_state)
-        self._relay_wall_side(out, f, ex.wall, ex.a, slopes.h_a, slopes.T_aw_a, slopes[4:9], *at)
+        self._relay_wall_side(out, f, ex.wall, ex.a, slopes.h_a, slopes.T_aw_a, slopes[4:8], *at)
         if ex.b is not None:  # else no stream there (#970)
-            self._relay_wall_side(out, f, ex.wall, ex.b, slopes.h_b, slopes.T_aw_b, slopes[9:], *at)
+            self._relay_wall_side(out, f, ex.wall, ex.b, slopes.h_b, slopes.T_aw_b, slopes[8:], *at)
 
     def _relay_uptake(self, out: dict, f: float, cap: _WallCapacity) -> None:
         """Chain the part of a wall's heat a node side takes up
@@ -6484,7 +6514,7 @@ class NetworkSolver:
         side: _WallSide,
         dh: float,
         dT_aw: float,
-        radiation: tuple[float, float, Any, float, float],
+        radiation: tuple[float, float, Any, float],
         x: np.ndarray,
         relay: dict,
         up: Any,
@@ -6493,38 +6523,34 @@ class NetworkSolver:
     ) -> None:
         """Chain what a wall quantity (its heat, or its UA) reads of one side
         into ``out``: ``dh`` and ``dT_aw`` its slopes in the side's h and T_aw,
-        ``radiation`` those in the stream's Tt, P and composition, its Tt at the
-        inlet and its flow (#793), ``f``
+        ``radiation`` those in the stream's Tt, P and composition and its flow
+        (#793), ``f``
         the slope of ``out``'s temperature in the quantity."""
         n_species = self._n_species
         obj, ch = side.obj, side.ch
-        rad_T, rad_P, rad_Y, rad_T_in, rad_m = radiation
+        rad_T, rad_P, rad_Y, rad_m = radiation
 
+        # Its composition (#717): h, T_aw and C move with Y, and radiation by its
+        # fuel/air ratio or emissivity (#793).
+        by_Y = self._wall_side_dQ_dY(dh, dT_aw, ch)
+        if rad_Y is not None:
+            arr = np.asarray(rad_Y, dtype=float)
+            by_Y = arr if by_Y is None else by_Y + arr
         # Temperature coupling: through the node feeding the side
         if side.feed in relay:
-            factor_T = f * (dT_aw * ch.dT_aw_dT + dh * ch.dh_dT)
-            factor_T += f * (rad_T + rad_T_in)
-            # And its composition (#717): h, T_aw and C move with Y.
-            ups = up(side.feed)
-            factor_Y = self._wall_side_dQ_dY(dh, dT_aw, ch)
-            # and its fuel/air ratio, from the composition (#793)
-            if rad_Y is not None:
-                arr = np.asarray(rad_Y, dtype=float)
-                factor_Y = arr if factor_Y is None else factor_Y + arr
-            for idx, sens_up in ups.items():
+            factor_T = f * (dT_aw * ch.dT_aw_dT + dh * ch.dh_dT + rad_T)
+            for idx, sens_up in up(side.feed).items():
                 nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
                 nr["T"] += factor_T * sens_up["T"]
-                if factor_Y is not None and side.mixed is None:
-                    nr["T"] += f * float(np.dot(factor_Y, sens_up["Y"]))
-        if side.mixed is not None:
-            by_Y = self._wall_side_dQ_dY(dh, dT_aw, ch)
-            if by_Y is not None:
-                moved = side.mixed.slopes(
-                    lambda n: {k: q["Y"] for k, q in up(n).items()} if n in relay else {}
-                )
-                for idx, dY in moved.items():
-                    nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
-                    nr["T"] += f * float(np.dot(by_Y, dY))
+                if by_Y is not None and side.mixed is None:
+                    nr["T"] += f * float(np.dot(by_Y, sens_up["Y"]))
+        if side.mixed is not None and by_Y is not None:
+            moved = side.mixed.slopes(
+                lambda n: {k: q["Y"] for k, q in up(n).items()} if n in relay else {}
+            )
+            for idx, dY in moved.items():
+                nr = out.setdefault(idx, {"T": 0.0, "Y": np.zeros(n_species), "Pt": 0.0})
+                nr["T"] += f * float(np.dot(by_Y, dY))
 
         # Mass-flow coupling (direct)
         for idx, dm in self._htc_flow_columns(side.eid, ctx, pass_state):
