@@ -656,10 +656,15 @@ takes the sign of the wall:
   direction (#807).
 - **The thick hole (Rohde, `t/d = 0.51`):** Eq. (17) reads HIGH, +16% at
   `U1/Vi = 1.41` (above).
+- **A wall as thick as the hole (Rohde, `t/d = 1.06`, square edge):** Eq. (17)
+  reads HIGH long before that: +35% to +43% at `U1/Vi` 0.34 to 0.91, +20% at
+  0.23, and right only below 0.15. A CFD check agrees at `t/d = 1`, and gives
+  +12% at `t/d = 3`, `U1/Vi = 0.71`
+  ([DUCT_FED_HOLE_CFD_1695](archive/DUCT_FED_HOLE_CFD_1695.md)).
 
-So below `U1/Vi ~ 1` Eq. (17) holds to a few percent on both. Above it, a
-duct-fed liner or effusion row is uncertain by tens of percent, in a
-direction set by `t/d`, and is extrapolation. The term is the source's own,
+So below `U1/Vi ~ 1` Eq. (17) holds to a few percent up to `t/d` of about 0.5,
+and not at 1. Above it, a duct-fed liner or effusion row is uncertain by tens
+of percent, in a direction set by `t/d`, and is extrapolation. The term is the source's own,
 unchanged; a `t/d`-dependent crossflow term needs wall-thickness data across
 `L/d` and is #807. Scored by `validation/cooling/kaddah_runner.py`.
 
