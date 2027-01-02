@@ -762,11 +762,13 @@ constexpr double kWallSetMaxNtu = 1e13;
 // 300 random sets against 1e10: 6e-5 (1e7), 9e-6 (1e8), 8e-6 (1e9), 8e-5 (1e11).
 constexpr double kWallSetSlopeNtu = 1e9;
 // Gases that all but rest and see only each other are solved at this NTU at least.
-// Their common temperature then lies within a part of it in 1e7 of the limit, and its
-// rounding, which grows with their NTU, stays at some 1e-5 K (0.2 K where flows in
-// opposite directions nearly balance): it was up to 0.1 K at 1e-14 kg/s, 11 K at
-// 1e-16, and without bound at 1e-18.
-constexpr double kWallSetClosedNtu = 1e7;
+// Their common temperature lies within a part in this of the limit's. Its rounding
+// grows with the NTU, where walls in both arrangements close a ring with its square:
+// up to 0.1 K at 1e-14 kg/s, 11 K at 1e-16 and without bound at 1e-18 it was.
+constexpr double kWallSetClosedNtu = 1e5;
+// A node that takes up no more than this share of a wall's heat holds no gas at its
+// temperature: gases beside it see only each other.
+constexpr double kWallSetLeastShare = 1e-12;
 // The outlets and their cp settle each other, to this part of C: the heats are at
 // rounding from 1e-11 down. Each pass leaves a tenth to a fifth for air, more for
 // steam or methane over a wide range (31 passes at most in 1,200 random sets of

@@ -38,6 +38,10 @@ SETTLED_FLOW = 2e-7
 MOST_PE = 40.0
 
 
+# The size of an opening that has none given [m].
+_OPENING = 0.01
+
+
 class _Link(NamedTuple):
     """A duct: the nodes it runs from and to, its flow unknown, and its g."""
 
@@ -76,61 +80,96 @@ def _own_gas(boundary: Any) -> np.ndarray:
     return np.asarray(cb.mole_to_mass(cb.species.dry_air()) if Y is None else Y, dtype=float)
 
 
+class _Way(NamedTuple):
+    """One way a gas reaches a node: from which other, by what weight, and the slopes
+    of that by the flow unknowns."""
+
+    other: str
+    weight: float
+    slopes: list[tuple[int, float]]
+
+
 class GasMixing:
     """The ducts of a network, for what gas is in those next to rest."""
 
     def __init__(self, network: Any, flows: dict[str, int]) -> None:
-        """``flows``: the flow unknown of each element with one inlet and one outlet.
-        Nodes at any other, a tee or a chamber, keep the gas of the steady flow."""
+        """``flows``: the flow unknown of each element with one inlet and one outlet,
+        the ducts here. Any other, a tee or a chamber, is a junction."""
         self._nodes = network.nodes
-        self._at_junctions = {
-            n
-            for eid, el in network.elements.items()
-            if eid not in flows
-            for n in el.all_source_nodes() + el.all_sink_nodes()
-        }
         self._ducts: dict[str, _Link] = {}
-        self._at: dict[str, list[_Link]] = {}
-        for eid, index in flows.items():
-            el = network.elements[eid]
+        self._at: dict[str, list[_Link]] = {n: [] for n in network.nodes}
+        self._junctions: dict[str, list[list[str]]] = {}
+        for eid, el in network.elements.items():
+            if eid not in flows:
+                ports = [*el.all_source_nodes(), *el.all_sink_nodes()]
+                for n in ports:
+                    self._junctions.setdefault(n, []).append([k for k in ports if k != n])
+                continue
             a, b = el.from_node, el.to_node
             if a == b:
                 continue
-            area = float(getattr(el, "area", None) or 1e-4)
+            area = float(getattr(el, "area", None) or _OPENING**2)
             length = float(getattr(el, "length", None) or math.sqrt(area))
-            link = _Link(a, b, index, RHO_D * area / length + SETTLED_FLOW)
+            link = _Link(a, b, flows[eid], RHO_D * area / length + SETTLED_FLOW)
             self._ducts[eid] = link
-            self._at.setdefault(a, []).append(link)
-            self._at.setdefault(b, []).append(link)
+            self._at[a].append(link)
+            self._at[b].append(link)
 
     def _mixes(self, node: str, x: np.ndarray) -> bool:
         """Whether gas reaches the node by diffusion. Not one with a gas of its own."""
-        if node in self._at_junctions:
-            return False
         if type(self._nodes[node]) not in (PlenumNode, MomentumChamberNode, MassFlowBoundary):
             return False
         return any(abs(float(x[k.flow])) < MOST_PE * k.g for k in self._at[node])
 
-    def _around(self, duct: _Link, x: np.ndarray) -> tuple[dict[str, int], set[str]]:
-        """The nodes that gas reaches the duct through by diffusion, numbered, and
-        those around them, whose gas is that of the steady flow or a boundary's."""
-        row: dict[str, int] = {}
+    def _arriving(self, node: str, x: np.ndarray) -> tuple[float, list[tuple[int, float]]]:
+        """What ducts bring to a node, less what they take, and its slopes."""
+        signs = [(k.flow, 1.0 if k.b == node else -1.0) for k in self._at[node]]
+        return sum(sign * float(x[i]) for i, sign in signs), signs
+
+    def _ways(self, node: str, x: np.ndarray) -> list[_Way]:
+        """All ways a gas reaches the node. Out of a junction comes what its other
+        ports bring, by what flows into each."""
+        out = []
+        for k in self._at[node]:
+            other, sign = (k.a, 1.0) if k.b == node else (k.b, -1.0)
+            w, dw = inflow_weight(sign * float(x[k.flow]), k.g)
+            out.append(_Way(other, w, [(k.flow, sign * dw)]))
+        g = RHO_D * _OPENING + SETTLED_FLOW
+        for others in self._junctions.get(node, []):
+            m, by = self._arriving(node, x)
+            w, dw = inflow_weight(-m, g)
+            brought = []
+            for port in others:
+                m, by_port = self._arriving(port, x)
+                f, df = inflow_weight(m, g)
+                brought.append((port, f, [(i, df * sign) for i, sign in by_port]))
+            total = sum(f for _, f, _ in brought)
+            if w == 0.0 or total == 0.0:
+                continue
+            for port, f, slopes in brought:
+                part = f / total
+                all_slopes = [(i, w * d / total) for i, d in slopes]
+                all_slopes += [(i, -w * part * d / total) for _, _, q in brought for i, d in q]
+                all_slopes += [(i, -dw * sign * part) for i, sign in by]
+                out.append(_Way(port, w * part, all_slopes))
+        return [way for way in out if way.weight > 0.0]
+
+    def _around(self, duct: _Link, x: np.ndarray) -> tuple[dict[str, list[_Way]], set[str]]:
+        """The nodes that gas reaches the duct through by diffusion, with their ways,
+        and those around them, whose gas is that of the steady flow or a boundary's."""
+        through: dict[str, list[_Way]] = {}
         known: set[str] = set()
         todo = [duct.a, duct.b]
         while todo:
             n = todo.pop()
-            if n in row or n in known:
+            if n in through or n in known:
                 continue
-            if not self._mixes(n, x):
+            if self._mixes(n, x):
+                through[n] = self._ways(n, x)
+                todo += [way.other for way in through[n]]
+            else:
                 known.add(n)
-                continue
-            row[n] = len(row)
-            todo += [
-                k.a if k.b == n else k.b
-                for k in self._at[n]
-                if inflow_weight(float(x[k.flow]) * (1.0 if k.b == n else -1.0), k.g)[0] > 0.0
-            ]
-        return row, known
+        return through, known
 
     def _next_to_rest(self, eid: str, x: np.ndarray) -> _Link | None:
         duct = self._ducts.get(eid)
@@ -154,7 +193,8 @@ class GasMixing:
         duct = self._next_to_rest(eid, x)
         if duct is None:
             return None
-        row, around = self._around(duct, x)
+        through, around = self._around(duct, x)
+        row = {n: i for i, n in enumerate(through)}
         known = {
             n: _own_gas(self._nodes[n])
             if isinstance(self._nodes[n], PressureBoundary)
@@ -164,24 +204,18 @@ class GasMixing:
         size = len(row)
         A = np.zeros((size, size))
         given: list[tuple[int, float, str]] = []  # (row, weight, known node)
-        moves: list[tuple[int, str, int, float]] = []  # (row, other node, unknown, slope)
         sources = [
             (i, float(node.m_dot), _own_gas(node))
             for n, i in row.items()
             if isinstance(node := self._nodes[n], MassFlowBoundary) and node.m_dot > 0.0
         ]
-        for n, i in row.items():
-            for k in self._at[n]:
-                other, sign = (k.a, 1.0) if k.b == n else (k.b, -1.0)
-                w, dw = inflow_weight(sign * float(x[k.flow]), k.g)
-                if w == 0.0:
-                    continue
-                A[i, i] += w
-                if other in row:
-                    A[i, row[other]] -= w
+        for n, ways in through.items():
+            for way in ways:
+                A[row[n], row[n]] += way.weight
+                if way.other in row:
+                    A[row[n], row[way.other]] -= way.weight
                 else:
-                    given.append((i, w, other))
-                moves.append((i, other, k.flow, sign * dw))
+                    given.append((row[n], way.weight, way.other))
         if not given and not sources and size:
             return None  # closed off, and no gas given anywhere
         species = len(next(iter(known.values()))) if known else len(sources[0][2])
@@ -202,8 +236,11 @@ class GasMixing:
 
         def slopes(dY: Callable[[str], dict[int, np.ndarray]]) -> dict[int, np.ndarray]:
             by: dict[int, np.ndarray] = {}
-            for i, other, index, dw in moves:
-                by.setdefault(index, np.zeros((size, species)))[i] += dw * (at(other) - solved[i])
+            for n, ways in through.items():
+                for way in ways:
+                    apart = at(way.other) - at(n)
+                    for index, dw in way.slopes:
+                        by.setdefault(index, np.zeros((size, species)))[row[n]] += dw * apart
             ends = {n: {} if isinstance(self._nodes[n], PressureBoundary) else dY(n) for n in known}
             for i, w, other in given:
                 for index, d in ends[other].items():

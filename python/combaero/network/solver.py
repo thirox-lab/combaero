@@ -476,8 +476,8 @@ class _WallReader:
             if wall.adiabatic or side.eid not in wall.endpoints:
                 continue
             ex = self.exchange(wall)
-            if ex is None or side.eid not in ex.shared[0].streams:
-                continue
+            if ex is None or ex.shared[0].dUA_dT is None or side.eid not in ex.shared[0].streams:
+                return None
             return next(s.ch for s in (ex.a, ex.b) if s is not None and s.eid == side.eid)
         return None
 
@@ -543,10 +543,8 @@ class _WallReader:
 
         # From the last pass of this evaluation, or the inlets.
         T, J = self._ctx.wall_means.get(key, (None, None))
-        known = T is not None
-        if T is None:
-            T = np.array([float(side.state.Tt) for side in streams.values()])
-        found, J = _settle_means(look, inverse_slopes, (low, high), T, J, known, max(around))
+        inlets = np.array([float(side.state.Tt) for side in streams.values()])
+        found, J = _settle_means(look, inverse_slopes, (low, high), T, J, inlets, max(around))
         if found is None:
             raise ArithmeticError(
                 f"walls {', '.join(key)}: the mean temperatures of their gases do not settle"
@@ -630,39 +628,49 @@ class _AtMeans(NamedTuple):
 
 
 def _settle_means(
-    look: Callable[[np.ndarray], _AtMeans],
+    look_at: Callable[[np.ndarray], _AtMeans],
     inverse_slopes: Callable[[_AtMeans], np.ndarray],
     bounds: tuple[np.ndarray, np.ndarray],
-    T: np.ndarray,
+    T: np.ndarray | None,
     J: np.ndarray | None,
-    known: bool,
+    inlets: np.ndarray,
     scale: float,
 ) -> tuple[_AtMeans | None, np.ndarray | None]:
-    """The temperatures at which ``off`` is none, by Newton steps, taken where they
-    bring it down. ``J``, the inverse of its slopes, is brought up to date by what each
-    step turned out to do (Broyden) and taken anew when one does not.
+    """The temperatures at which ``off`` is none, from ``T`` or the ``inlets``; None
+    where they are not found in ``_MEAN_STEPS`` looks.
 
-    Where that does not help, and from the inlets first of all, the step is ``off``
-    itself, towards the means: with cold gas that creeps past a hot one h grows with T
-    as fast as the heat does, and the slopes point away."""
-    low, high = bounds
-    now = look(np.clip(T, low, high))
-    plain = not known
-    for _ in range(_MEAN_STEPS):
+    By Newton steps, taken where they bring ``off`` down. ``J``, the inverse of its
+    slopes, is brought up to date by what each step turned out to do (Broyden) and
+    taken anew when one does not. The first step from the inlets is ``off`` itself,
+    towards the means: with cold gas that creeps past a hot one h grows with T as fast
+    as the heat does, and the slopes point away.
+
+    Hot gas that cools through transition cools the faster the cooler it is. So
+    ``off`` can have a least value that is not none, which ``_past`` leaves, and three
+    zeros. The middle one is none a gas comes to, and is left towards the inlet."""
+    left = _MEAN_STEPS
+
+    def look(T: np.ndarray) -> _AtMeans:
+        nonlocal left
+        left -= 1
+        return look_at(np.clip(T, *bounds))
+
+    now = look(inlets if T is None else T)
+    if T is None and now.size > _MEAN_TOL * scale:
+        now = look(now.T - now.off)
+    middle = False
+    while left > 0:
         if now.size <= _MEAN_TOL * scale:
-            return now, J
-        if plain:
-            now = look(np.clip(now.T - now.off, low, high))
-            plain, J = False, None
-            continue
+            if middle or J is None or np.linalg.det(J) > 0.0:
+                return now, J
+            middle, J = True, None
+            now = _past(look, look(now.T + _MEAN_NUDGE * (inlets - now.T)))
         fresh = J is None
-        if J is None:
-            try:
-                J = inverse_slopes(now)
-            except np.linalg.LinAlgError:
-                plain = True
-                continue
-        new = look(np.clip(now.T - J @ now.off, low, high))
+        try:
+            J = inverse_slopes(now) if J is None else J
+            new = look(now.T - J @ now.off)
+        except np.linalg.LinAlgError:
+            new = now
         if new.size < now.size:
             dT, moved = new.T - now.T, J @ (new.off - now.off)
             if (along := float(dT @ moved)) != 0.0:
@@ -671,8 +679,32 @@ def _settle_means(
         elif fresh and now.size <= _MEAN_OFF * scale:
             return now, None
         else:
-            plain, J = fresh, None
+            now, J = _past(look, now) if fresh else now, None
     return None, None
+
+
+def _past(look: Callable[[np.ndarray], _AtMeans], now: _AtMeans) -> _AtMeans:
+    """On from ``now`` along ``off``, by longer and longer steps, over its peak: to
+    where it is well below that, or between two points where it turned."""
+    part, peak = 1.0, now.size
+    for _ in range(_MEAN_STEPS):
+        new = look(now.T - part * now.off)
+        if float(new.off @ now.off) < 0.0:
+            break
+        if new.size < 0.5 * peak:
+            return new
+        now, part, peak = new, 1.5 * part, max(peak, new.size)
+    ahead, back = now, new
+    near = min(now.size, new.size)
+    for _ in range(_MEAN_HALVINGS):
+        new = look(0.5 * (ahead.T + back.T))
+        if float(new.off @ ahead.off) < 0.0:
+            back = new
+        else:
+            ahead = new
+        if new.size < 0.1 * near:
+            break
+    return min(ahead, back, key=lambda p: p.size)
 
 
 def _never() -> bool:
@@ -1191,17 +1223,24 @@ _WHOLE_HEAT_MDOT = 1e-12
 # The mean temperatures of a set's streams are settled to this part of its hottest
 # gas. Outlets of 40 random networks of ducts against 1e-14, and evaluations of a
 # set: 1e-2 K and 2.8 at 1e-4, 2e-4 K and 3.5 at 1e-6, 1e-6 K and 4.1 at 1e-8, 1e-8 K
-# and 4.6 at 1e-10, 2e-10 K and 5.1 at 1e-12, with no difference in time. 12,000
-# random sets of 1 to 5 ducts at 1e-7 to 0.03 kg/s take 9 evaluations at most; the
-# steps are a safety bound.
+# and 4.6 at 1e-10, 2e-10 K and 5.1 at 1e-12, with no difference in time.
 _MEAN_TOL = 1e-12
-_MEAN_STEPS = 30
+# Looks at a set's state before it is given up, a safety bound: 13 at most in 18,000
+# random sets of 1 to 5 ducts, 12,000 of them hot gases cooled through transition
+# with rings of walls in both arrangements; 21 to 40 for single ducts at the edge of
+# a second solution.
+_MEAN_STEPS = 100
+# Bisections once the error turned between two points.
+_MEAN_HALVINGS = 20
+# Off the middle one of three solutions, as a part of the way to the inlet.
+_MEAN_NUDGE = 1e-3
 # Where no step helps any more it is the rounding, if no larger than this: gases that
 # all but rest and see only each other have a common temperature with a rounding of up
-# to 6e-7 of it (6,000 sets at 1e-22 to 1e-8 kg/s). At 1e-8 a third of the starts of
-# ducts at rest side by side were refused. Above it the point is: its heat would be
-# that of no state. None of the 18,000 was.
-_MEAN_OFF = 1e-5
+# to 6e-7 of it in rows of walls and 8e-5 in rings of both arrangements (12,000 sets
+# at 1e-22 to 1e-8 kg/s). At 1e-5 three of these were refused, at 1e-8 a third of the
+# starts of ducts at rest side by side. Above it the point is: its heat would be that
+# of no state.
+_MEAN_OFF = 1e-4
 # An element whose ends' Pt agree to this share has no drive (_gas_at_rest,
 # #1637). Loops at rest agree to 8e-13 or better (orifices of 1 mm to 20 cm, 2
 # and 30 bar, 350 nudged starts); the drives of a real flow through 1 um holes
@@ -5199,8 +5238,10 @@ class NetworkSolver:
         hl = wall.heat_loss
         share, effectiveness = 1.0, 0.0
         if hl is None:
-            # Where the other walls of its stream read the gas: at their mean.
-            ch_a = walls.along(a) or ch_a
+            # Where the other walls of its stream read the gas: at their mean. With a
+            # film of its own it stays at the inlet, as those do.
+            if wall.film is None:
+                ch_a = walls.along(a) or ch_a
             res: Any = wall.adiabatic_coupling(ch_a.h, ch_a.T_aw, A_a, self._gas_a(wall, a.state))
             C_a = math.inf
         else:

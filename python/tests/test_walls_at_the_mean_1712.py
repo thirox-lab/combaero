@@ -157,13 +157,11 @@ def test_ducts_at_rest_side_by_side_solve(ducts: int) -> None:
         assert r["__success__"], r["__message__"]
 
 
-def _search(mean: Callable[[float], float], start: float) -> tuple[float | None, int]:
-    """``_settle_means`` for one gas between 300 and 1500 K whose mean temperature is
-    ``mean`` of the one its h is taken at, and how often it looked."""
-    looked = []
+def _search(mean: Callable[[float], float], known: float | None = None) -> float | None:
+    """``_settle_means`` for one gas that enters at 1500 K and can come to 300 K, whose
+    mean temperature is ``mean`` of the one its h is taken at."""
 
     def look(T: np.ndarray) -> object:
-        looked.append(float(T[0]))
         off = T - np.array([mean(float(T[0]))])
         return solver_module._AtMeans(T, off, [], np.zeros((1, 1)), None, ([], []))  # noqa: SLF001
 
@@ -171,29 +169,74 @@ def _search(mean: Callable[[float], float], start: float) -> tuple[float | None,
         t = float(p.T[0])
         return np.array([[1.0 / (1.0 - (mean(t + 1e-3) - mean(t - 1e-3)) / 2e-3)]])
 
-    at = np.array([300.0]), np.array([1500.0])
-    got = solver_module._settle_means(look, inverse, at, np.array([start]), None, True, 1500.0)[0]  # noqa: SLF001
-    return None if got is None else float(got.T[0]), len(looked)
+    bounds = np.array([300.0]), np.array([1500.0])
+    start = None if known is None else np.array([known])
+    got = solver_module._settle_means(  # noqa: SLF001
+        look, inverse, bounds, start, None, np.array([1500.0]), 1500.0
+    )[0]
+    return None if got is None else float(got.T[0])
+
+
+def _cooled(low: float, high: float, at: float) -> Callable[[float], float]:
+    """Its mean falls from ``high`` to ``low`` where it is cooler than ``at``."""
+    return lambda T: low + (high - low) / (1.0 + np.exp(-(T - at) / 30.0))
 
 
 def test_the_search_for_the_means() -> None:
-    def creeping(T: float) -> float:  # its slope is 2 at 300 K
-        return 1400.0 - 800.0 * np.exp(-(T - 300.0) / 400.0)
+    # Where the slopes point away from it, and steeply down.
+    for mean in (
+        lambda T: 1400.0 - 800.0 * np.exp(-(T - 300.0) / 400.0),
+        lambda T: 900.0 - 400.0 * np.tanh((T - 850.0) / 60.0),
+    ):
+        for known in (None, 300.0, 700.0, 1499.0):
+            T = _search(mean, known)
+            assert T is not None and pytest.approx(mean(T), abs=1e-6) == T
+    # One at 600 K, and a least distance of some kelvins 340 K from it.
+    trap = _cooled(600.0, 1000.0, 940.0)
+    assert min(abs(t - trap(t)) for t in np.linspace(900.0, 1100.0, 401)) > 1.0
+    for known in (None, 1020.0, 1499.0):
+        assert _search(trap, known) == pytest.approx(600.0, abs=0.1)
+    # Three: the middle one is left, towards the inlet.
+    three = _cooled(600.0, 1100.0, 860.0)
+    assert _search(three, 865.0) == pytest.approx(1100.0, abs=0.5)
+    middle = next(t for t in np.linspace(700.0, 1000.0, 300001) if three(t) > t)
+    assert three(middle) == pytest.approx(middle, abs=0.1)
+    assert _search(three, middle) == pytest.approx(1100.0, abs=0.5)
 
-    T, n = _search(creeping, 300.0)
-    assert T is not None and T > 1000.0 and n < 15
+    # Down to a rounding no step gets below, or none that low.
+    def rough(least: float) -> Callable[[float], float]:
+        return lambda T: T - float(np.copysign(max(abs(T - 900.0), least), T - 900.0))
 
-    def falling(T: float) -> float:  # steeply, through transition
-        return 900.0 - 400.0 * np.tanh((T - 850.0) / 60.0)
+    assert _search(rough(5e-3)) == pytest.approx(900.0, abs=2e-2)
+    assert _search(rough(1.0)) is None
 
-    T, n = _search(falling, 300.0)
-    assert pytest.approx(falling(T), abs=1e-6) == T and n < 20
 
-    def rough(size: float) -> Callable[[float], float]:  # no step gets below it
-        return lambda T: 900.0 + size * np.sin(1e7 * T)
+@pytest.mark.parametrize("m", [4.925e-3, 5.0e-3, 5.2e-3])
+def test_hot_gas_cooled_through_transition(m: float) -> None:
+    """It cools the faster the cooler it is: the search came to a stop 190 K from the
+    only mean there is."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("a", m_dot=m, Tt=1768.3, Y=_AIR))
+    g.add_node(PressureBoundary("b", Pt=1e5, Tt=300.0, Y=_AIR))
+    size = {"length": 2.626, "diameter": 0.0567, "surface": ConvectiveSurface(area=1.75)}
+    g.add_element(ChannelElement("d", "a", "b", **size))
+    g.add_wall(ThermalWall("w", "d", None, side_b=HeatLoss(T_ext=368.0, h=184.0)))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
 
-    assert _search(rough(5e-3), 300.0)[0] == pytest.approx(900.0, abs=2e-2)
-    assert _search(rough(10.0), 300.0)[0] is None
+
+@pytest.mark.parametrize("flow", [1e-11, 1e-13, 1e-15])
+def test_a_ring_of_both_arrangements_next_to_rest(flow: float) -> None:
+    g = FlowNetwork()
+    for i, T in enumerate((1500.0, 300.0, 900.0)):
+        g.add_node(MassFlowBoundary(f"a{i}", m_dot=(i + 1) * flow, Tt=T, Y=_AIR))
+        g.add_node(PressureBoundary(f"b{i}", Pt=1e5, Tt=300.0, Y=_AIR))
+        size = {"length": 0.5, "diameter": 0.02, "surface": ConvectiveSurface(area=0.02)}
+        g.add_element(ChannelElement(f"d{i}", f"a{i}", f"b{i}", **size))
+    for a, b, way in ((0, 1, "aligned"), (1, 2, "aligned"), (0, 2, "opposed")):
+        g.add_wall(ThermalWall(f"w{a}{b}", f"d{a}", f"d{b}", orientation=way))
+    r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
 
 
 def test_means_that_do_not_settle_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:

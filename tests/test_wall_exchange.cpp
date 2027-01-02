@@ -723,37 +723,90 @@ TEST(WallSet, GasesNextToRestAmongThemselves) {
   EXPECT_NEAR(r.Q[1], -C_far * drop, 1e-3 * C_far * 100.0);
 }
 
+// Three gases that see only each other, in parallel flow, or with the first wall or
+// all three walls of a ring in counterflow.
+std::pair<std::vector<WallOnStreams>, std::vector<SharedStream>> closed_group(
+    const std::vector<double>& flow, int counterflow, bool ring) {
+  const std::vector<double> T = {300.0, 1500.0, 700.0};
+  std::vector<SharedStream> gases(3);
+  for (std::size_t i = 0; i < 3; ++i) {
+    gases[i] = {1000.0 * flow[i], T[i], {}, 1.0};  // as air's flow
+  }
+  std::vector<WallOnStreams> walls(ring ? 3 : 2);
+  for (std::size_t j = 0; j < walls.size(); ++j) {
+    walls[j].stream_a = static_cast<int>(j);
+    walls[j].stream_b = static_cast<int>((j + 1) % 3);
+    walls[j].UA = 0.3 * static_cast<double>(j + 1);
+    walls[j].dT = T[j] - T[(j + 1) % 3];
+    walls[j].counterflow = static_cast<int>(j) < counterflow;
+  }
+  return {walls, gases};
+}
+
 // Gases that all but rest and see only each other come to one temperature, by the
 // ratio of what they carry alone. It had a rounding of 11 K at 1e-16 kg/s, and was
 // without bound at 1e-18.
 TEST(WallSet, AClosedGroupAtRestHasOneTemperature) {
-  const std::vector<double> T = {300.0, 1500.0, 700.0, 1100.0};
-  const std::vector<double> part = {1.0, 3.0, 0.2, 5.0};
-  for (const bool counter : {false, true}) {
-    for (const double flow : {1e-12, 1e-14, 1e-16, 1e-18, 1e-22}) {
-      std::vector<WallOnStreams> walls(3);
-      std::vector<SharedStream> gases(4);
-      double heat = 0.0;
-      double carried = 0.0;
-      for (std::size_t i = 0; i < 4; ++i) {
-        gases[i] = {flow * part[i], T[i], {}, 1000.0};
-        heat += part[i] * T[i];
-        carried += part[i];
+  for (const bool ring : {false, true}) {
+    for (const int counter : {0, 1, 3}) {
+      std::vector<double> first;
+      for (const double flow : {1e-10, 1e-12, 1e-14, 1e-16, 1e-18, 1e-22}) {
+        const auto [walls, gases] = closed_group({flow, 3.0 * flow, 0.2 * flow}, counter, ring);
+        const auto r = wall_set_exchange_and_jacobian(walls, gases);
+        if (counter == 0) {
+          EXPECT_NEAR(r.T_mean[0], (300.0 + 4500.0 + 140.0) / 4.2, 2e-2) << flow;
+        }
+        first = first.empty() ? r.T_mean : first;
+        double sum = 0.0;
+        for (std::size_t i = 0; i < 3; ++i) {
+          sum += r.heat[i];
+          EXPECT_NEAR(r.T_mean[i], first[0], 3e-2) << flow << " ring " << ring << " " << counter;
+          // What a stream takes up is the heat of its walls.
+          double own = 0.0;
+          for (std::size_t j = 0; j < walls.size(); ++j) {
+            own += walls[j].stream_b == static_cast<int>(i) ? r.Q[j] : 0.0;
+            own -= walls[j].stream_a == static_cast<int>(i) ? r.Q[j] : 0.0;
+          }
+          EXPECT_NEAR(own, r.heat[i], 1e-6 * flow * 1e6) << flow << " ring " << ring;
+        }
+        EXPECT_NEAR(sum, 0.0, 1e-8 * flow * 1e6) << flow;
       }
-      for (std::size_t j = 0; j < 3; ++j) {
-        walls[j].stream_a = static_cast<int>(j);
-        walls[j].stream_b = static_cast<int>(j) + 1;
-        walls[j].UA = 0.3 * static_cast<double>(j + 1);
-        walls[j].dT = T[j] - T[j + 1];
-        walls[j].counterflow = counter && j == 1;
+    }
+  }
+}
+
+// A wall to a chamber that takes up next to none of its heat does not hold them.
+TEST(WallSet, AChamberAtRestDoesNotHoldAGroup) {
+  for (const double flow : {1e-14, 1e-17, 1e-20}) {
+    auto [walls, gases] = closed_group({flow, 3.0 * flow, 0.2 * flow}, 1, false);
+    const auto alone = wall_set_exchange_and_jacobian(walls, gases);
+    WallOnStreams chamber;
+    chamber.stream_a = 0;
+    chamber.UA = 0.4;
+    chamber.C_b = std::numeric_limits<double>::infinity();
+    chamber.dT = 300.0 - 900.0;
+    chamber.share = 1e-22;
+    walls.push_back(chamber);
+    const auto r = wall_set_exchange_and_jacobian(walls, gases);
+    for (std::size_t i = 0; i < 3; ++i) {
+      EXPECT_NEAR(r.T_mean[i], alone.T_mean[i], 1.0) << flow;
+    }
+  }
+}
+
+// Across where such a group is scaled, and with flows far apart.
+TEST(WallSet, TheSlopesOfAClosedGroup) {
+  for (const double flow : {1e-6, 1e-8, 3e-9, 1e-9, 1e-11, 1e-14}) {
+    for (const int counter : {0, 1}) {
+      for (const double part : {0.3, 1e-3}) {
+        for (const bool ring : {false, true}) {
+          if (ring && counter == 1 && flow < 1e-7) {
+            continue;  // their rounding, 1e-4 K, is too coarse for differences
+          }
+          const auto [walls, gases] = closed_group({flow, part * flow, 2.0 * flow}, counter, ring);
+          expect_slopes(walls, gases, 2e-3);
+        }
       }
-      const auto r = wall_set_exchange_and_jacobian(walls, gases);
-      double sum = 0.0;
-      for (std::size_t i = 0; i < 4; ++i) {
-        sum += r.heat[i];
-        EXPECT_NEAR(r.T_mean[i], counter ? r.T_mean[0] : heat / carried, 2e-2) << flow;
-      }
-      EXPECT_NEAR(sum, 0.0, 1e-8 * flow * 1000.0 * heat) << flow;
     }
   }
 }

@@ -252,6 +252,22 @@ def test_the_film_lowers_only_the_covered_sides_driving_temperature(holes: dict)
     assert "w.eta_film" not in bare
 
 
+@pytest.mark.parametrize("film", [False, True])
+def test_an_adiabatic_wall_keeps_its_own_film(film: bool) -> None:
+    """Beside a wall with one, or without: it took over the other's, or lost its own."""
+    g = _net(film=not film, holes=SHAPED)
+    own = {"film": "film", "film_start": 0.01, "film_end": 0.05} if film else {}
+    g.add_wall(ThermalWall("ad", "hot", None, side_b="adiabatic", **own))
+    _, r = _solve(g)
+    assert ("ad.eta_film" in r) is film and ("w.eta_film" in r) is not film
+    if film:
+        gas, cool, eta = (r[f"ad.{k}"] for k in ("T_aw_unfilmed", "T_coolant_film", "eta_film"))
+        assert r["ad.T_hot"] == pytest.approx(gas - eta * (gas - cool), rel=1e-12)
+        assert r["ad.T_hot"] < r["w.T_aw_a"] - 100.0
+    else:
+        assert r["ad.T_hot"] > r["w.T_aw_a"] + 100.0
+
+
 def test_a_fully_effective_film_puts_the_wall_at_the_coolant_temperature() -> None:
     """One shaped row whose breakout spans its pitch, read at the breakout:
     eta = t/P = 1, so T_aw,f = T_coolant exactly."""

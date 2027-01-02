@@ -1563,7 +1563,7 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     }
   }
   each_side([&](std::size_t j, std::size_t s, std::size_t i) {
-    if (number(j, 1 - s) < 0 && !still[j] && acts(j)) {
+    if (number(j, 1 - s) < 0 && !still[j] && acts(j) && walls[j].share > kWallSetLeastShare) {
       held[group[i]] = true;
     }
   });

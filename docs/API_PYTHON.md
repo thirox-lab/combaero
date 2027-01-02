@@ -1601,7 +1601,10 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   carry a film, and those joined with them through streams, keep the state at the
   inlets, and the plate's side of an impingement plate's wall that of the jets.
 - **Model limit:** h and cp are constant along the wall. Segment the wall where they
-  change much along it: with h at the mean the outlets of several walls on one air
+  change much along it, above all a long tube (L/D over some 100) in which hot gas
+  cools into turbulence: cooler gas is more turbulent there and cools faster, so up to
+  three mean temperatures fit. The solver takes one a gas comes to, and the outlet
+  jumps at the flow where it ceases to exist. In general with h at the mean the outlets of several walls on one air
   stream are off by 0.1 % of the temperature span on average at 1 NTU a wall, 0.3 %
   at 3 and 0.5 % at 10, up to 3.3 %.
 - **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are

@@ -349,3 +349,76 @@ def test_gases_mix_up_to_where_it_no_longer_matters() -> None:
     assert far(0.0) == pytest.approx(0.5, abs=1e-12)
     assert far(1.000001 * most) is None
     assert 0.0 < far(0.999999 * most) < 1e-8
+
+
+def _dead_leg() -> FlowNetwork:
+    """Methane past a tee, whose branch leads to a closed end said to hold air,
+    between a hot duct and a cold one."""
+    g = FlowNetwork()
+    g.add_node(MassFlowBoundary("ai", m_dot=5e-3, Tt=600.0, Y=_pure("CH4")))
+    for n in "csb":
+        g.add_node(PlenumNode(n))
+    g.add_node(PressureBoundary("o", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("end", m_dot=0.0, Tt=300.0, Y=_AIR))
+    at = {"common_node": "c", "straight_node": "s", "branch_node": "b"}
+    g.add_element(TeeJunctionElement("tee", **at, theta=1.57, tee_type="branching"))
+    for e, a, b, D, area in (
+        ("da", "ai", "c", 0.05, None),
+        ("ds", "s", "o", 0.05, None),
+        ("leg", "b", "end", 0.02, 5e-3),
+    ):
+        _duct(g, e, a, b, D, area)
+    for e, T in (("h", 1500.0), ("k", 300.0)):
+        g.add_node(MassFlowBoundary(f"{e}i", m_dot=2e-3, Tt=T, Y=_AIR))
+        g.add_node(PressureBoundary(f"{e}o", Pt=1.0e5, Tt=300.0, Y=_AIR))
+        _duct(g, e, f"{e}i", f"{e}o", 0.03, 0.02)
+    for a, b in (("h", "leg"), ("leg", "k")):
+        g.add_wall(ThermalWall(f"{a}_{b}", a, b, layers=[WallLayer(1e-3, 20.0)], contact_area=5e-3))
+    return g
+
+
+def test_a_dead_leg_at_a_tee_has_the_gas_that_passes() -> None:
+    """Its port's own gas hung on the rounding: 24.2 W across it, or 17.2 W."""
+    s = NetworkSolver(_dead_leg())
+    r = s.solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    x = np.array(r["__x_solution__"])
+    ports = [s.unknown_names.index(n) for n in ("leg.m_dot", "tee.m_dot_branch")]
+    Q = []
+    for m in (1e-20, -1e-20, 1e-12, -1e-12):
+        x[ports] = m
+        ctx = EvalContext()
+        s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+        Q.append(float(ctx.wall_results["h_leg"].Q))
+    assert np.ptp(Q) < 1e-6 * Q[0]
+    gas = s._mixing().in_duct("leg", x, lambda n: _pure("CH4"))  # noqa: SLF001
+    assert gas is not None
+    assert gas.Y[cb.species_index_from_name("CH4")] == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("m", [1e-7, -3e-7, 2e-6])
+def test_the_slopes_of_the_gas_at_a_tee(m: float) -> None:
+    s = NetworkSolver(_dead_leg())
+    x = np.array(s._build_x0())  # noqa: SLF001
+    flows = {"leg": m, "da": 4e-6, "ds": 3e-6}
+    for e, v in flows.items():
+        x[s.unknown_names.index(f"{e}.m_dot")] = v
+    of = {"c": "CH4", "s": "CO2", "b": "AR"}
+    mixing = s._mixing()  # noqa: SLF001
+
+    def Y(z: np.ndarray) -> np.ndarray:
+        got = mixing.in_duct("leg", z, lambda n: _pure(of.get(n, "N2")))
+        assert got is not None
+        return got.Y
+
+    got = mixing.in_duct("leg", x, lambda n: _pure(of.get(n, "N2")))
+    assert got is not None
+    slopes = got.slopes(lambda n: {})
+    for e, v in flows.items():
+        i = s.unknown_names.index(f"{e}.m_dot")
+        step = np.zeros(x.size)
+        step[i] = 1e-5 * abs(v)
+        fd = (Y(x + step) - Y(x - step)) / (2.0 * step[i])
+        assert np.asarray(slopes.get(i, np.zeros(fd.size))) == pytest.approx(
+            fd, rel=1e-5, abs=1e-8 / abs(v)
+        ), e
