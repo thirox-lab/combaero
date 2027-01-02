@@ -62,6 +62,9 @@ def test_eq_54() -> None:
     assert pytest.approx(0.2 / 1.87, rel=1e-14) == thin.R and thin.delta_over_d_extrapolated
     with pytest.raises(ValueError, match="M_grazing >= 0"):
         cb.grazing_resistance_hersh1979(-0.2, 7.62e-3, 1.78e-3, 1e-3)
+    for size in ((0.0, 1e-3), (1.78e-3, 0.0), (1.78e-3, float("nan"))):
+        with pytest.raises(ValueError, match="diameter and length"):
+            cb.grazing_resistance_hersh1979(0.2, 7.62e-3, *size)
 
 
 def test_flow_past_a_hole_needs_its_boundary_layer() -> None:

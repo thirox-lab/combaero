@@ -297,7 +297,7 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
 //   eighth of it.
 // - For flow that sets the resistance, not the sound: sqrt(p / rho) at most 0.2 of
 //   the flow's speed, p the sound pressure's amplitude. In air at 1.2 kg/m^3 from
-//   about 24 m/s at 120 dB and 77 m/s at 140 dB. Below, sound adds to it.
+//   about 24 m/s at 120 dB and 77 m/s at 140 dB. Well below, sound adds to it.
 // - An empirical fit to one tunnel: 16 single holes of 0.91 to 7.11 mm in walls of
 //   0.25 to 2.03 mm, without flow through them, under one layer of 7.62 mm. The
 //   dependence on delta is inferred from d: delta itself was not varied.

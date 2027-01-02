@@ -1373,7 +1373,8 @@ layer, `boundary_layer` [m], d the hole's diameter: a small hole sits in the slo
   thickness, which is about an eighth of it. In a duct it is at most half the height. `LinerFlowState`
   has it as a field.
 - **For flow that sets the resistance, not the sound.** In air at 1.2 kg/m3 that is from about 24 m/s at
-  120 dB and 77 m/s at 140 dB. Slower flow under louder sound has more resistance than this.
+  120 dB and 77 m/s at 140 dB. Below some 40 % of that speed the sound adds to it: 306 of the
+  report's 307 points there have more resistance than this.
 - **Fitted to** 16 single holes of 0.9 to 7.1 mm, shorter than their diameter, under one 7.6 mm layer up
   to Mach 0.23, without flow through them. Calculated against measured, on the report's own data (one of
   the 16 is missing in our scan): within 30 % for 13 of 15 single holes, 18 of 20 groups and 6 of 6 walls

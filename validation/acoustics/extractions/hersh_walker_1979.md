@@ -63,8 +63,11 @@ delta = 0 Eq. 54 is 7 % above it.
 - **The report means holes shorter than their diameter** (sec. 3.2, conclusion 2). In
   its thick walls calculated over measured falls with t/d: 1.18, 1.14, 1.07, 0.99,
   0.96 and 0.78 at 0.29, 0.57, 1.14, 2.28, 4.57 and 8.92.
+- **Where sound sets the resistance too** the formula falls below: calculated over
+  measured is 1.07, 0.90, 0.58 and 0.28 in the median for sqrt(p / rho) of 0.2 to 0.3,
+  0.3 to 0.5, 0.5 to 1 and over 1 of the flow's speed.
 - **delta is the edge of a 1/7-power profile** fitted to the speeds of Fig. 6.
 - **Single 13 and 16 miss 30 %** (1.34, 1.38) because the report disagrees with
   itself: by the slopes of its Table I M / R is 2.47 and 1.77, by its tables of points
-  2.99 and 2.83.
+  2.99 and 2.83. They rest on 10 and 6 points.
 - Group 1 is one hole of 7.11 mm, as single 15: 19 groups and a repeat.
