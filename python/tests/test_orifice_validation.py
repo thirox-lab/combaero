@@ -81,7 +81,9 @@ def test_chain_mode_carries_the_baseline_gap(dataset) -> None:
 
 @pytest.fixture(scope="module")
 def rohde():
-    return [s for s in load_dataset() if s.source.name == "rohde1969"]
+    """Fig. 10: three inlet edges. Figs. 5 and 7, the wall's thickness, are not scored
+    here (#807)."""
+    return [s for s in load_dataset() if s.source.name == "rohde1969" and s.figure == "10"]
 
 
 def test_rohde_fig10_loads(rohde) -> None:

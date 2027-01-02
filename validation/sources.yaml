@@ -3465,8 +3465,9 @@ documents:
     velocity series collapsing to one curve from 0 at Phi 1 to the zero-crossflow value (0.58-0.66) at
     Phi > 100; Figs. 8-13 faired-curve comparisons (boundary layer, pressure level, t, d, d at fixed d/t,
     duct height). Appendix: the design procedure Graves-Grobman use. No measurement uncertainty stated.'
-  status: screened
-  verdict: 'Screened 2026-10-27 for #793 and #800. PLUGS A GAP, not an overlap: the shipped duct-fed Cd
+  status: extracted
+  verdict: 'Digitised 2027-01-02 (#807): Fig. 6(a), (e), (f), (g), (j), (k), 310 marks, as plotted: C_p, corrected to a
+    pressure ratio of 1. Screened 2026-10-27 for #793 and #800. PLUGS A GAP, not an overlap: the shipped duct-fed Cd
     (McGreehan-Schotsch Eq. 17 in U1/Vi, EffusionPlateElement._supply_crossflow via crossflow_velocity_ratio)
     is scored only on Rohde 1969 (L/d 1.06, d 0.06 in, duct M 0.14); this is the thin-wall (L/d 0.05),
     liner-scale (0.75 in) case at duct M to 0.44 and down to C_p of about 0.1, and is not in McGreehan-
@@ -3500,8 +3501,8 @@ documents:
   read_for: ['#793 liner-hole Cd under annulus crossflow (Dittrich-Graves vs McGreehan-Schotsch)', the Cd inside
       Grobman 1959's model-D airflow split, '#800 crossflow-dependent impingement CD (relevance only)', whether
       plunged/flanged liner holes need their own closure (not answered here, nor in TN 3924; Kaddah/Freeman)]
-  issues: [793, 800]
-  records: []
+  issues: [793, 800, 807]
+  records: [validation/cooling/data/dittrich_graves1956/]
   code: ['include/orifice.h: orifice::mcgreehan_schotsch::cd (Eq. 17, the closure it would score)', 'include/side_stream_momentum.h:
       crossflow_velocity_ratio (U1/Vi of a duct-fed hole)', 'python/combaero/network/components.py: EffusionPlateElement._supply_crossflow']
   notes: 'Public NACA report. Digitising target if this becomes a scored set: Fig. 6(e) (cleanly sampled, about
@@ -4706,8 +4707,9 @@ documents:
     cross flow Mach numbers for orifices with L/d > 2" (p. 5). Fig. 5: McGreehan-Schotsch inlet-radiusing
     correction against Hay & Spencer (1992) data. Discusses Rogers & Hersh''s lid model (short normal holes,
     empirical), the additional-loss method, CFD.'
-  status: screened
-  verdict: 'Screened 2026-10-28 (#807, #813). Fig. 4 gives the inlet-crossflow Cd of normal holes with L/d > 2 as
+  status: extracted
+  verdict: 'Digitised 2027-01-02 (#807): Fig. 4, Benmansour 21 and Byerley 14 marks; neither hole''s L/d is printed,
+    the Rohde marks are his t/d 2.00. Screened 2026-10-28 (#807, #813). Fig. 4 gives the inlet-crossflow Cd of normal holes with L/d > 2 as
     one curve over three sources (incl. the Benmansour thesis points): the velocity head ratio is (Vi/U1)^2, so it
     maps onto McGreehan-Schotsch''s U1/Vi (= 1/sqrt(ratio)) -- a cross-source ACCURACY check of the shipped
     duct-fed-hole Cd once digitised (~50 points); it also settles that L/d (>2) hardly matters under inlet
@@ -4719,7 +4721,7 @@ documents:
     'entry edge of a reversed hole (HoleCd.far_edge): p. 2, a sharp-edged hole''s Cd is limited primarily by the separation
       at its inlet edges']
   issues: [807, 813]
-  records: []
+  records: [validation/cooling/data/hay_lampard1996/]
   notes: Arrived 2026-10-28 as docs/new/v004t09a056-96-gt-492.pdf (suggested by the user for its Fig. 4). Cites the
     Benmansour thesis as 1983 (reference list) and 1981 (Fig. 4 legend).
 - file: sources/orifices/hay_lampard_benmansour_1983_JEP_105_243_crossflow_cd.pdf
@@ -4862,15 +4864,17 @@ documents:
   id: NASA TN D-5467
   topic: [orifice]
   content: 'Thick-plate orifices with crossflow approach (perpendicular and inclined): Cd vs velocity-head
-    ratio per duct Mach number, inlet corner radius r/d 0-0.488. Charts only, chart-lookup procedure,
+    ratio per duct Mach number, t/d 0.51-4.00 (Figs. 5, 7), inlet corner radius r/d 0-0.488 (Fig. 10). Charts only, chart-lookup procedure,
     no correlation.'
   status: accuracy
   verdict: 'Cross-source accuracy set for the McGreehan-Schotsch crossflow and corner-radius terms (Fig. 10
     digitised); also supplies validity statements. No correlation to implement. Used 2026-11-11 (#1087 supply
     side, cross-source ACCURACY but inside MS''s Fig. 4 fitting compilation): Fig. 10''s 30 points under
-    McGreehanSchotsch + Eq. 17: station-static drive +17.9/22.8 %, duct-total drive (Eq. 17 unconverted, a different model, not a convention test; combaero converts it exactly since #1122, which reproduces the static row up to the static-temperature correction) +30.3/41.5 %. Used 2026-11-13 (C1, HoleCd.supply_recovery): one of the four normal-hole labs behind the default f = 0 (drive-convention study); Fig. 11 (45 deg co-aligned) is the route to a lean-dependent f (#1124).'
+    McGreehanSchotsch + Eq. 17: station-static drive +17.9/22.8 %, duct-total drive (Eq. 17 unconverted, a different model, not a convention test; combaero converts it exactly since #1122, which reproduces the static row up to the static-temperature correction) +30.3/41.5 %. Used 2026-11-13 (C1, HoleCd.supply_recovery): one of the four normal-hole labs behind the default f = 0 (drive-convention study); Fig. 11 (45 deg co-aligned) is the route to a lean-dependent f (#1124). Digitised 2027-01-02 (#807):
+    Figs. 5 and 7(a)-(e), six wall thicknesses at five duct Mach numbers, 365 marks; the legend of Fig. 7(a)-(c)
+    swaps diamond and triangle.'
   read_for: ['#375 jet-plate Cd crossflow validity', McGreehan-Schotsch U1/Vi term accuracy]
-  issues: [333, 339, 375, 381, 382, 388, 389, 433, 1087]
+  issues: [333, 339, 375, 381, 382, 388, 389, 433, 807, 1087, 1695]
   records: [validation/cooling/data/rohde1969/, validation/cooling/data/mcgreehan_schotsch1988/fig6_rohde_td0p51.csv,
     validation/cooling/extractions/orifice_discharge_coefficient.md, python/tests/test_orifice_validation.py]
 - file: sources/orifices/wu_burton_schoenau_2002_orifces.pdf
