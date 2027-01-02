@@ -3,6 +3,7 @@
 
 #include "geometry.h"
 #include <complex>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -211,8 +212,10 @@ struct LinerOrificeGeometry {
 };
 
 struct LinerFlowState {
-    double u_bias;     // Bias flow velocity [m/s]
-    double u_grazing;  // Grazing flow velocity [m/s]
+    double u_bias = 0.0;     // Bias flow velocity [m/s]
+    double u_grazing = 0.0;  // Grazing flow velocity, outside the boundary layer [m/s]
+    // Thickness of the grazing flow's boundary layer [m]: needed with u_grazing
+    double boundary_layer = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct LinerCavity {
@@ -281,33 +284,78 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
     const AcousticMedium& medium
 );
 
+// -----------------------------------------------------------------------------
+// The resistance that flow past a hole gives it (#1702): Hersh & Walker (1979),
+// NASA CR-3177, Eq. 54, for flow fast enough to set it and not the sound,
+//   R / (rho c) = M / (1.87 + 0.17 delta / d),
+// per hole: of a wall, over its open area ratio. A hole that is small against the
+// boundary layer sits in its slow part. At delta = 0 it is 7 % above Rice's M / 2
+// for a stream without one, which the report cites.
+//
+// - M: of the flow outside the layer. delta: the layer's edge, where a 1/7-power
+//   profile reaches that flow (their Fig. 6); its displacement thickness is an
+//   eighth of it.
+// - For flow that sets the resistance, not the sound: sqrt(p / rho) at most 0.2 of
+//   the flow's speed, p the sound pressure's amplitude. In air at 1.2 kg/m^3 from
+//   about 24 m/s at 120 dB and 77 m/s at 140 dB. Well below, sound adds to it.
+// - An empirical fit to one tunnel: 16 single holes of 0.91 to 7.11 mm in walls of
+//   0.25 to 2.03 mm, without flow through them, under one layer of 7.62 mm. The
+//   dependence on delta is inferred from d: delta itself was not varied.
+// - The report means holes shorter than their diameter. Against its longer ones, d
+//   1.78 mm, calculated over measured falls from 1.07 at a length of 1.1 d to 0.78 at
+//   8.9 d.
+// -----------------------------------------------------------------------------
+constexpr double HERSH1979_GRAZING_A = 1.87;
+constexpr double HERSH1979_GRAZING_B = 0.17;
+// What the report measured, from its largest to its smallest hole, its speeds, and the
+// length of hole it means [-].
+constexpr double HERSH1979_DELTA_OVER_D_MIN = 1.07;
+constexpr double HERSH1979_DELTA_OVER_D_MAX = 8.6;
+constexpr double HERSH1979_MACH_MAX = 0.23;
+constexpr double HERSH1979_L_OVER_D_MAX = 1.0;
+
+struct GrazingResistance {
+    double R = 0.0;             // per hole, over rho c [-]
+    double delta_over_d = 0.0;  // [-]
+    // Outside that, as information: no error bar holds there.
+    bool delta_over_d_extrapolated = false;
+    bool mach_extrapolated = false;
+    bool l_over_d_extrapolated = false;
+};
+
+// M_grazing >= 0 outside the boundary layer; boundary_layer >= 0 its thickness [m];
+// d_orifice, l_orifice the hole's diameter and length [m]. Without flow past the hole
+// R = 0, the thickness is not read and nothing is flagged.
+GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer,
+                                               double d_orifice, double l_orifice);
+
 // Orifice/neck impedance with bias and grazing flow effects
 // Combines resistance from bias flow and grazing flow
 //
 // Parameters:
 //   freq       : frequency [Hz]
 //   u_bias     : bias flow velocity through orifice [m/s]
-//   u_grazing  : grazing flow velocity past orifice [m/s]
+//   u_grazing  : grazing flow velocity past orifice, outside the boundary layer [m/s]
 //   d_orifice  : orifice diameter [m]
 //   l_orifice  : orifice/neck length [m]
 //   porosity   : open area ratio A_orifice/A_duct [-]
 //   Cd         : discharge coefficient [-]
 //   rho        : fluid density [kg/m^3]
 //   c          : speed of sound [m/s]
+//   boundary_layer : thickness of the grazing flow's boundary layer [m]; needed where
+//                u_grazing is not 0 (throws without). In a duct at most half its height
 //
 // Returns: Complex impedance Z/(rho*c) (normalized) [-]
 //
 // References:
 //   - Rogers & Marble (1956): Bias flow resistance
-//   - Grazing flow, R = M / (2 sigma): named after Howe (1979) and Bourquard &
-//     Noiray (2019) so far; neither is held, and the form is not checked against them
+//   - Grazing flow: grazing_resistance_hersh1979 over the porosity
 //
 // Valid: M_bias < 0.3, M_grazing < 0.3, porosity = 0.05-0.3
-// Accuracy of the grazing part, cross-source (NASA CR-3177, holes of 0.9 to 7 mm
-// under a 7.6 mm boundary layer, no bias flow): too high, by 34 % in the median for
-// single holes and 63 % for groups, 90 % at most. It leaves out the
-// boundary layer, in whose slow part a small hole sits (#1702). The sum with the bias
-// part is not checked.
+// Accuracy of the grazing part against its authors' own data (NASA CR-3177, a fidelity
+// check, no independent one is held): within 30 % for 37 of 41 resonators, median 4 %
+// high for the single holes it was fitted to, 16 % for groups (#1702). The sum with the
+// bias part is not checked.
 std::complex<double> orifice_impedance_with_flow(
     double freq,
     double u_bias,
@@ -317,7 +365,8 @@ std::complex<double> orifice_impedance_with_flow(
     double porosity,
     double Cd,
     double rho,
-    double c
+    double c,
+    double boundary_layer = std::numeric_limits<double>::quiet_NaN()
 );
 
 // Quarter-wave resonator transfer matrix with flow effects
@@ -341,6 +390,7 @@ std::complex<double> orifice_impedance_with_flow(
 //   u_grazing  : grazing flow in main duct [m/s]
 //   rho        : fluid density [kg/m^3]
 //   c          : speed of sound [m/s]
+//   boundary_layer : of the grazing flow [m], as orifice_impedance_with_flow
 //
 // Returns: 2x2 TransferMatrix for the side-branch resonator
 //
@@ -362,7 +412,8 @@ TransferMatrix quarter_wave_resonator_tmm(
     double u_bias,
     double u_grazing,
     double rho,
-    double c
+    double c,
+    double boundary_layer = std::numeric_limits<double>::quiet_NaN()
 );
 
 // Strouhal-based whistling risk assessment for orifices

@@ -6305,7 +6305,8 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
   py::class_<LinerFlowState>(m, "LinerFlowState")
       .def(py::init<>())
       .def_readwrite("u_bias", &LinerFlowState::u_bias)
-      .def_readwrite("u_grazing", &LinerFlowState::u_grazing);
+      .def_readwrite("u_grazing", &LinerFlowState::u_grazing)
+      .def_readwrite("boundary_layer", &LinerFlowState::boundary_layer);
 
   py::class_<LinerCavity>(m, "LinerCavity")
       .def(py::init<>())
@@ -6342,16 +6343,35 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
         py::arg("depth_2"), py::arg("face_flow"), py::arg("septum_flow"),
         py::arg("medium"));
 
+  py::class_<GrazingResistance>(m, "GrazingResistance")
+      .def_readonly("R", &GrazingResistance::R)
+      .def_readonly("delta_over_d", &GrazingResistance::delta_over_d)
+      .def_readonly("delta_over_d_extrapolated",
+                    &GrazingResistance::delta_over_d_extrapolated)
+      .def_readonly("mach_extrapolated", &GrazingResistance::mach_extrapolated)
+      .def_readonly("l_over_d_extrapolated",
+                    &GrazingResistance::l_over_d_extrapolated);
+
+  m.def("grazing_resistance_hersh1979", &grazing_resistance_hersh1979,
+        py::arg("M_grazing"), py::arg("boundary_layer"), py::arg("d_orifice"),
+        py::arg("l_orifice"),
+        "Resistance R/(rho c) that flow past a hole gives it, per hole:\n"
+        "M / (1.87 + 0.17 delta/d), NASA CR-3177 Eq. 54 (#1702), and whether\n"
+        "delta/d or M lies outside what was measured, or the hole is longer\n"
+        "than the report means (its diameter).");
+
   m.def("orifice_impedance_with_flow", &orifice_impedance_with_flow,
         py::arg("freq"), py::arg("u_bias"), py::arg("u_grazing"),
         py::arg("d_orifice"), py::arg("l_orifice"), py::arg("porosity"),
-        py::arg("Cd"), py::arg("rho"), py::arg("c"));
+        py::arg("Cd"), py::arg("rho"), py::arg("c"),
+        py::arg("boundary_layer") = std::numeric_limits<double>::quiet_NaN());
 
   m.def("quarter_wave_resonator_tmm", &quarter_wave_resonator_tmm,
         py::arg("freq"), py::arg("L_tube"), py::arg("A_duct"),
         py::arg("A_tube"), py::arg("d_orifice"), py::arg("l_orifice"),
         py::arg("porosity"), py::arg("Cd"), py::arg("u_bias"),
-        py::arg("u_grazing"), py::arg("rho"), py::arg("c"));
+        py::arg("u_grazing"), py::arg("rho"), py::arg("c"),
+        py::arg("boundary_layer") = std::numeric_limits<double>::quiet_NaN());
 
   m.def("is_whistling_risk", &is_whistling_risk, py::arg("freq"),
         py::arg("u_bias"), py::arg("d_orifice"));

@@ -141,7 +141,7 @@ int main()
     // Typical perforated liner panel
     LinerOrificeGeometry sdof_orifice{0.002, 0.001, 0.05, 0.76};  // d, l, sigma, Cd
     LinerCavity sdof_cavity{0.025};                                 // depth 25 mm
-    LinerFlowState sdof_flow{2.0, 15.0};                            // u_bias, u_grazing [m/s]
+    LinerFlowState sdof_flow{2.0, 15.0, 0.01};  // u_bias, u_grazing [m/s], its boundary layer [m]
     AcousticMedium medium{rho, c};
 
     // Frequency sweep 100-1000 Hz
@@ -182,8 +182,8 @@ int main()
     // 2DOF: face sheet + septum, two cavities
     LinerOrificeGeometry face{0.002, 0.001, 0.05, 0.76};
     LinerOrificeGeometry septum{0.003, 0.001, 0.10, 0.76};
-    LinerFlowState face_flow{2.0, 15.0};
-    LinerFlowState septum_flow{0.5, 5.0};
+    LinerFlowState face_flow{2.0, 15.0, 0.01};
+    LinerFlowState septum_flow{0.5, 5.0, 0.01};
 
     auto alpha_2dof = sweep_liner_2dof_serial_absorption(freqs, face, septum,
                                                           0.015, 0.025,

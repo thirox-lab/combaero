@@ -20,6 +20,7 @@ class TestTransferMatrixMethod:
             Cd=0.61,
             rho=1.2,
             c=343,
+            boundary_layer=0.02,
         )
         # Should have positive real (resistance) and imaginary (reactance) parts
         assert Z.real > 0
@@ -57,6 +58,7 @@ class TestTransferMatrixMethod:
             u_grazing=5,
             rho=1.2,
             c=343,
+            boundary_layer=0.02,
         )
         # Should be a shunt element: T11=1, T12=0, T22=1
         assert pytest.approx(1.0 + 0j, abs=1e-10) == tm.T11
@@ -153,6 +155,7 @@ class TestLinerHelperApi:
         flow = cb.LinerFlowState()
         flow.u_bias = 10.0
         flow.u_grazing = 80.0
+        flow.boundary_layer = 0.01
 
         cavity = cb.LinerCavity()
         cavity.depth = 0.05

@@ -539,7 +539,8 @@ std::complex<double> liner_sdof_impedance_norm(
         orifice.porosity,
         orifice.Cd,
         medium.rho,
-        medium.c
+        medium.c,
+        flow.boundary_layer
     );
 
     const double k = (2.0 * M_PI * freq) / medium.c;
@@ -598,7 +599,8 @@ std::complex<double> liner_2dof_serial_impedance_norm(
         face_orifice.porosity,
         face_orifice.Cd,
         medium.rho,
-        medium.c
+        medium.c,
+        face_flow.boundary_layer
     );
 
     const std::complex<double> z_septum = orifice_impedance_with_flow(
@@ -610,7 +612,8 @@ std::complex<double> liner_2dof_serial_impedance_norm(
         septum_orifice.porosity,
         septum_orifice.Cd,
         medium.rho,
-        medium.c
+        medium.c,
+        septum_flow.boundary_layer
     );
 
     const double k = (2.0 * M_PI * freq) / medium.c;
@@ -680,6 +683,33 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
     return alpha;
 }
 
+GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer,
+                                               double d_orifice, double l_orifice) {
+    if (!is_finite_nonnegative(M_grazing) || !is_finite_positive(d_orifice) ||
+        !is_finite_positive(l_orifice)) {
+        throw std::invalid_argument(
+            "grazing_resistance_hersh1979: needs M_grazing >= 0 and a hole's diameter "
+            "and length > 0");
+    }
+    GrazingResistance out;
+    if (M_grazing == 0.0) {
+        return out;
+    }
+    if (!is_finite_nonnegative(boundary_layer)) {
+        throw std::invalid_argument(
+            "Flow past an orifice needs the thickness of its boundary layer "
+            "(boundary_layer, [m], >= 0): small holes sit in its slow part. In a duct it "
+            "is at most half the duct's height");
+    }
+    out.delta_over_d = boundary_layer / d_orifice;
+    out.R = M_grazing / (HERSH1979_GRAZING_A + HERSH1979_GRAZING_B * out.delta_over_d);
+    out.delta_over_d_extrapolated = out.delta_over_d < HERSH1979_DELTA_OVER_D_MIN ||
+                                    out.delta_over_d > HERSH1979_DELTA_OVER_D_MAX;
+    out.mach_extrapolated = M_grazing > HERSH1979_MACH_MAX;
+    out.l_over_d_extrapolated = l_orifice > HERSH1979_L_OVER_D_MAX * d_orifice;
+    return out;
+}
+
 // Orifice impedance with bias and grazing flow
 std::complex<double> orifice_impedance_with_flow(
     double freq,
@@ -690,7 +720,8 @@ std::complex<double> orifice_impedance_with_flow(
     double porosity,
     double Cd,
     [[maybe_unused]] double rho,
-    double c
+    double c,
+    double boundary_layer
 ) {
     // Validate parameters
     if (!is_finite_positive(freq)) {
@@ -732,9 +763,10 @@ std::complex<double> orifice_impedance_with_flow(
     // R_bias = M_b / (sigma * Cd^2)
     double R_bias = M_bias / (porosity * Cd * Cd);
 
-    // Grazing flow resistance; its source and accuracy: see the header (#1702)
-    // R_grazing = M_g / (2*sigma)
-    double R_grazing = M_grazing / (2.0 * porosity);
+    // Grazing flow resistance, per hole over the open area ratio
+    double R_grazing =
+        grazing_resistance_hersh1979(M_grazing, boundary_layer, d_orifice, l_orifice).R /
+        porosity;
 
     // Total resistance (linear superposition for small Mach numbers)
     double R = R_bias + R_grazing;
@@ -769,7 +801,8 @@ TransferMatrix quarter_wave_resonator_tmm(
     double u_bias,
     double u_grazing,
     double rho,
-    double c
+    double c,
+    double boundary_layer
 ) {
     // Validate parameters
     if (!is_finite_positive(L_tube)) {
@@ -789,7 +822,7 @@ TransferMatrix quarter_wave_resonator_tmm(
 
     // 1. Neck impedance (with flow effects)
     std::complex<double> Z_neck = orifice_impedance_with_flow(
-        freq, u_bias, u_grazing, d_orifice, l_orifice, porosity, Cd, rho, c
+        freq, u_bias, u_grazing, d_orifice, l_orifice, porosity, Cd, rho, c, boundary_layer
     );
 
     // 2. Tube backing impedance (closed-end quarter-wave)

@@ -198,9 +198,10 @@ def test_quarter_wave_branch_admittance_matches_lumped_series(a_tube: float) -> 
         u_grazing=5.0,
         rho=rho,
         c=c,
+        boundary_layer=0.03,
     )
     k = 2.0 * math.pi * freq / c
-    z_neck = cb.orifice_impedance_with_flow(freq, 2.0, 5.0, 0.02, 0.01, sigma, 0.7, rho, c)
+    z_neck = cb.orifice_impedance_with_flow(freq, 2.0, 5.0, 0.02, 0.01, sigma, 0.7, rho, c, 0.03)
     z_branch = rho * c * (z_neck / a_duct + (-1j / math.tan(k * L)) / a_tube)
     assert pytest.approx(1.0 / z_branch, rel=1e-12) == tm.T21
 
