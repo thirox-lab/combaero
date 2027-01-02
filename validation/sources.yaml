@@ -4842,9 +4842,9 @@ documents:
     page + 4 up to page 61, + 2 after it.'
   status: accuracy
   verdict: 'Grazing-flow resistance (#1702): all 1,860 points of Appendices A, C, D transcribed;
-    combaero''s M/2 per hole is too high, 3 of 15 single holes and 3 of 20 groups within 30 %. Eq. 54,
-    the authors'' fit with the boundary layer''s thickness, holds 13 and 18. One tunnel, one boundary
-    layer. Screened 2026-10-28 for steady Cd under crossflow: NONE -- every measurement is acoustic with
+    Eq. 54, the authors'' fit with the boundary layer''s thickness, is combaero''s law (13 of 15 single
+    holes and 18 of 20 groups within 30 %; M/2, which it had, 3 and 3). Fidelity only: one tunnel, one
+    boundary layer, and no independent set is held. Screened 2026-10-28 for steady Cd under crossflow: NONE -- every measurement is acoustic with
     zero mean flow, so suction and injection are not separable, and the lowest eta ~0.03-0.05 is far from
     the CR-3630 stagnant rows. Not used for Cd; CR-2681 (its reference 5) is the steady source. Cluster results: number and spacing of holes barely matter except 4 in
     line with the flow at S/d 2.'
@@ -4852,7 +4852,7 @@ documents:
   issues: [799, 800, 1702]
   records: [validation/acoustics/extractions/hersh_walker_1979.md, validation/acoustics/data/hersh1979/]
   code: ['validation/acoustics/hersh1979_grazing.py', 'python/tests/test_hersh1979_grazing_1702.py',
-    'include/acoustics.h: orifice_impedance_with_flow']
+    'include/acoustics.h: grazing_resistance_hersh1979, orifice_impedance_with_flow']
   notes: Arrived 2026-10-28 as docs/new/19790023885.pdf (NTRS 19790023885). Acoustic follow-on to CR-2681.
 - file: sources/orifices/Rohde_NASA_TN_D-5467.pdf
   sha256: '69498a1428ea74083c48ed25b0e38049dc537e2ea5c7ab2a0fb50ce4a1b680aa'

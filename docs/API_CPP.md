@@ -3244,7 +3244,7 @@ struct TransferMatrix {
 };
 struct AcousticMedium { double rho, c; };
 struct LinerOrificeGeometry { double d_orifice, l_orifice, porosity, Cd; };
-struct LinerFlowState { double u_bias, u_grazing; };
+struct LinerFlowState { double u_bias, u_grazing, boundary_layer; };  // the last needed with u_grazing
 struct LinerCavity { double depth; };
 
 double absorption_from_impedance_norm(const std::complex<double>& z_norm);
@@ -3280,13 +3280,17 @@ std::vector<double> sweep_liner_2dof_serial_absorption(const std::vector<double>
                                                        const LinerFlowState& face_flow,
                                                        const LinerFlowState& septum_flow,
                                                        const AcousticMedium& medium);
+struct GrazingResistance { double R, delta_over_d; bool delta_over_d_extrapolated, mach_extrapolated; };
+// M / (1.87 + 0.17 delta/d) per hole, NASA CR-3177 Eq. 54 (#1702)
+GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer, double d_orifice);
 std::complex<double> orifice_impedance_with_flow(double freq, double u_bias, double u_grazing,
                                                  double d_orifice, double l_orifice,
-                                                 double porosity, double Cd, double rho, double c);
+                                                 double porosity, double Cd, double rho, double c,
+                                                 double boundary_layer = NaN);  // [m], needed with u_grazing
 TransferMatrix quarter_wave_resonator_tmm(double freq, double L_tube, double A_duct, double A_tube,
                                           double d_orifice, double l_orifice, double porosity,
                                           double Cd, double u_bias, double u_grazing,
-                                          double rho, double c);
+                                          double rho, double c, double boundary_layer = NaN);
 ```
 
 ### Can-annular and annular-duct modes (acoustics.h, can_annular_solvers.h)

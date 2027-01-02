@@ -6,9 +6,10 @@ extractions/hersh_walker_1979.md.
 
 Two questions, kept apart (docs/VALIDATION_POLICY.md):
 
-- ACCURACY, cross-source: ``cb.orifice_impedance_with_flow``, R = M / 2 per hole,
-  which was not built on these data.
-- FIDELITY: the authors' own fit, their Eq. 54, as transcribed here. Not in combaero.
+- FIDELITY: ``cb.orifice_impedance_with_flow``, which has the authors' own fit to these
+  data, their Eq. 54 (#1702).
+- ACCURACY, cross-source: R = M / 2 per hole, for a stream without a boundary layer
+  (Rice, as the report cites it), which was not built on these data: what combaero had.
 
 A point counts where the flow sets the resistance and not the sound: the speed the
 sound pressure alone would give the gas in the hole, sqrt(p / rho), at most 0.2 of the
@@ -101,14 +102,13 @@ def combaero_resistance(q: Resonator, p: Point) -> float:
     X = cb.species.dry_air()
     c, sigma = cb.speed_of_sound(q.T, X), 0.1
     rho = cb.density(q.T, P_ATM, X)
-    Z = cb.orifice_impedance_with_flow(q.f, 0.0, p.u, q.d, q.t, sigma, 0.7, rho, c)
+    Z = cb.orifice_impedance_with_flow(q.f, 0.0, p.u, q.d, q.t, sigma, 0.7, rho, c, DELTA)
     return sigma * Z.real
 
 
-def eq54_resistance(q: Resonator, p: Point) -> float:
-    """The authors' fit to these data: M / (1.87 + 0.17 delta / d)."""
-    M = p.u / cb.speed_of_sound(q.T, cb.species.dry_air())
-    return M / (1.87 + 0.17 * DELTA / q.d)
+def no_layer_resistance(q: Resonator, p: Point) -> float:
+    """That of a stream without a boundary layer, M / 2."""
+    return 0.5 * p.u / cb.speed_of_sound(q.T, cb.species.dry_air())
 
 
 def scores(series: str, law: Callable[[Resonator, Point], float]) -> list[Score]:
@@ -132,13 +132,15 @@ def rms(s: list[Score]) -> float:
 def main() -> None:
     print("Resistance of a hole by flow past it, calculated over measured (Hersh & Walker 1979)")
     for series in ("single", "group", "thick"):
-        ours, theirs = scores(series, combaero_resistance), scores(series, eq54_resistance)
-        print(f"\n{series}: d [mm], points, M/2 (cross-source), Eq. 54 (the authors' fit)")
-        for a, b in zip(ours, theirs, strict=True):
+        ours, flat = scores(series, combaero_resistance), scores(series, no_layer_resistance)
+        print(
+            f"\n{series}: d [mm], points, combaero = Eq. 54 (the authors' fit), M/2 (cross-source)"
+        )
+        for a, b in zip(ours, flat, strict=True):
             print(
                 f"  {a.resonator.model:3d} {1e3 * a.resonator.d:5.2f} {a.n:3d} {a.ratio:6.2f} {b.ratio:6.2f}"
             )
-        for name, s in (("M/2", ours), ("Eq. 54", theirs)):
+        for name, s in (("Eq. 54", ours), ("M/2", flat)):
             mid = median(q.ratio for q in s)
             print(
                 f"  {name}: {within(s)} of {len(s)} within 30 %, median {mid:.2f}, rms miss {rms(s):.2f}"

@@ -163,7 +163,7 @@ CASES: list[Case] = [
     (
         "orifice_impedance_with_flow",
         cb.orifice_impedance_with_flow,
-        (500.0, 1.0, 1.0, 1e-3, 1e-3, 0.05, 0.7, 1.2, 340.0),
+        (500.0, 1.0, 1.0, 1e-3, 1e-3, 0.05, 0.7, 1.2, 340.0, 5e-3),
         ValueError,
         (),
     ),

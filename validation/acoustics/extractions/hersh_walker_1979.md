@@ -1,6 +1,6 @@
 # Extraction: Hersh & Walker (1979), holes with flow past them (NASA CR-3177)
 
-**Status: ACCURACY, cross-source, scored by
+**Status: IMPLEMENTED (Eq. 54, `grazing_resistance_hersh1979`), FIDELITY, scored by
 `validation/acoustics/hersh1979_grazing.py` (#1702).** The data are in
 `validation/acoustics/data/hersh1979/`: `grazing_flow.csv` (1,860 points) and
 `resonators.csv` (41 resonators). The report is not in git.
@@ -46,14 +46,16 @@ Counted are points where the flow sets the resistance and not the sound
 
 | | within 30 % | median |
 |---|---|---|
-| M / 2 (combaero), 15 single holes | 3 | 1.34 |
+| M / 2 (combaero before #1702; cross-source), 15 single holes | 3 | 1.34 |
 | M / 2, 20 groups | 3 | 1.63 |
 | M / 2, 6 thick walls | 3 | 1.34 |
-| Eq. 54, the authors' fit, single | 13 | 1.04 |
+| Eq. 54, the authors' fit (combaero), single | 13 | 1.04 |
 | Eq. 54, groups | 18 | 1.16 |
 | Eq. 54, thick | 6 | 1.03 |
 
 M / 2 is too high for nearly all, and more so the smaller the hole: a small hole
 sits in the slow part of the boundary layer. Eq. 54,
 `R / (rho c) = M / (1.87 + 0.17 delta / d)`, has that thickness delta in it. It is a
-fit to the single holes, so its score there is fidelity, no test of it elsewhere.
+fit to the single holes, so its score is fidelity, no test of it elsewhere. M / 2 is Rice's
+result for a stream without a boundary layer, as the report cites it (p. 25); at
+delta = 0 Eq. 54 is 7 % above it.

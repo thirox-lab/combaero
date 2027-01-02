@@ -173,6 +173,7 @@ def demo_damping_liner():
         flow = cb.LinerFlowState()
         flow.u_bias = u_bias
         flow.u_grazing = 80.0
+        flow.boundary_layer = 0.01  # [m], of the flow past the liner
         alphas = cb.sweep_liner_sdof_absorption(freqs.tolist(), orifice, cavity, flow, medium)
         ax.plot(freqs, alphas, label=f"Bias = {u_bias} m/s")
 
@@ -218,6 +219,7 @@ def demo_serial_dampers():
     face_flow = cb.LinerFlowState()
     face_flow.u_bias = u_bias
     face_flow.u_grazing = u_grazing
+    face_flow.boundary_layer = 0.01  # [m], of the flow past the liner
 
     septum_flow = cb.LinerFlowState()
     septum_flow.u_bias = u_bias

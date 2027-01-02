@@ -1361,11 +1361,22 @@ sol = cb.orifice_flow_thermo(T=300.0, P=2e5, X=air, P_back=1e5, A=1e-4, Cd=0.65)
 # Impedance with flow effects
 # (normalised Z/(rho c) referred to the panel velocity; inertia uses t + 0.85 d)
 Z = cb.orifice_impedance_with_flow(freq=500.0, u_bias=2.0, u_grazing=10.0, d_orifice=1e-3,
-                                   l_orifice=1e-3, porosity=0.05, Cd=0.7, rho=1.2, c=340.0)
+                                   l_orifice=1e-3, porosity=0.05, Cd=0.7, rho=1.2, c=340.0,
+                                   boundary_layer=5e-3)
 ```
-The resistance by flow past the holes, `u_grazing / (2 c porosity)`, is too high: against NASA
-CR-3177 (cross-source, `validation/acoustics/`) by 34 % in the median for single holes of 0.9 to
-7 mm and by 63 % for groups, as it leaves out the boundary layer they sit in (#1702).
+Flow past the holes at Mach number M adds the resistance `M / (1.87 + 0.17 delta / d) / porosity`
+(#1702; Hersh and Walker 1979, NASA CR-3177, Eq. 54). delta is the thickness of that flow's boundary
+layer, `boundary_layer` [m], d the hole's diameter: a small hole sits in the slow part of the layer.
+
+- **`boundary_layer` is needed wherever `u_grazing` is not 0;** the call raises without it. It is the
+  layer where the holes are, in a duct at most half its height. `LinerFlowState` has it as a field.
+- **Fitted to** 15 single holes of 0.9 to 7.1 mm under one 7.6 mm layer up to Mach 0.23, without flow
+  through them. Calculated against measured, on the report's own data: within 30 % for 13 of 15 single
+  holes, 18 of 20 groups and 6 of 6 thick walls. No independent check is held, and the layer itself
+  was never varied.
+- `cb.grazing_resistance_hersh1979(M_grazing, boundary_layer, d_orifice)` gives the resistance per hole
+  and whether delta / d (1.07 to 8.6) or M lies outside those data. The sum with the resistance of flow
+  through the holes is not checked.
 
 ### Pressure and Flow Calculations
 ```python
