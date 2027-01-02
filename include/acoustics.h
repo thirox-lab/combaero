@@ -292,29 +292,42 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
 // boundary layer sits in its slow part. At delta = 0 it is 7 % above Rice's M / 2
 // for a stream without one, which the report cites.
 //
-// An empirical fit to one tunnel: 15 single holes of 0.91 to 7.11 mm in walls of
-// 0.5 mm and more, without flow through them, under one boundary layer of 7.62 mm.
-// The dependence on delta is inferred from d: delta itself was not varied.
+// - M: of the flow outside the layer. delta: the layer's edge, where a 1/7-power
+//   profile reaches that flow (their Fig. 6); its displacement thickness is an
+//   eighth of it.
+// - For flow that sets the resistance, not the sound: sqrt(p / rho) at most 0.2 of
+//   the flow's speed, p the sound pressure's amplitude. In air at 1.2 kg/m^3 from
+//   about 24 m/s at 120 dB and 77 m/s at 140 dB. Below, sound adds to it.
+// - An empirical fit to one tunnel: 16 single holes of 0.91 to 7.11 mm in walls of
+//   0.25 to 2.03 mm, without flow through them, under one layer of 7.62 mm. The
+//   dependence on delta is inferred from d: delta itself was not varied.
+// - The report means holes shorter than their diameter. Against its longer ones, d
+//   1.78 mm, calculated over measured falls from 1.07 at a length of 1.1 d to 0.78 at
+//   8.9 d.
 // -----------------------------------------------------------------------------
 constexpr double HERSH1979_GRAZING_A = 1.87;
 constexpr double HERSH1979_GRAZING_B = 0.17;
-// What the report measured, from its largest to its smallest hole, and its speeds [-].
+// What the report measured, from its largest to its smallest hole, its speeds, and the
+// length of hole it means [-].
 constexpr double HERSH1979_DELTA_OVER_D_MIN = 1.07;
 constexpr double HERSH1979_DELTA_OVER_D_MAX = 8.6;
 constexpr double HERSH1979_MACH_MAX = 0.23;
+constexpr double HERSH1979_L_OVER_D_MAX = 1.0;
 
 struct GrazingResistance {
     double R = 0.0;             // per hole, over rho c [-]
     double delta_over_d = 0.0;  // [-]
-    // Outside what was measured, as information: no error bar holds there.
+    // Outside that, as information: no error bar holds there.
     bool delta_over_d_extrapolated = false;
     bool mach_extrapolated = false;
+    bool l_over_d_extrapolated = false;
 };
 
 // M_grazing >= 0 outside the boundary layer; boundary_layer >= 0 its thickness [m];
-// d_orifice [m]. Without flow past the hole R = 0 and the thickness is not read.
+// d_orifice, l_orifice the hole's diameter and length [m]. Without flow past the hole
+// R = 0, the thickness is not read and nothing is flagged.
 GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer,
-                                               double d_orifice);
+                                               double d_orifice, double l_orifice);
 
 // Orifice/neck impedance with bias and grazing flow effects
 // Combines resistance from bias flow and grazing flow
@@ -339,10 +352,10 @@ GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary
 //   - Grazing flow: grazing_resistance_hersh1979 over the porosity
 //
 // Valid: M_bias < 0.3, M_grazing < 0.3, porosity = 0.05-0.3
-// Accuracy of the grazing part against the data it was fitted to (NASA CR-3177, a
-// fidelity check, no independent one is held): within 30 % for 37 of 41 resonators,
-// median 4 % high for single holes, 16 % for groups (#1702). The sum with the bias
-// part is not checked.
+// Accuracy of the grazing part against its authors' own data (NASA CR-3177, a fidelity
+// check, no independent one is held): within 30 % for 37 of 41 resonators, median 4 %
+// high for the single holes it was fitted to, 16 % for groups (#1702). The sum with the
+// bias part is not checked.
 std::complex<double> orifice_impedance_with_flow(
     double freq,
     double u_bias,

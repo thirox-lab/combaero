@@ -684,10 +684,12 @@ std::vector<double> sweep_liner_2dof_serial_absorption(
 }
 
 GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer,
-                                               double d_orifice) {
-    if (!is_finite_nonnegative(M_grazing) || !is_finite_positive(d_orifice)) {
+                                               double d_orifice, double l_orifice) {
+    if (!is_finite_nonnegative(M_grazing) || !is_finite_positive(d_orifice) ||
+        !is_finite_positive(l_orifice)) {
         throw std::invalid_argument(
-            "grazing_resistance_hersh1979: needs M_grazing >= 0 and d_orifice > 0");
+            "grazing_resistance_hersh1979: needs M_grazing >= 0 and a hole's diameter "
+            "and length > 0");
     }
     GrazingResistance out;
     if (M_grazing == 0.0) {
@@ -704,6 +706,7 @@ GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary
     out.delta_over_d_extrapolated = out.delta_over_d < HERSH1979_DELTA_OVER_D_MIN ||
                                     out.delta_over_d > HERSH1979_DELTA_OVER_D_MAX;
     out.mach_extrapolated = M_grazing > HERSH1979_MACH_MAX;
+    out.l_over_d_extrapolated = l_orifice > HERSH1979_L_OVER_D_MAX * d_orifice;
     return out;
 }
 
@@ -762,7 +765,8 @@ std::complex<double> orifice_impedance_with_flow(
 
     // Grazing flow resistance, per hole over the open area ratio
     double R_grazing =
-        grazing_resistance_hersh1979(M_grazing, boundary_layer, d_orifice).R / porosity;
+        grazing_resistance_hersh1979(M_grazing, boundary_layer, d_orifice, l_orifice).R /
+        porosity;
 
     // Total resistance (linear superposition for small Mach numbers)
     double R = R_bias + R_grazing;

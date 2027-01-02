@@ -6348,13 +6348,17 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("delta_over_d", &GrazingResistance::delta_over_d)
       .def_readonly("delta_over_d_extrapolated",
                     &GrazingResistance::delta_over_d_extrapolated)
-      .def_readonly("mach_extrapolated", &GrazingResistance::mach_extrapolated);
+      .def_readonly("mach_extrapolated", &GrazingResistance::mach_extrapolated)
+      .def_readonly("l_over_d_extrapolated",
+                    &GrazingResistance::l_over_d_extrapolated);
 
   m.def("grazing_resistance_hersh1979", &grazing_resistance_hersh1979,
         py::arg("M_grazing"), py::arg("boundary_layer"), py::arg("d_orifice"),
+        py::arg("l_orifice"),
         "Resistance R/(rho c) that flow past a hole gives it, per hole:\n"
         "M / (1.87 + 0.17 delta/d), NASA CR-3177 Eq. 54 (#1702), and whether\n"
-        "delta/d or M lies outside what was measured.");
+        "delta/d or M lies outside what was measured, or the hole is longer\n"
+        "than the report means (its diameter).");
 
   m.def("orifice_impedance_with_flow", &orifice_impedance_with_flow,
         py::arg("freq"), py::arg("u_bias"), py::arg("u_grazing"),

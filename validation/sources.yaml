@@ -4840,7 +4840,7 @@ documents:
     (Table III), cluster end corrections (Eqs. 68-70). Appendices A, C, D tabulate the points. This scan
     lacks report pages 62 and 63 (model 14 and the start of model 15 of Appendix A): PDF page = report
     page + 4 up to page 61, + 2 after it.'
-  status: accuracy
+  status: implemented
   verdict: 'Grazing-flow resistance (#1702): all 1,860 points of Appendices A, C, D transcribed;
     Eq. 54, the authors'' fit with the boundary layer''s thickness, is combaero''s law (13 of 15 single
     holes and 18 of 20 groups within 30 %; M/2, which it had, 3 and 3). Fidelity only: one tunnel, one

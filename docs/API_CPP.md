@@ -3280,9 +3280,12 @@ std::vector<double> sweep_liner_2dof_serial_absorption(const std::vector<double>
                                                        const LinerFlowState& face_flow,
                                                        const LinerFlowState& septum_flow,
                                                        const AcousticMedium& medium);
-struct GrazingResistance { double R, delta_over_d; bool delta_over_d_extrapolated, mach_extrapolated; };
+struct GrazingResistance { double R, delta_over_d; bool delta_over_d_extrapolated, mach_extrapolated, l_over_d_extrapolated; };
 // M / (1.87 + 0.17 delta/d) per hole, NASA CR-3177 Eq. 54 (#1702)
-GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer, double d_orifice);
+GrazingResistance grazing_resistance_hersh1979(double M_grazing, double boundary_layer,
+                                               double d_orifice, double l_orifice);
+// C++ callers: with nine arguments, or LinerFlowState{u_bias, u_grazing}, it compiles as
+// before and throws at run time where u_grazing is not 0.
 std::complex<double> orifice_impedance_with_flow(double freq, double u_bias, double u_grazing,
                                                  double d_orifice, double l_orifice,
                                                  double porosity, double Cd, double rho, double c,
