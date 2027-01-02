@@ -99,10 +99,12 @@ class EvalContext:
     #: The part of ``wall_Q`` a stream into the node was given by a wall it
     #: limits itself: the node takes up all of it (#1675).
     wall_Q_whole: dict[str, float] = field(default_factory=dict)
-    #: The part of it from walls whose set a stream next to rest fades.
-    wall_Q_partly: dict[str, float] = field(default_factory=dict)
     #: What of ``wall_Q_whole`` it did not, next to no flow at all.
     wall_Q_late: dict[str, float] = field(default_factory=dict)
+    #: {the walls of a set: the mean temperatures its streams settled at in this
+    #: evaluation's last pass, and the inverse of that iteration's Jacobian}
+    #: (#1712): where the next pass starts.
+    wall_means: dict[tuple[str, ...], tuple[Any, Any]] = field(default_factory=dict)
     target_Q: dict[str, float] = field(default_factory=dict)
     wall_results: dict[str, Any] = field(default_factory=dict)
     #: A FuelBoundary's flow at this x, exp of its ln m_dot unknown (#1460).

@@ -184,6 +184,17 @@ std::pair<double, double> inlet_over_mean(double z) {
   return {z / f, (f - z * e) / (f * f)};
 }
 
+// psi = 1 / (1 - e^-z) - 1 / z and its slope, z >= 0: the mean of a rise over the
+// whole of it where the difference that drives it falls as e^(-z x).
+std::pair<double, double> mean_over_rise(double z) {
+  if (z < 1e-2) {
+    const double z2 = z * z;
+    return {0.5 + z / 12.0 - z * z2 / 720.0, 1.0 / 12.0 - z2 / 240.0 + z2 * z2 / 6048.0};
+  }
+  const double f = -std::expm1(-z);
+  return {1.0 / f - 1.0 / z, 1.0 / (z * z) - std::exp(-z) / (f * f)};
+}
+
 // One wall that shares no stream: epsilon-NTU, exact at any size, where the
 // rounding of the doubled slices would grow with it.
 struct Lone {
@@ -191,6 +202,11 @@ struct Lone {
   double by_dT = 0.0;
   double by_rate_a = 0.0;
   double by_rate_b = 0.0;
+  // Each side's mean rise over its whole one, and that one's slopes by the rates.
+  struct Part {
+    double v, by_rate_a, by_rate_b;
+  };
+  Part part_a, part_b;
 };
 
 Lone lone_wall(const StreamWall &w) {
@@ -208,6 +224,14 @@ Lone lone_wall(const StreamWall &w) {
   const double by_less = w.counterflow ? -r.drive * r.by_dT * (1.0 - slope) : by_most;
   r.by_rate_a = b_more ? by_less : by_most;
   r.by_rate_b = b_more ? by_most : by_less;
+  const auto [psi, dpsi] = mean_over_rise(w.counterflow ? most - less : most + less);
+  const double by_z_less = w.counterflow ? -dpsi : dpsi;
+  const Lone::Part of_most{psi, b_more ? by_z_less : dpsi, b_more ? dpsi : by_z_less};
+  const Lone::Part of_less = w.counterflow
+                                 ? Lone::Part{1.0 - psi, -of_most.by_rate_a, -of_most.by_rate_b}
+                                 : of_most;
+  r.part_a = b_more ? of_less : of_most;
+  r.part_b = b_more ? of_most : of_less;
   return r;
 }
 
@@ -462,6 +486,7 @@ StreamWallDrives stream_wall_drives(std::size_t streams, const std::vector<Strea
   StreamWallDrives out;
   out.drive.assign(n, 0.0);
   out.rise.assign(streams, 0.0);
+  out.mean.assign(streams, 0.0);
   const auto table = [&](std::size_t rows) {
     return std::vector<std::vector<double>>(rows, std::vector<double>(n));
   };
@@ -472,6 +497,9 @@ StreamWallDrives stream_wall_drives(std::size_t streams, const std::vector<Strea
     out.rise_by_dT = table(streams);
     out.rise_by_rate_a = table(streams);
     out.rise_by_rate_b = table(streams);
+    out.mean_by_dT = table(streams);
+    out.mean_by_rate_a = table(streams);
+    out.mean_by_rate_b = table(streams);
   }
 
   for (std::size_t j = 0; j < n; ++j) {
@@ -551,6 +579,15 @@ StreamWallDrives stream_wall_drives(std::size_t streams, const std::vector<Strea
           out.rise_by_dT[i][j] = rate * lone.by_dT;
           out.rise_by_rate_a[i][j] = rate * lone.by_rate_a - (side_a ? lone.drive : 0.0);
           out.rise_by_rate_b[i][j] = rate * lone.by_rate_b + (side_a ? 0.0 : lone.drive);
+        }
+        const Lone::Part &part = side_a ? lone.part_a : lone.part_b;
+        out.mean[i] = out.rise[i] * part.v;
+        if (slopes) {
+          out.mean_by_dT[i][j] = out.rise_by_dT[i][j] * part.v;
+          out.mean_by_rate_a[i][j] =
+              out.rise_by_rate_a[i][j] * part.v + out.rise[i] * part.by_rate_a;
+          out.mean_by_rate_b[i][j] =
+              out.rise_by_rate_b[i][j] * part.v + out.rise[i] * part.by_rate_b;
         }
       }
       continue;
@@ -735,6 +772,16 @@ StreamWallDrives stream_wall_drives(std::size_t streams, const std::vector<Strea
       }
       for (std::size_t t = 0; t < of.size(); ++t) {
         (of[t].second ? out.rise_by_rate_a : out.rise_by_rate_b)[i][of[t].first] = dleave[t](row, 0);
+      }
+      const auto along = [&](const Matrix &m, std::size_t c) {
+        return halves == 2 ? 0.5 * (m(place[2 * i], c) + m(place[2 * i + 1], c)) : m(row, c);
+      };
+      out.mean[i] = along(rise, sources - 1);
+      for (std::size_t k = 0; k < W; ++k) {
+        out.mean_by_dT[i][mine[k]] = along(rise, k);
+      }
+      for (std::size_t t = 0; t < of.size(); ++t) {
+        (of[t].second ? out.mean_by_rate_a : out.mean_by_rate_b)[i][of[t].first] = along(drise[t], 0);
       }
     }
     for (const std::size_t j : mine) {

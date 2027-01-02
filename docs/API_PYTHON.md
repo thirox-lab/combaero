@@ -1581,21 +1581,38 @@ NTU ~ 1 and drove a stalled stream below 0 K.
   its enthalpy's rise and no stream leaves the temperatures around it. What is
   left is that cp varies between the two: against the equations with cp(T) the
   outlets are off by 0.1 % of the inlets' temperature span on average and 1.5 % at
-  most in random sets of 3 to 6 streams at up to 40 NTU a wall. Drawing a passage
-  in segments gains no more than that, and the change of h along it.
+  most in random sets of 3 to 6 streams at up to 40 NTU a wall.
   - Every wall of such a set reads the gas behind all the others: the rows of a
     liner on one hot duct depend on each other.
-  - A shared stream below `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hands on heat from
-    wall to wall only in part, none at rest.
+  - Gas at rest between walls hands on heat from wall to wall too (#1710). So does
+    one that flows either way: nothing steps where the flow turns round. Only in a
+    set with a wall that radiates or carries a film does a stream below
+    `MIXER_HEAT_MDOT_FLOOR` (1e-6 kg/s) hand it on in part, and none at rest.
   - Several walls on one impingement plate split the gap's gas: those that heat it
     by what each can pass, those that cool it likewise.
   - A wall between two ducts that end in one node, also a single one, is part of
     each duct's own exit gas, by which its momentum goes.
   - `{wall}.NTU` and `{wall}.effectiveness` are the wall's own, as if no other
     wall shared its streams.
-- **Model limit:** h and cp are constant along the wall: h at the inlet's state, cp
-  the secant to the outlet. Segment the wall where they change much along it.
-- **Reported:** `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
+- **h and the layers' k(T) are taken at each stream's mean temperature along its
+  walls (#1712),** which comes with the heat: the two are solved together. In a duct
+  that hardly flows (below some 1e-5 kg/s, more in a short and wide one) the gases at
+  its two ends have mixed by diffusion, and h is that mixture's. Walls that radiate or
+  carry a film, and those joined with them through streams, keep the state at the
+  inlets, and the plate's side of an impingement plate's wall that of the jets.
+- **Model limit:** h and cp are constant along the wall. Segment the wall where they
+  change much along it, above all a long tube (L/D over some 100) in which hot gas
+  cools into turbulence: cooler gas is more turbulent there and cools faster, so up to
+  three mean temperatures fit. The solver takes one a gas comes to, and the outlet
+  jumps at the flow where it ceases to exist. In general with h at the mean the outlets of several walls on one air
+  stream are off by 0.1 % of the temperature span on average at 1 NTU a wall, 0.3 %
+  at 3 and 0.5 % at 10, up to 3.3 %.
+- **Reported:** `T_hot`, `T_interface`, `h_a`, `h_b`, `T_aw_a` and `T_aw_b` are
+  averages along the wall, so that `Q = UA (T_aw_a - T_aw_b)`; the wall's hot end is
+  hotter than that. For walls that radiate or carry a film they hold at the inlets,
+  on an impingement plate's side at the jets' temperature. An element's own `htc` and
+  `T_aw` stay those at its inlet.
+  Further `{wall}.UA` [W/K], `{wall}.NTU`, `{wall}.effectiveness`
   (`Q / (C_min dT)`, of the wall alone where it shares a stream),
   `{wall}.counterflow` (1.0 or 0.0).
 
@@ -1667,7 +1684,7 @@ net.add_wall(ThermalWall("w2", "hot_duct", None,
 - **HeatLoss(T_ext, h):** side A's stream exchanges with the reservoir at
   `T_ext` through `1/(h_a A_a) + sum t/(k A_m) + R_fouling/A_a + 1/(h A_b)`:
   the epsilon-NTU integral against a reservoir,
-  `Q = C_a (1 - exp(-UA/C_a)) (T_aw_a - T_ext)` (C++
+  `Q = C_a (1 - exp(-UA/C_a)) (T - T_ext)` with `T` the `T_aw` at the inlet (C++
   `wall_exchange_and_jacobian` with `C_b = inf`), bounded and none into a
   stream that does not flow; analytic Jacobian. The heat leaves the network:
   `{wall}.Q_loss` [W] (> 0 out), booked by the ledger (`__ledger__["Q_loss"]`)
@@ -2039,7 +2056,7 @@ bookkeeping keys. Five of them say what happened:
 |---|---|
 | **Node** (`<nid>`) | `<nid>.P` (static [Pa]), `<nid>.Pt` (total [Pa]), `<nid>.T` (static [K]), `<nid>.Tt` (total [K]), `<nid>.Y[i]`, `<nid>.X[i]`, `<nid>.mach`, plus node thermo/transport diagnostics (`rho`, `cp`, `h`, `mu`, `k`, ...). `CombustorNode` also reports `.phi`, `.theta`, `.m_dot`. Nodes with an `EnergyBoundary` report `<nid>.Q`, `<eb_id>.Q`, `<nid>.Q_fraction`, `<nid>.Q_withheld`. |
 | **Element** (`<eid>`) | `<eid>.m_dot` [kg/s], `P_in`, `P_out`, `Pt_in`, `Pt_out`, `T_in`, `T_out`, `Tt_in`, `Tt_out`, `dP`, `dPt`, `mach_in`, `mach_out`, `velocity`, `Re`, `sigma_norm`, plus element-specific keys (e.g. `Cd` / `Cd_*` / `mach_throat` on orifices and holes; `f`, `Nu`, `St`, `htc`, `T_aw`, `choked`, `M_in_duct`, `M_exit_duct` on channels). |
-| **`ThermalWall`** (`<wid>`) | `<wid>.Q` [W] (`> 0` flows side A → side B), **`<wid>.T_hot` [K] (always side A's / `element_a`'s wall surface temperature, equal to `<wid>.T_interface[0]`, regardless of which side is hotter)**, `<wid>.T_interface` (`list[float]` [K] from side A face through each layer interface to side B face), `<wid>.h_a`, `<wid>.h_b`, `<wid>.T_aw_a`, `<wid>.T_aw_b`, `<wid>.UA`, `<wid>.NTU`, `<wid>.effectiveness`, `<wid>.counterflow`, `<wid>.material_in_range`, `<wid>.kT_converged`, `<wid>.Q_to_boundary` (plus `<wid>.Q_loss` for a one-sided `HeatLoss` wall, and film/radiation keys when configured). |
+| **`ThermalWall`** (`<wid>`) | `<wid>.Q` [W] (`> 0` flows side A → side B), **`<wid>.T_hot` [K] (always side A's / `element_a`'s wall surface temperature, on average along the wall, equal to `<wid>.T_interface[0]`, regardless of which side is hotter)**, `<wid>.T_interface` (`list[float]` [K] from side A face through each layer interface to side B face), `<wid>.h_a`, `<wid>.h_b`, `<wid>.T_aw_a`, `<wid>.T_aw_b`, `<wid>.UA`, `<wid>.NTU`, `<wid>.effectiveness`, `<wid>.counterflow`, `<wid>.material_in_range`, `<wid>.kT_converged`, `<wid>.Q_to_boundary` (plus `<wid>.Q_loss` for a one-sided `HeatLoss` wall, and film/radiation keys when configured). |
 
 **Each element's own slopes (#1696).** `solver.element_rows(result)` gives, for a result of that solver, `{element id: [ElementRow, ...]}`, one per equation of the element:
 

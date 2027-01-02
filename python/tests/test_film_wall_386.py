@@ -244,11 +244,28 @@ def test_the_film_lowers_only_the_covered_sides_driving_temperature(holes: dict)
     eta, T_c, T_aw = r["w.eta_film"], r["w.T_coolant_film"], r["w.T_aw_unfilmed"]
     assert 0.0 < eta < 1.0
     assert r["w.T_aw_a"] == pytest.approx(T_aw - eta * (T_aw - T_c), rel=1e-12)
-    # Nothing else on either side moves: same h, same backside, less heat.
-    assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=1e-3)
-    assert r["w.T_aw_b"] == pytest.approx(bare["w.T_aw_b"], rel=1e-6)
+    # Less heat; nothing else moves but where the gas is read, of a wall with a
+    # film at its inlet and of a bare one at its mean along the wall (#1712).
+    assert r["w.h_a"] == pytest.approx(bare["w.h_a"], rel=0.02)
+    assert r["w.T_aw_b"] < bare["w.T_aw_b"] < bare["w.T_aw_a"]
     assert r["w.Q"] < bare["w.Q"]
     assert "w.eta_film" not in bare
+
+
+@pytest.mark.parametrize("film", [False, True])
+def test_an_adiabatic_wall_keeps_its_own_film(film: bool) -> None:
+    """Beside a wall with one, or without: it took over the other's, or lost its own."""
+    g = _net(film=not film, holes=SHAPED)
+    own = {"film": "film", "film_start": 0.01, "film_end": 0.05} if film else {}
+    g.add_wall(ThermalWall("ad", "hot", None, side_b="adiabatic", **own))
+    _, r = _solve(g)
+    assert ("ad.eta_film" in r) is film and ("w.eta_film" in r) is not film
+    if film:
+        gas, cool, eta = (r[f"ad.{k}"] for k in ("T_aw_unfilmed", "T_coolant_film", "eta_film"))
+        assert r["ad.T_hot"] == pytest.approx(gas - eta * (gas - cool), rel=1e-12)
+        assert r["ad.T_hot"] < r["w.T_aw_a"] - 100.0
+    else:
+        assert r["ad.T_hot"] > r["w.T_aw_a"] + 100.0
 
 
 def test_a_fully_effective_film_puts_the_wall_at_the_coolant_temperature() -> None:

@@ -16,6 +16,7 @@ from combaero.network import (
     ConvectiveSurface,
     EnergyBoundary,
     FlowNetwork,
+    GasRadiation,
     HeatLoss,
     MassFlowBoundary,
     MomentumChamberNode,
@@ -112,13 +113,13 @@ def test_a_chambers_wall_on_the_duct_into_it(T_ext: float | None) -> None:
     g.add_wall(ThermalWall("w2", "p", "d", layers=[WallLayer(1e-3, 20.0)]))
     g.nodes["a"].Pt = 101395.0
     r = NetworkSolver(g).solve(timeout=30.0)
-    assert r["__converged__"], r["__message__"]
+    assert r["__success__"], r["__message__"]
     assert 0.0 < r["d.m_dot"] < 1e-6
     assert abs(r["__ledger__"]["energy_closure"]) < 1e-9
     if T_ext is None:
-        assert r["__success__"] and r["p.Tt"] == pytest.approx(900.0, abs=1e-6)
-    else:  # two walls on the duct: refused, as before
-        assert r["__heat_faded__"] == ["p"]
+        assert r["p.Tt"] == pytest.approx(900.0, abs=1e-6)
+    else:
+        assert abs(r["p.Tt"] - T_ext) < 1.0
 
 
 def _pair(dp: float, T1: float, outlets: str, T_ext: float | None) -> FlowNetwork:
@@ -158,7 +159,6 @@ def test_two_ducts_that_share_a_wall_and_an_outlet(
 
 @pytest.mark.parametrize("outlet", ["boundary", "plenum"])
 @pytest.mark.parametrize(("T_in", "T_ext"), [(1500.0, 300.0), (300.0, 1500.0)])
-@pytest.mark.xfail(strict=True, reason="a slow stream's several walls fade (#1710)")
 def test_one_wall_drawn_as_two_is_the_same_wall(T_in: float, T_ext: float, outlet: str) -> None:
     """Walls that share a stream lost their conductance below 1e-6 kg/s: in two
     halves the hot gas left at 1353 K for 300 K, with half of the flow."""
@@ -199,14 +199,15 @@ def test_a_ducts_own_gas_at_a_shared_outlet() -> None:
     assert r["d1.m_dot"] > 3e-7  # 1.67e-7 with the gas as hot as it came
 
 
-@pytest.mark.parametrize("other", ["radiation_a", "radiation_b", "film", "second"])
-def test_which_walls_heat_is_limited_by_its_stream(other: str) -> None:
-    """Not that of a stream several walls share, nor of any joined through walls
-    to one that radiates or has a film: it warms or cools the gas that drives
-    the plain one. With one heat whole and the other fading gas came to 1721 K
-    with 1490 K around."""
+@pytest.mark.parametrize("glows", [False, True])
+def test_which_walls_heat_is_limited_by_its_stream(glows: bool) -> None:
+    """Not that of a stream joined through walls to one that radiates or has a
+    film: it warms or cools the gas that drives the plain one. With one heat whole
+    and the other fading gas came to 1721 K with 1490 K around."""
     g = _pair(100.0, 800.0, "b", None)
     g.add_wall(_loss("w2", "d2", 290.0))
+    if glows:
+        g.walls["w2"].radiation_a = GasRadiation(beam_length=0.1, fuel_air_ratio=0.03)
     s = NetworkSolver(g)
     seen = []
     mixer_heat = s._mixer_heat  # noqa: SLF001
@@ -222,11 +223,14 @@ def test_which_walls_heat_is_limited_by_its_stream(other: str) -> None:
     )
     of = {e: [wc for wc in seen if wc.element == e] for e in ("d1", "d2")}
     assert of["d1"] and of["d2"]
-    assert all(wc.limited for wc in of["d1"])
-    assert not any(wc.limited for wc in of["d2"])
-    if other != "second":
+    assert all(wc.limited is not glows for wcs in of.values() for wc in wcs)
+    for other in ("radiation_a", "radiation_b", "film"):
+        setattr(g.walls["w2"], other, None)
+    assert s._all_plain(list(g.walls.values()))  # noqa: SLF001
+    for other in ("radiation_a", "radiation_b", "film"):
         setattr(g.walls["w2"], other, "any")
-        assert not any(wc.limited for wc in of["d1"])
+        assert not s._all_plain(list(g.walls.values()))  # noqa: SLF001
+        setattr(g.walls["w2"], other, None)
 
 
 @pytest.mark.parametrize("m", [6.2e-9, 3e-8])
@@ -300,9 +304,10 @@ def test_an_outer_wall_beside_a_shared_one_makes_no_heat() -> None:
     assert 600.0 < r["d1.Tt_out"] < 1500.0 + 1e-5 and 300.0 < r["d2.Tt_out"] < 1500.0 + 1e-5
 
 
-def test_a_stream_behind_a_fading_one_is_refused_with_it() -> None:
+def test_a_stream_behind_one_with_two_walls() -> None:
     """Gas that hardly flows along one wall, behind which gas that hardly flows
-    has a second: what that one holds back is missing here too."""
+    has a second, to 300 K: both come to that. It was refused while streams with
+    several walls held their heat back (#1710)."""
     g = FlowNetwork()
     for k, T in ((1, 1500.0), (2, 300.0)):
         g.add_node(PressureBoundary(f"a{k}", Pt=101345.0, Tt=T, Y=_AIR))
@@ -315,8 +320,10 @@ def test_a_stream_behind_a_fading_one_is_refused_with_it() -> None:
     assert NetworkSolver(g).solve(timeout=30.0)["__success__"]
     g.add_wall(_loss("we", "d2", 300.0))
     r = NetworkSolver(g).solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
     assert 0.0 < r["d2.m_dot"] < 1e-6
-    assert r["__heat_faded__"] == ["p1", "p2"]
+    for p in ("p1", "p2"):
+        assert r[f"{p}.Tt"] == pytest.approx(300.0, abs=0.1)
 
 
 def test_what_arrives_late_next_to_no_flow_is_booked() -> None:

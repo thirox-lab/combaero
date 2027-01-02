@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -1545,7 +1546,26 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   each_side([&](std::size_t j, std::size_t s, std::size_t i) {
     const int far = number(j, 1 - s);
     const bool alone = washes[i] == 1 && (far < 0 || washes[static_cast<std::size_t>(far)] == 1);
-    least[i] += alone ? 0.0 : walls[j].share * walls[j].UA / kWallSetMaxNtu;
+    least[i] += alone ? 0.0 : walls[j].share * walls[j].UA;
+  });
+
+  // The streams that walls join, by the first of each group, and whether a fixed
+  // temperature is among what they see.
+  std::vector<std::size_t> group(count);
+  std::iota(group.begin(), group.end(), std::size_t{0});
+  std::vector<bool> held(count, false);
+  const auto acts = [&](std::size_t j) { return walls[j].share * walls[j].UA > 0.0; };
+  for (std::size_t j = 0; j < n; ++j) {
+    if (along[j].a >= 0 && along[j].b >= 0 && acts(j)) {
+      const std::size_t a = group[static_cast<std::size_t>(along[j].a)];
+      const std::size_t b = group[static_cast<std::size_t>(along[j].b)];
+      std::replace(group.begin(), group.end(), std::max(a, b), std::min(a, b));
+    }
+  }
+  each_side([&](std::size_t j, std::size_t s, std::size_t i) {
+    if (number(j, 1 - s) < 0 && !still[j] && acts(j) && walls[j].share > kWallSetLeastShare) {
+      held[group[i]] = true;
+    }
   });
 
   WallSetResult out;
@@ -1566,31 +1586,46 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   for (std::size_t i = 0; i < streams; ++i) {
     C[i] = capacity(i, 0.0);
   }
-  // A stream nearly at rest is solved at the least C, and its heat taken along
-  // its slope from there.
+  // A stream next to rest is solved at a least C. Where all of a group are, and see
+  // each other only, they come to one temperature, by the ratio of their C's alone:
+  // all are raised alike, by ``up``, since its rounding grows with their NTU.
   std::vector<double> C_used(count);
-  const auto solve = [&](bool with_slopes) {
+  std::vector<double> up(count);
+  const auto solve = [&](bool with_slopes, double most_ntu) {
+    std::vector<double> ntu(count, std::numeric_limits<double>::infinity());
     for (std::size_t i = 0; i < count; ++i) {
-      C_used[i] = std::max(C[i], least[i]);
+      double &least_ntu = ntu[group[i]];
+      least_ntu = std::min(least_ntu, held[group[i]] ? 0.0 : least[i] / C[i]);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      up[i] = std::max(1.0, ntu[group[i]] / kWallSetClosedNtu);
+      C_used[i] = std::max(C[i] * up[i], least[i] / most_ntu);
     }
     each_side([&](std::size_t j, std::size_t s, std::size_t i) {
       rate(j, s) = walls[j].share * walls[j].UA / C_used[i];
     });
     return stream_wall_drives(count, along, with_slopes);
   };
+  double last = std::numeric_limits<double>::infinity();
+  // By how much the streams of a wall are: 1 between two fixed temperatures.
+  const auto raised = [&](std::size_t j) {
+    const int i = std::max(number(j, 0), number(j, 1));
+    return i < 0 ? 1.0 : up[static_cast<std::size_t>(i)];
+  };
   for (int pass = 0; pass < kWallSetCpPasses; ++pass) {
-    const StreamWallDrives now = solve(false);
+    const StreamWallDrives now = solve(false, kWallSetMaxNtu);
     double moved = 0.0;
     for (std::size_t i = 0; i < streams; ++i) {
       const double next = capacity(i, now.rise[i]);
       moved = std::max(moved, std::abs(next - C[i]) / next);
       C[i] = next;
     }
-    if (moved < kWallSetCpTol) {
+    if (moved < kWallSetCpTol || (moved < kWallSetCpNoise && moved >= last)) {
       break;
     }
+    last = moved;
   }
-  const StreamWallDrives means = solve(slopes);
+  const StreamWallDrives heats = solve(false, kWallSetMaxNtu);
 
   // A stream's only wall has the heat that stream takes up: exact however large
   // the wall, where the small difference of two temperatures is not. Of two such
@@ -1609,28 +1644,24 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
       continue;
     }
     if (by_rise[i] < 0) {
-      out.Q[i] = walls[i].UA * means.drive[i];
+      out.Q[i] = walls[i].UA * heats.drive[i] / raised(i);
     } else {
       const auto k = static_cast<std::size_t>(number(i, static_cast<std::size_t>(by_rise[i])));
-      out.Q[i] = side_sign(by_rise[i]) * C[k] * means.rise[k] / walls[i].share;
+      out.Q[i] = side_sign(by_rise[i]) * C[k] * heats.rise[k] / walls[i].share;
     }
   }
-  const bool at_least = [&] {
-    for (std::size_t i = 0; i < count; ++i) {
-      if (C_used[i] != C[i]) {
-        return true;
-      }
-    }
-    return false;
-  }();
-  if (!slopes && !at_least) {
+  out.T_mean.resize(streams);
+  out.heat.resize(streams);
+  for (std::size_t i = 0; i < streams; ++i) {
+    out.T_mean[i] = gases[i].T_in + heats.mean[i];
+    out.heat[i] = C[i] * heats.rise[i];
+  }
+  if (!slopes) {
     return out;
   }
-  if (!slopes) {  // a stream nearly at rest takes its slope in C
-    WallSetResult full = wall_set_exchange_and_jacobian(walls, gases, true);
-    out.Q = std::move(full.Q);
-    return out;
-  }
+  // Their slopes at a larger one: next to rest they no longer change, and what the
+  // rounding takes of them grows with the NTU.
+  const StreamWallDrives means = solve(true, kWallSetSlopeNtu);
 
   // Slopes of the heats and the rises by the C's and by each wall's UA, dT and
   // share, the C's as they are; rate = share UA / C.
@@ -1644,10 +1675,10 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
   const auto chain = [&](const auto &by_dT, const auto &by_a, const auto &by_b, double f,
                          std::vector<double> &to_C, std::vector<double> &to_p) {
     each_side([&](std::size_t j, std::size_t s, std::size_t k) {
-      const double by = f * (s == 0 ? by_a : by_b)[j] / C_used[k];
+      const double by = f * (s == 0 ? by_a : by_b)[j] * up[k] / C_used[k];
       to_C[k] -= by * rate(j, s);
-      to_p[3 * j] += by * walls[j].share;
-      to_p[3 * j + 2] += by * walls[j].UA;
+      to_p[3 * j] += by * walls[j].share / up[k];
+      to_p[3 * j + 2] += by * walls[j].UA / up[k];
     });
     for (std::size_t j = 0; j < n; ++j) {
       to_p[3 * j + 1] += f * by_dT[j];
@@ -1662,8 +1693,10 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
       continue;
     }
     if (by_rise[i] < 0) {
-      chain(means.by_dT[i], means.by_rate_a[i], means.by_rate_b[i], walls[i].UA, Q_C[i], Q_p[i]);
-      Q_p[i][3 * i] += means.drive[i];
+      const double down = 1.0 / raised(i);
+      chain(means.by_dT[i], means.by_rate_a[i], means.by_rate_b[i], walls[i].UA * down, Q_C[i],
+            Q_p[i]);
+      Q_p[i][3 * i] += means.drive[i] * down;
     } else {
       const auto k = static_cast<std::size_t>(number(i, static_cast<std::size_t>(by_rise[i])));
       const double f = side_sign(by_rise[i]) * C[k] / walls[i].share;
@@ -1698,47 +1731,54 @@ WallSetResult wall_set_exchange_and_jacobian(const std::vector<WallOnStreams> &w
     }
   }
 
-  out.dQ_dUA = table(n, n);
-  out.dQ_dC_a = table(n, n);
-  out.dQ_dC_b = table(n, n);
-  out.dQ_ddT = table(n, n);
-  out.dQ_dshare = table(n, n);
-  out.dQ_dC = table(n, streams);
-  std::array<std::vector<std::vector<double>> *, 5> parts = {
-      &out.dQ_dUA, &out.dQ_dC_a, &out.dQ_dC_b, &out.dQ_ddT, &out.dQ_dshare};
-  for (std::size_t i = 0; i < n; ++i) {
-    if (still[i]) {
-      continue;
-    }
-    std::vector<double> by_C(count, 0.0);
-    for (std::size_t k = 0; k < count; ++k) {
-      if (by_rise[i] < 0 || number(i, static_cast<std::size_t>(by_rise[i])) != static_cast<int>(k)) {
-        out.Q[i] += Q_C[i][k] * (C[k] - C_used[k]);
-      }
-      for (std::size_t c = 0; c < count; ++c) {
-        by_C[c] += Q_C[i][k] * dC[k][c];
-      }
-    }
-    for (std::size_t j = 0; j < n; ++j) {
-      const std::array<std::size_t, 3> part = {0, 3, 4};  // UA, dT, share
-      for (std::size_t q = 0; q < 3; ++q) {
-        double d = Q_p[i][3 * j + q];
-        for (std::size_t k = 0; k < streams; ++k) {
-          d += by_C[k] * dC_drise[k] * rise_p[k][3 * j + q];
+  // A quantity's slopes by every input, from those at fixed C's.
+  const auto assemble = [&](const std::vector<std::vector<double>> &by_C_fixed,
+                            const std::vector<std::vector<double>> &by_p) {
+    const std::size_t rows = by_p.size();
+    WallSetSlopes d{table(rows, n), table(rows, n), table(rows, n),
+                    table(rows, n), table(rows, n), table(rows, streams)};
+    const std::array<std::vector<std::vector<double>> *, 5> parts = {&d.dUA, &d.dC_a, &d.dC_b,
+                                                                     &d.ddT, &d.dshare};
+    for (std::size_t i = 0; i < rows; ++i) {
+      std::vector<double> by_C(count, 0.0);
+      for (std::size_t k = 0; k < count; ++k) {
+        for (std::size_t c = 0; c < count; ++c) {
+          by_C[c] += by_C_fixed[i][k] * dC[k][c];
         }
-        (*parts[part[q]])[i][j] += d;
       }
+      for (std::size_t j = 0; j < n; ++j) {
+        const std::array<std::size_t, 3> part = {0, 3, 4};  // UA, dT, share
+        for (std::size_t q = 0; q < 3; ++q) {
+          double x = by_p[i][3 * j + q];
+          for (std::size_t k = 0; k < streams; ++k) {
+            x += by_C[k] * dC_drise[k] * rise_p[k][3 * j + q];
+          }
+          (*parts[part[q]])[i][j] += x;
+        }
+      }
+      std::copy_n(by_C.begin(), streams, d.dC[i].begin());
+      each_side([&](std::size_t j, std::size_t s, std::size_t k) {
+        for (std::size_t x = 0; k >= streams && x < inputs; ++x) {
+          (*parts[x % 5])[i][x / 5] += by_C[k] * rates[j][s].d[x];
+        }
+      });
     }
-    std::copy_n(by_C.begin(), streams, out.dQ_dC[i].begin());
-    each_side([&](std::size_t j, std::size_t s, std::size_t k) {
-      if (k < streams) {
-        return;
-      }
-      for (std::size_t x = 0; x < inputs; ++x) {
-        (*parts[x % 5])[i][x / 5] += by_C[k] * rates[j][s].d[x];
-      }
-    });
+    return d;
+  };
+  out.dQ = assemble(Q_C, Q_p);
+  auto mean_C = table(streams, count);
+  auto mean_p = table(streams, 3 * n);
+  auto heat_C = table(streams, count);
+  auto heat_p = table(streams, 3 * n);
+  for (std::size_t i = 0; i < streams; ++i) {
+    chain(means.mean_by_dT[i], means.mean_by_rate_a[i], means.mean_by_rate_b[i], 1.0, mean_C[i],
+          mean_p[i]);
+    chain(means.rise_by_dT[i], means.rise_by_rate_a[i], means.rise_by_rate_b[i], C[i], heat_C[i],
+          heat_p[i]);
+    heat_C[i][i] += means.rise[i];
   }
+  out.dT_mean = assemble(mean_C, mean_p);
+  out.dheat = assemble(heat_C, heat_p);
   return out;
 }
 

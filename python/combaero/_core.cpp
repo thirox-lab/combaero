@@ -8826,21 +8826,29 @@ number runs linearly in Tt from M_in to M_out. Variable cp throughout.)doc");
       .def_readonly("T_in", &SharedStream::T_in, "[K]")
       .def_readonly("X", &SharedStream::X, "[mol/mol]")
       .def_readonly("cp", &SharedStream::cp, "[J/(kg*K)]");
+  py::class_<WallSetSlopes>(
+      m, "WallSetSlopes",
+      "Slopes of a set of walls' results, a row each: by wall j's UA, C_a and C_b,\n"
+      "dT and share, and by shared stream s's capacity rate.")
+      .def_readonly("dUA", &WallSetSlopes::dUA)
+      .def_readonly("dC_a", &WallSetSlopes::dC_a)
+      .def_readonly("dC_b", &WallSetSlopes::dC_b)
+      .def_readonly("ddT", &WallSetSlopes::ddT)
+      .def_readonly("dshare", &WallSetSlopes::dshare)
+      .def_readonly("dC", &WallSetSlopes::dC);
   py::class_<WallSetResult>(
       m, "WallSetResult",
-      "The heat of walls that share streams, and its Jacobian [i][j]: wall i's\n"
-      "heat by wall j's input (wall_set_exchange_and_jacobian).")
+      "The heat of walls that share streams, the streams' outlets, means and heats,\n"
+      "and their Jacobians (wall_set_exchange_and_jacobian).")
       .def_readonly("Q", &WallSetResult::Q, "Per wall [W], positive A->B")
-      .def_readonly("dQ_dUA", &WallSetResult::dQ_dUA, "[K]")
-      .def_readonly("dQ_dC_a", &WallSetResult::dQ_dC_a, "[K]")
-      .def_readonly("dQ_dC_b", &WallSetResult::dQ_dC_b, "[K]")
-      .def_readonly("dQ_ddT", &WallSetResult::dQ_ddT, "[W/K]")
-      .def_readonly("dQ_dshare", &WallSetResult::dQ_dshare, "[W]")
       .def_readonly("T_out", &WallSetResult::T_out, "Per shared stream [K]")
+      .def_readonly("T_mean", &WallSetResult::T_mean, "Per shared stream, along its walls [K]")
+      .def_readonly("heat", &WallSetResult::heat, "What each shared stream takes up [W]")
       .def_readonly("dC_dT_in", &WallSetResult::dC_dT_in,
                     "Of its capacity rate m cp(T_in, T_out) at a fixed rise [W/K^2]")
-      .def_readonly("dQ_dC", &WallSetResult::dQ_dC,
-                    "[i][s]: by shared stream s's capacity rate [K]");
+      .def_readonly("dQ", &WallSetResult::dQ)
+      .def_readonly("dT_mean", &WallSetResult::dT_mean, "At a fixed T_in")
+      .def_readonly("dheat", &WallSetResult::dheat);
   m.def("wall_set_exchange_and_jacobian", &wall_set_exchange_and_jacobian,
         py::arg("walls"), py::arg("streams"), py::arg("slopes") = true,
         "Heat of walls that share streams (#1627, #1707), from the streams' own\n"

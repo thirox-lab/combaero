@@ -41,6 +41,8 @@ struct StreamWallDrives {
   std::vector<double> rise;  // each stream's, from its inlet to its outlet [K]
   // [i][j]: of stream i's by the same of wall j
   std::vector<std::vector<double>> rise_by_dT, rise_by_rate_a, rise_by_rate_b;
+  std::vector<double> mean;  // each stream's mean rise along the walls [K]
+  std::vector<std::vector<double>> mean_by_dT, mean_by_rate_a, mean_by_rate_b;
 };
 
 // The first slice: rates times its length at most 2^-kStreamSliceBits, where
