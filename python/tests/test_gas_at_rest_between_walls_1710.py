@@ -400,9 +400,10 @@ def test_a_dead_leg_at_a_tee_has_the_gas_that_passes() -> None:
 def test_the_slopes_of_the_gas_at_a_tee(m: float) -> None:
     s = NetworkSolver(_dead_leg())
     x = np.array(s._build_x0())  # noqa: SLF001
-    flows = {"leg": m, "da": 4e-6, "ds": 3e-6}
+    flows = {"leg.m_dot": m, "da.m_dot": 4e-7, "ds.m_dot": 3e-7}
+    flows |= {"tee.m_dot_com": 5e-7, "tee.m_dot_branch": -2e-7}
     for e, v in flows.items():
-        x[s.unknown_names.index(f"{e}.m_dot")] = v
+        x[s.unknown_names.index(e)] = v
     of = {"c": "CH4", "s": "CO2", "b": "AR"}
     mixing = s._mixing()  # noqa: SLF001
 
@@ -415,10 +416,86 @@ def test_the_slopes_of_the_gas_at_a_tee(m: float) -> None:
     assert got is not None
     slopes = got.slopes(lambda n: {})
     for e, v in flows.items():
-        i = s.unknown_names.index(f"{e}.m_dot")
+        i = s.unknown_names.index(e)
         step = np.zeros(x.size)
         step[i] = 1e-5 * abs(v)
         fd = (Y(x + step) - Y(x - step)) / (2.0 * step[i])
         assert np.asarray(slopes.get(i, np.zeros(fd.size))) == pytest.approx(
             fd, rel=1e-5, abs=1e-8 / abs(v)
         ), e
+
+
+@pytest.mark.parametrize("fed_by", ["boundaries", "a second tee"])
+def test_a_tee_without_ducts_at_its_ports_gives_its_own_gas(fed_by: str) -> None:
+    """Its port flows are its own unknowns. By the ducts at its ports alone a leg at
+    rest had half of each gas, or next to none of the one that passes."""
+    g = FlowNetwork()
+    for n, m, Y in (("s", 1e-3, _AIR), ("b", 4e-3, _pure("CH4"))):
+        g.add_node(MassFlowBoundary(n, m_dot=m, Tt=600.0, Y=Y))
+    g.add_node(PlenumNode("c"))
+    at = {"common_node": "c", "straight_node": "s", "branch_node": "b"}
+    g.add_element(TeeJunctionElement("tee", **at, theta=1.57, tee_type="merging"))
+    node, part = "c", 0.8
+    if fed_by == "a second tee":
+        g.add_node(MassFlowBoundary("b2", m_dot=1e-3, Tt=600.0, Y=_AIR))
+        g.add_node(PlenumNode("c2"))
+        at = {"common_node": "c2", "straight_node": "c", "branch_node": "b2"}
+        g.add_element(TeeJunctionElement("tee2", **at, theta=1.57, tee_type="merging"))
+        node, part = "c2", 4.0 / 6.0
+    g.add_node(PressureBoundary("o", Pt=1.0e5, Tt=300.0, Y=_AIR))
+    g.add_node(MassFlowBoundary("end", m_dot=0.0, Tt=300.0, Y=_pure("CO2")))
+    _duct(g, "out", node, "o", 0.05)
+    _duct(g, "leg", node, "end", 0.02, 5e-3)
+    s = NetworkSolver(g)
+    r = s.solve(timeout=30.0)
+    assert r["__success__"], r["__message__"]
+    x = np.array(r["__x_solution__"])
+    ctx = EvalContext()
+    s._propagate_states(x, with_relay=False, ctx=ctx)  # noqa: SLF001
+
+    def steady(n: str) -> list[float]:
+        return ctx.nodes[n].Y if n in ctx.nodes else g.nodes[n].Y
+
+    gas = s._mixing().in_duct("leg", x, steady)  # noqa: SLF001
+    assert gas is not None
+    assert gas.Y[cb.species_index_from_name("CH4")] == pytest.approx(part, abs=1e-6)
+
+
+def test_a_balance_with_next_to_nothing_given_keeps_its_digits() -> None:
+    """Three gases that exchange 1e-3 among themselves, with 1e-22 of two given ones:
+    by the ratio of those, and its slope by one of them. A plain solver gives mass
+    fractions in the thousands."""
+    a, b = 1e-22, 3e-22
+    W = 1e-3 * (np.ones((3, 3)) - np.eye(3))
+    lack = np.array([a, 0.0, b])
+    given = np.array([[a, 0.0], [0.0, 0.0], [0.0, b]])
+    dW, dlack, dgiven = np.zeros((3, 3, 1)), np.zeros((3, 1)), np.zeros((3, 2, 1))
+    dlack[0, 0] = dgiven[0, 0, 0] = 1.0
+    found = _gas_mixing.balance(W, lack, given, dW, dlack, dgiven)
+    assert found is not None
+    y, dy = found
+    assert y == pytest.approx(np.tile([0.25, 0.75], (3, 1)), rel=1e-12)
+    slope = b / (a + b) ** 2
+    assert dy[:, 0, 0] == pytest.approx(np.full(3, slope), rel=1e-9)
+    assert dy[:, 1, 0] == pytest.approx(np.full(3, -slope), rel=1e-9)
+    assert _gas_mixing.balance(W, 0 * lack, 0 * given, dW, dlack, dgiven) is None
+
+
+def test_the_slopes_of_a_balance() -> None:
+    rng = np.random.default_rng(4)
+    W = rng.uniform(0.1, 1.0, (4, 4)) * (1.0 - np.eye(4))
+    lack, given = rng.uniform(0.1, 1.0, 4), rng.uniform(0.1, 1.0, (4, 2))
+    at = (W, lack, given)
+    by = (
+        rng.normal(size=(4, 4, 1)) * (1.0 - np.eye(4))[:, :, None],
+        rng.normal(size=(4, 1)),
+        rng.normal(size=(4, 2, 1)),
+    )
+    y, dy = _gas_mixing.balance(*at, *by)
+    plain = np.linalg.solve(np.diag(W.sum(axis=1) + lack) - W, given)
+    assert y == pytest.approx(plain, rel=1e-12)
+    ends = [
+        _gas_mixing.balance(*(a + h * d[..., 0] for a, d in zip(at, by, strict=True)), *by)[0]
+        for h in (1e-6, -1e-6)
+    ]
+    assert dy[..., 0] == pytest.approx((ends[0] - ends[1]) / 2e-6, rel=1e-6, abs=1e-8)

@@ -80,6 +80,51 @@ def _own_gas(boundary: Any) -> np.ndarray:
     return np.asarray(cb.mole_to_mass(cb.species.dry_air()) if Y is None else Y, dtype=float)
 
 
+def balance(
+    W: np.ndarray,
+    lack: np.ndarray,
+    b: np.ndarray,
+    dW: np.ndarray,
+    dlack: np.ndarray,
+    db: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Rows y_i = (sum_j W_ij y_j + b_i) / (sum_j W_ij + lack_i), W and lack not
+    negative, and their slopes: the last axis of ``dW``, ``dlack`` and ``db``. None
+    where nothing comes in.
+
+    By elimination without a difference, and that differentiated. Where the rows
+    exchange among themselves far faster than anything given comes in, one large sum
+    from another is rounding (mass fractions of -2169), and so are the slopes from the
+    differences of such rows."""
+    n = lack.size
+    W, lack, b, dW, dlack, db = (a.copy() for a in (W, lack, b, dW, dlack, db))
+    total, dtotal = np.zeros(n), np.zeros_like(dlack)
+    for k in range(n):
+        later = slice(k + 1, n)
+        total[k] = lack[k] + W[k, later].sum()
+        dtotal[k] = dlack[k] + dW[k, later].sum(axis=0)
+        if total[k] == 0.0:
+            return None
+        for i in range(k + 1, n):
+            f = W[i, k] / total[k]
+            df = (dW[i, k] - f * dtotal[k]) / total[k]
+            dlack[i] += df * lack[k] + f * dlack[k]
+            lack[i] += f * lack[k]
+            db[i] += np.multiply.outer(b[k], df) + f * db[k]
+            b[i] += f * b[k]
+            dW[i, later] += np.multiply.outer(W[k, later], df) + f * dW[k, later]
+            W[i, later] += f * W[k, later]
+            W[i, i] = 0.0
+            dW[i, i] = 0.0
+    for k in reversed(range(n)):
+        later = slice(k + 1, n)
+        b[k] = (b[k] + W[k, later] @ b[later]) / total[k]
+        db[k] += np.einsum("jm,js->sm", dW[k, later], b[later])
+        db[k] += np.einsum("j,jsm->sm", W[k, later], db[later])
+        db[k] = (db[k] - np.multiply.outer(b[k], dtotal[k])) / total[k]
+    return b, db
+
+
 class _Way(NamedTuple):
     """One way a gas reaches a node: from which other, by what weight, and the slopes
     of that by the flow unknowns."""
@@ -92,18 +137,22 @@ class _Way(NamedTuple):
 class GasMixing:
     """The ducts of a network, for what gas is in those next to rest."""
 
-    def __init__(self, network: Any, flows: dict[str, int]) -> None:
+    def __init__(self, network: Any, flows: dict[str, int], unknowns: dict[str, list[int]]) -> None:
         """``flows``: the flow unknown of each element with one inlet and one outlet,
-        the ducts here. Any other, a tee or a chamber, is a junction."""
+        the ducts here. Any other, a tee or a chamber, is a junction. ``unknowns``:
+        those of each element."""
         self._nodes = network.nodes
         self._ducts: dict[str, _Link] = {}
         self._at: dict[str, list[_Link]] = {n: [] for n in network.nodes}
-        self._junctions: dict[str, list[list[str]]] = {}
+        #: The element, and its unknowns where it knows the flow at each port.
+        self._junctions: dict[str, tuple[Any, list[int]]] = {}
+        self._ports_at: dict[str, list[str]] = {n: [] for n in network.nodes}
         for eid, el in network.elements.items():
             if eid not in flows:
-                ports = [*el.all_source_nodes(), *el.all_sink_nodes()]
-                for n in ports:
-                    self._junctions.setdefault(n, []).append([k for k in ports if k != n])
+                own = unknowns.get(eid, []) if hasattr(el, "port_flows") else []
+                self._junctions[eid] = el, own
+                for n in {*el.all_source_nodes(), *el.all_sink_nodes()}:
+                    self._ports_at[n].append(eid)
                 continue
             a, b = el.from_node, el.to_node
             if a == b:
@@ -121,10 +170,29 @@ class GasMixing:
             return False
         return any(abs(float(x[k.flow])) < MOST_PE * k.g for k in self._at[node])
 
-    def _arriving(self, node: str, x: np.ndarray) -> tuple[float, list[tuple[int, float]]]:
-        """What ducts bring to a node, less what they take, and its slopes."""
-        signs = [(k.flow, 1.0 if k.b == node else -1.0) for k in self._at[node]]
-        return sum(sign * float(x[i]) for i, sign in signs), signs
+    def _leaving(self, eid: str, node: str, x: np.ndarray) -> tuple[float, dict[int, float]]:
+        """The flow a junction lets out at a node, and its slopes: its own, or where
+        it has none, a chamber, what all else at the node takes less what it brings."""
+        el, own = self._junctions[eid]
+        if own:
+            nodes, flows, by, _ = el.port_flows(x, own)
+            k = nodes.index(node)
+            return float(flows[k]), by[k]
+        m = 0.0
+        dm: dict[int, float] = {}
+        if isinstance(source := self._nodes[node], MassFlowBoundary):
+            m -= float(source.m_dot)
+        for k in self._at[node]:
+            sign = 1.0 if k.a == node else -1.0
+            m += sign * float(x[k.flow])
+            dm[k.flow] = dm.get(k.flow, 0.0) + sign
+        for other in self._ports_at[node]:
+            if other != eid and self._junctions[other][1]:
+                out, by = self._leaving(other, node, x)
+                m -= out
+                for i, d in by.items():
+                    dm[i] = dm.get(i, 0.0) - d
+        return m, dm
 
     def _ways(self, node: str, x: np.ndarray) -> list[_Way]:
         """All ways a gas reaches the node. Out of a junction comes what its other
@@ -135,22 +203,25 @@ class GasMixing:
             w, dw = inflow_weight(sign * float(x[k.flow]), k.g)
             out.append(_Way(other, w, [(k.flow, sign * dw)]))
         g = RHO_D * _OPENING + SETTLED_FLOW
-        for others in self._junctions.get(node, []):
-            m, by = self._arriving(node, x)
-            w, dw = inflow_weight(-m, g)
+        for eid in self._ports_at[node]:
+            m, by = self._leaving(eid, node, x)
+            w, dw = inflow_weight(m, g)
             brought = []
-            for port in others:
-                m, by_port = self._arriving(port, x)
-                f, df = inflow_weight(m, g)
-                brought.append((port, f, [(i, df * sign) for i, sign in by_port]))
+            el = self._junctions[eid][0]
+            for port in {*el.all_source_nodes(), *el.all_sink_nodes()} - {node}:
+                m, by_port = self._leaving(eid, port, x)
+                f, df = inflow_weight(-m, g)
+                brought.append((port, f, {i: -df * d for i, d in by_port.items()}))
             total = sum(f for _, f, _ in brought)
             if w == 0.0 or total == 0.0:
                 continue
             for port, f, slopes in brought:
                 part = f / total
-                all_slopes = [(i, w * d / total) for i, d in slopes]
-                all_slopes += [(i, -w * part * d / total) for _, _, q in brought for i, d in q]
-                all_slopes += [(i, -dw * sign * part) for i, sign in by]
+                all_slopes = [(i, w * d / total) for i, d in slopes.items()]
+                all_slopes += [
+                    (i, -w * part * d / total) for _, _, q in brought for i, d in q.items()
+                ]
+                all_slopes += [(i, dw * d * part) for i, d in by.items()]
                 out.append(_Way(port, w * part, all_slopes))
         return [way for way in out if way.weight > 0.0]
 
@@ -201,63 +272,62 @@ class GasMixing:
             else np.asarray(composition(n), dtype=float)
             for n in around
         }
-        size = len(row)
-        A = np.zeros((size, size))
-        given: list[tuple[int, float, str]] = []  # (row, weight, known node)
-        sources = [
-            (i, float(node.m_dot), _own_gas(node))
-            for n, i in row.items()
-            if isinstance(node := self._nodes[n], MassFlowBoundary) and node.m_dot > 0.0
-        ]
-        for n, ways in through.items():
-            for way in ways:
-                A[row[n], row[n]] += way.weight
-                if way.other in row:
-                    A[row[n], row[way.other]] -= way.weight
-                else:
-                    given.append((row[n], way.weight, way.other))
-        if not given and not sources and size:
+        size, species = len(row), cb.num_species()
+
+        def solve(of: dict[int, int], ends: dict[str, np.ndarray]) -> tuple | None:
+            """The nodes' gases and their slopes by the unknowns ``of`` {index:
+            column}, through the flows and through the ``ends``' gases."""
+            m = len(of)
+            W, lack, b = np.zeros((size, size)), np.zeros(size), np.zeros((size, species))
+            dW, dlack, db = (np.zeros((*a.shape, m)) for a in (W, lack, b))
+            for n, ways in through.items():
+                i, node = row[n], self._nodes[n]
+                if isinstance(node, MassFlowBoundary) and node.m_dot > 0.0:
+                    lack[i] += float(node.m_dot)
+                    b[i] += float(node.m_dot) * _own_gas(node)
+                for way in ways:
+                    dw = np.zeros(m)
+                    for index, d in way.slopes if m else ():
+                        dw[of[index]] += d
+                    if way.other in row:
+                        W[i, row[way.other]] += way.weight
+                        dW[i, row[way.other]] += dw
+                    else:
+                        lack[i] += way.weight
+                        dlack[i] += dw
+                        b[i] += way.weight * known[way.other]
+                        db[i] += np.multiply.outer(known[way.other], dw)
+                        if m:
+                            db[i] += way.weight * ends[way.other]
+            return balance(W, lack, b, dW, dlack, db)
+
+        found = solve({}, {})
+        if found is None:
             return None  # closed off, and no gas given anywhere
-        species = len(next(iter(known.values()))) if known else len(sources[0][2])
-        b = np.zeros((size, species))
-        for i, w, other in given:
-            b[i] += w * known[other]
-        for i, m, Y in sources:
-            A[i, i] += m
-            b[i] += m * Y
-        solved = np.linalg.solve(A, b) if size else b
+        mixed = found[0]
 
         def at(n: str) -> np.ndarray:
-            return solved[row[n]] if n in row else known[n]
+            return mixed[row[n]] if n in row else known[n]
 
         half = float(x[duct.flow]) / (2.0 * duct.g)
         part = 1.0 / (1.0 + math.exp(-half))
         Y = part * at(duct.a) + (1.0 - part) * at(duct.b)
 
         def slopes(dY: Callable[[str], dict[int, np.ndarray]]) -> dict[int, np.ndarray]:
-            by: dict[int, np.ndarray] = {}
-            for n, ways in through.items():
-                for way in ways:
-                    apart = at(way.other) - at(n)
-                    for index, dw in way.slopes:
-                        by.setdefault(index, np.zeros((size, species)))[row[n]] += dw * apart
-            ends = {n: {} if isinstance(self._nodes[n], PressureBoundary) else dY(n) for n in known}
-            for i, w, other in given:
-                for index, d in ends[other].items():
-                    by.setdefault(index, np.zeros((size, species)))[i] += w * np.asarray(d)
-            moved = {index: np.linalg.solve(A, r) if size else r for index, r in by.items()}
-            zero = np.zeros(species)
-            out: dict[int, np.ndarray] = {}
-            for index in {duct.flow, *moved, *(j for d in ends.values() for j in d)}:
-                d = zero
-                for n, share in ((duct.a, part), (duct.b, 1.0 - part)):
-                    if n not in row:
-                        d = d + share * np.asarray(ends[n].get(index, zero))
-                    elif index in moved:
-                        d = d + share * moved[index][row[n]]
-                if index == duct.flow:
-                    d = d + part * (1.0 - part) / (2.0 * duct.g) * (at(duct.a) - at(duct.b))
-                out[index] = d
-            return out
+            by = {n: {} if isinstance(self._nodes[n], PressureBoundary) else dY(n) for n in known}
+            indices = {duct.flow, *(i for d in by.values() for i in d)}
+            indices.update(i for ways in through.values() for way in ways for i, _ in way.slopes)
+            of = {index: k for k, index in enumerate(sorted(indices))}
+            ends = {n: np.zeros((species, len(of))) for n in known}
+            for n, d in by.items():
+                for index, v in d.items():
+                    ends[n][:, of[index]] = v
+            found = solve(of, ends)
+            assert found is not None
+            moved = {n: found[1][row[n]] if n in row else ends[n] for n in (duct.a, duct.b)}
+            out = part * moved[duct.a] + (1.0 - part) * moved[duct.b]
+            by_part = part * (1.0 - part) / (2.0 * duct.g)
+            out[:, of[duct.flow]] += by_part * (at(duct.a) - at(duct.b))
+            return {index: out[:, k] for index, k in of.items()}
 
         return MixedGas(Y, slopes)

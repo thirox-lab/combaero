@@ -761,14 +761,19 @@ constexpr double kWallSetMaxNtu = 1e13;
 // its size of the 1e16 a double holds. Slopes by the C of a gas at rest, worst of
 // 300 random sets against 1e10: 6e-5 (1e7), 9e-6 (1e8), 8e-6 (1e9), 8e-5 (1e11).
 constexpr double kWallSetSlopeNtu = 1e9;
-// Gases that all but rest and see only each other are solved at this NTU at least.
-// Their common temperature lies within a part in this of the limit's. Its rounding
-// grows with the NTU, where walls in both arrangements close a ring with its square:
-// up to 0.1 K at 1e-14 kg/s, 11 K at 1e-16 and without bound at 1e-18 it was.
+// Gases that all but rest and see only each other are solved at this NTU at least:
+// next to rest they come to one temperature by the ratio of their flows alone, and
+// its rounding grows with the NTU, where walls in both arrangements close a ring with
+// its square (11 K at 1e-16 kg/s). Of some 350 random groups of 2 to 5 streams at
+// 1e-22 to 1e-8 kg/s, those whose temperatures are over 0.1 K off an independent
+// solution: 207 at 1e3, 41 at 1e4, 12 at 1e5, 18 at 1e6, 55 at 1e7. Their heats are
+// right to 4e-6 at all of these down to 1e-11 kg/s.
 constexpr double kWallSetClosedNtu = 1e5;
 // A node that takes up no more than this share of a wall's heat holds no gas at its
-// temperature: gases beside it see only each other.
-constexpr double kWallSetLeastShare = 1e-12;
+// temperature: gases beside it see only each other. Worst temperature of such groups
+// over shares of 1e-4 to 1e-20, at 1e-13 and 1e-15 kg/s: 6 and 200 K at 1e-12, 0.3 and
+// 1 K at 1e-15 and 1e-18. Below 1e-16 kg/s none helps.
+constexpr double kWallSetLeastShare = 1e-15;
 // The outlets and their cp settle each other, to this part of C: the heats are at
 // rounding from 1e-11 down. Each pass leaves a tenth to a fifth for air, more for
 // steam or methane over a wide range (31 passes at most in 1,200 random sets of

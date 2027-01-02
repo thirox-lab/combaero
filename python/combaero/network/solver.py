@@ -663,8 +663,14 @@ def _settle_means(
         if now.size <= _MEAN_TOL * scale:
             if middle or J is None or np.linalg.det(J) > 0.0:
                 return now, J
+            # Along the slopes' one direction that leads away, and by the gases in it.
+            by, ways = np.linalg.eig(J.T)
+            k = int(np.argmin(np.where(np.abs(by.imag) < 1e-12 * np.abs(by), by.real, np.inf)))
+            lead = ways[:, k].real
+            apart = lead * float(np.sign(lead @ (inlets - now.T)) or 1.0)
+            size = _MEAN_NUDGE * float(np.abs(inlets - now.T).max())
             middle, J = True, None
-            now = _past(look, look(now.T + _MEAN_NUDGE * (inlets - now.T)))
+            now = _past(look, look(now.T + size * apart / np.abs(apart).max()), lead)
         fresh = J is None
         try:
             J = inverse_slopes(now) if J is None else J
@@ -683,13 +689,22 @@ def _settle_means(
     return None, None
 
 
-def _past(look: Callable[[np.ndarray], _AtMeans], now: _AtMeans) -> _AtMeans:
+def _past(
+    look: Callable[[np.ndarray], _AtMeans], now: _AtMeans, lead: np.ndarray | None = None
+) -> _AtMeans:
     """On from ``now`` along ``off``, by longer and longer steps, over its peak: to
-    where it is well below that, or between two points where it turned."""
+    where it is well below that, or between two points where it turned. ``lead``: what
+    part of it counts for that, else all as it was."""
+
+    def along(new: _AtMeans, old: _AtMeans) -> float:
+        if lead is None:
+            return float(new.off @ old.off)
+        return float(new.off @ lead) * float(old.off @ lead)
+
     part, peak = 1.0, now.size
     for _ in range(_MEAN_STEPS):
         new = look(now.T - part * now.off)
-        if float(new.off @ now.off) < 0.0:
+        if along(new, now) < 0.0:
             break
         if new.size < 0.5 * peak:
             return new
@@ -698,7 +713,7 @@ def _past(look: Callable[[np.ndarray], _AtMeans], now: _AtMeans) -> _AtMeans:
     near = min(now.size, new.size)
     for _ in range(_MEAN_HALVINGS):
         new = look(0.5 * (ahead.T + back.T))
-        if float(new.off @ ahead.off) < 0.0:
+        if along(new, ahead) < 0.0:
             back = new
         else:
             ahead = new
@@ -1225,14 +1240,15 @@ _WHOLE_HEAT_MDOT = 1e-12
 # set: 1e-2 K and 2.8 at 1e-4, 2e-4 K and 3.5 at 1e-6, 1e-6 K and 4.1 at 1e-8, 1e-8 K
 # and 4.6 at 1e-10, 2e-10 K and 5.1 at 1e-12, with no difference in time.
 _MEAN_TOL = 1e-12
-# Looks at a set's state before it is given up, a safety bound: 13 at most in 18,000
-# random sets of 1 to 5 ducts, 12,000 of them hot gases cooled through transition
-# with rings of walls in both arrangements; 21 to 40 for single ducts at the edge of
-# a second solution.
+# Looks at a set's state before it is given up, a safety bound: 5 on average and 13
+# at most in 18,000 random sets of 1 to 5 ducts, 75 at most in 5,900 made for hot gas
+# cooled through transition, where single tubes take up to 25 (20 refused 1 of 600).
 _MEAN_STEPS = 100
-# Bisections once the error turned between two points.
+# Bisections once the error turned between two points. Those 600 tubes come to the
+# same answers from 0 to 40 (7.0 to 7.3 looks); a narrower least error needs some.
 _MEAN_HALVINGS = 20
-# Off the middle one of three solutions, as a part of the way to the inlet.
+# Off the middle one of three solutions, as a part of the way to the inlet: the same
+# answers from 1e-6 (31 looks at most) to 0.1 (16).
 _MEAN_NUDGE = 1e-3
 # Where no step helps any more it is the rounding, if no larger than this: gases that
 # all but rest and see only each other have a common temperature with a rounding of up
@@ -5131,7 +5147,9 @@ class NetworkSolver:
 
     def _mixing(self) -> GasMixing:
         if self._gas_mixing is None:
-            self._gas_mixing = GasMixing(self.network, self._two_port_mdot_indices())
+            self._gas_mixing = GasMixing(
+                self.network, self._two_port_mdot_indices(), self._unknown_indices
+            )
         return self._gas_mixing
 
     @staticmethod
